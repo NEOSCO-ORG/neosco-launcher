@@ -108,7 +108,7 @@ jobs:
           function Wait-Launcher {
             for ($i = 0; $i -lt 40; $i++) {
               try {
-                return Invoke-RestMethod -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/status" -TimeoutSec 2
+                return Invoke-RestMethod -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/status" -TimeoutSec 2
               } catch {
                 Start-Sleep -Seconds 1
               }
@@ -124,24 +124,24 @@ jobs:
             & $nssm start sma-launcher-ci
             $null = Wait-Launcher
 
-            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments" `
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments" `
               -ContentType "application/json" -Body $envdoc | Out-Null
-            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/start" | Out-Null
-            $before = Invoke-RestMethod -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/status"
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/start" | Out-Null
+            $before = Invoke-RestMethod -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/status"
             $beforePid = ($before.components | Where-Object { $_.component -eq "backend" }).pid
             Write-Output "before restart backend pid: $beforePid"
 
             & $nssm restart sma-launcher-ci
             Start-Sleep -Seconds 3
             $null = Wait-Launcher
-            $after = Invoke-RestMethod -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/status"
+            $after = Invoke-RestMethod -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/status"
             $afterPid = ($after.components | Where-Object { $_.component -eq "backend" }).pid
             Write-Output "after restart backend pid:  $afterPid"
             if (-not $beforePid -or $beforePid -ne $afterPid) {
               throw "backend PID changed across service restart: $beforePid -> $afterPid"
             }
 
-            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/stop" | Out-Null
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/stop" | Out-Null
           }
           finally {
             & $nssm stop sma-launcher-ci 2>$null
@@ -231,29 +231,29 @@ jobs:
 
           sudo launchctl bootstrap system /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist || true
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/status >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/status >/dev/null; then break; fi
             sleep 1
           done
 
-          status="$(curl -sS -o /tmp/sma-env.json -w '%{http_code}' -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments \
+          status="$(curl -sS -o /tmp/sma-env.json -w '%{http_code}' -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments \
             -H 'Content-Type: application/json' -d "$ENV_DOC")"
           echo "create environment: HTTP $status"
           cat /tmp/sma-env.json
           test "$status" = "201"
-          curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/start >/dev/null
-          before="$(curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
+          curl -fsS -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/start >/dev/null
+          before="$(curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
           echo "before restart backend pid: $before"
 
           sudo launchctl kickstart -k system/com.wiseneosco.sma.launcher
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/status >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/status >/dev/null; then break; fi
             sleep 1
           done
-          after="$(curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
+          after="$(curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
           echo "after restart backend pid:  $after"
           test "$before" = "$after" || { echo "backend PID changed across launchd restart"; sudo launchctl print system/com.wiseneosco.sma.launcher || true; exit 1; }
 
-          curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/stop >/dev/null
+          curl -fsS -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/stop >/dev/null
           sudo launchctl bootout system /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist || true
 
   package-linux:
@@ -379,7 +379,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-      - name: Prepare release assets and manifest
+      - name: Prepare release assets
         env:
           VERSION: ${{ github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -392,34 +392,6 @@ jobs:
           cp dist/sma-launcher-macos-universal/*.dmg release/
           cp dist/sma-launcher-windows-amd64/launcher-windows-amd64.tar.gz release/
           cp dist/sma-launcher-windows-amd64/*.zip release/
-          VERSION="$VERSION" python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          def sha(path):
-              digest = hashlib.sha256()
-              with open(path, "rb") as handle:
-                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                      digest.update(chunk)
-              return digest.hexdigest()
-          assets = [
-              ("linux", "amd64", "launcher-linux-amd64.tar.gz", "sma-launcher"),
-              ("macos", "any", "launcher-macos-universal.tar.gz", "bin/sma-launcher"),
-              ("windows", "amd64", "launcher-windows-amd64.tar.gz", "sma-launcher.exe"),
-          ]
-          manifest = {
-              "version": os.environ["VERSION"],
-              "assets": [
-                  {
-                      "os": os_name,
-                      "arch": arch,
-                      "name": name,
-                      "sha256": sha(pathlib.Path("release") / name),
-                      "binary": binary,
-                  }
-                  for os_name, arch, name, binary in assets
-              ],
-          }
-          pathlib.Path("release/launcher-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-          PY
           gh release create "${{ github.ref_name }}" release/* \
             --title "Neosco Launcher $VERSION" \
             --notes "Launcher $VERSION. Public installers and update assets."

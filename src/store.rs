@@ -85,6 +85,90 @@ pub struct StoredEvent {
     pub kind: String,
     pub message: String,
     pub created_at: String,
+    pub actor: String,
+    pub category: String,
+    pub severity: String,
+    pub details: Option<String>,
+    pub source_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub status: Option<i64>,
+    pub launcher_version: Option<String>,
+}
+
+/// Append-only launcher audit event. `details` must never contain secrets.
+#[derive(Debug, Clone)]
+pub struct AuditEvent {
+    pub slug: Option<String>,
+    pub actor: String,
+    pub category: String,
+    pub severity: String,
+    pub kind: String,
+    pub message: String,
+    pub details: Option<serde_json::Value>,
+    pub source_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub status: Option<u16>,
+}
+
+impl AuditEvent {
+    pub fn new(
+        actor: impl Into<String>,
+        category: impl Into<String>,
+        severity: impl Into<String>,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            slug: None,
+            actor: actor.into(),
+            category: category.into(),
+            severity: severity.into(),
+            kind: kind.into(),
+            message: message.into(),
+            details: None,
+            source_ip: None,
+            user_agent: None,
+            method: None,
+            path: None,
+            status: None,
+        }
+    }
+}
+
+pub fn category_for_kind(kind: &str) -> &'static str {
+    if kind.starts_with("environment.") || kind.starts_with("component.") {
+        "lifecycle"
+    } else if kind.starts_with("release.") {
+        "registry"
+    } else if kind.starts_with("backup.") {
+        "backup"
+    } else if kind.starts_with("maintenance.") {
+        "maintenance"
+    } else if kind.starts_with("port.") {
+        "ports"
+    } else if kind.starts_with("secret.") {
+        "secrets"
+    } else if kind.starts_with("settings.") {
+        "settings"
+    } else if kind.starts_with("auth.") || kind.starts_with("launcher.") {
+        "security"
+    } else {
+        "general"
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeState {
+    pub started_at: String,
+    pub stopped_at: Option<String>,
+    pub pid: Option<i64>,
+    pub version: String,
+    pub clean_shutdown: bool,
 }
 
 pub struct Store {
@@ -209,7 +293,28 @@ impl Store {
                 slug TEXT,
                 kind TEXT NOT NULL,
                 message TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT 'system',
+                category TEXT NOT NULL DEFAULT 'general',
+                severity TEXT NOT NULL DEFAULT 'info',
+                details TEXT,
+                source_ip TEXT,
+                user_agent TEXT,
+                method TEXT,
+                path TEXT,
+                status INTEGER,
+                launcher_version TEXT
+            );
+            CREATE INDEX IF NOT EXISTS events_created_at ON events(created_at);
+            CREATE INDEX IF NOT EXISTS events_category ON events(category, created_at);
+            CREATE INDEX IF NOT EXISTS events_severity ON events(severity, created_at);
+            CREATE TABLE IF NOT EXISTS launcher_runtime (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                started_at TEXT NOT NULL,
+                stopped_at TEXT,
+                pid INTEGER,
+                version TEXT NOT NULL,
+                clean_shutdown INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS launcher_admin (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -238,6 +343,46 @@ impl Store {
         {
             conn.execute("ALTER TABLE environments ADD COLUMN port_base INTEGER", [])?;
         }
+        let event_columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(events)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect();
+        let additions = [
+            ("actor", "TEXT NOT NULL DEFAULT 'system'"),
+            ("category", "TEXT NOT NULL DEFAULT 'general'"),
+            ("severity", "TEXT NOT NULL DEFAULT 'info'"),
+            ("details", "TEXT"),
+            ("source_ip", "TEXT"),
+            ("user_agent", "TEXT"),
+            ("method", "TEXT"),
+            ("path", "TEXT"),
+            ("status", "INTEGER"),
+            ("launcher_version", "TEXT"),
+        ];
+        for (column, definition) in additions {
+            if !event_columns.iter().any(|existing| existing == column) {
+                conn.execute(
+                    &format!("ALTER TABLE events ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
+            }
+        }
+        conn.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS events_created_at ON events(created_at);
+            CREATE INDEX IF NOT EXISTS events_category ON events(category, created_at);
+            CREATE INDEX IF NOT EXISTS events_severity ON events(severity, created_at);
+            CREATE TABLE IF NOT EXISTS launcher_runtime (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                started_at TEXT NOT NULL,
+                stopped_at TEXT,
+                pid INTEGER,
+                version TEXT NOT NULL,
+                clean_shutdown INTEGER NOT NULL DEFAULT 0
+            );
+            "#,
+        )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -775,29 +920,86 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_event(&self, slug: Option<&str>, kind: &str, message: &str) -> Result<()> {
+    pub fn append_event(&self, event: &AuditEvent) -> Result<()> {
+        let details = event
+            .details
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO events (slug, kind, message, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![slug, kind, message, now()],
+            r#"INSERT INTO events
+               (slug, actor, category, severity, kind, message, details, source_ip,
+                user_agent, method, path, status, launcher_version, created_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
+            params![
+                event.slug,
+                event.actor,
+                event.category,
+                event.severity,
+                event.kind,
+                event.message,
+                details,
+                event.source_ip,
+                event.user_agent,
+                event.method,
+                event.path,
+                event.status.map(i64::from),
+                env!("CARGO_PKG_VERSION"),
+                now(),
+            ],
         )?;
         Ok(())
     }
 
+    pub fn add_event(&self, slug: Option<&str>, kind: &str, message: &str) -> Result<()> {
+        let mut event = AuditEvent::new("system", category_for_kind(kind), "info", kind, message);
+        event.slug = slug.map(str::to_string);
+        self.append_event(&event)
+    }
+
     pub fn list_events(&self, limit: usize) -> Result<Vec<StoredEvent>> {
+        self.list_event_history(limit, None, None, None)
+    }
+
+    pub fn list_event_history(
+        &self,
+        limit: usize,
+        before: Option<i64>,
+        category: Option<&str>,
+        severity: Option<&str>,
+    ) -> Result<Vec<StoredEvent>> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
-            "SELECT id, slug, kind, message, created_at FROM events ORDER BY id DESC LIMIT ?1",
+            r#"SELECT id, slug, kind, message, created_at, actor, category, severity,
+                      details, source_ip, user_agent, method, path, status, launcher_version
+               FROM events
+               WHERE (?1 IS NULL OR id < ?1)
+                 AND (?2 IS NULL OR category = ?2)
+                 AND (?3 IS NULL OR severity = ?3)
+               ORDER BY id DESC
+               LIMIT ?4"#,
         )?;
-        let rows = statement.query_map(params![limit as i64], |row| {
-            Ok(StoredEvent {
-                id: row.get(0)?,
-                slug: row.get(1)?,
-                kind: row.get(2)?,
-                message: row.get(3)?,
-                created_at: row.get(4)?,
-            })
-        })?;
+        let rows =
+            statement.query_map(params![before, category, severity, limit as i64], |row| {
+                Ok(StoredEvent {
+                    id: row.get(0)?,
+                    slug: row.get(1)?,
+                    kind: row.get(2)?,
+                    message: row.get(3)?,
+                    created_at: row.get(4)?,
+                    actor: row.get(5)?,
+                    category: row.get(6)?,
+                    severity: row.get(7)?,
+                    details: row.get(8)?,
+                    source_ip: row.get(9)?,
+                    user_agent: row.get(10)?,
+                    method: row.get(11)?,
+                    path: row.get(12)?,
+                    status: row.get(13)?,
+                    launcher_version: row.get(14)?,
+                })
+            })?;
         let mut result = Vec::new();
         for row in rows {
             result.push(row?);
@@ -812,6 +1014,52 @@ impl Store {
             .optional()?
             .unwrap_or(0);
         Ok(count)
+    }
+
+    pub fn begin_runtime(&self, pid: u32) -> Result<Option<RuntimeState>> {
+        let previous = self.runtime_state()?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"INSERT INTO launcher_runtime
+               (id, started_at, stopped_at, pid, version, clean_shutdown)
+               VALUES (1, ?1, NULL, ?2, ?3, 0)
+               ON CONFLICT(id) DO UPDATE SET
+                 started_at = excluded.started_at,
+                 stopped_at = NULL,
+                 pid = excluded.pid,
+                 version = excluded.version,
+                 clean_shutdown = 0"#,
+            params![now(), i64::from(pid), env!("CARGO_PKG_VERSION")],
+        )?;
+        Ok(previous)
+    }
+
+    pub fn finish_runtime(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE launcher_runtime SET stopped_at = ?1, clean_shutdown = 1 WHERE id = 1",
+            params![now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn runtime_state(&self) -> Result<Option<RuntimeState>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT started_at, stopped_at, pid, version, clean_shutdown FROM launcher_runtime WHERE id = 1",
+                [],
+                |row| {
+                    Ok(RuntimeState {
+                        started_at: row.get(0)?,
+                        stopped_at: row.get(1)?,
+                        pid: row.get(2)?,
+                        version: row.get(3)?,
+                        clean_shutdown: row.get::<_, i64>(4)? != 0,
+                    })
+                },
+            )
+            .optional()?)
     }
 }
 

@@ -41,7 +41,7 @@ async fn launcher_serves_https_when_tls_is_configured() {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    let url = format!("https://{address}/sma-neosco/api/v1/status");
+    let url = format!("https://{address}/neosco-launcher/api/v1/status");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut status = None;
     while tokio::time::Instant::now() < deadline {

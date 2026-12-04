@@ -5,7 +5,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 DATA="$HOME/Library/Application Support/SMA Launcher"
 mkdir -p "$DATA/artifacts" "$DATA/logs"
 
-( sleep 2; open "http://127.0.0.1:8080/sma-neosco/" >/dev/null 2>&1 || true ) &
+( sleep 2; open "http://127.0.0.1:8080/neosco-launcher/" >/dev/null 2>&1 || true ) &
 
 exec "$HERE/sma-launcher" \
   --auth password \

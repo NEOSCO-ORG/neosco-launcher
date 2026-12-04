@@ -6,7 +6,7 @@ Open PowerShell in this folder and run:
 
   .\sma-launcher.exe --listen 127.0.0.1:8080 --state .\data\launcher.db --artifacts .\data\artifacts --logs .\data\logs
 
-Then open http://127.0.0.1:8080/sma-neosco/
+Then open http://127.0.0.1:8080/neosco-launcher/
 
 On first run, create the launcher admin password. The UI creates environments,
 starts/stops them, and configures the Artifact Keeper connection (URL, repository,

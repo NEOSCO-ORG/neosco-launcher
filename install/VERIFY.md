@@ -7,8 +7,8 @@ steps cannot be executed on a Linux CI host for Windows or macOS.
 
 1. Install the service with the platform instructions in `README.md`.
 2. Confirm one listener and the launcher UI:
-   - `GET /sma-neosco/` returns the UI or login page.
-   - `GET /sma-neosco/api/v1/status` succeeds with the configured admin token.
+   - `GET /neosco-launcher/` returns the UI or login page.
+   - `GET /neosco-launcher/api/v1/status` succeeds with the configured admin token.
 3. Create an environment and start it:
    - manager and backend routes return 200;
    - `GET /<slug>/sma-backend/actuator/health` is UP.
@@ -36,7 +36,8 @@ uses `AppKillProcessTree 0`; a PID change is a failure.
 Self-update:
 
 ```powershell
-sma-launcher.exe --self-update --update-repo NEOSCO-ORG/neosco-launcher
+sma-launcher.exe --check-launcher-update --update-repo NEOSCO-ORG/neosco-launcher
+sma-launcher.exe --update-launcher --update-repo NEOSCO-ORG/neosco-launcher
 Restart-Service sma-launcher
 ```
 
@@ -53,7 +54,8 @@ honored; if the backend PID changes, report it.
 Self-update:
 
 ```bash
-sma-launcher --self-update --update-repo NEOSCO-ORG/neosco-launcher
+sma-launcher --check-launcher-update --update-repo NEOSCO-ORG/neosco-launcher
+sma-launcher --update-launcher --update-repo NEOSCO-ORG/neosco-launcher
 sudo launchctl kickstart -k system/com.wiseneosco.sma.launcher
 ```
 
@@ -72,5 +74,5 @@ sudo systemctl restart sma-launcher
 - service status output;
 - backend PID before and after restart;
 - manager and backend HTTP status codes;
-- launcher self-update output;
+- launcher update check/output;
 - `systemctl`/`launchctl`/`Get-Service` output.

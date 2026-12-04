@@ -6,7 +6,7 @@ here; they depend on gate C.
 Base path:
 
 ```text
-/sma-neosco/api/v1
+/neosco-launcher/api/v1
 ```
 
 All request and response bodies are JSON unless stated otherwise.
@@ -150,7 +150,7 @@ During an active window, non-allowlisted clients receive `503` with
   "message": "Database upgrade",
   "startsAt": "2026-12-01T00:00:00Z",
   "endsAt": "2026-12-01T02:00:00Z",
-  "statusUrl": "/sma-neosco/status"
+  "statusUrl": "/neosco-launcher/status"
 }
 ```
 
@@ -162,8 +162,9 @@ These endpoints require no authentication:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/sma-neosco/status` | minimal HTML status page |
-| `GET` | `/sma-neosco/api/v1/public/status` | minimal JSON status |
+| `GET` | `/neosco-launcher/status` | minimal HTML status page |
+| `GET` | `/neosco-launcher/api/v1/public/status` | minimal JSON status |
+| `GET` | `/neosco-launcher/api/v1/activity` | permanent SQLite audit history (`limit`, `before`, `category`, `severity`) |
 
 ```json
 {

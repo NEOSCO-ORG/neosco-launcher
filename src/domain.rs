@@ -73,8 +73,8 @@ impl EnvironmentDocument {
             return Err(format!("unsupported schemaVersion {}", self.schema_version));
         }
         validate_slug(&self.slug)?;
-        if self.slug == "sma-neosco" {
-            return Err("sma-neosco is reserved".into());
+        if self.slug == "neosco-launcher" {
+            return Err("neosco-launcher is reserved".into());
         }
         if self.components.is_empty() {
             return Err("at least one component is required".into());
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn slug_rules() {
         assert!(validate_slug("cnu-prod").is_ok());
-        assert!(validate_slug("sma-neosco").is_ok());
+        assert!(validate_slug("neosco-launcher").is_ok());
         assert!(validate_slug("CNU").is_err());
         assert!(validate_slug("-cnu").is_err());
         assert!(validate_slug("").is_err());

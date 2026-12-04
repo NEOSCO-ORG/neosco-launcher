@@ -33,7 +33,7 @@ async fn release_config_accepts_url_repo_and_token_only() {
     });
 
     let client = reqwest::Client::new();
-    let base = format!("http://{address}/sma-neosco/api/v1");
+    let base = format!("http://{address}/neosco-launcher/api/v1");
 
     let response = client
         .put(format!("{base}/release/config"))

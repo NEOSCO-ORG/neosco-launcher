@@ -68,7 +68,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
         .await
         .unwrap();
     });
-    let base = format!("http://{address}/sma-neosco/api/v1");
+    let base = format!("http://{address}/neosco-launcher/api/v1");
     let client = reqwest::Client::new();
 
     let response = client

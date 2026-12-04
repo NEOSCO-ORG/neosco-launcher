@@ -23,4 +23,4 @@ sudo launchctl bootstrap system "$PLIST"
 
 echo
 echo "SMA Launcher installed."
-echo "Open http://localhost:8080/sma-neosco/"
+echo "Open http://localhost:8080/neosco-launcher/"

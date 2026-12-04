@@ -5,7 +5,7 @@ Quick start
 1. Copy this folder out of the disk image if you want to keep it.
 2. Right-click "Start SMA Launcher.command" and choose Open.
    macOS may warn that the file is from an unidentified developer.
-3. The launcher UI opens at http://127.0.0.1:8080/sma-neosco/
+3. The launcher UI opens at http://127.0.0.1:8080/neosco-launcher/
 4. On first run, create the launcher admin password. It is stored as an
    Argon2 hash on this machine.
 
@@ -28,7 +28,7 @@ Right-click "Install as Service.command" and choose Open.
 It installs the binary under /usr/local/bin and a LaunchDaemon under
 /Library/LaunchDaemons, then starts the launcher on 127.0.0.1:8080.
 
-  Open http://localhost:8080/sma-neosco/
+  Open http://localhost:8080/neosco-launcher/
 
 Data locations
 --------------

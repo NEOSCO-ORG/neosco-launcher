@@ -17,30 +17,25 @@ pub struct GithubReleases {
 #[derive(Debug, Deserialize)]
 pub struct Release {
     pub tag_name: String,
+    #[serde(default)]
+    pub body: Option<String>,
     pub assets: Vec<Asset>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Asset {
     pub name: String,
+    pub size: u64,
+    pub digest: Option<String>,
     pub browser_download_url: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LauncherManifest {
-    pub version: String,
-    pub assets: Vec<ManifestAsset>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ManifestAsset {
-    pub os: String,
-    pub arch: String,
-    pub name: String,
+/// The platform asset selected from a GitHub release.
+#[derive(Debug, Clone)]
+pub struct UpdateAsset {
+    pub name: &'static str,
+    pub binary: &'static str,
     pub sha256: String,
-    pub binary: String,
 }
 
 impl GithubReleases {
@@ -115,40 +110,129 @@ impl GithubReleases {
         Ok(())
     }
 
-    pub async fn verify_download(&self, asset: &ManifestAsset, path: &Path) -> Result<()> {
+    pub async fn verify_asset(&self, asset: &Asset, path: &Path) -> Result<()> {
+        let digest = asset
+            .digest
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "GitHub release asset {} has no sha256 digest; refusing to install it",
+                    asset.name
+                )
+            })?;
+        let expected = digest.strip_prefix("sha256:").unwrap_or(digest);
+        if expected.len() != 64 {
+            bail!("unsupported digest for {}: {digest}", asset.name);
+        }
         let bytes = tokio::fs::read(path).await?;
         let actual = hex::encode(Sha256::digest(&bytes));
-        if !actual.eq_ignore_ascii_case(&asset.sha256) {
+        if !actual.eq_ignore_ascii_case(expected) {
             let _ = tokio::fs::remove_file(path).await;
             bail!(
-                "sha256 mismatch for {}: expected {}, got {}",
-                asset.name,
-                asset.sha256,
-                actual
+                "sha256 mismatch for {}: expected {expected}, got {actual}",
+                asset.name
             );
         }
         Ok(())
     }
 }
 
-pub fn select_asset<'a>(manifest: &'a LauncherManifest) -> Result<&'a ManifestAsset> {
+/// Selects the launcher asset for this OS/arch. Release assets are named by
+/// convention; GitHub's release API supplies their SHA-256 digests.
+pub fn select_asset(release: &Release) -> Result<UpdateAsset> {
     let os = platform_os();
     let arch = platform_arch();
-    manifest
+    let (name, binary) = match (os, arch) {
+        ("linux", "amd64") => ("launcher-linux-amd64.tar.gz", "sma-launcher"),
+        ("macos", _) => ("launcher-macos-universal.tar.gz", "bin/sma-launcher"),
+        ("windows", "amd64") => ("launcher-windows-amd64.tar.gz", "sma-launcher.exe"),
+        _ => {
+            bail!(
+                "launcher release {} has no asset for {os}/{arch}",
+                release.tag_name
+            );
+        }
+    };
+    let asset = release
         .assets
         .iter()
-        .find(|asset| asset.os == os && asset.arch == arch)
-        .or_else(|| {
-            manifest
-                .assets
-                .iter()
-                .find(|asset| asset.os == os && asset.arch == "any")
-        })
-        .or_else(|| manifest.assets.iter().find(|asset| asset.os == "any"))
+        .find(|asset| asset.name == name)
+        .ok_or_else(|| anyhow::anyhow!("release {} has no asset {name}", release.tag_name))?;
+    let digest = asset
+        .digest
+        .as_deref()
+        .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "launcher release {} has no asset for {os}/{arch}",
-                manifest.version
+                "GitHub release asset {} has no sha256 digest; refusing to install it",
+                asset.name
             )
-        })
+        })?;
+    let sha256 = digest
+        .strip_prefix("sha256:")
+        .unwrap_or(digest)
+        .to_ascii_lowercase();
+    if sha256.len() != 64 {
+        bail!("unsupported digest for {}: {digest}", asset.name);
+    }
+    Ok(UpdateAsset {
+        name,
+        binary,
+        sha256,
+    })
+}
+
+pub fn release_version(release: &Release) -> String {
+    release.tag_name.trim_start_matches('v').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(os_name: &str) -> Release {
+        Release {
+            tag_name: "v1.2.3".into(),
+            body: Some("notes".into()),
+            assets: vec![
+                Asset {
+                    name: "launcher-linux-amd64.tar.gz".into(),
+                    size: 1,
+                    digest: Some(format!("sha256:{}", "a".repeat(64))),
+                    browser_download_url: format!("https://example.invalid/linux-{os_name}"),
+                },
+                Asset {
+                    name: "launcher-macos-universal.tar.gz".into(),
+                    size: 1,
+                    digest: Some(format!("sha256:{}", "b".repeat(64))),
+                    browser_download_url: "https://example.invalid/macos".into(),
+                },
+                Asset {
+                    name: "launcher-windows-amd64.tar.gz".into(),
+                    size: 1,
+                    digest: Some(format!("sha256:{}", "c".repeat(64))),
+                    browser_download_url: "https://example.invalid/windows".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn release_version_strips_the_tag_prefix() {
+        assert_eq!(release_version(&release("linux")), "1.2.3");
+    }
+
+    #[test]
+    fn selects_the_current_platform_asset() {
+        let selected = select_asset(&release("linux")).unwrap();
+        let os_name = platform_os();
+        match os_name {
+            "linux" => assert_eq!(selected.name, "launcher-linux-amd64.tar.gz"),
+            "macos" => assert_eq!(selected.name, "launcher-macos-universal.tar.gz"),
+            "windows" => assert_eq!(selected.name, "launcher-windows-amd64.tar.gz"),
+            _ => {}
+        }
+        assert_eq!(selected.sha256.len(), 64);
+    }
 }

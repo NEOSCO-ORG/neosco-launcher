@@ -83,7 +83,7 @@ acceptance checks for service restart and backend adoption.
 
 ## Notes
 
-- The reserved launcher path is `/sma-neosco/`.
+- The reserved launcher path is `/neosco-launcher/`.
 - The launcher must be the only process listening on the public port.
 - Backends bind loopback only.
 - Keep `/var/lib/sma` or `%ProgramData%\SMA` on persistent storage.

@@ -38,14 +38,14 @@ async fn launcher_admin_token_protects_api_and_ui() {
     let base = format!("http://{address}");
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .bearer_auth("admin-secret")
         .send()
         .await
@@ -53,7 +53,7 @@ async fn launcher_admin_token_protects_api_and_ui() {
     assert_eq!(response.status(), 200);
 
     let html = client
-        .get(format!("{base}/sma-neosco/"))
+        .get(format!("{base}/neosco-launcher/"))
         .send()
         .await
         .unwrap()
@@ -63,7 +63,7 @@ async fn launcher_admin_token_protects_api_and_ui() {
     assert!(html.contains("admin token"));
 
     let response = client
-        .post(format!("{base}/sma-neosco/login"))
+        .post(format!("{base}/neosco-launcher/login"))
         .form(&[("token", "wrong")])
         .send()
         .await
@@ -71,7 +71,7 @@ async fn launcher_admin_token_protects_api_and_ui() {
     assert_eq!(response.status(), 401);
 
     let response = client
-        .post(format!("{base}/sma-neosco/login"))
+        .post(format!("{base}/neosco-launcher/login"))
         .form(&[("token", "admin-secret")])
         .send()
         .await
@@ -89,7 +89,7 @@ async fn launcher_admin_token_protects_api_and_ui() {
     assert!(cookie.starts_with("sma_launcher=admin-secret"));
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .header("cookie", &cookie)
         .send()
         .await
@@ -97,7 +97,7 @@ async fn launcher_admin_token_protects_api_and_ui() {
     assert_eq!(response.status(), 200);
 
     let response = client
-        .post(format!("{base}/sma-neosco/logout"))
+        .post(format!("{base}/neosco-launcher/logout"))
         .send()
         .await
         .unwrap();
@@ -144,14 +144,14 @@ async fn password_setup_and_login_protect_the_ui() {
     let base = format!("http://{address}");
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
 
     let html = client
-        .get(format!("{base}/sma-neosco/"))
+        .get(format!("{base}/neosco-launcher/"))
         .send()
         .await
         .unwrap()
@@ -161,7 +161,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert!(html.contains("Create the admin password"));
 
     let response = client
-        .post(format!("{base}/sma-neosco/setup"))
+        .post(format!("{base}/neosco-launcher/setup"))
         .form(&[("password", "short"), ("confirm", "short")])
         .send()
         .await
@@ -169,7 +169,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert_eq!(response.status(), 400);
 
     let response = client
-        .post(format!("{base}/sma-neosco/setup"))
+        .post(format!("{base}/neosco-launcher/setup"))
         .form(&[("password", "correct horse"), ("confirm", "correct horse")])
         .send()
         .await
@@ -187,7 +187,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert!(cookie.starts_with("sma_launcher="));
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .header("cookie", &cookie)
         .send()
         .await
@@ -195,7 +195,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert_eq!(response.status(), 200);
 
     let response = client
-        .post(format!("{base}/sma-neosco/logout"))
+        .post(format!("{base}/neosco-launcher/logout"))
         .header("cookie", &cookie)
         .send()
         .await
@@ -203,7 +203,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert_eq!(response.status(), 303);
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .header("cookie", &cookie)
         .send()
         .await
@@ -211,7 +211,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert_eq!(response.status(), 401);
 
     let html = client
-        .get(format!("{base}/sma-neosco/"))
+        .get(format!("{base}/neosco-launcher/"))
         .send()
         .await
         .unwrap()
@@ -221,7 +221,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert!(html.contains("Sign in"));
 
     let response = client
-        .post(format!("{base}/sma-neosco/login"))
+        .post(format!("{base}/neosco-launcher/login"))
         .form(&[("password", "wrong password")])
         .send()
         .await
@@ -229,7 +229,7 @@ async fn password_setup_and_login_protect_the_ui() {
     assert_eq!(response.status(), 401);
 
     let response = client
-        .post(format!("{base}/sma-neosco/login"))
+        .post(format!("{base}/neosco-launcher/login"))
         .form(&[("password", "correct horse")])
         .send()
         .await

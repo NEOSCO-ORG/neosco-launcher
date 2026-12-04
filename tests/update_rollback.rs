@@ -647,7 +647,7 @@ async fn rollback_api_returns_409_when_schema_is_too_new() {
 
     let response = reqwest::Client::new()
         .post(format!(
-            "http://{address}/sma-neosco/api/v1/environments/blocked/rollback"
+            "http://{address}/neosco-launcher/api/v1/environments/blocked/rollback"
         ))
         .json(&json!({ "component": "backend" }))
         .send()

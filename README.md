@@ -23,25 +23,42 @@ cargo build --release
 ./target/release/sma-launcher --listen 127.0.0.1:8080 --auth password
 ```
 
-Open `http://127.0.0.1:8080/sma-neosco/`. On first run, create the launcher
+Open `http://127.0.0.1:8080/neosco-launcher/`. On first run, create the launcher
 admin password. Configure the private artifact source with a client repository
 and read-only token.
 
 Environment port blocks default to `41000-41999`, block size 8. See
 [docs/operations/ports.md](docs/operations/ports.md).
 
-## Releases
+## Releases and updates
 
 Public launcher installers are attached to
 [GitHub Releases](https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest).
 
+Launcher updates are **explicit user actions**. There is no background or
+automatic self-update:
+
+```bash
+sma-launcher --check-launcher-update
+sma-launcher --update-launcher
+```
+
+The updater uses the GitHub release API and its `sha256:` asset digest. It does
+not require a `launcher-manifest.json`.
+
 Private application artifacts come from the artifact domain and client-specific
-read token entered manually on first launch. They are not stored in this
-repository or in GitHub Actions.
+read token entered manually on first launch. Registry credentials can be changed
+at any time in the launcher UI. They are not stored in this repository or in
+GitHub Actions.
+
+The launcher keeps an append-only SQLite activity log for auth, configuration,
+environment, port, backup, maintenance, update, and API actions. It survives
+restarts and upgrades; see the Activity panel or `GET /api/v1/activity`.
 
 ## Docs
 
 - [Ports](docs/operations/ports.md)
 - [Private artifact source](docs/operations/artifact-source.md)
+- [Activity log](docs/operations/activity-log.md)
 - [Launcher API](contracts/launcher-api.md)
 - [Routes](contracts/routes.md)

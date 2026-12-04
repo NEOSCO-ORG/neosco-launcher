@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Form, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -24,7 +24,7 @@ use crate::domain::{
 };
 use crate::proxy::{proxy_request, ProxyContext};
 use crate::static_files::serve_static;
-use crate::store::{BackupPolicy, EnvironmentRecord};
+use crate::store::{AuditEvent, BackupPolicy, EnvironmentRecord, StoredEvent};
 use crate::supervisor::{BackupInfo, ComponentStatus, RollbackBlocked, Supervisor};
 use crate::ui::INDEX_HTML;
 
@@ -218,6 +218,7 @@ pub fn build_app_full_with_auth(
             get(get_component_config).put(put_component_config),
         )
         .route("/events", get(events))
+        .route("/activity", get(activity))
         .route("/release", get(release_status))
         .route(
             "/release/config",
@@ -229,19 +230,20 @@ pub fn build_app_full_with_auth(
             "/environments/{slug}/maintenance",
             get(get_maintenance).put(put_maintenance),
         )
+        .layer(middleware::from_fn_with_state(state.clone(), audit_actions))
         .layer(middleware::from_fn_with_state(state.clone(), admin_guard));
 
     Router::new()
         .route(
-            "/sma-neosco",
-            get(|| async { Redirect::permanent("/sma-neosco/") }),
+            "/neosco-launcher",
+            get(|| async { Redirect::permanent("/neosco-launcher/") }),
         )
-        .route("/sma-neosco/", get(index_page))
-        .route("/sma-neosco/status", get(public_status_page))
-        .route("/sma-neosco/login", get(login_page).post(login))
-        .route("/sma-neosco/setup", post(setup))
-        .route("/sma-neosco/logout", post(logout))
-        .nest("/sma-neosco/api/v1", api)
+        .route("/neosco-launcher/", get(index_page))
+        .route("/neosco-launcher/status", get(public_status_page))
+        .route("/neosco-launcher/login", get(login_page).post(login))
+        .route("/neosco-launcher/setup", post(setup))
+        .route("/neosco-launcher/logout", post(logout))
+        .nest("/neosco-launcher/api/v1", api)
         .fallback(handle_public)
         .with_state(state)
 }
@@ -283,11 +285,113 @@ fn authorized(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
+fn actor_label(state: &AppState, headers: &HeaderMap) -> String {
+    if let Some(client) = headers
+        .get("x-sma-client")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("desktop:{client}");
+    }
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim);
+    if let Some(expected) = state.admin_token.as_deref() {
+        if bearer == Some(expected) {
+            return "admin-token".into();
+        }
+        if cookie_token(headers, "sma_launcher").as_deref() == Some(expected) {
+            return "admin-session".into();
+        }
+    }
+    if !state.auth_required {
+        return "local".into();
+    }
+    "admin-session".into()
+}
+
+fn category_for_path(path: &str) -> &'static str {
+    if path.contains("/release") {
+        "registry"
+    } else if path.contains("/secrets") {
+        "secrets"
+    } else if path.contains("/ports") {
+        "ports"
+    } else if path.contains("/backup") || path.contains("/restore") {
+        "backup"
+    } else if path.contains("/maintenance") {
+        "maintenance"
+    } else if path.contains("/environments") {
+        "lifecycle"
+    } else {
+        "api"
+    }
+}
+
+fn severity_for_status(status: StatusCode) -> &'static str {
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        "security"
+    } else if status.is_server_error() {
+        "error"
+    } else if status.is_client_error() {
+        "warn"
+    } else {
+        "info"
+    }
+}
+
+async fn audit_actions(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let actor = actor_label(&state, request.headers());
+    let source_ip = Some(address.ip().to_string());
+    let user_agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    let status = response.status();
+    if matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        let category = category_for_path(&path);
+        let severity = severity_for_status(status);
+        let mut event = AuditEvent::new(
+            actor,
+            category,
+            severity,
+            "api.request",
+            format!("{method} {path} -> {status}"),
+        );
+        event.method = Some(method.to_string());
+        event.path = Some(path.clone());
+        event.status = Some(status.as_u16());
+        event.source_ip = source_ip;
+        event.user_agent = user_agent;
+        event.details = Some(json!({
+            "durationMs": started.elapsed().as_millis() as u64,
+        }));
+        state.supervisor.audit(event);
+    }
+    response
+}
+
 const SESSION_SECONDS: i64 = 12 * 60 * 60;
 
 fn session_cookie(state: &AppState, token: &str, max_age: i64) -> String {
     format!(
-        "sma_launcher={token}; Path=/sma-neosco; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",
+        "sma_launcher={token}; Path=/neosco-launcher; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",
         if state.cookie_secure { "; Secure" } else { "" }
     )
 }
@@ -315,7 +419,7 @@ async fn admin_guard(
 ) -> Response {
     if matches!(
         request.uri().path(),
-        "/sma-neosco/api/v1/public/status" | "/public/status"
+        "/neosco-launcher/api/v1/public/status" | "/public/status"
     ) {
         return next.run(request).await;
     }
@@ -343,7 +447,7 @@ async fn index_page(State(state): State<AppState>, headers: axum::http::HeaderMa
 
 async fn login_page(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
     if authorized(&state, &headers) {
-        return Redirect::to("/sma-neosco/").into_response();
+        return Redirect::to("/neosco-launcher/").into_response();
     }
     auth_page(&state)
 }
@@ -356,7 +460,12 @@ struct LoginForm {
     token: String,
 }
 
-async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
+async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
     let supplied = if form.password.is_empty() {
         form.token
     } else {
@@ -364,6 +473,19 @@ async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Re
     };
     if let Some(expected) = state.admin_token.as_deref() {
         if supplied == expected {
+            let mut event = AuditEvent::new(
+                "admin-token",
+                "security",
+                "info",
+                "auth.login_succeeded",
+                "admin signed in with the configured token",
+            );
+            event.source_ip = Some(address.ip().to_string());
+            event.user_agent = headers
+                .get(header::USER_AGENT)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            state.supervisor.audit(event);
             return (
                 StatusCode::SEE_OTHER,
                 [
@@ -371,7 +493,7 @@ async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Re
                         header::SET_COOKIE,
                         session_cookie(&state, expected, SESSION_SECONDS),
                     ),
-                    (header::LOCATION, "/sma-neosco/".to_string()),
+                    (header::LOCATION, "/neosco-launcher/".to_string()),
                 ],
             )
                 .into_response();
@@ -380,6 +502,19 @@ async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Re
     let password_hash = state.supervisor.store.admin_password_hash().ok().flatten();
     if let Some(hash) = password_hash {
         if crate::auth::verify_password(&supplied, &hash) {
+            let mut event = AuditEvent::new(
+                "admin-password",
+                "security",
+                "info",
+                "auth.login_succeeded",
+                "admin signed in with the launcher password",
+            );
+            event.source_ip = Some(address.ip().to_string());
+            event.user_agent = headers
+                .get(header::USER_AGENT)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            state.supervisor.audit(event);
             match state.supervisor.store.create_admin_session(SESSION_SECONDS) {
                 Ok(token) => {
                     return (
@@ -389,7 +524,7 @@ async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Re
                                 header::SET_COOKIE,
                                 session_cookie(&state, &token, SESSION_SECONDS),
                             ),
-                            (header::LOCATION, "/sma-neosco/".to_string()),
+                            (header::LOCATION, "/neosco-launcher/".to_string()),
                         ],
                     )
                         .into_response();
@@ -404,6 +539,19 @@ async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Re
             }
         }
     }
+    let mut event = AuditEvent::new(
+        "anonymous",
+        "security",
+        "warn",
+        "auth.login_failed",
+        "admin sign-in failed",
+    );
+    event.source_ip = Some(address.ip().to_string());
+    event.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(event);
     (
         StatusCode::UNAUTHORIZED,
         Html(crate::ui::login_html(Some(
@@ -419,7 +567,12 @@ struct SetupForm {
     confirm: String,
 }
 
-async fn setup(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Response {
+async fn setup(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<SetupForm>,
+) -> Response {
     if state.admin_token.is_some()
         || state
             .supervisor
@@ -429,9 +582,22 @@ async fn setup(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Re
             .flatten()
             .is_some()
     {
-        return Redirect::to("/sma-neosco/").into_response();
+        return Redirect::to("/neosco-launcher/").into_response();
     }
     if form.password != form.confirm {
+        let mut event = AuditEvent::new(
+            "setup",
+            "security",
+            "warn",
+            "auth.setup_rejected",
+            "launcher admin password setup rejected: passwords do not match",
+        );
+        event.source_ip = Some(address.ip().to_string());
+        event.user_agent = headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        state.supervisor.audit(event);
         return (
             StatusCode::BAD_REQUEST,
             Html(crate::ui::setup_html(Some("Passwords do not match"))),
@@ -455,6 +621,19 @@ async fn setup(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Re
         )
             .into_response();
     }
+    let mut created = AuditEvent::new(
+        "setup",
+        "security",
+        "info",
+        "auth.setup_succeeded",
+        "launcher admin password created",
+    );
+    created.source_ip = Some(address.ip().to_string());
+    created.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(created);
     match state.supervisor.store.create_admin_session(SESSION_SECONDS) {
         Ok(token) => (
             StatusCode::SEE_OTHER,
@@ -463,7 +642,7 @@ async fn setup(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Re
                     header::SET_COOKIE,
                     session_cookie(&state, &token, SESSION_SECONDS),
                 ),
-                (header::LOCATION, "/sma-neosco/".to_string()),
+                (header::LOCATION, "/neosco-launcher/".to_string()),
             ],
         )
             .into_response(),
@@ -475,20 +654,38 @@ async fn setup(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Re
     }
 }
 
-async fn logout(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+async fn logout(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(token) = cookie_token(&headers, "sma_launcher") {
         if state.admin_token.is_none() {
             let _ = state.supervisor.store.delete_admin_session(&token);
         }
     }
+    let mut event = AuditEvent::new(
+        "admin-session",
+        "security",
+        "info",
+        "auth.logout",
+        "admin signed out",
+    );
+    event.source_ip = Some(address.ip().to_string());
+    event.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(event);
     (
         StatusCode::SEE_OTHER,
         [
             (
                 header::SET_COOKIE,
-                "sma_launcher=; Path=/sma-neosco; HttpOnly; SameSite=Strict; Max-Age=0".to_string(),
+                "sma_launcher=; Path=/neosco-launcher; HttpOnly; SameSite=Strict; Max-Age=0"
+                    .to_string(),
             ),
-            (header::LOCATION, "/sma-neosco/".to_string()),
+            (header::LOCATION, "/neosco-launcher/".to_string()),
         ],
     )
         .into_response()
@@ -677,7 +874,7 @@ fn maintenance_response(
             "message": message,
             "startsAt": window.starts_at,
             "endsAt": window.ends_at,
-            "statusUrl": "/sma-neosco/status"
+            "statusUrl": "/neosco-launcher/status"
         }))
         .into_response()
     } else {
@@ -1209,6 +1406,38 @@ async fn component_logs(
         .into_response())
 }
 
+#[derive(Deserialize)]
+struct ActivityQuery {
+    #[serde(default = "default_activity_limit")]
+    limit: usize,
+    before: Option<i64>,
+    category: Option<String>,
+    severity: Option<String>,
+}
+
+fn default_activity_limit() -> usize {
+    100
+}
+
+async fn activity(
+    State(state): State<AppState>,
+    Query(query): Query<ActivityQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let limit = query.limit.clamp(1, 500);
+    let events: Vec<StoredEvent> = state.supervisor.store.list_event_history(
+        limit,
+        query.before,
+        query.category.as_deref(),
+        query.severity.as_deref(),
+    )?;
+    let total = state.supervisor.store.event_count()?;
+    Ok(Json(json!({
+        "events": events,
+        "count": events.len(),
+        "total": total,
+    })))
+}
+
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -1252,7 +1481,7 @@ async fn handle_public(
     let component = parts.next().unwrap_or_default();
     let rest = parts.next().unwrap_or_default();
 
-    if slug == "sma-neosco" || slug.is_empty() || component.is_empty() {
+    if slug == "neosco-launcher" || slug.is_empty() || component.is_empty() {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     if crate::domain::validate_slug(slug).is_err() {

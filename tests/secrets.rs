@@ -131,7 +131,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
 
     let response = client
         .put(format!(
-            "{base}/sma-neosco/api/v1/environments/sec/secrets/sec-db"
+            "{base}/neosco-launcher/api/v1/environments/sec/secrets/sec-db"
         ))
         .json(&json!({ "value": "s3cret-value" }))
         .send()
@@ -140,7 +140,9 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     assert_eq!(response.status(), 204);
 
     let list: serde_json::Value = client
-        .get(format!("{base}/sma-neosco/api/v1/environments/sec/secrets"))
+        .get(format!(
+            "{base}/neosco-launcher/api/v1/environments/sec/secrets"
+        ))
         .send()
         .await
         .unwrap()
@@ -151,7 +153,9 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     assert!(!list.to_string().contains("s3cret-value"));
 
     let response = client
-        .post(format!("{base}/sma-neosco/api/v1/environments/sec/start"))
+        .post(format!(
+            "{base}/neosco-launcher/api/v1/environments/sec/start"
+        ))
         .send()
         .await
         .unwrap();
@@ -176,7 +180,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
 
     let response = client
         .delete(format!(
-            "{base}/sma-neosco/api/v1/environments/sec/secrets/sec-db"
+            "{base}/neosco-launcher/api/v1/environments/sec/secrets/sec-db"
         ))
         .send()
         .await

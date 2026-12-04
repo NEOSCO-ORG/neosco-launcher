@@ -2,36 +2,58 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
-use crate::github::{select_asset, GithubReleases, LauncherManifest};
+use crate::github::{release_version, select_asset, GithubReleases};
 
-pub async fn run(repository: &str) -> Result<()> {
+pub async fn check(repository: &str) -> Result<serde_json::Value> {
     let (owner, repo) = repository
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("update repository must be owner/repo"))?;
     let github = GithubReleases::new(owner, repo)?;
     let release = github.latest().await?;
-    let manifest_asset = github.asset(&release, "launcher-manifest.json").await?;
+    let latest = release_version(&release);
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let asset = select_asset(&release)?;
+    Ok(serde_json::json!({
+        "currentVersion": current,
+        "latestVersion": latest,
+        "updateAvailable": latest != current,
+        "notes": release.body,
+        "asset": asset.name,
+    }))
+}
 
-    let temp = std::env::temp_dir().join(format!("sma-self-update-{}", uuid::Uuid::new_v4()));
+#[derive(Debug, Clone)]
+pub struct UpdateOutcome {
+    pub version: String,
+    pub asset: String,
+    pub sha256: String,
+}
+
+/// Downloads and installs a launcher update. This is only called from an
+/// explicit CLI/desktop action; there is no background or self-update path.
+pub async fn run(repository: &str) -> Result<UpdateOutcome> {
+    let (owner, repo) = repository
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("update repository must be owner/repo"))?;
+    let github = GithubReleases::new(owner, repo)?;
+    let release = github.latest().await?;
+    let latest = release_version(&release);
+    let selected = select_asset(&release)?;
+    let asset = github.asset(&release, selected.name).await?;
+    if asset.size == 0 {
+        bail!("release {} asset {} is empty", release.tag_name, asset.name);
+    }
+
+    let temp = std::env::temp_dir().join(format!("sma-launcher-update-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&temp)?;
-    let manifest_path = temp.join("launcher-manifest.json");
-    github.download(&manifest_asset, &manifest_path).await?;
-    let manifest: LauncherManifest = serde_json::from_slice(
-        &tokio::fs::read(&manifest_path)
-            .await
-            .context("read launcher manifest")?,
-    )
-    .context("parse launcher manifest")?;
-    let selected = select_asset(&manifest)?;
-    let archive = temp.join(&selected.name);
-    let asset = github.asset(&release, &selected.name).await?;
+    let archive = temp.join(selected.name);
     github.download(&asset, &archive).await?;
-    github.verify_download(selected, &archive).await?;
+    github.verify_asset(&asset, &archive).await?;
 
     let extracted = temp.join("extracted");
     std::fs::create_dir_all(&extracted)?;
     crate::archive::extract_tar_gz(&archive, &extracted)?;
-    let binary = extracted.join(&selected.binary);
+    let binary = extracted.join(selected.binary);
     if !binary.is_file() {
         bail!(
             "launcher executable {} is missing from {}",
@@ -41,11 +63,11 @@ pub async fn run(repository: &str) -> Result<()> {
     }
     install_binary(&binary, &std::env::current_exe()?)?;
     let _ = std::fs::remove_dir_all(&temp);
-    println!(
-        "launcher updated to {} from GitHub release {}",
-        manifest.version, release.tag_name
-    );
-    Ok(())
+    Ok(UpdateOutcome {
+        version: latest,
+        asset: selected.name.to_string(),
+        sha256: selected.sha256,
+    })
 }
 
 pub fn install_binary(new_binary: &Path, current_exe: &Path) -> Result<()> {

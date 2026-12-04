@@ -9,10 +9,10 @@ configurable; port 80 is only an example.
 
 | Path | Serves |
 |---|---|
-| `/sma-neosco/` | launcher UI and API |
-| `/sma-neosco/api/v1/...` | launcher API |
+| `/neosco-launcher/` | launcher UI and API |
+| `/neosco-launcher/api/v1/...` | launcher API |
 
-`sma-neosco` is reserved and cannot be used as an environment slug.
+`neosco-launcher` is reserved and cannot be used as an environment slug.
 
 ## Environment routes
 

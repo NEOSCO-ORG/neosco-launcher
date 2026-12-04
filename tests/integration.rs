@@ -276,7 +276,7 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
     assert!(body.contains("Directory listing"), "body: {body}");
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/environments"))
+        .get(format!("{base}/neosco-launcher/api/v1/environments"))
         .send()
         .await
         .unwrap();
@@ -285,7 +285,7 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
     assert_eq!(environments[0]["slug"], "cnu-prod");
 
     let response = client
-        .get(format!("{base}/sma-neosco/"))
+        .get(format!("{base}/neosco-launcher/"))
         .send()
         .await
         .unwrap();
@@ -294,7 +294,7 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
 
     let response = client
         .post(format!(
-            "{base}/sma-neosco/api/v1/environments/cnu-prod/stop"
+            "{base}/neosco-launcher/api/v1/environments/cnu-prod/stop"
         ))
         .send()
         .await
@@ -316,7 +316,7 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
 
     let response = client
         .post(format!(
-            "{base}/sma-neosco/api/v1/environments/cnu-prod/start"
+            "{base}/neosco-launcher/api/v1/environments/cnu-prod/start"
         ))
         .send()
         .await

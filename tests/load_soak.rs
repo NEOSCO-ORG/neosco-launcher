@@ -240,7 +240,7 @@ ThreadingHTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_f
     )));
     assert_eq!(
         client
-            .get(format!("http://{address}/sma-neosco/api/v1/status"))
+            .get(format!("http://{address}/neosco-launcher/api/v1/status"))
             .send()
             .await
             .unwrap()

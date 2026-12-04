@@ -68,11 +68,11 @@ database, artifact/log directories, port conflicts, and Artifact Keeper settings
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/sma-neosco/api/v1/ports` | all blocks, active ports, conflicts |
-| `GET` | `/sma-neosco/api/v1/environments/{slug}/ports` | one environment |
-| `PUT` | `/sma-neosco/api/v1/environments/{slug}/ports` | `{"base":41000}` or `{"base":null}` |
-| `POST` | `/sma-neosco/api/v1/ports/check` | `{"base":41000}` availability/overlap |
-| `GET` | `/sma-neosco/api/v1/doctor` | full doctor report |
+| `GET` | `/neosco-launcher/api/v1/ports` | all blocks, active ports, conflicts |
+| `GET` | `/neosco-launcher/api/v1/environments/{slug}/ports` | one environment |
+| `PUT` | `/neosco-launcher/api/v1/environments/{slug}/ports` | `{"base":41000}` or `{"base":null}` |
+| `POST` | `/neosco-launcher/api/v1/ports/check` | `{"base":41000}` availability/overlap |
+| `GET` | `/neosco-launcher/api/v1/doctor` | full doctor report |
 
 ## UI
 

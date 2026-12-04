@@ -104,8 +104,10 @@ struct Args {
     release_token: Option<String>,
     #[arg(long, env = "SMA_LAUNCHER_DRAIN_SECONDS", default_value = "2")]
     drain_seconds: u64,
-    #[arg(long, env = "SMA_SELF_UPDATE", default_value_t = false)]
-    self_update: bool,
+    #[arg(long, env = "SMA_LAUNCHER_CHECK_UPDATE", default_value_t = false)]
+    check_launcher_update: bool,
+    #[arg(long, env = "SMA_LAUNCHER_UPDATE", default_value_t = false)]
+    update_launcher: bool,
     #[arg(
         long,
         env = "SMA_LAUNCHER_UPDATE_REPO",
@@ -163,9 +165,36 @@ async fn main() -> Result<()> {
         }
     }
 
-    if args.self_update {
-        sma_launcher::self_update::run(&args.update_repo).await?;
-        println!("launcher binary updated; restart the service to load it");
+    if args.check_launcher_update {
+        let info = sma_launcher::launcher_update::check(&args.update_repo).await?;
+        println!("{}", serde_json::to_string_pretty(&info)?);
+        return Ok(());
+    }
+    if args.update_launcher {
+        println!(
+            "updating the launcher from GitHub release repository {}",
+            args.update_repo
+        );
+        let outcome = sma_launcher::launcher_update::run(&args.update_repo).await?;
+        if let Ok(store) = sma_launcher::store::Store::open(&args.state) {
+            let mut event = sma_launcher::store::AuditEvent::new(
+                "cli",
+                "security",
+                "info",
+                "launcher.updated",
+                format!("launcher updated to {}", outcome.version),
+            );
+            event.details = Some(serde_json::json!({
+                "version": outcome.version,
+                "asset": outcome.asset,
+                "sha256": outcome.sha256,
+            }));
+            let _ = store.append_event(&event);
+        }
+        println!(
+            "launcher updated to {}; restart the service to load it",
+            outcome.version
+        );
         return Ok(());
     }
 
@@ -199,6 +228,45 @@ async fn main() -> Result<()> {
     }
     supervisor.listen = args.listen.clone();
     let supervisor = Arc::new(supervisor);
+
+    let previous_run = supervisor.store.begin_runtime(std::process::id())?;
+    if let Some(previous) = previous_run {
+        if !previous.clean_shutdown {
+            let mut event = sma_launcher::store::AuditEvent::new(
+                "system",
+                "security",
+                "warn",
+                "launcher.unclean_shutdown",
+                "previous launcher run did not shut down cleanly",
+            );
+            event.details = Some(serde_json::json!({
+                "startedAt": previous.started_at,
+                "pid": previous.pid,
+                "version": previous.version,
+            }));
+            supervisor.audit(event);
+        }
+    }
+    let mut started = sma_launcher::store::AuditEvent::new(
+        "system",
+        "security",
+        "info",
+        "launcher.started",
+        format!(
+            "launcher {} started on {}",
+            env!("CARGO_PKG_VERSION"),
+            args.listen
+        ),
+    );
+    started.details = Some(serde_json::json!({
+        "pid": std::process::id(),
+        "listen": args.listen,
+        "tls": args.tls_cert.is_some(),
+    }));
+    supervisor.audit(started);
+    let _runtime_guard = RuntimeGuard {
+        supervisor: supervisor.clone(),
+    };
 
     supervisor.reconcile().await?;
     tokio::spawn(
@@ -265,6 +333,25 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+struct RuntimeGuard {
+    supervisor: Arc<Supervisor>,
+}
+
+impl Drop for RuntimeGuard {
+    fn drop(&mut self) {
+        let mut event = sma_launcher::store::AuditEvent::new(
+            "system",
+            "security",
+            "info",
+            "launcher.stopped",
+            "launcher stopped",
+        );
+        event.details = Some(serde_json::json!({ "pid": std::process::id() }));
+        self.supervisor.audit(event);
+        let _ = self.supervisor.store.finish_runtime();
+    }
 }
 
 fn cli_supervisor(args: &Args) -> Result<Supervisor> {

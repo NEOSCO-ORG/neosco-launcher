@@ -131,7 +131,7 @@ async fn postgres_backup_and_restore_round_trip() {
         .await
         .unwrap();
     });
-    let base = format!("http://{address}/sma-neosco/api/v1/environments/pg");
+    let base = format!("http://{address}/neosco-launcher/api/v1/environments/pg");
     let client = reqwest::Client::new();
 
     let response = client

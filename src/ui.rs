@@ -51,7 +51,7 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
 <body>
 <header>
   <div><h1>SMA Launcher</h1><span id="count"></span></div>
-  <form method="post" action="/sma-neosco/logout"><button class="logout" type="submit">sign out</button></form>
+  <form method="post" action="/neosco-launcher/logout"><button class="logout" type="submit">sign out</button></form>
 </header>
 <main>
   <section class="env">
@@ -98,12 +98,27 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
   </section>
 
   <section class="env">
-    <div class="row"><strong>Events</strong><span class="meta">live</span></div>
-    <div id="events"></div>
+    <div class="row"><strong>Activity</strong><span class="meta">permanent SQLite audit history</span></div>
+    <div class="inline">
+      <select id="activity-category" onchange="loadActivity()">
+        <option value="">all categories</option>
+        <option value="security">security</option>
+        <option value="lifecycle">lifecycle</option>
+        <option value="registry">registry</option>
+        <option value="backup">backup</option>
+        <option value="maintenance">maintenance</option>
+        <option value="ports">ports</option>
+        <option value="secrets">secrets</option>
+        <option value="settings">settings</option>
+        <option value="api">api</option>
+      </select>
+      <button onclick="loadActivity()">refresh</button>
+    </div>
+    <div id="activity" class="meta">loading...</div>
   </section>
 </main>
 <script>
-const API = '/sma-neosco/api/v1';
+const API = '/neosco-launcher/api/v1';
 const root = document.getElementById('environments');
 
 function esc(value) {
@@ -115,7 +130,7 @@ function esc(value) {
 async function api(path, options) {
   const response = await fetch(API + path, { headers: { 'content-type': 'application/json' }, ...options });
   if (response.status === 401) {
-    window.location.href = '/sma-neosco/';
+    window.location.href = '/neosco-launcher/';
     throw new Error('signed out');
   }
   if (!response.ok) {
@@ -197,6 +212,37 @@ async function act(slug, verb) {
   }
 }
 
+async function updateComponent(slug, component) {
+  const version = prompt('Version to install for ' + component + ' (blank = newest):', '');
+  if (version === null) return;
+  const label = version ? 'version ' + version : 'the newest release';
+  if (!confirm('Update ' + component + ' in ' + slug + ' to ' + label + '? The launcher will stage it and keep the previous version for rollback.')) return;
+  try {
+    await api('/environments/' + encodeURIComponent(slug) + '/update', {
+      method: 'POST',
+      body: JSON.stringify({ component, version: version || null })
+    });
+    await refresh();
+    await loadPorts();
+  } catch (error) {
+    alert('update failed: ' + error.message);
+  }
+}
+
+async function rollbackComponent(slug, component) {
+  if (!confirm('Roll back ' + component + ' in ' + slug + ' to the previous version? The database schema will not be reverted.')) return;
+  try {
+    await api('/environments/' + encodeURIComponent(slug) + '/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ component })
+    });
+    await refresh();
+    await loadPorts();
+  } catch (error) {
+    alert('rollback failed: ' + error.message);
+  }
+}
+
 async function removeEnvironment(slug) {
   if (!confirm('Delete environment ' + slug + '?')) return;
   try {
@@ -230,6 +276,10 @@ function render(environments) {
             <span class="state ${statusClass(status.state)}">${esc(status.state || 'STOPPED')}</span>
             <span class="meta">${esc(status.version || '')}${status.port ? ' :' + esc(status.port) : ''}</span>
             <span class="meta">${esc(status.health || '')}</span>
+            <span class="actions">
+              <button onclick="updateComponent('${esc(environment.slug)}','${esc(name)}')">update</button>
+              <button onclick="rollbackComponent('${esc(environment.slug)}','${esc(name)}')">rollback</button>
+            </span>
           </div>`;
       }).join('');
     return `
@@ -453,25 +503,45 @@ async function disconnectRelease() {
   }
 }
 
+async function loadActivity() {
+  const body = document.getElementById('activity');
+  const category = document.getElementById('activity-category').value;
+  try {
+    const query = category ? '&category=' + encodeURIComponent(category) : '';
+    const data = await api('/activity?limit=100' + query);
+    if (!data.events.length) {
+      body.innerHTML = '<p class="empty">No recorded activity yet.</p>';
+      return;
+    }
+    body.innerHTML = '<table><thead><tr><th>time</th><th>severity</th><th>actor</th><th>event</th><th>message</th></tr></thead><tbody>' +
+      data.events.map((event) => `<tr><td>${esc(event.createdAt)}</td><td>${esc(event.severity)}</td><td>${esc(event.actor)}</td><td>${esc(event.kind)}</td><td>${esc(event.message)}</td></tr>`).join('') +
+      '</tbody></table>';
+  } catch (error) {
+    body.textContent = error.message;
+  }
+}
+
 function connectEvents() {
   const source = new EventSource(API + '/events');
-  const log = document.getElementById('events');
-  source.onmessage = (event) => {
-    log.textContent = event.data + '\n' + log.textContent;
+  source.onmessage = () => {
+    loadActivity();
     refresh();
   };
-  source.onerror = () => { log.textContent = 'event stream disconnected\n' + log.textContent; };
 }
 
 document.getElementById('create-environment').addEventListener('submit', createEnvironment);
 window.act = act;
+window.updateComponent = updateComponent;
+window.rollbackComponent = rollbackComponent;
 window.removeEnvironment = removeEnvironment;
 window.toggleReleaseForm = toggleReleaseForm;
 window.disconnectRelease = disconnectRelease;
 window.runDoctor = runDoctor;
+window.loadActivity = loadActivity;
 refresh();
 loadPorts();
 loadRelease();
+loadActivity();
 connectEvents();
 setInterval(refresh, 5000);
 </script>
@@ -498,7 +568,7 @@ const LOGIN_PAGE: &str = r#"<!doctype html>
 </style>
 </head>
 <body>
-<form method="post" action="/sma-neosco/login">
+<form method="post" action="/neosco-launcher/login">
   <h1>SMA Launcher</h1>
   <p>Enter the admin password, or the admin token when this installation uses one.</p>
   <!--error-->
@@ -528,7 +598,7 @@ const SETUP_PAGE: &str = r#"<!doctype html>
 </style>
 </head>
 <body>
-<form method="post" action="/sma-neosco/setup">
+<form method="post" action="/neosco-launcher/setup">
   <h1>Create the admin password</h1>
   <p>First run. This password protects the launcher UI and control API on this machine.</p>
   <!--error-->
@@ -594,7 +664,7 @@ pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String
     <dt>Starts</dt><dd>{starts}</dd>
     <dt>Ends</dt><dd>{ends}</dd>
   </dl>
-  <p>Status and schedule: <a href="/sma-neosco/status">/sma-neosco/status</a></p>
+  <p>Status and schedule: <a href="/neosco-launcher/status">/neosco-launcher/status</a></p>
 </main>
 </body>
 </html>"#,

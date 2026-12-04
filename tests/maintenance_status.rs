@@ -113,7 +113,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
 
     let response = client
         .put(format!(
-            "{base}/sma-neosco/api/v1/environments/maint/maintenance"
+            "{base}/neosco-launcher/api/v1/environments/maint/maintenance"
         ))
         .bearer_auth("admin")
         .json(&json!({
@@ -140,7 +140,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert!(response.headers().contains_key("retry-after"));
     let body = response.text().await.unwrap();
     assert!(body.contains("Maintenance in progress"));
-    assert!(body.contains("/sma-neosco/status"));
+    assert!(body.contains("/neosco-launcher/status"));
 
     let response = client
         .get(format!("{base}/maint/sma-backend/api/v1/health"))
@@ -151,10 +151,10 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert_eq!(response.status(), 503);
     let body: serde_json::Value = response.json().await.unwrap();
     assert_eq!(body["code"], "maintenance");
-    assert_eq!(body["statusUrl"], "/sma-neosco/status");
+    assert_eq!(body["statusUrl"], "/neosco-launcher/status");
 
     let status: serde_json::Value = client
-        .get(format!("{base}/sma-neosco/api/v1/public/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/public/status"))
         .send()
         .await
         .unwrap()
@@ -183,7 +183,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     }
 
     let response = client
-        .get(format!("{base}/sma-neosco/status"))
+        .get(format!("{base}/neosco-launcher/status"))
         .send()
         .await
         .unwrap();
@@ -194,7 +194,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert!(html.contains("maintenance"));
 
     let response = client
-        .get(format!("{base}/sma-neosco/api/v1/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/status"))
         .send()
         .await
         .unwrap();
@@ -204,7 +204,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     // header chain.
     let response = client
         .put(format!(
-            "{base}/sma-neosco/api/v1/environments/maint/maintenance"
+            "{base}/neosco-launcher/api/v1/environments/maint/maintenance"
         ))
         .bearer_auth("admin")
         .json(&json!({
@@ -227,7 +227,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     // A trusted edge may report the real client through X-Forwarded-For.
     let response = client
         .put(format!(
-            "{base}/sma-neosco/api/v1/environments/maint/maintenance"
+            "{base}/neosco-launcher/api/v1/environments/maint/maintenance"
         ))
         .bearer_auth("admin")
         .json(&json!({
@@ -263,7 +263,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     );
 
     let status: serde_json::Value = client
-        .get(format!("{base}/sma-neosco/api/v1/public/status"))
+        .get(format!("{base}/neosco-launcher/api/v1/public/status"))
         .send()
         .await
         .unwrap()

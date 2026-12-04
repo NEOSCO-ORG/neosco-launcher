@@ -95,7 +95,7 @@ async fn backup_policy_compresses_and_retains() {
         .await
         .unwrap();
     });
-    let base = format!("http://{address}/sma-neosco/api/v1/environments/policy");
+    let base = format!("http://{address}/neosco-launcher/api/v1/environments/policy");
     let client = reqwest::Client::new();
 
     let response = client

@@ -655,6 +655,12 @@ impl Supervisor {
         &self.client
     }
 
+    pub fn audit(&self, event: crate::store::AuditEvent) {
+        if let Err(error) = self.store.append_event(&event) {
+            warn!(%error, "failed to append launcher audit event");
+        }
+    }
+
     fn emit(&self, slug: Option<&str>, kind: &str, message: &str) {
         let event = LauncherEvent {
             slug: slug.map(str::to_string),
