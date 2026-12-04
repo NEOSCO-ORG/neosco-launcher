@@ -61,9 +61,13 @@ jobs:
             target/x86_64-apple-darwin/release/neosco-launcher \
             -output target/release/neosco-launcher-universal
           mkdir -p desktop/src-tauri/binaries
+          cp target/aarch64-apple-darwin/release/neosco-launcher \
+            desktop/src-tauri/binaries/neosco-launcher-aarch64-apple-darwin
+          cp target/x86_64-apple-darwin/release/neosco-launcher \
+            desktop/src-tauri/binaries/neosco-launcher-x86_64-apple-darwin
           cp target/release/neosco-launcher-universal \
             desktop/src-tauri/binaries/neosco-launcher-universal-apple-darwin
-          chmod +x desktop/src-tauri/binaries/neosco-launcher-universal-apple-darwin
+          chmod +x desktop/src-tauri/binaries/neosco-launcher-*-apple-darwin
       - name: Build universal desktop bundle
         working-directory: desktop
         env:
