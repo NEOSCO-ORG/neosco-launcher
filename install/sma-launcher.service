@@ -1,6 +1,6 @@
 [Unit]
 Description=SMA mega launcher
-Documentation=https://github.com/wiseneosco/sma
+Documentation=https://github.com/NEOSCO-ORG/sma
 After=network-online.target
 Wants=network-online.target
 
