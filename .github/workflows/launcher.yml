@@ -300,43 +300,17 @@ jobs:
             target/x86_64-apple-darwin/release/neosco-launcher \
             -output target/release/neosco-launcher-universal
           codesign --force --sign - target/release/neosco-launcher-universal
-      - name: Create dmg
+      - name: Create update archive
         run: |
           set -euo pipefail
-          VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
-          STAGE="dist/Neosco Launcher"
-          mkdir -p "$STAGE"
-          cp target/release/neosco-launcher-universal "$STAGE/neosco-launcher"
-          cp install/macos-start.command "$STAGE/Start Neosco Launcher.command"
-          cp install/macos-install-service.command "$STAGE/Install as Service.command"
-          cp install/com.neosco.launcher.plist "$STAGE/"
-          cp install/MACOS-README.txt "$STAGE/README.txt"
-          chmod +x "$STAGE/neosco-launcher" "$STAGE/Start Neosco Launcher.command" "$STAGE/Install as Service.command"
-          hdiutil create -volname "Neosco Launcher" -srcfolder "$STAGE" -ov -format UDZO \
-            "dist/neosco-launcher-$VERSION-macos-universal.dmg"
           mkdir -p dist/macos-update/bin
           cp target/release/neosco-launcher-universal dist/macos-update/bin/neosco-launcher
           chmod +x dist/macos-update/bin/neosco-launcher
           tar -czf dist/launcher-macos.tar.gz -C dist/macos-update .
-      - name: Verify dmg contents
-        run: |
-          set -euo pipefail
-          VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
-          MOUNT="$RUNNER_TEMP/neosco-dmg"
-          mkdir -p "$MOUNT"
-          trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true' EXIT
-          hdiutil attach "dist/neosco-launcher-$VERSION-macos-universal.dmg" \
-            -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
-          test -x "$MOUNT/neosco-launcher"
-          test -f "$MOUNT/Start Neosco Launcher.command"
-          test -f "$MOUNT/Install as Service.command"
-          test -f "$MOUNT/com.neosco.launcher.plist"
-          file "$MOUNT/neosco-launcher" | grep -q 'universal binary'
       - uses: actions/upload-artifact@v4
         with:
           name: neosco-launcher-macos-universal
           path: |
-            dist/*.dmg
             dist/*.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -391,7 +365,6 @@ jobs:
           mkdir -p release
           cp dist/neosco-launcher-linux-amd64/launcher-linux-amd64.tar.gz release/
           cp dist/neosco-launcher-macos-universal/launcher-macos.tar.gz release/launcher-macos-universal.tar.gz
-          cp dist/neosco-launcher-macos-universal/*.dmg release/
           cp dist/neosco-launcher-windows-amd64/launcher-windows-amd64.tar.gz release/
           cp dist/neosco-launcher-windows-amd64/*.zip release/
           PRERELEASE=""

@@ -48,20 +48,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build engine and sidecar
+      - name: Build universal engine sidecar
         run: |
-          cargo build --release --locked
-          ./desktop/prepare-sidecar.sh release
-      - name: Build desktop bundle
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create \
+            target/aarch64-apple-darwin/release/neosco-launcher \
+            target/x86_64-apple-darwin/release/neosco-launcher \
+            -output target/release/neosco-launcher-universal
+          mkdir -p desktop/src-tauri/binaries
+          cp target/release/neosco-launcher-universal \
+            desktop/src-tauri/binaries/neosco-launcher-universal-apple-darwin
+          chmod +x desktop/src-tauri/binaries/neosco-launcher-universal-apple-darwin
+      - name: Build universal desktop bundle
         working-directory: desktop
         env:
           APPLE_SIGNING_IDENTITY: "-"
-        run: npx --yes @tauri-apps/cli@2 build --bundles dmg
+        run: npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles dmg
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos
-          path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
 
