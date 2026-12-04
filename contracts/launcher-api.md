@@ -1,0 +1,310 @@
+# Launcher control API (draft)
+
+Status: draft for Phase 0 review. Authentication and enrollment are not defined
+here; they depend on gate C.
+
+Base path:
+
+```text
+/sma-neosco/api/v1
+```
+
+All request and response bodies are JSON unless stated otherwise.
+
+## Errors
+
+```json
+{
+  "code": "environment_not_entitled",
+  "message": "Account is not entitled to channel:preview",
+  "details": {}
+}
+```
+
+| Status | Meaning |
+|---|---|
+| 400 | malformed request |
+| 401 | no valid launcher session |
+| 403 | operation not allowed for this account |
+| 404 | unknown environment, component, or operation |
+| 409 | state conflict, deleting a running environment, or `rollback_blocked` |
+| 422 | schema or configuration validation failed |
+| 500 | internal failure |
+
+## Environments
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments` | list environments |
+| `POST` | `/environments` | create an environment from the environment schema; optional `portBase` selects a block |
+| `GET` | `/environments/{slug}` | read one environment |
+| `PUT` | `/environments/{slug}` | replace one environment |
+| `DELETE` | `/environments/{slug}` | delete a stopped environment |
+| `POST` | `/environments/{slug}/start` | set desired state `RUNNING` |
+| `POST` | `/environments/{slug}/stop` | set desired state `STOPPED` |
+| `POST` | `/environments/{slug}/restart` | stop then start the environment |
+| `GET` | `/environments/{slug}/status` | current component state |
+
+`start`, `stop`, and `restart` are asynchronous and idempotent. They return `202`
+with an operation id.
+
+## Components
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/environments/{slug}/update` | update one component or all components |
+| `POST` | `/environments/{slug}/rollback` | roll back one component |
+| `GET` | `/environments/{slug}/components/{component}/status` | one component |
+| `GET` | `/environments/{slug}/components/{component}/logs?lines=200` | recent logs |
+| `GET` | `/environments/{slug}/components/{component}/config` | effective configuration |
+| `PUT` | `/environments/{slug}/components/{component}/config` | replace configuration values |
+
+Update body:
+
+```json
+{
+  "component": "backend",
+  "version": "3.4.0"
+}
+```
+
+- `component` is `backend`, `manager`, `mobile`, `kiosk`, or `all`.
+- `version` is optional; without it the launcher resolves the newest artifact in
+  the environment's channel that the account may use.
+- An update that is not entitled, or that fails compatibility checks, is rejected
+  before anything is downloaded.
+
+Rollback body:
+
+```json
+{
+  "component": "backend"
+}
+```
+
+Rollback restores the previous artifact and returns a warning:
+
+```json
+{
+  "environment": { "environment": "cnu-prod", "desiredState": "RUNNING", "components": [] },
+  "warning": "Application rollback only. The database schema was not reverted; restoring a database backup is a separate destructive action."
+}
+```
+
+The launcher never rolls back the database automatically. A process-component
+rollback is rejected with `409 rollback_blocked` when the current schema is outside
+the previous artifact's declared `minSchemaVersion..maxSchemaVersion`, when the
+current artifact is not `rollbackSafe`, or when compatibility metadata is missing.
+
+## Secrets
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments/{slug}/secrets` | list secret names only |
+| `PUT` | `/environments/{slug}/secrets/{name}` | create or replace a secret |
+| `DELETE` | `/environments/{slug}/secrets/{name}` | remove a secret |
+
+Secret values are write-only. No endpoint returns a secret value. They are
+encrypted with AES-256-GCM before storage; the master key comes from
+`SMA_LAUNCHER_MASTER_KEY` or `<state-dir>/master.key`.
+
+## Component configuration
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments/{slug}/components/{component}/config` | read configured values |
+| `PUT` | `/environments/{slug}/components/{component}/config` | replace configured values |
+
+Only scalar values are accepted. Secrets belong in the secrets endpoints, not in
+component configuration.
+
+## Maintenance windows
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments/{slug}/maintenance` | list windows |
+| `PUT` | `/environments/{slug}/maintenance` | replace windows |
+
+Body:
+
+```json
+{
+  "windows": [
+    {
+      "id": "m1",
+      "startsAt": "2026-12-01T00:00:00Z",
+      "endsAt": "2026-12-01T02:00:00Z",
+      "message": "Database upgrade",
+      "allowedIps": ["203.0.113.0/24", "198.51.100.7"]
+    }
+  ]
+}
+```
+
+During an active window, non-allowlisted clients receive `503` with
+`X-SMA-Maintenance: 1` and `Retry-After`. API requests return:
+
+```json
+{
+  "code": "maintenance",
+  "message": "Database upgrade",
+  "startsAt": "2026-12-01T00:00:00Z",
+  "endsAt": "2026-12-01T02:00:00Z",
+  "statusUrl": "/sma-neosco/status"
+}
+```
+
+`SMA_TRUSTED_PROXIES` enables `X-Forwarded-For` handling only from trusted peers.
+
+## Public status
+
+These endpoints require no authentication:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/sma-neosco/status` | minimal HTML status page |
+| `GET` | `/sma-neosco/api/v1/public/status` | minimal JSON status |
+
+```json
+{
+  "generatedAt": "2026-11-30T12:00:00Z",
+  "clients": [
+    {
+      "client": "cnu",
+      "environment": "cnu-prod",
+      "displayName": "CNU production",
+      "status": "operational",
+      "components": [
+        { "component": "backend", "version": "3.5.0", "health": "UP" }
+      ],
+      "maintenance": [
+        {
+          "startsAt": "2026-12-01T00:00:00Z",
+          "endsAt": "2026-12-01T02:00:00Z",
+          "message": "Database upgrade",
+          "active": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+No database URLs, ports, PIDs, paths, or secrets are returned.
+
+## Database backups
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments/{slug}/backups` | list stored backups |
+| `POST` | `/environments/{slug}/backup` | create a backup now |
+| `POST` | `/environments/{slug}/restore` | restore a backup explicitly |
+| `GET` | `/environments/{slug}/backup-policy` | read the backup policy |
+| `PUT` | `/environments/{slug}/backup-policy` | replace the backup policy |
+
+Restore body:
+
+```json
+{
+  "name": "20261130T120000Z-cnu-prod.mv.db",
+  "confirm": true
+}
+```
+
+`confirm` must be `true`; omitting it returns 400. Backup and restore stop the
+backend component if it is running and restart it afterwards. H2 uses a gzip
+compressed file copy; PostgreSQL uses `pg_dump`/`pg_restore` with the environment
+credentials. The launcher never restores a database automatically.
+
+Backup policy:
+
+```json
+{
+  "enabled": true,
+  "intervalHours": 24,
+  "retention": 7,
+  "beforeDeploy": true
+}
+```
+
+- `enabled`: periodic backups are on.
+- `intervalHours`: minimum time between periodic backups.
+- `retention`: keep the newest N backup files.
+- `beforeDeploy`: take a backup before a backend update.
+
+Backups stay on the launcher host (`.backups/<slug>/`) and are compressed as
+`.mv.db.gz` for H2. There is no Artifact Keeper upload endpoint; off-host backup is not configured.
+
+## Ports and doctor
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/ports` | all environment blocks, active component ports, conflicts |
+| `GET` | `/environments/{slug}/ports` | one environment's block and ports |
+| `PUT` | `/environments/{slug}/ports` | set `{"base":41000}` or release with `{"base":null}` |
+| `POST` | `/ports/check` | check `{"base":41000}` for overlap and bindability |
+| `GET` | `/doctor` | listener, state, directories, ports, release settings |
+
+Blocks default to `SMA_PORT_RANGE=41000-41999` and
+`SMA_PORT_BLOCK_SIZE=8`. The block is launcher state, not part of the environment
+document. Process components use a port inside the block; static components do
+not. See [docs/operations/ports.md](../docs/operations/ports.md).
+
+## Operations
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/operations/{id}` | status of a start, stop, update, or rollback |
+
+## Status
+
+```json
+{
+  "environment": "cnu-prod",
+  "desiredState": "RUNNING",
+  "components": [
+    {
+      "component": "backend",
+      "state": "RUNNING",
+      "version": "3.4.0",
+      "health": "UP",
+      "port": 41001
+    },
+    {
+      "component": "manager",
+      "state": "SERVING",
+      "version": "3.4.0"
+    },
+    {
+      "component": "kiosk",
+      "state": "STOPPED"
+    }
+  ]
+}
+```
+
+Component state values:
+
+```text
+STOPPED
+STARTING
+RUNNING
+DEGRADED
+FAILED
+SERVING
+UPDATING
+ROLLING_BACK
+```
+
+`SERVING` is used for static components.
+
+## Events
+
+```text
+GET /events
+```
+
+Server-sent events for launcher-wide state changes: environment state, component
+health, update progress, rollback, and entitlement errors. Event payloads are small
+and reference the environment and component; full status is read from the status
+endpoints.

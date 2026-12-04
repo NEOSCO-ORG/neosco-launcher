@@ -1,0 +1,77 @@
+{
+  "manifestVersion": "1",
+  "release": {
+    "version": "3.4.0",
+    "commit": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+    "createdAt": "2026-11-30T09:00:00Z",
+    "pipeline": "woodpecker-1234"
+  },
+  "artifact": {
+    "id": "backend-3.4.0-linux-amd64",
+    "component": "backend",
+    "description": "SMA backend, GraalVM-style native binary for Linux amd64.",
+    "tags": [
+      "component:backend",
+      "channel:stable"
+    ],
+    "platform": {
+      "os": "linux",
+      "arch": "amd64"
+    },
+    "payload": {
+      "filename": "sma-backend-3.4.0-linux-amd64.tar.gz",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 48123904,
+      "mediaType": "application/gzip"
+    },
+    "runtime": {
+      "type": "process",
+      "executable": "bin/sma-backend",
+      "arguments": [],
+      "healthPath": "/actuator/health",
+      "stopTimeoutSeconds": 30
+    },
+    "config": {
+      "fields": [
+        {
+          "key": "database.url",
+          "type": "url",
+          "required": true,
+          "public": false,
+          "description": "JDBC URL injected by the launcher from the environment database profile."
+        },
+        {
+          "key": "jobs.enabled",
+          "type": "boolean",
+          "default": true,
+          "public": false,
+          "description": "Whether this slot may run Quartz jobs."
+        },
+        {
+          "key": "java.maxHeapMb",
+          "type": "integer",
+          "default": 1024,
+          "minimum": 256,
+          "public": false
+        },
+        {
+          "key": "proxy.trustMode",
+          "type": "select",
+          "options": [
+            "none",
+            "launcher",
+            "external"
+          ],
+          "default": "launcher",
+          "public": false
+        }
+      ]
+    },
+    "compatibility": {
+      "schemaVersion": 3,
+      "minSchemaVersion": 2,
+      "maxSchemaVersion": 3,
+      "rollbackSafe": true
+    }
+  }
+}

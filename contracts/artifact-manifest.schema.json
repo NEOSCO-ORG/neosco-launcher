@@ -1,0 +1,390 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "$id": "https://example.invalid/schemas/artifact-manifest.schema.json",
+  "title": "SMA artifact manifest",
+  "description": "One artifact produced by one pipeline run. Tags live on the artifact, not on the release.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "release",
+    "artifact"
+  ],
+  "properties": {
+    "manifestVersion": {
+      "const": "1"
+    },
+    "release": {
+      "$ref": "#/$defs/release"
+    },
+    "artifact": {
+      "$ref": "#/$defs/artifact"
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "tag": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9._-]*$"
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "commit",
+        "createdAt"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "pipeline": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "arch"
+      ],
+      "properties": {
+        "os": {
+          "enum": [
+            "any",
+            "windows",
+            "macos",
+            "linux"
+          ]
+        },
+        "arch": {
+          "enum": [
+            "any",
+            "amd64",
+            "arm64"
+          ]
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filename",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "filename": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "processRuntime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executable"
+      ],
+      "properties": {
+        "type": {
+          "const": "process"
+        },
+        "executable": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path inside the extracted artifact root."
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "workingDirectory": {
+          "type": "string",
+          "minLength": 1
+        },
+        "healthPath": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "readinessPath": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "stopTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300,
+          "default": 20
+        }
+      }
+    },
+    "staticRuntime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "root"
+      ],
+      "properties": {
+        "type": {
+          "const": "static"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path inside the extracted artifact root."
+        },
+        "spa": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "tags",
+        "platform",
+        "payload",
+        "runtime"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{2,127}$"
+        },
+        "component": {
+          "enum": [
+            "backend",
+            "manager",
+            "mobile",
+            "kiosk",
+            "launcher"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/tag"
+          },
+          "allOf": [
+            {
+              "contains": {
+                "type": "string",
+                "pattern": "^channel:[a-z0-9-]+$"
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "string",
+                "pattern": "^component:[a-z0-9-]+$"
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "platform": {
+          "$ref": "#/$defs/platform"
+        },
+        "payload": {
+          "$ref": "#/$defs/payload"
+        },
+        "runtime": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/processRuntime"
+            },
+            {
+              "$ref": "#/$defs/staticRuntime"
+            }
+          ]
+        },
+        "config": {
+          "$ref": "component-config.schema.json"
+        },
+        "compatibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemaVersion",
+            "rollbackSafe"
+          ],
+          "properties": {
+            "schemaVersion": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minSchemaVersion": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "maxSchemaVersion": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rollbackSafe": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "component"
+            ],
+            "properties": {
+              "component": {
+                "const": "backend"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "tags": {
+                "contains": {
+                  "const": "component:backend"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "component"
+            ],
+            "properties": {
+              "component": {
+                "const": "manager"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "tags": {
+                "contains": {
+                  "const": "component:manager"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "component"
+            ],
+            "properties": {
+              "component": {
+                "const": "mobile"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "tags": {
+                "contains": {
+                  "const": "component:mobile"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "component"
+            ],
+            "properties": {
+              "component": {
+                "const": "kiosk"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "tags": {
+                "contains": {
+                  "const": "component:kiosk"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "component"
+            ],
+            "properties": {
+              "component": {
+                "const": "launcher"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "tags": {
+                "contains": {
+                  "const": "component:launcher"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

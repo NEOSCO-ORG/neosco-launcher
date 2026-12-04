@@ -1,0 +1,239 @@
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+
+use anyhow::{bail, Context, Result};
+
+use crate::domain::Database;
+
+pub fn h2_file(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("jdbc:h2:file:")?;
+    let path = rest.split(';').next()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(path))
+}
+
+pub fn backup_file_name(url: &str, slug: &str, stamp: &str) -> String {
+    if h2_file(url).is_some() {
+        format!("{stamp}-{slug}.mv.db.gz")
+    } else {
+        format!("{stamp}-{slug}.dump")
+    }
+}
+
+pub fn backup(
+    database: &Database,
+    password: Option<&str>,
+    destination: &Path,
+    base_dir: &Path,
+) -> Result<()> {
+    if let Some(path) = h2_file(&database.url) {
+        let path = resolve(path, base_dir);
+        let source = h2_database_file(&path);
+        if !source.is_file() {
+            bail!("H2 database file {} is missing", source.display());
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut input =
+            File::open(&source).with_context(|| format!("open {}", source.display()))?;
+        let output = File::create(destination)
+            .with_context(|| format!("create {}", destination.display()))?;
+        let mut encoder = GzEncoder::new(output, Compression::default());
+        std::io::copy(&mut input, &mut encoder).with_context(|| {
+            format!("compress {} to {}", source.display(), destination.display())
+        })?;
+        encoder.finish()?;
+        return Ok(());
+    }
+
+    if database.url.starts_with("jdbc:postgresql://") {
+        let (host, port, name) = postgres_target(&database.url)?;
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let program = std::env::var("SMA_PG_DUMP").unwrap_or_else(|_| "pg_dump".to_string());
+        let mut command = Command::new(program);
+        command
+            .args([
+                "--format=custom",
+                "--no-owner",
+                "--no-acl",
+                "--host",
+                &host,
+                "--port",
+                &port,
+                "--username",
+                &database.username,
+                "--dbname",
+                &name,
+                "--file",
+            ])
+            .arg(destination);
+        if let Some(password) = password {
+            command.env("PGPASSWORD", password);
+        }
+        let status = command
+            .status()
+            .context("run pg_dump (is the PostgreSQL client installed?)")?;
+        if !status.success() {
+            bail!("pg_dump failed with {status}");
+        }
+        return Ok(());
+    }
+
+    bail!("database backup is not supported for {}", database.url)
+}
+
+pub fn restore(
+    database: &Database,
+    password: Option<&str>,
+    source: &Path,
+    base_dir: &Path,
+) -> Result<()> {
+    if let Some(path) = h2_file(&database.url) {
+        let path = resolve(path, base_dir);
+        let target = h2_database_file(&path);
+        if !source.is_file() {
+            bail!("backup file {} is missing", source.display());
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let lock = path.with_extension("lock.db");
+        let _ = std::fs::remove_file(lock);
+        if source.to_string_lossy().ends_with(".gz") {
+            let input = File::open(source).with_context(|| format!("open {}", source.display()))?;
+            let mut decoder = GzDecoder::new(input);
+            let mut output =
+                File::create(&target).with_context(|| format!("create {}", target.display()))?;
+            std::io::copy(&mut decoder, &mut output)
+                .with_context(|| format!("restore {} to {}", source.display(), target.display()))?;
+        } else {
+            std::fs::copy(source, &target)
+                .with_context(|| format!("restore {} to {}", source.display(), target.display()))?;
+        }
+        return Ok(());
+    }
+
+    if database.url.starts_with("jdbc:postgresql://") {
+        let (host, port, name) = postgres_target(&database.url)?;
+        let program = std::env::var("SMA_PG_RESTORE").unwrap_or_else(|_| "pg_restore".to_string());
+        let mut command = Command::new(program);
+        command.args([
+            "--clean",
+            "--if-exists",
+            "--no-owner",
+            "--no-acl",
+            "--host",
+            &host,
+            "--port",
+            &port,
+            "--username",
+            &database.username,
+            "--dbname",
+            &name,
+        ]);
+        command.arg(source);
+        if let Some(password) = password {
+            command.env("PGPASSWORD", password);
+        }
+        let status = command
+            .status()
+            .context("run pg_restore (is the PostgreSQL client installed?)")?;
+        if !status.success() {
+            bail!("pg_restore failed with {status}");
+        }
+        return Ok(());
+    }
+
+    bail!("database restore is not supported for {}", database.url)
+}
+
+fn resolve(path: PathBuf, base_dir: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        base_dir.join(path)
+    }
+}
+
+fn h2_database_file(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if text.ends_with(".mv.db") {
+        path.to_path_buf()
+    } else {
+        PathBuf::from(format!("{text}.mv.db"))
+    }
+}
+
+fn postgres_target(url: &str) -> Result<(String, String, String)> {
+    let rest = url
+        .strip_prefix("jdbc:postgresql://")
+        .ok_or_else(|| anyhow::anyhow!("invalid PostgreSQL URL"))?;
+    let rest = rest.split('?').next().unwrap_or(rest);
+    let (authority, database) = rest
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("PostgreSQL URL must include a database name"))?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|character| character.is_ascii_digit()) => {
+            (host.to_string(), port.to_string())
+        }
+        _ => (authority.to_string(), "5432".to_string()),
+    };
+    if host.is_empty() || database.is_empty() {
+        bail!("invalid PostgreSQL URL");
+    }
+    Ok((host, port, database.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::DatabaseMode;
+
+    fn h2_database(path: &Path) -> Database {
+        Database {
+            mode: DatabaseMode::External,
+            url: format!("jdbc:h2:file:{};MODE=PostgreSQL", path.display()),
+            username: "sa".into(),
+            password_ref: "db".into(),
+        }
+    }
+
+    #[test]
+    fn parses_h2_and_postgres_targets() {
+        assert_eq!(
+            h2_file("jdbc:h2:file:/tmp/sma;MODE=PostgreSQL"),
+            Some(PathBuf::from("/tmp/sma"))
+        );
+        assert_eq!(
+            postgres_target("jdbc:postgresql://db.internal:5433/cnu_prod?sslmode=require").unwrap(),
+            ("db.internal".into(), "5433".into(), "cnu_prod".into())
+        );
+        assert_eq!(
+            postgres_target("jdbc:postgresql://db/cnu").unwrap(),
+            ("db".into(), "5432".into(), "cnu".into())
+        );
+    }
+
+    #[test]
+    fn backs_up_and_restores_h2_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = h2_database(&directory.path().join("data"));
+        let file = directory.path().join("data.mv.db");
+        std::fs::write(&file, b"original").unwrap();
+        let backup_file = directory.path().join("backup.mv.db.gz");
+        backup(&db, None, &backup_file, directory.path()).unwrap();
+        std::fs::write(&file, b"changed").unwrap();
+        restore(&db, None, &backup_file, directory.path()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"original");
+    }
+}

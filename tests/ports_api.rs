@@ -1,0 +1,137 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use sma_launcher::api::build_app;
+use sma_launcher::domain::{Channel, ComponentConfig, Database, DatabaseMode, EnvironmentDocument};
+use sma_launcher::ports::PortRange;
+use sma_launcher::store::Store;
+use sma_launcher::supervisor::Supervisor;
+
+fn environment(slug: &str) -> Value {
+    let mut components = BTreeMap::new();
+    components.insert(
+        "backend".to_string(),
+        ComponentConfig {
+            enabled: true,
+            version: None,
+            channel: None,
+            config: BTreeMap::new(),
+        },
+    );
+    serde_json::to_value(EnvironmentDocument {
+        schema_version: "1".into(),
+        slug: slug.into(),
+        display_name: None,
+        client: "cnu".into(),
+        channel: Channel::Stable,
+        require_tags: vec![],
+        database: Database {
+            mode: DatabaseMode::External,
+            url: "jdbc:postgresql://localhost/db".into(),
+            username: "db".into(),
+            password_ref: "db-password".into(),
+        },
+        components,
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_port_blocks_are_allocated_checked_and_released() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
+    let supervisor = Arc::new(
+        Supervisor::new(
+            store,
+            directory.path().join("artifacts"),
+            directory.path().join("logs"),
+            "proxy".into(),
+            "http".into(),
+        )
+        .unwrap()
+        .with_port_range(PortRange::parse("44000-44099", 8).unwrap()),
+    );
+    let app = build_app(supervisor);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = format!("http://{address}/sma-neosco/api/v1");
+    let client = reqwest::Client::new();
+
+    let response = client
+        .post(format!("{base}/environments"))
+        .json(&environment("cnu-prod"))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 201, "{text}");
+    let first: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(first["portBase"], 44000);
+    assert_eq!(first["portEnd"], 44007);
+
+    let response = client
+        .post(format!("{base}/environments"))
+        .json(&environment("cnu-test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let second: Value = response.json().await.unwrap();
+    assert_eq!(second["portBase"], 44008);
+
+    let response = client
+        .post(format!("{base}/ports/check"))
+        .json(&json!({"base": 44016}))
+        .send()
+        .await
+        .unwrap();
+    let check: Value = response.json().await.unwrap();
+    assert_eq!(check["available"], true);
+
+    let response = client
+        .put(format!("{base}/environments/cnu-prod/ports"))
+        .json(&json!({"base": 44016}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let response = client
+        .put(format!("{base}/environments/cnu-test/ports"))
+        .json(&json!({"base": 44016}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+
+    let response = client
+        .delete(format!("{base}/environments/cnu-test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+
+    let ports: Value = client
+        .get(format!("{base}/ports"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ports["environments"].as_array().unwrap().len(), 1);
+    assert_eq!(ports["environments"][0]["base"], 44016);
+
+    server.abort();
+}

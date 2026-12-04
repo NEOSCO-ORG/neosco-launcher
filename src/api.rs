@@ -1,0 +1,1371 @@
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Form, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use chrono::Utc;
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+use crate::domain::MaintenanceWindow;
+use crate::domain::{
+    ArtifactManifest, ComponentState, DesiredState, EnvironmentDocument, RuntimeSpec,
+};
+use crate::proxy::{proxy_request, ProxyContext};
+use crate::static_files::serve_static;
+use crate::store::{BackupPolicy, EnvironmentRecord};
+use crate::supervisor::{BackupInfo, ComponentStatus, RollbackBlocked, Supervisor};
+use crate::ui::INDEX_HTML;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub supervisor: Arc<Supervisor>,
+    pub admin_token: Option<String>,
+    pub auth_required: bool,
+    pub cookie_secure: bool,
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvironmentView {
+    slug: String,
+    desired_state: DesiredState,
+    port_base: Option<u16>,
+    port_end: Option<u16>,
+    created_at: String,
+    updated_at: String,
+    document: EnvironmentDocument,
+    components: Vec<ComponentStatus>,
+}
+
+impl EnvironmentView {
+    fn from_record(supervisor: &Supervisor, record: EnvironmentRecord) -> Self {
+        let components = supervisor
+            .status(&record.slug)
+            .map(|status| status.components)
+            .unwrap_or_default();
+        Self {
+            slug: record.slug,
+            desired_state: record.desired_state,
+            port_base: record.port_base,
+            port_end: record
+                .port_base
+                .map(|base| base + supervisor.port_range.block_size - 1),
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+            document: record.document,
+            components,
+        }
+    }
+}
+
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.into(),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "bad_request",
+            message: message.into(),
+        }
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+        }
+    }
+
+    fn rollback_blocked(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "rollback_blocked",
+            message: message.into(),
+        }
+    }
+
+    fn internal(error: anyhow::Error) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: error.to_string(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({ "code": self.code, "message": self.message })),
+        )
+            .into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::internal(error)
+    }
+}
+
+pub fn build_app(supervisor: Arc<Supervisor>) -> Router {
+    build_app_full(supervisor, None, Vec::new())
+}
+
+pub fn build_app_with_admin(supervisor: Arc<Supervisor>, admin_token: Option<String>) -> Router {
+    build_app_full(supervisor, admin_token, Vec::new())
+}
+
+pub fn build_app_full(
+    supervisor: Arc<Supervisor>,
+    admin_token: Option<String>,
+    trusted_proxies: Vec<IpNet>,
+) -> Router {
+    let auth_required = admin_token.is_some();
+    build_app_full_with_auth(
+        supervisor,
+        admin_token,
+        auth_required,
+        false,
+        trusted_proxies,
+    )
+}
+
+pub fn build_app_full_with_auth(
+    supervisor: Arc<Supervisor>,
+    admin_token: Option<String>,
+    auth_required: bool,
+    cookie_secure: bool,
+    trusted_proxies: Vec<IpNet>,
+) -> Router {
+    let state = AppState {
+        supervisor,
+        admin_token,
+        auth_required,
+        cookie_secure,
+        trusted_proxies,
+    };
+    let api = Router::new()
+        .route("/status", get(global_status))
+        .route(
+            "/environments",
+            get(list_environments).post(create_environment),
+        )
+        .route(
+            "/environments/{slug}",
+            get(get_environment)
+                .put(replace_environment)
+                .delete(delete_environment),
+        )
+        .route(
+            "/environments/{slug}/ports",
+            get(get_environment_ports).put(set_environment_ports),
+        )
+        .route("/ports", get(port_report))
+        .route("/ports/check", post(check_ports))
+        .route("/doctor", get(doctor))
+        .route(
+            "/environments/{slug}/backup-policy",
+            get(get_backup_policy).put(put_backup_policy),
+        )
+        .route("/environments/{slug}/backups", get(list_backups))
+        .route("/environments/{slug}/backup", post(create_backup))
+        .route("/environments/{slug}/restore", post(restore_backup))
+        .route("/environments/{slug}/update", post(update_environment))
+        .route("/environments/{slug}/rollback", post(rollback_environment))
+        .route("/environments/{slug}/start", post(start_environment))
+        .route("/environments/{slug}/stop", post(stop_environment))
+        .route("/environments/{slug}/restart", post(restart_environment))
+        .route("/environments/{slug}/status", get(environment_status))
+        .route(
+            "/environments/{slug}/components/{component}/logs",
+            get(component_logs),
+        )
+        .route("/environments/{slug}/secrets", get(list_secrets))
+        .route(
+            "/environments/{slug}/secrets/{name}",
+            axum::routing::put(set_secret).delete(delete_secret),
+        )
+        .route(
+            "/environments/{slug}/components/{component}/config",
+            get(get_component_config).put(put_component_config),
+        )
+        .route("/events", get(events))
+        .route("/release", get(release_status))
+        .route(
+            "/release/config",
+            put(put_release_config).delete(delete_release_config),
+        )
+        .route("/release/artifacts", get(release_artifacts))
+        .route("/public/status", get(public_status))
+        .route(
+            "/environments/{slug}/maintenance",
+            get(get_maintenance).put(put_maintenance),
+        )
+        .layer(middleware::from_fn_with_state(state.clone(), admin_guard));
+
+    Router::new()
+        .route(
+            "/sma-neosco",
+            get(|| async { Redirect::permanent("/sma-neosco/") }),
+        )
+        .route("/sma-neosco/", get(index_page))
+        .route("/sma-neosco/status", get(public_status_page))
+        .route("/sma-neosco/login", get(login_page).post(login))
+        .route("/sma-neosco/setup", post(setup))
+        .route("/sma-neosco/logout", post(logout))
+        .nest("/sma-neosco/api/v1", api)
+        .fallback(handle_public)
+        .with_state(state)
+}
+
+fn cookie_token(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_string())
+}
+
+fn authorized(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim);
+    if let Some(expected) = state.admin_token.as_deref() {
+        if bearer == Some(expected)
+            || cookie_token(headers, "sma_launcher").as_deref() == Some(expected)
+        {
+            return true;
+        }
+    }
+    if !state.auth_required {
+        return true;
+    }
+    let Some(token) = cookie_token(headers, "sma_launcher") else {
+        return false;
+    };
+    state
+        .supervisor
+        .store
+        .validate_admin_session(&token)
+        .unwrap_or(false)
+}
+
+const SESSION_SECONDS: i64 = 12 * 60 * 60;
+
+fn session_cookie(state: &AppState, token: &str, max_age: i64) -> String {
+    format!(
+        "sma_launcher={token}; Path=/sma-neosco; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",
+        if state.cookie_secure { "; Secure" } else { "" }
+    )
+}
+
+fn auth_page(state: &AppState) -> Response {
+    if state.auth_required
+        && state.admin_token.is_none()
+        && state
+            .supervisor
+            .store
+            .admin_password_hash()
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        return Html(crate::ui::setup_html(None)).into_response();
+    }
+    Html(crate::ui::login_html(None)).into_response()
+}
+
+async fn admin_guard(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if matches!(
+        request.uri().path(),
+        "/sma-neosco/api/v1/public/status" | "/public/status"
+    ) {
+        return next.run(request).await;
+    }
+    if authorized(&state, request.headers()) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "code": "unauthorized",
+                "message": "launcher admin token required"
+            })),
+        )
+            .into_response()
+    }
+}
+
+async fn index_page(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    if authorized(&state, &headers) {
+        Html(INDEX_HTML).into_response()
+    } else {
+        auth_page(&state)
+    }
+}
+
+async fn login_page(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    if authorized(&state, &headers) {
+        return Redirect::to("/sma-neosco/").into_response();
+    }
+    auth_page(&state)
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    token: String,
+}
+
+async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
+    let supplied = if form.password.is_empty() {
+        form.token
+    } else {
+        form.password
+    };
+    if let Some(expected) = state.admin_token.as_deref() {
+        if supplied == expected {
+            return (
+                StatusCode::SEE_OTHER,
+                [
+                    (
+                        header::SET_COOKIE,
+                        session_cookie(&state, expected, SESSION_SECONDS),
+                    ),
+                    (header::LOCATION, "/sma-neosco/".to_string()),
+                ],
+            )
+                .into_response();
+        }
+    }
+    let password_hash = state.supervisor.store.admin_password_hash().ok().flatten();
+    if let Some(hash) = password_hash {
+        if crate::auth::verify_password(&supplied, &hash) {
+            match state.supervisor.store.create_admin_session(SESSION_SECONDS) {
+                Ok(token) => {
+                    return (
+                        StatusCode::SEE_OTHER,
+                        [
+                            (
+                                header::SET_COOKIE,
+                                session_cookie(&state, &token, SESSION_SECONDS),
+                            ),
+                            (header::LOCATION, "/sma-neosco/".to_string()),
+                        ],
+                    )
+                        .into_response();
+                }
+                Err(error) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Html(crate::ui::login_html(Some(&error.to_string()))),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Html(crate::ui::login_html(Some(
+            "Invalid password or admin token",
+        ))),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct SetupForm {
+    password: String,
+    confirm: String,
+}
+
+async fn setup(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Response {
+    if state.admin_token.is_some()
+        || state
+            .supervisor
+            .store
+            .admin_password_hash()
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        return Redirect::to("/sma-neosco/").into_response();
+    }
+    if form.password != form.confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(crate::ui::setup_html(Some("Passwords do not match"))),
+        )
+            .into_response();
+    }
+    let hash = match crate::auth::hash_password(&form.password) {
+        Ok(hash) => hash,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Html(crate::ui::setup_html(Some(&error.to_string()))),
+            )
+                .into_response();
+        }
+    };
+    if let Err(error) = state.supervisor.store.set_admin_password(&hash) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Html(crate::ui::setup_html(Some(&error.to_string()))),
+        )
+            .into_response();
+    }
+    match state.supervisor.store.create_admin_session(SESSION_SECONDS) {
+        Ok(token) => (
+            StatusCode::SEE_OTHER,
+            [
+                (
+                    header::SET_COOKIE,
+                    session_cookie(&state, &token, SESSION_SECONDS),
+                ),
+                (header::LOCATION, "/sma-neosco/".to_string()),
+            ],
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Html(crate::ui::setup_html(Some(&error.to_string()))),
+        )
+            .into_response(),
+    }
+}
+
+async fn logout(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    if let Some(token) = cookie_token(&headers, "sma_launcher") {
+        if state.admin_token.is_none() {
+            let _ = state.supervisor.store.delete_admin_session(&token);
+        }
+    }
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (
+                header::SET_COOKIE,
+                "sma_launcher=; Path=/sma-neosco; HttpOnly; SameSite=Strict; Max-Age=0".to_string(),
+            ),
+            (header::LOCATION, "/sma-neosco/".to_string()),
+        ],
+    )
+        .into_response()
+}
+
+fn release_status_json(state: &AppState) -> serde_json::Value {
+    let release = state.supervisor.release_client();
+    let url = state.supervisor.release_url();
+    let repo = release
+        .as_ref()
+        .map(|client| client.repo.clone())
+        .or_else(|| {
+            state
+                .supervisor
+                .store
+                .get_setting("release.repo")
+                .ok()
+                .flatten()
+        });
+    json!({
+        "configured": release.is_some(),
+        "url": url
+            .as_deref()
+            .or_else(|| release.as_ref().map(|client| client.base_url.as_str())),
+        "repo": repo,
+    })
+}
+
+async fn release_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(release_status_json(&state))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseConfigBody {
+    url: String,
+    repo: Option<String>,
+    token: Option<String>,
+}
+
+async fn put_release_config(
+    State(state): State<AppState>,
+    Json(body): Json<ReleaseConfigBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let url = body.url.trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(ApiError::bad_request(
+            "release URL must start with http:// or https://",
+        ));
+    }
+    state
+        .supervisor
+        .configure_release(crate::release::ReleaseConfig {
+            url: Some(url.to_string()),
+            repo: body.repo,
+            token: body.token,
+        })
+        .map_err(ApiError::from)?;
+    Ok(Json(release_status_json(&state)))
+}
+
+async fn delete_release_config(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.supervisor.clear_release_config()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ReleaseArtifactQuery {
+    component: Option<String>,
+    channel: Option<String>,
+}
+
+async fn release_artifacts(
+    State(state): State<AppState>,
+    Query(query): Query<ReleaseArtifactQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let release = state
+        .supervisor
+        .release_client()
+        .ok_or_else(|| ApiError::conflict("Artifact Keeper is not configured"))?;
+    let component = query.component.as_deref().unwrap_or("launcher");
+    let channel = query.channel.as_deref().unwrap_or("stable");
+    let index = release
+        .fetch_index(channel)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let artifacts: Vec<_> = index
+        .artifacts
+        .into_iter()
+        .filter(|artifact| artifact.component == component)
+        .collect();
+    Ok(Json(json!({
+        "channel": index.channel,
+        "sequence": index.sequence,
+        "artifacts": artifacts,
+    })))
+}
+
+async fn public_status(
+    State(state): State<AppState>,
+) -> Result<Json<crate::supervisor::PublicStatus>, ApiError> {
+    Ok(Json(state.supervisor.public_status()?))
+}
+
+async fn public_status_page(State(state): State<AppState>) -> Result<Html<String>, ApiError> {
+    let status = state.supervisor.public_status()?;
+    Ok(Html(crate::ui::public_status_html(&status)))
+}
+
+async fn get_maintenance(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let windows = state.supervisor.list_maintenance(&slug)?;
+    Ok(Json(json!({ "windows": windows })))
+}
+
+#[derive(Deserialize)]
+struct MaintenanceBody {
+    windows: Vec<MaintenanceWindow>,
+}
+
+async fn put_maintenance(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<MaintenanceBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state
+        .supervisor
+        .set_maintenance(&slug, &body.windows)
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.starts_with("unknown environment") {
+                ApiError::not_found(text)
+            } else {
+                ApiError::bad_request(text)
+            }
+        })?;
+    Ok(Json(json!({ "windows": body.windows })))
+}
+
+fn client_ip(address: SocketAddr, headers: &HeaderMap, trusted_proxies: &[IpNet]) -> IpAddr {
+    let remote = address.ip();
+    if !trusted_proxies
+        .iter()
+        .any(|network| network.contains(&remote))
+    {
+        return remote;
+    }
+    let Some(forwarded) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+    else {
+        return remote;
+    };
+    let chain: Vec<IpAddr> = forwarded
+        .split(',')
+        .filter_map(|value| value.trim().parse().ok())
+        .collect();
+    for ip in chain.iter().rev() {
+        if !trusted_proxies.iter().any(|network| network.contains(ip)) {
+            return *ip;
+        }
+    }
+    chain.first().copied().unwrap_or(remote)
+}
+
+fn maintenance_message(window: &MaintenanceWindow) -> String {
+    window
+        .message
+        .clone()
+        .unwrap_or_else(|| "Scheduled maintenance is in progress.".to_string())
+}
+
+fn maintenance_response(
+    window: &MaintenanceWindow,
+    now: chrono::DateTime<Utc>,
+    is_api: bool,
+    accept_json: bool,
+) -> Response {
+    let retry_after = window.retry_after_seconds(now);
+    let message = maintenance_message(window);
+    let body = if is_api || accept_json {
+        Json(json!({
+            "code": "maintenance",
+            "message": message,
+            "startsAt": window.starts_at,
+            "endsAt": window.ends_at,
+            "statusUrl": "/sma-neosco/status"
+        }))
+        .into_response()
+    } else {
+        Html(crate::ui::maintenance_html(
+            &message,
+            &window.starts_at,
+            &window.ends_at,
+        ))
+        .into_response()
+    };
+    let mut response = body;
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    let headers = response.headers_mut();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after.to_string()) {
+        headers.insert(header::RETRY_AFTER, value);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        axum::http::HeaderName::from_static("x-sma-maintenance"),
+        axum::http::HeaderValue::from_static("1"),
+    );
+    response
+}
+
+async fn global_status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let environments = state.supervisor.store.list_environments()?;
+    Ok(Json(json!({
+        "ok": true,
+        "environments": environments.len(),
+    })))
+}
+
+async fn list_environments(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<EnvironmentView>>, ApiError> {
+    let environments = state.supervisor.store.list_environments()?;
+    Ok(Json(
+        environments
+            .into_iter()
+            .map(|record| EnvironmentView::from_record(&state.supervisor, record))
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct CreateEnvironmentRequest {
+    #[serde(flatten)]
+    document: EnvironmentDocument,
+    #[serde(default, rename = "portBase")]
+    port_base: Option<u16>,
+}
+
+async fn create_environment(
+    State(state): State<AppState>,
+    Json(body): Json<CreateEnvironmentRequest>,
+) -> Result<(StatusCode, Json<EnvironmentView>), ApiError> {
+    let document = body.document;
+    document.validate().map_err(ApiError::bad_request)?;
+    if state
+        .supervisor
+        .store
+        .get_environment(&document.slug)?
+        .is_some()
+    {
+        return Err(ApiError::conflict(format!(
+            "environment {} already exists",
+            document.slug
+        )));
+    }
+    let port_base = state
+        .supervisor
+        .allocate_environment_ports(&document.slug, body.port_base)
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
+    state.supervisor.store.insert_environment_at(
+        &document,
+        DesiredState::Stopped,
+        Some(port_base),
+    )?;
+    state.supervisor.store.add_event(
+        Some(&document.slug),
+        "environment.created",
+        &format!(
+            "environment created; ports {port_base}-{}",
+            port_base + state.supervisor.port_range.block_size - 1
+        ),
+    )?;
+    let record = state
+        .supervisor
+        .store
+        .get_environment(&document.slug)?
+        .ok_or_else(|| ApiError::not_found("environment disappeared"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(EnvironmentView::from_record(&state.supervisor, record)),
+    ))
+}
+
+async fn port_report(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(state.supervisor.port_report()?))
+}
+
+async fn get_environment_ports(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    let report = state.supervisor.port_report()?;
+    let entry = report
+        .get("environments")
+        .and_then(|value| value.as_array())
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item.get("slug").and_then(|value| value.as_str()) == Some(slug.as_str())
+            })
+        })
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    Ok(Json(serde_json::json!({
+        "range": report.get("range"),
+        "environment": entry,
+    })))
+}
+
+#[derive(Deserialize)]
+struct PortBlockBody {
+    #[serde(default)]
+    base: Option<u16>,
+}
+
+async fn set_environment_ports(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<PortBlockBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state
+        .supervisor
+        .set_port_block(&slug, body.base)
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.starts_with("unknown environment") {
+                ApiError::not_found(text)
+            } else if text.contains("stop environment") {
+                ApiError::conflict(text)
+            } else {
+                ApiError::conflict(text)
+            }
+        })?;
+    get_environment_ports(State(state), AxumPath(slug)).await
+}
+
+async fn check_ports(
+    State(state): State<AppState>,
+    Json(body): Json<PortBlockBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(state.supervisor.check_port_block(body.base).map_err(
+        |error| ApiError::bad_request(error.to_string()),
+    )?))
+}
+
+async fn doctor(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(state.supervisor.doctor())
+}
+
+async fn get_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<EnvironmentView>, ApiError> {
+    let record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    Ok(Json(EnvironmentView::from_record(
+        &state.supervisor,
+        record,
+    )))
+}
+
+async fn replace_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(document): Json<EnvironmentDocument>,
+) -> Result<Json<EnvironmentView>, ApiError> {
+    if document.slug != slug {
+        return Err(ApiError::bad_request("slug in body must match path"));
+    }
+    document.validate().map_err(ApiError::bad_request)?;
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    state.supervisor.store.replace_environment(&document)?;
+    let record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found("environment disappeared"))?;
+    Ok(Json(EnvironmentView::from_record(
+        &state.supervisor,
+        record,
+    )))
+}
+
+async fn delete_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    state.supervisor.stop_environment(&slug).await?;
+    state.supervisor.store.delete_environment(&slug)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn start_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<EnvironmentView>, ApiError> {
+    state.supervisor.start_environment(&slug).await?;
+    view(&state, &slug)
+}
+
+async fn stop_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<EnvironmentView>, ApiError> {
+    state.supervisor.stop_environment(&slug).await?;
+    view(&state, &slug)
+}
+
+#[derive(Deserialize)]
+struct UpdateRequest {
+    component: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+async fn get_backup_policy(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<crate::store::BackupPolicyRecord>, ApiError> {
+    Ok(Json(state.supervisor.backup_policy(&slug)?))
+}
+
+async fn put_backup_policy(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(policy): Json<BackupPolicy>,
+) -> Result<Json<BackupPolicy>, ApiError> {
+    state
+        .supervisor
+        .set_backup_policy(&slug, &policy)
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.starts_with("unknown environment") {
+                ApiError::not_found(text)
+            } else {
+                ApiError::bad_request(text)
+            }
+        })?;
+    Ok(Json(policy))
+}
+
+async fn list_backups(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<Vec<BackupInfo>>, ApiError> {
+    Ok(Json(state.supervisor.list_backups(&slug)?))
+}
+
+async fn create_backup(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<(StatusCode, Json<BackupInfo>), ApiError> {
+    let info = state.supervisor.backup_environment(&slug).await?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+struct RestoreRequest {
+    name: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
+async fn restore_backup(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<RestoreRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !body.confirm {
+        return Err(ApiError::bad_request(
+            "database restore is destructive; set confirm=true",
+        ));
+    }
+    if body.name.is_empty()
+        || body.name.contains('/')
+        || body.name.contains('\\')
+        || body.name.contains("..")
+    {
+        return Err(ApiError::bad_request("invalid backup name"));
+    }
+    state
+        .supervisor
+        .restore_environment(&slug, &body.name)
+        .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "restored": body.name,
+        "warning": "The database was restored while the environment was stopped. The application was restarted if it was running."
+    })))
+}
+
+async fn update_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<UpdateRequest>,
+) -> Result<Json<EnvironmentView>, ApiError> {
+    let record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    let names: Vec<String> = if body.component == "all" {
+        record
+            .document
+            .components
+            .iter()
+            .filter(|(_, component)| component.enabled)
+            .map(|(name, _)| name.clone())
+            .collect()
+    } else {
+        vec![body.component.clone()]
+    };
+    for name in names {
+        state
+            .supervisor
+            .update_component(&slug, &name, body.version.clone())
+            .await?;
+    }
+    view(&state, &slug)
+}
+
+#[derive(Deserialize)]
+struct RollbackRequest {
+    component: String,
+}
+
+async fn rollback_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<RollbackRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state
+        .supervisor
+        .rollback_component(&slug, &body.component)
+        .await
+        .map_err(|error| {
+            if let Some(blocked) = error.downcast_ref::<RollbackBlocked>() {
+                ApiError::rollback_blocked(blocked.0.clone())
+            } else {
+                ApiError::from(error)
+            }
+        })?;
+    let environment = view(&state, &slug)?.0;
+    Ok(Json(json!({
+        "environment": environment,
+        "warning": "Application rollback only. The database schema was not reverted; restoring a database backup is a separate destructive action."
+    })))
+}
+
+#[derive(Deserialize)]
+struct SecretBody {
+    value: String,
+}
+
+async fn list_secrets(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    let names = state.supervisor.list_secrets(&slug)?;
+    Ok(Json(json!({ "secrets": names })))
+}
+
+async fn set_secret(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+    Json(body): Json<SecretBody>,
+) -> Result<StatusCode, ApiError> {
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    if name.is_empty()
+        || name.len() > 64
+        || !name.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+    {
+        return Err(ApiError::bad_request(
+            "secret name must be lower-case kebab-case",
+        ));
+    }
+    state.supervisor.set_secret(&slug, &name, &body.value)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_secret(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    if !state.supervisor.delete_secret(&slug, &name)? {
+        return Err(ApiError::not_found("unknown secret"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_component_config(
+    State(state): State<AppState>,
+    AxumPath((slug, component)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    let config = record
+        .document
+        .component(&component)
+        .map(|component| component.config.clone())
+        .ok_or_else(|| ApiError::not_found(format!("unknown component {component}")))?;
+    Ok(Json(
+        serde_json::to_value(config).map_err(|error| ApiError::internal(error.into()))?,
+    ))
+}
+
+async fn put_component_config(
+    State(state): State<AppState>,
+    AxumPath((slug, component)): AxumPath<(String, String)>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    let object = body
+        .as_object()
+        .ok_or_else(|| ApiError::bad_request("config must be a JSON object"))?;
+    let Some(component_config) = record.document.components.get_mut(&component) else {
+        return Err(ApiError::not_found(format!(
+            "unknown component {component}"
+        )));
+    };
+    component_config.config = object
+        .iter()
+        .filter(|(_, value)| {
+            matches!(
+                value,
+                serde_json::Value::String(_)
+                    | serde_json::Value::Number(_)
+                    | serde_json::Value::Bool(_)
+                    | serde_json::Value::Null
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    state
+        .supervisor
+        .store
+        .replace_environment(&record.document)?;
+    Ok(Json(body))
+}
+
+async fn restart_environment(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<EnvironmentView>, ApiError> {
+    state.supervisor.stop_environment(&slug).await?;
+    state.supervisor.start_environment(&slug).await?;
+    view(&state, &slug)
+}
+
+async fn environment_status(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let status = state.supervisor.status(&slug)?;
+    Ok(Json(
+        serde_json::to_value(status).map_err(|error| ApiError::internal(error.into()))?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default = "default_lines")]
+    lines: usize,
+}
+
+fn default_lines() -> usize {
+    200
+}
+
+async fn component_logs(
+    State(state): State<AppState>,
+    AxumPath((slug, component)): AxumPath<(String, String)>,
+    Query(query): Query<LogQuery>,
+) -> Result<Response, ApiError> {
+    if state.supervisor.store.get_environment(&slug)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown environment {slug}")));
+    }
+    let lines = query.lines.clamp(1, 5000);
+    let text = state.supervisor.tail_logs(&slug, &component, lines)?;
+    Ok((
+        StatusCode::OK,
+        [("content-type", "text/plain; charset=utf-8")],
+        text,
+    )
+        .into_response())
+}
+
+async fn events(
+    State(state): State<AppState>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let receiver = state.supervisor.subscribe();
+    let stream = BroadcastStream::new(receiver).map(|item| {
+        let event = match item {
+            Ok(event) => Event::default()
+                .event("launcher")
+                .json_data(event)
+                .unwrap_or_else(|_| Event::default().comment("encode error")),
+            Err(_) => Event::default().comment("lagged"),
+        };
+        Ok::<_, Infallible>(event)
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn view(state: &AppState, slug: &str) -> Result<Json<EnvironmentView>, ApiError> {
+    let record = state
+        .supervisor
+        .store
+        .get_environment(slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    Ok(Json(EnvironmentView::from_record(
+        &state.supervisor,
+        record,
+    )))
+}
+
+async fn handle_public(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    request: axum::http::Request<Body>,
+) -> Response {
+    let path = request.uri().path().trim_start_matches('/').to_string();
+    if path.is_empty() {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let mut parts = path.splitn(3, '/');
+    let slug = parts.next().unwrap_or_default();
+    let component = parts.next().unwrap_or_default();
+    let rest = parts.next().unwrap_or_default();
+
+    if slug == "sma-neosco" || slug.is_empty() || component.is_empty() {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    if crate::domain::validate_slug(slug).is_err() {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let Some(record) = state.supervisor.store.get_environment(slug).ok().flatten() else {
+        return (StatusCode::NOT_FOUND, "unknown environment").into_response();
+    };
+
+    let client_address = client_ip(address, request.headers(), &state.trusted_proxies);
+    let now = Utc::now();
+    if let Ok(Some(window)) = state
+        .supervisor
+        .maintenance_blocks(slug, now, client_address)
+    {
+        let accept_json = request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.contains("application/json"))
+            .unwrap_or(false);
+        return maintenance_response(&window, now, component == "sma-backend", accept_json);
+    }
+
+    let Some(runtime_name) = runtime_component(component) else {
+        return (StatusCode::NOT_FOUND, "unknown component").into_response();
+    };
+    let Some(runtime) = state
+        .supervisor
+        .runtime_for(slug, runtime_name)
+        .ok()
+        .flatten()
+    else {
+        return (StatusCode::NOT_FOUND, "unknown component").into_response();
+    };
+
+    if runtime_name == "backend" {
+        let Some(port) = runtime.port else {
+            return (StatusCode::SERVICE_UNAVAILABLE, "backend is not running").into_response();
+        };
+        let upstream_path = if rest.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{rest}")
+        };
+        let public_prefix = format!("/{slug}/sma-backend");
+        let client_ip = client_address.to_string();
+        return proxy_request(
+            ProxyContext {
+                client: state.supervisor.client(),
+                port,
+                public_prefix: &public_prefix,
+                upstream_path: &upstream_path,
+                proxy_key: &state.supervisor.proxy_key,
+                public_scheme: &state.supervisor.public_scheme,
+                client_ip: &client_ip,
+            },
+            request,
+        )
+        .await;
+    }
+
+    if runtime.state != ComponentState::Serving {
+        return (StatusCode::SERVICE_UNAVAILABLE, "component is not serving").into_response();
+    }
+
+    if rest == "runtime-config.json" {
+        return Json(json!({
+            "environment": slug,
+            "component": component,
+            "basePath": format!("/{slug}/{component}/"),
+            "apiBase": format!("/{slug}/sma-backend/api/v1"),
+            "branding": record.document.client,
+        }))
+        .into_response();
+    }
+
+    let Some(artifact_dir) = runtime.artifact_dir else {
+        return (StatusCode::NOT_FOUND, "component has no artifact").into_response();
+    };
+    let request_path = if rest.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{rest}")
+    };
+    match static_runtime(Path::new(&artifact_dir)) {
+        Ok((root, spa)) => {
+            let base_path = format!("/{slug}/{component}/");
+            serve_static(&root, &request_path, spa, Some(&base_path)).await
+        }
+        Err(error) => {
+            tracing::warn!(%error, component, "static runtime lookup failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "invalid artifact").into_response()
+        }
+    }
+}
+
+fn static_runtime(artifact_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
+    let manifest_path = artifact_dir.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest_path)?;
+    let manifest: ArtifactManifest = serde_json::from_str(&text)?;
+    match manifest.artifact.runtime {
+        RuntimeSpec::Static { root, spa } => Ok((artifact_dir.join(root), spa)),
+        RuntimeSpec::Process { .. } => anyhow::bail!("component is not static"),
+    }
+}
+
+fn runtime_component(public: &str) -> Option<&'static str> {
+    match public {
+        "sma-backend" => Some("backend"),
+        "manager" => Some("manager"),
+        "mLibrary" => Some("mobile"),
+        "kiosk" => Some("kiosk"),
+        _ => None,
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1",
+  "slug": "cnu-prod",
+  "displayName": "CNU production",
+  "client": "cnu",
+  "channel": "stable",
+  "requireTags": [],
+  "database": {
+    "mode": "external",
+    "url": "jdbc:postgresql://db.internal:5432/cnu_prod",
+    "username": "cnu_prod",
+    "passwordRef": "cnu-prod-db-password"
+  },
+  "components": {
+    "backend": {
+      "enabled": true,
+      "config": {
+        "jobs.enabled": true,
+        "java.maxHeapMb": 1024,
+        "proxy.trustMode": "launcher"
+      }
+    },
+    "manager": {
+      "enabled": true
+    },
+    "mobile": {
+      "enabled": true
+    },
+    "kiosk": {
+      "enabled": false
+    }
+  }
+}

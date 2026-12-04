@@ -1,0 +1,415 @@
+name: launcher
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'install/**'
+      - 'contracts/**'
+      - 'ci/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/launcher.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'install/**'
+      - 'contracts/**'
+      - 'ci/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/launcher.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run tests
+        run: cargo test --locked
+
+  windows-service:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        working-directory: .
+        run: cargo build --release --locked
+      - name: Install and exercise NSSM service
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "sma-service"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $dir "data") | Out-Null
+          $python = (Get-Command python).Source
+
+          Copy-Item "target\release\sma-launcher.exe" (Join-Path $dir "sma-launcher.exe")
+          choco install nssm -y --no-progress | Out-Null
+          $nssm = (Get-Command nssm).Source
+
+          $artifact = Join-Path $dir "data\artifacts\win\backend\current"
+          New-Item -ItemType Directory -Force -Path $artifact | Out-Null
+          @{
+            manifestVersion = "1"
+            release = @{ version = "1.0.0"; commit = ("a" * 40); createdAt = "2026-11-30T09:00:00Z" }
+            artifact = @{
+              id = "win-backend"
+              component = "backend"
+              tags = @("component:backend", "channel:stable")
+              platform = @{ os = "windows"; arch = "amd64" }
+              payload = @{ filename = "win.tar.gz"; sha256 = ("a" * 64); size = 1 }
+              runtime = @{
+                type = "process"
+                executable = "C:\Windows\System32\cmd.exe"
+                arguments = @("/C", $python, "-m", "http.server", "`${PORT}", "--bind", "127.0.0.1")
+                healthPath = "/"
+                stopTimeoutSeconds = 10
+              }
+            }
+          } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $artifact "manifest.json") -Encoding UTF8
+
+          $envdoc = @{
+            schemaVersion = "1"
+            slug = "win"
+            displayName = "Windows service test"
+            client = "cnu"
+            channel = "stable"
+            requireTags = @()
+            database = @{ mode = "external"; url = "jdbc:postgresql://db:5432/win"; username = "win"; passwordRef = "win-db" }
+            components = @{
+              backend = @{ enabled = $true }
+              manager = @{ enabled = $false }
+              mobile = @{ enabled = $false }
+              kiosk = @{ enabled = $false }
+            }
+          } | ConvertTo-Json -Depth 10
+
+          function Wait-Launcher {
+            for ($i = 0; $i -lt 40; $i++) {
+              try {
+                return Invoke-RestMethod -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/status" -TimeoutSec 2
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            throw "launcher service did not become ready"
+          }
+
+          try {
+            & $nssm install sma-launcher-ci "$dir\sma-launcher.exe" "--listen 127.0.0.1:8080 --state $dir\data\launcher.db --artifacts $dir\data\artifacts --logs $dir\data\logs"
+            & $nssm set sma-launcher-ci AppDirectory $dir
+            & $nssm set sma-launcher-ci AppKillProcessTree 0
+            & $nssm set sma-launcher-ci AppStopMethodSkip 7
+            & $nssm start sma-launcher-ci
+            $null = Wait-Launcher
+
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments" `
+              -ContentType "application/json" -Body $envdoc | Out-Null
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/start" | Out-Null
+            $before = Invoke-RestMethod -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/status"
+            $beforePid = ($before.components | Where-Object { $_.component -eq "backend" }).pid
+            Write-Output "before restart backend pid: $beforePid"
+
+            & $nssm restart sma-launcher-ci
+            Start-Sleep -Seconds 3
+            $null = Wait-Launcher
+            $after = Invoke-RestMethod -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/status"
+            $afterPid = ($after.components | Where-Object { $_.component -eq "backend" }).pid
+            Write-Output "after restart backend pid:  $afterPid"
+            if (-not $beforePid -or $beforePid -ne $afterPid) {
+              throw "backend PID changed across service restart: $beforePid -> $afterPid"
+            }
+
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/sma-neosco/api/v1/environments/win/stop" | Out-Null
+          }
+          finally {
+            & $nssm stop sma-launcher-ci 2>$null
+            & $nssm remove sma-launcher-ci confirm 2>$null
+          }
+
+  macos-service:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        working-directory: .
+        run: cargo build --release --locked
+      - name: Install and exercise launchd service
+        run: |
+          set -euo pipefail
+          PYTHON="$(command -v python3)"
+          sudo mkdir -p /usr/local/bin /usr/local/var/sma
+          sudo cp target/release/sma-launcher /usr/local/bin/sma-launcher
+          sudo cp install/com.wiseneosco.sma.launcher.plist /Library/LaunchDaemons/
+          # This job tests restart/adoption, not the sign-in UI.
+          sudo plutil -remove ProgramArguments.1 /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist
+          sudo plutil -remove ProgramArguments.1 /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist
+
+          ARTIFACT=/usr/local/var/sma/artifacts/mac/backend/current
+          sudo mkdir -p "$ARTIFACT/bin"
+          sudo tee "$ARTIFACT/manifest.json" >/dev/null <<JSON
+          {
+            "manifestVersion": "1",
+            "release": {
+              "version": "1.0.0",
+              "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "createdAt": "2026-11-30T09:00:00Z"
+            },
+            "artifact": {
+              "id": "mac-backend",
+              "component": "backend",
+              "tags": ["component:backend", "channel:stable"],
+              "platform": { "os": "macos", "arch": "arm64" },
+              "payload": {
+                "filename": "mac.tar.gz",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "size": 1,
+              },
+              "runtime": {
+                "type": "process",
+                "executable": "bin/server.sh",
+                "healthPath": "/",
+                "stopTimeoutSeconds": 10
+              }
+            }
+          }
+          JSON
+
+          sudo tee "$ARTIFACT/bin/server.sh" >/dev/null <<SH
+          #!/bin/sh
+          exec "$PYTHON" -m http.server "\${SMA_PORT}" --bind 127.0.0.1
+          SH
+          sudo chmod +x "$ARTIFACT/bin/server.sh"
+
+          ENV_DOC=$(cat <<'JSON'
+          {
+            "schemaVersion": "1",
+            "slug": "mac",
+            "displayName": "macOS service test",
+            "client": "cnu",
+            "channel": "stable",
+            "requireTags": [],
+            "database": {
+              "mode": "external",
+              "url": "jdbc:postgresql://db:5432/mac",
+              "username": "mac",
+              "passwordRef": "mac-db"
+            },
+            "components": {
+              "backend": { "enabled": true },
+              "manager": { "enabled": false },
+              "mobile": { "enabled": false },
+              "kiosk": { "enabled": false }
+            }
+          }
+          JSON
+          )
+
+          sudo launchctl bootstrap system /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist || true
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/status >/dev/null; then break; fi
+            sleep 1
+          done
+
+          curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments \
+            -H 'Content-Type: application/json' -d "$ENV_DOC" >/dev/null
+          curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/start >/dev/null
+          before="$(curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
+          echo "before restart backend pid: $before"
+
+          sudo launchctl kickstart -k system/com.wiseneosco.sma.launcher
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/status >/dev/null; then break; fi
+            sleep 1
+          done
+          after="$(curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
+          echo "after restart backend pid:  $after"
+          test "$before" = "$after" || { echo "backend PID changed across launchd restart"; sudo launchctl print system/com.wiseneosco.sma.launcher || true; exit 1; }
+
+          curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/stop >/dev/null
+          sudo launchctl bootout system /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist || true
+
+  package-linux:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package update asset
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf dist/launcher-linux-amd64.tar.gz -C target/release sma-launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sma-launcher-linux-amd64
+          path: dist/launcher-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  package-macos:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build universal binary
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create \
+            target/aarch64-apple-darwin/release/sma-launcher \
+            target/x86_64-apple-darwin/release/sma-launcher \
+            -output target/release/sma-launcher-universal
+          codesign --force --sign - target/release/sma-launcher-universal
+      - name: Create dmg
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
+          STAGE="dist/SMA Launcher"
+          mkdir -p "$STAGE"
+          cp target/release/sma-launcher-universal "$STAGE/sma-launcher"
+          cp install/macos-start.command "$STAGE/Start SMA Launcher.command"
+          cp install/macos-install-service.command "$STAGE/Install as Service.command"
+          cp install/com.wiseneosco.sma.launcher.plist "$STAGE/"
+          cp install/MACOS-README.txt "$STAGE/README.txt"
+          chmod +x "$STAGE/sma-launcher" "$STAGE/Start SMA Launcher.command" "$STAGE/Install as Service.command"
+          hdiutil create -volname "SMA Launcher" -srcfolder "$STAGE" -ov -format UDZO \
+            "dist/sma-launcher-$VERSION-macos-universal.dmg"
+          export CI_COMMIT_SHA="${GITHUB_SHA:-0000000000000000000000000000000000000000}"
+          export SMA_PLATFORM_OS=macos
+          export SMA_PLATFORM_ARCH=any
+          ./ci/package.sh launcher "$VERSION" "$STAGE/sma-launcher" \
+            "dist/launcher-macos.tar.gz" "component:launcher,channel:stable"
+      - name: Verify dmg contents
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
+          MOUNT="$RUNNER_TEMP/sma-dmg"
+          mkdir -p "$MOUNT"
+          trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach "dist/sma-launcher-$VERSION-macos-universal.dmg" \
+            -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
+          test -x "$MOUNT/sma-launcher"
+          test -f "$MOUNT/Start SMA Launcher.command"
+          test -f "$MOUNT/Install as Service.command"
+          test -f "$MOUNT/com.wiseneosco.sma.launcher.plist"
+          file "$MOUNT/sma-launcher" | grep -q 'universal binary'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sma-launcher-macos-universal
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  package-windows:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        working-directory: .
+        run: cargo build --release --locked
+      - name: Create zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $stage = "dist/SMA Launcher"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/sma-launcher.exe" "$stage/sma-launcher.exe"
+          Copy-Item "install/install-windows.ps1" "$stage/install-windows.ps1"
+          Copy-Item "install/WINDOWS-README.txt" "$stage/README.txt"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/sma-launcher-$version-windows-amd64.zip" -Force
+          tar -czf "dist/launcher-windows-amd64.tar.gz" -C $stage "sma-launcher.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sma-launcher-windows-amd64
+          path: |
+            dist/*.zip
+            dist/launcher-windows-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package-linux, package-macos, package-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Prepare release assets and manifest
+        env:
+          VERSION: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          mkdir -p release
+          cp dist/sma-launcher-linux-amd64/launcher-linux-amd64.tar.gz release/
+          cp dist/sma-launcher-macos-universal/launcher-macos.tar.gz release/launcher-macos-universal.tar.gz
+          cp dist/sma-launcher-macos-universal/*.dmg release/
+          cp dist/sma-launcher-windows-amd64/launcher-windows-amd64.tar.gz release/
+          cp dist/sma-launcher-windows-amd64/*.zip release/
+          VERSION="$VERSION" python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          def sha(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+          assets = [
+              ("linux", "amd64", "launcher-linux-amd64.tar.gz", "sma-launcher"),
+              ("macos", "any", "launcher-macos-universal.tar.gz", "bin/sma-launcher"),
+              ("windows", "amd64", "launcher-windows-amd64.tar.gz", "sma-launcher.exe"),
+          ]
+          manifest = {
+              "version": os.environ["VERSION"],
+              "assets": [
+                  {
+                      "os": os_name,
+                      "arch": arch,
+                      "name": name,
+                      "sha256": sha(pathlib.Path("release") / name),
+                      "binary": binary,
+                  }
+                  for os_name, arch, name, binary in assets
+              ],
+          }
+          pathlib.Path("release/launcher-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          gh release create "${{ github.ref_name }}" release/* \
+            --title "Neosco Launcher $VERSION" \
+            --notes "Launcher $VERSION. Public installers and update assets."

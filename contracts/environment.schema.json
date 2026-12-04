@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2019-09/schema",
+  "$id": "https://example.invalid/schemas/environment.schema.json",
+  "title": "SMA environment definition",
+  "description": "One fully separate environment managed by a launcher. Runtime state (desired state, ports, PIDs) is not part of this document.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "slug", "client", "channel", "database", "components"],
+  "properties": {
+    "schemaVersion": {
+      "const": "1"
+    },
+    "slug": {
+      "$ref": "#/$defs/slug"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "client": {
+      "$ref": "#/$defs/client"
+    },
+    "channel": {
+      "$ref": "#/$defs/channel"
+    },
+    "requireTags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/tag"
+      },
+      "default": []
+    },
+    "database": {
+      "$ref": "#/$defs/database"
+    },
+    "components": {
+      "$ref": "#/$defs/components"
+    }
+  },
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+      "not": {
+        "const": "sma-neosco"
+      }
+    },
+    "client": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "channel": {
+      "enum": ["stable", "preview"]
+    },
+    "tag": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9._-]*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "url", "username", "passwordRef"],
+      "properties": {
+        "mode": {
+          "enum": ["external", "compose"],
+          "description": "compose is provisional until gate B is decided."
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^jdbc:postgresql://",
+          "description": "Must not contain a password. Use passwordRef."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1
+        },
+        "passwordRef": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        }
+      }
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "channel": {
+          "$ref": "#/$defs/channel"
+        },
+        "config": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9._-]*$"
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean", "null"]
+          }
+        }
+      }
+    },
+    "components": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/component"
+        },
+        "manager": {
+          "$ref": "#/$defs/component"
+        },
+        "mobile": {
+          "$ref": "#/$defs/component"
+        },
+        "kiosk": {
+          "$ref": "#/$defs/component"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wiseneosco.sma.launcher</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/sma-launcher</string>
+        <string>--auth</string>
+        <string>password</string>
+        <string>--listen</string>
+        <string>0.0.0.0:8080</string>
+        <string>--state</string>
+        <string>/usr/local/var/sma/launcher.db</string>
+        <string>--artifacts</string>
+        <string>/usr/local/var/sma/artifacts</string>
+        <string>--logs</string>
+        <string>/usr/local/var/sma/logs</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <!-- Launcher restarts must not kill the adopted backend children. -->
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>StandardOutPath</key>
+    <string>/usr/local/var/sma/launcher.log</string>
+    <key>StandardErrorPath</key>
+    <string>/usr/local/var/sma/launcher.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>SMA_PROXY_KEY</key>
+        <string>replace-with-a-generated-key</string>
+        <key>SMA_PUBLIC_SCHEME</key>
+        <string>https</string>
+    </dict>
+</dict>
+</plist>

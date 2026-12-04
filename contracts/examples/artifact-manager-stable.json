@@ -1,0 +1,49 @@
+{
+  "manifestVersion": "1",
+  "release": {
+    "version": "3.4.0",
+    "commit": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+    "createdAt": "2026-11-30T09:00:00Z",
+    "pipeline": "woodpecker-1234"
+  },
+  "artifact": {
+    "id": "manager-3.4.0",
+    "component": "manager",
+    "description": "SMA web manager static build.",
+    "tags": [
+      "component:manager",
+      "channel:stable"
+    ],
+    "platform": {
+      "os": "any",
+      "arch": "any"
+    },
+    "payload": {
+      "filename": "sma-manager-3.4.0.tar.gz",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "size": 2311440,
+      "mediaType": "application/gzip"
+    },
+    "runtime": {
+      "type": "static",
+      "root": "dist",
+      "spa": true
+    },
+    "config": {
+      "fields": [
+        {
+          "key": "apiBase",
+          "type": "string",
+          "required": true,
+          "public": true,
+          "description": "Backend API base path for this environment."
+        },
+        {
+          "key": "environmentLabel",
+          "type": "string",
+          "public": true
+        }
+      ]
+    }
+  }
+}
