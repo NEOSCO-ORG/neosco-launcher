@@ -62,7 +62,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-fn signed_index(state: &MockState, channel: &str) -> ArtifactIndex {
+fn index(state: &MockState, channel: &str) -> ArtifactIndex {
     let artifacts = state.artifacts.lock().unwrap();
     let entries = artifacts
         .iter()
@@ -101,7 +101,7 @@ async fn download(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if let Some(channel) = path.strip_suffix("/index.json") {
-        return Json(signed_index(&state, channel)).into_response();
+        return Json(index(&state, channel)).into_response();
     }
     let artifacts = state.artifacts.lock().unwrap();
     for artifact in artifacts.iter() {

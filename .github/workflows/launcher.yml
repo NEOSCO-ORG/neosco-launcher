@@ -157,6 +157,7 @@ jobs:
       - name: Install and exercise launchd service
         run: |
           set -euo pipefail
+          trap 'echo "=== launcher stderr ==="; sudo cat /usr/local/var/sma/launcher.err.log 2>/dev/null || true; echo "=== launcher stdout ==="; sudo cat /usr/local/var/sma/launcher.log 2>/dev/null || true' ERR
           PYTHON="$(command -v python3)"
           sudo mkdir -p /usr/local/bin /usr/local/var/sma
           sudo cp target/release/sma-launcher /usr/local/bin/sma-launcher
@@ -183,7 +184,7 @@ jobs:
               "payload": {
                 "filename": "mac.tar.gz",
                 "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "size": 1,
+                "size": 1
               },
               "runtime": {
                 "type": "process",
@@ -231,8 +232,11 @@ jobs:
             sleep 1
           done
 
-          curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments \
-            -H 'Content-Type: application/json' -d "$ENV_DOC" >/dev/null
+          status="$(curl -sS -o /tmp/sma-env.json -w '%{http_code}' -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments \
+            -H 'Content-Type: application/json' -d "$ENV_DOC")"
+          echo "create environment: HTTP $status"
+          cat /tmp/sma-env.json
+          test "$status" = "201"
           curl -fsS -X POST http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/start >/dev/null
           before="$(curl -fsS http://127.0.0.1:8080/sma-neosco/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
           echo "before restart backend pid: $before"

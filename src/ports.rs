@@ -1,5 +1,3 @@
-use std::net::TcpListener;
-
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
@@ -109,9 +107,20 @@ impl PortRange {
     }
 }
 
-/// True when a listener can be bound on loopback.
+/// True when a listener can be bound on loopback. SO_REUSEADDR lets the probe
+/// ignore TIME_WAIT sockets while still failing on an active listener.
 pub fn port_available(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    let Ok(socket) = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    ) else {
+        return false;
+    };
+    let _ = socket.set_reuse_address(true);
+    socket
+        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+        .is_ok()
 }
 
 pub fn block_conflicts(base: u16, block_size: u16) -> Vec<u16> {
@@ -205,6 +214,7 @@ pub fn allocate_port(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     #[test]
     fn parses_and_aligns_blocks() {
@@ -225,6 +235,13 @@ mod tests {
         assert!(allocate_block(&range, &[41000], Some(41000)).is_err());
         assert!(allocate_block(&range, &[41000], Some(41008)).is_ok());
         assert!(allocate_block(&range, &[41000], Some(41007)).is_err());
+    }
+
+    #[test]
+    fn detects_active_listeners() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(!port_available(port));
     }
 
     #[test]

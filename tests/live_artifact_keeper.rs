@@ -12,7 +12,7 @@ use sma_launcher::release::ReleaseClient;
 /// SMA_LIVE_AK_VERSION=0.0.0-test
 /// ```
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_signed_index_resolve_and_download() {
+async fn live_index_resolve_and_download() {
     let Ok(url) = std::env::var("SMA_LIVE_AK_URL") else {
         return;
     };

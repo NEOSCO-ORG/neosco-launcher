@@ -41,6 +41,10 @@ fn environment(slug: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn environment_port_blocks_are_allocated_checked_and_released() {
     let directory = tempfile::tempdir().unwrap();
+    let start = (44000u16..=44900)
+        .step_by(8)
+        .find(|base| (0..24).all(|offset| sma_launcher::ports::port_available(base + offset)))
+        .expect("a free three-block range");
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let supervisor = Arc::new(
         Supervisor::new(
@@ -51,7 +55,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
             "http".into(),
         )
         .unwrap()
-        .with_port_range(PortRange::parse("44000-44099", 8).unwrap()),
+        .with_port_range(PortRange::parse(&format!("{start}-{}", start + 99), 8).unwrap()),
     );
     let app = build_app(supervisor);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -77,8 +81,8 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
     let text = response.text().await.unwrap();
     assert_eq!(status, 201, "{text}");
     let first: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(first["portBase"], 44000);
-    assert_eq!(first["portEnd"], 44007);
+    assert_eq!(first["portBase"], start);
+    assert_eq!(first["portEnd"], start + 7);
 
     let response = client
         .post(format!("{base}/environments"))
@@ -88,11 +92,11 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
         .unwrap();
     assert_eq!(response.status(), 201);
     let second: Value = response.json().await.unwrap();
-    assert_eq!(second["portBase"], 44008);
+    assert_eq!(second["portBase"], start + 8);
 
     let response = client
         .post(format!("{base}/ports/check"))
-        .json(&json!({"base": 44016}))
+        .json(&json!({"base": start + 16}))
         .send()
         .await
         .unwrap();
@@ -101,7 +105,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
 
     let response = client
         .put(format!("{base}/environments/cnu-prod/ports"))
-        .json(&json!({"base": 44016}))
+        .json(&json!({"base": start + 16}))
         .send()
         .await
         .unwrap();
@@ -109,7 +113,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
 
     let response = client
         .put(format!("{base}/environments/cnu-test/ports"))
-        .json(&json!({"base": 44016}))
+        .json(&json!({"base": start + 16}))
         .send()
         .await
         .unwrap();
@@ -131,7 +135,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
         .await
         .unwrap();
     assert_eq!(ports["environments"].as_array().unwrap().len(), 1);
-    assert_eq!(ports["environments"][0]["base"], 44016);
+    assert_eq!(ports["environments"][0]["base"], start + 16);
 
     server.abort();
 }

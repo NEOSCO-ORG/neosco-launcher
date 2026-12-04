@@ -23,6 +23,12 @@ pub fn extract_tar_gz(archive_path: &Path, target: &Path) -> Result<()> {
         entry.unpack_in(target)?;
     }
     flatten_single_root(target)?;
+    Ok(())
+}
+
+/// Extract an application artifact archive and require its manifest.
+pub fn extract_artifact_tar_gz(archive_path: &Path, target: &Path) -> Result<()> {
+    extract_tar_gz(archive_path, target)?;
     if !target.join("manifest.json").exists() {
         bail!("archive does not contain manifest.json");
     }
@@ -30,9 +36,6 @@ pub fn extract_tar_gz(archive_path: &Path, target: &Path) -> Result<()> {
 }
 
 fn flatten_single_root(target: &Path) -> Result<()> {
-    if target.join("manifest.json").exists() {
-        return Ok(());
-    }
     let entries: Vec<_> = std::fs::read_dir(target)?.filter_map(Result::ok).collect();
     if entries.len() == 1 && entries[0].path().is_dir() {
         let root = entries[0].path();
@@ -73,7 +76,7 @@ mod tests {
         std::fs::write(&flat, archive(&[("manifest.json", b"{}")])).unwrap();
         let target = directory.path().join("flat");
         std::fs::create_dir_all(&target).unwrap();
-        extract_tar_gz(&flat, &target).unwrap();
+        extract_artifact_tar_gz(&flat, &target).unwrap();
         assert!(target.join("manifest.json").exists());
 
         let nested = directory.path().join("nested.tar.gz");
@@ -84,9 +87,24 @@ mod tests {
         .unwrap();
         let target = directory.path().join("nested");
         std::fs::create_dir_all(&target).unwrap();
-        extract_tar_gz(&nested, &target).unwrap();
+        extract_artifact_tar_gz(&nested, &target).unwrap();
         assert!(target.join("manifest.json").exists());
         assert!(target.join("dist/index.html").exists());
+    }
+
+    #[test]
+    fn extracts_launcher_archive_without_manifest() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("launcher.tar.gz");
+        std::fs::write(&path, archive(&[("sma-launcher", b"binary")])).unwrap();
+        let target = directory.path().join("launcher");
+        std::fs::create_dir_all(&target).unwrap();
+        extract_tar_gz(&path, &target).unwrap();
+        assert_eq!(
+            std::fs::read(target.join("sma-launcher")).unwrap(),
+            b"binary"
+        );
+        assert!(extract_artifact_tar_gz(&path, &target).is_err());
     }
 
     fn malicious_archive(name: &[u8], data: &[u8]) -> Vec<u8> {

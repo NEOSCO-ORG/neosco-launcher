@@ -1061,7 +1061,7 @@ impl Supervisor {
 
         let download = component_dir.join(format!(".download-{}", &artifact.sha256[..8]));
         release.download(&artifact, &download).await?;
-        let extracted = crate::archive::extract_tar_gz(&download, &target);
+        let extracted = crate::archive::extract_artifact_tar_gz(&download, &target);
         let _ = std::fs::remove_file(&download);
         extracted?;
         let manifest = load_manifest(&target)?;
