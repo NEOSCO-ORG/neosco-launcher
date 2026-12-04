@@ -728,6 +728,8 @@ struct ReleaseConfigBody {
 
 async fn put_release_config(
     State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<ReleaseConfigBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let url = body.url.trim();
@@ -736,6 +738,11 @@ async fn put_release_config(
             "release URL must start with http:// or https://",
         ));
     }
+    let repo = body.repo.clone();
+    let token_changed = body
+        .token
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
     state
         .supervisor
         .configure_release(crate::release::ReleaseConfig {
@@ -744,11 +751,46 @@ async fn put_release_config(
             token: body.token,
         })
         .map_err(ApiError::from)?;
+    let mut event = AuditEvent::new(
+        actor_label(&state, &headers),
+        "registry",
+        "info",
+        "release.configured",
+        "artifact source updated",
+    );
+    event.details = Some(json!({
+        "url": url,
+        "repo": repo,
+        "tokenChanged": token_changed,
+    }));
+    event.source_ip = Some(address.ip().to_string());
+    event.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(event);
     Ok(Json(release_status_json(&state)))
 }
 
-async fn delete_release_config(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+async fn delete_release_config(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
     state.supervisor.clear_release_config()?;
+    let mut event = AuditEvent::new(
+        actor_label(&state, &headers),
+        "registry",
+        "info",
+        "release.disconnected",
+        "artifact source removed",
+    );
+    event.source_ip = Some(address.ip().to_string());
+    event.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(event);
     Ok(StatusCode::NO_CONTENT)
 }
 
