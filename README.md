@@ -37,8 +37,9 @@ Environment port blocks default to `41000-41999`, block size 8. See
 
 Public launcher installers are attached to
 [GitHub Releases](https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest):
-`.deb`/`.AppImage` for Linux, `.dmg` for macOS (Intel and Apple Silicon), and `.exe`
-for Windows x64.
+`.deb`/`.AppImage` for Linux, one universal `.dmg` for macOS (Intel and Apple
+Silicon), and `.exe` for Windows x64. The macOS desktop DMG contains a normal
+`.app`; the headless build is `launcher-macos-universal.tar.gz`, not a DMG.
 
 The desktop app starts the launcher engine on an ephemeral loopback port and
 opens the existing UI in a native window. The **Open Web UI in browser** menu
