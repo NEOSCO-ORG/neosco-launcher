@@ -2,6 +2,8 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
+<link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Neosco Launcher</title>
 <style>
@@ -50,7 +52,7 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
 </head>
 <body>
 <header>
-  <div><h1>Neosco Launcher</h1><span id="count"></span></div>
+  <div><h1><img src="/neosco-launcher/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:8px">Neosco Launcher</h1><span id="count"></span></div>
   <form method="post" action="/neosco-launcher/logout"><button class="logout" type="submit">sign out</button></form>
 </header>
 <main>
@@ -733,6 +735,8 @@ const LOGIN_PAGE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
+<link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Neosco Launcher · Sign in</title>
 <style>
@@ -749,7 +753,7 @@ const LOGIN_PAGE: &str = r#"<!doctype html>
 </head>
 <body>
 <form method="post" action="/neosco-launcher/login">
-  <h1>Neosco Launcher</h1>
+  <h1><img src="/neosco-launcher/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:8px">Neosco Launcher</h1>
   <p>Enter the admin password, or the admin token when this installation uses one.</p>
   <!--error-->
   <input type="password" name="password" autocomplete="current-password" autofocus required>
@@ -763,6 +767,8 @@ const SETUP_PAGE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
+<link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Neosco Launcher · First run</title>
 <style>
@@ -779,7 +785,7 @@ const SETUP_PAGE: &str = r#"<!doctype html>
 </head>
 <body>
 <form method="post" action="/neosco-launcher/setup">
-  <h1>Create the admin password</h1>
+  <h1><img src="/neosco-launcher/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:8px">Create the admin password</h1>
   <p>First run. This password protects the launcher UI and control API on this machine.</p>
   <!--error-->
   <input type="password" name="password" minlength="8" autocomplete="new-password" placeholder="password (8+ characters)" autofocus required>
@@ -821,6 +827,8 @@ pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
+<link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Scheduled maintenance</title>
@@ -838,7 +846,7 @@ pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String
 </head>
 <body>
 <main>
-  <h1>Maintenance in progress</h1>
+  <h1><img src="/neosco-launcher/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:8px">Maintenance in progress</h1>
   <p>{message}</p>
   <dl>
     <dt>Starts</dt><dd>{starts}</dd>
@@ -909,6 +917,8 @@ pub fn public_status_html(status: &PublicStatus) -> String {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
+<link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Neosco service status</title>
@@ -941,7 +951,7 @@ pub fn public_status_html(status: &PublicStatus) -> String {
 </head>
 <body>
 <header class="page">
-  <h1>Neosco service status</h1>
+  <h1><img src="/neosco-launcher/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:8px">Neosco service status</h1>
   <div class="meta">Generated {generated}. Public summary only.</div>
 </header>
 <main>{cards}</main>

@@ -91,8 +91,10 @@ fn main() {
             )?;
             let menu = Menu::with_items(app, &[&web_ui])?;
             app.set_menu(menu)?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("Neosco Launcher")
+                .icon(icon)?
                 .inner_size(1280.0, 860.0)
                 .build()?;
             if prefs.web_ui_enabled {

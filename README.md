@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" height="96" alt="Neosco Launcher">
+
 # Neosco Launcher
 
 Neosco Launcher: one public listener, environment supervision, static/process
