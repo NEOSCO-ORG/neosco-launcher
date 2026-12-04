@@ -65,7 +65,7 @@ fn main() {
             ];
             let sidecar = app.shell().sidecar("sma-launcher")?;
             eprintln!("spawning launcher sidecar");
-            let (mut rx, child) = sidecar.args(args).spawn()?;
+            let (mut rx, child) = sidecar.args(args).kill_on_drop(true).spawn()?;
             eprintln!("launcher sidecar spawned");
             tauri::async_runtime::spawn(async move {
                 while let Some(event) = rx.recv().await {
