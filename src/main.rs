@@ -109,7 +109,7 @@ struct Args {
     #[arg(
         long,
         env = "SMA_LAUNCHER_UPDATE_REPO",
-        default_value = "hChauhan4862/neosco-launcher"
+        default_value = "NEOSCO-ORG/neosco-launcher"
     )]
     update_repo: String,
     #[arg(long, env = "SMA_TLS_CERT")]

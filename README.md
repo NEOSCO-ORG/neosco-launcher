@@ -33,7 +33,7 @@ Environment port blocks default to `41000-41999`, block size 8. See
 ## Releases
 
 Public launcher installers are attached to
-[GitHub Releases](https://github.com/hChauhan4862/neosco-launcher/releases/latest).
+[GitHub Releases](https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest).
 
 Private application artifacts come from the artifact domain and client-specific
 read token entered manually on first launch. They are not stored in this

@@ -36,7 +36,7 @@ uses `AppKillProcessTree 0`; a PID change is a failure.
 Self-update:
 
 ```powershell
-sma-launcher.exe --self-update --update-repo hChauhan4862/neosco-launcher
+sma-launcher.exe --self-update --update-repo NEOSCO-ORG/neosco-launcher
 Restart-Service sma-launcher
 ```
 
@@ -53,7 +53,7 @@ honored; if the backend PID changes, report it.
 Self-update:
 
 ```bash
-sma-launcher --self-update --update-repo hChauhan4862/neosco-launcher
+sma-launcher --self-update --update-repo NEOSCO-ORG/neosco-launcher
 sudo launchctl kickstart -k system/com.wiseneosco.sma.launcher
 ```
 
