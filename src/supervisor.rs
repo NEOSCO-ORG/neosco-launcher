@@ -1052,6 +1052,7 @@ impl Supervisor {
             .unwrap_or(BackupPolicyRecord {
                 policy: BackupPolicy::default(),
                 last_backup_at: None,
+                unlocked: false,
             });
         if policy.policy.before_deploy {
             self.backup_environment(slug).await?;
@@ -1345,13 +1346,16 @@ impl Supervisor {
         if self.store.get_environment(slug)?.is_none() {
             bail!("unknown environment {slug}");
         }
-        Ok(self
+        let mut record = self
             .store
             .get_backup_policy(slug)?
             .unwrap_or(BackupPolicyRecord {
                 policy: BackupPolicy::default(),
                 last_backup_at: None,
-            }))
+                unlocked: false,
+            });
+        record.unlocked = self.backup_key(slug).is_ok();
+        Ok(record)
     }
 
     pub fn set_backup_policy(&self, slug: &str, policy: &BackupPolicy) -> Result<()> {

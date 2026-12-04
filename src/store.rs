@@ -69,6 +69,8 @@ pub struct BackupPolicyRecord {
     pub policy: BackupPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_backup_at: Option<String>,
+    #[serde(default)]
+    pub unlocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -750,6 +752,7 @@ impl Store {
                             encrypt: row.get::<_, i64>(6)? != 0,
                         },
                         last_backup_at: row.get(5)?,
+                        unlocked: false,
                     })
                 },
             )

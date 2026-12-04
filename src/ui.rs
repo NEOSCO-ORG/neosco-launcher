@@ -582,7 +582,9 @@ async function loadBackupPanel() {
     form.elements.retention.value = policy.retention || 7;
     form.elements.password.value = '';
     form.elements.confirm.value = '';
-    state.textContent = policy.encrypt ? 'encryption enabled; key is needed for each backup/restore' : 'unencrypted';
+    state.textContent = policy.encrypt
+      ? (record.unlocked ? 'encryption enabled and unlocked for this session' : 'encryption enabled and locked; enter the password to backup or restore')
+      : 'unencrypted';
     const backups = await api('/environments/' + encodeURIComponent(slug) + '/backups');
     if (!backups.length) {
       list.innerHTML = '<p class="empty">No backups yet.</p>';
