@@ -8,21 +8,25 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'install/**'
+      - 'desktop/**'
       - 'contracts/**'
       - 'ci/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/launcher.yml'
+      - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'src/**'
       - 'tests/**'
       - 'install/**'
+      - 'desktop/**'
       - 'contracts/**'
       - 'ci/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/launcher.yml'
+      - '.github/workflows/desktop.yml'
   workflow_dispatch:
 
 concurrency:
