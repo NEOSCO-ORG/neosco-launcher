@@ -120,6 +120,8 @@ struct Args {
     tls_key: Option<PathBuf>,
     #[arg(long, env = "SMA_LAUNCHER_ADMIN_TOKEN")]
     admin_token: Option<String>,
+    #[arg(long, env = "SMA_LAUNCHER_ADDRESS_FILE")]
+    address_file: Option<PathBuf>,
     /// `password` enables the first-run setup and sign-in screen; `none` keeps
     /// the control API open (use only on loopback).
     #[arg(long, env = "SMA_LAUNCHER_AUTH", default_value = "none")]
@@ -303,6 +305,9 @@ async fn main() -> Result<()> {
 
     match (args.tls_cert, args.tls_key) {
         (Some(cert), Some(key)) => {
+            if let Some(path) = &args.address_file {
+                std::fs::write(path, address.to_string())?;
+            }
             let _ = rustls::crypto::ring::default_provider().install_default();
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
             let handle = axum_server::Handle::new();
@@ -318,6 +323,20 @@ async fn main() -> Result<()> {
         }
         (None, None) => {
             let listener = tokio::net::TcpListener::bind(address).await?;
+            let local = listener.local_addr()?;
+            if let Some(path) = &args.address_file {
+                std::fs::write(path, local.to_string())?;
+            }
+            let mut listening = sma_launcher::store::AuditEvent::new(
+                "system",
+                "security",
+                "info",
+                "launcher.listening",
+                format!("launcher listening on {local}"),
+            );
+            listening.details = Some(serde_json::json!({ "address": local.to_string() }));
+            supervisor.audit(listening);
+            info!(%local, "SMA launcher listening");
             axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),

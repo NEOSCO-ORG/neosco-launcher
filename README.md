@@ -8,6 +8,7 @@ and a first-run admin UI.
 
 ```text
 src/             supervisor, proxy, release client, UI, ports, store
+desktop/         Tauri 2 desktop shell for Linux/macOS/Windows
 tests/           integration, auth, backup, ports, live artifact source
 install/         macOS/Windows/Linux service installers
 contracts/       environment, artifact, component-config, launcher API
@@ -33,7 +34,13 @@ Environment port blocks default to `41000-41999`, block size 8. See
 ## Releases and updates
 
 Public launcher installers are attached to
-[GitHub Releases](https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest).
+[GitHub Releases](https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest):
+`.deb`/`.AppImage` for Linux, `.dmg` for macOS, and `.exe` for Windows.
+
+The desktop app starts the launcher engine on an ephemeral loopback port and
+opens the existing UI in a native window. The **Open Web UI in browser** menu
+item is off by default; the engine does not advertise a fixed browser URL until
+the user enables it.
 
 Launcher updates are **explicit user actions**. There is no background or
 automatic self-update:

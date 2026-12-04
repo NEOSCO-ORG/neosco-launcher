@@ -16,3 +16,6 @@ release-private*
 .t3/
 *.tsbuildinfo
 __pycache__/
+
+desktop/src-tauri/binaries/
+desktop/src-tauri/gen/
