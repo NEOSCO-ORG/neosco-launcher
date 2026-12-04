@@ -9,7 +9,15 @@ ext=""
 case "$triple" in
   *windows*) ext=".exe" ;;
 esac
+engine="$root/target/$profile/sma-launcher$ext"
+expected="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
+actual="$("$engine" --version | awk '{print $2}')"
+if [ "$actual" != "$expected" ]; then
+  echo "engine version $actual does not match package version $expected" >&2
+  echo "run: cargo build --profile $profile --locked" >&2
+  exit 1
+fi
 mkdir -p "$here/src-tauri/binaries"
-cp "$root/target/$profile/sma-launcher$ext" "$here/src-tauri/binaries/sma-launcher-$triple$ext"
+cp "$engine" "$here/src-tauri/binaries/sma-launcher-$triple$ext"
 chmod +x "$here/src-tauri/binaries/sma-launcher-$triple$ext" 2>/dev/null || true
 echo "sidecar: $here/src-tauri/binaries/sma-launcher-$triple$ext"
