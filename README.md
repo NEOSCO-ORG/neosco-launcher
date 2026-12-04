@@ -52,7 +52,15 @@ neosco-launcher --update-launcher
 ```
 
 The updater uses the GitHub release API and its `sha256:` asset digest. It does
-not require a `launcher-manifest.json`.
+not require a `launcher-manifest.json`. The previous binary is kept; roll back
+explicitly with:
+
+```bash
+neosco-launcher --rollback-launcher
+```
+
+Artifact indexes are versioned. The launcher records the highest accepted
+sequence per repository and channel and rejects a lower sequence as a rollback.
 
 Private application artifacts come from the artifact domain and client-specific
 read token entered manually on first launch. Registry credentials can be changed
@@ -62,6 +70,10 @@ GitHub Actions.
 The launcher keeps an append-only SQLite activity log for auth, configuration,
 environment, port, backup, maintenance, update, and API actions. It survives
 restarts and upgrades; see the Activity panel or `GET /api/v1/activity`.
+
+Backups are written with a SHA-256 sidecar and verified before restore. Restore
+refuses a modified or truncated backup. Crash restarts use exponential backoff
+capped at five minutes.
 
 ## Docs
 

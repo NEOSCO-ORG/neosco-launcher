@@ -113,6 +113,8 @@ struct Args {
     check_launcher_update: bool,
     #[arg(long, env = "NEOSCO_LAUNCHER_UPDATE", default_value_t = false)]
     update_launcher: bool,
+    #[arg(long, env = "NEOSCO_LAUNCHER_ROLLBACK", default_value_t = false)]
+    rollback_launcher: bool,
     #[arg(
         long,
         env = "NEOSCO_LAUNCHER_UPDATE_REPO",

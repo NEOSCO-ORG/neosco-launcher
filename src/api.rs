@@ -808,7 +808,7 @@ async fn release_artifacts(
         .supervisor
         .release_client()
         .ok_or_else(|| ApiError::conflict("release source is not configured"))?;
-    let component = query.component.as_deref().unwrap_or("launcher");
+    let component = query.component.as_deref();
     let channel = query.channel.as_deref().unwrap_or("stable");
     let index = release
         .fetch_index(channel)
@@ -817,7 +817,7 @@ async fn release_artifacts(
     let artifacts: Vec<_> = index
         .artifacts
         .into_iter()
-        .filter(|artifact| artifact.component == component)
+        .filter(|artifact| component.is_none_or(|wanted| artifact.component == wanted))
         .collect();
     Ok(Json(json!({
         "channel": index.channel,
@@ -1226,7 +1226,8 @@ async fn restore_backup(
     state
         .supervisor
         .restore_environment(&slug, &body.name)
-        .await?;
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
     Ok(Json(json!({
         "ok": true,
         "restored": body.name,

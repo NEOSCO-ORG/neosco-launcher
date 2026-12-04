@@ -123,6 +123,7 @@ pub struct Supervisor {
     client: reqwest::Client,
     events: broadcast::Sender<LauncherEvent>,
     restart_after: tokio::sync::Mutex<HashMap<String, Instant>>,
+    restart_counts: tokio::sync::Mutex<HashMap<String, u32>>,
 }
 
 impl Supervisor {
@@ -155,6 +156,7 @@ impl Supervisor {
                 .build()?,
             events,
             restart_after: tokio::sync::Mutex::new(HashMap::new()),
+            restart_counts: tokio::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -618,24 +620,33 @@ impl Supervisor {
                 let Some(pid) = runtime.pid else {
                     continue;
                 };
+                let key = format!("{}:{name}", record.slug);
                 if process_alive(pid) && runtime.port.map(port_open).unwrap_or(false) {
+                    self.restart_counts.lock().await.remove(&key);
                     continue;
                 }
 
-                let key = format!("{}:{name}", record.slug);
                 let now = Instant::now();
-                {
+                let delay = {
                     let mut guard = self.restart_after.lock().await;
                     if guard.get(&key).is_some_and(|next| *next > now) {
                         continue;
                     }
-                    guard.insert(key.clone(), now + Duration::from_secs(10));
-                }
+                    let mut counts = self.restart_counts.lock().await;
+                    let attempt = counts.entry(key.clone()).or_insert(0);
+                    *attempt += 1;
+                    let delay = restart_backoff(*attempt);
+                    guard.insert(key.clone(), now + delay);
+                    delay
+                };
 
                 self.emit(
                     Some(&record.slug),
                     "component.crashed",
-                    &format!("{name} pid {pid} is not healthy; restarting"),
+                    &format!(
+                        "{name} pid {pid} is not healthy; restarting in {}s",
+                        delay.as_secs()
+                    ),
                 );
                 self.store.update_component_state(
                     &record.slug,
@@ -1046,9 +1057,16 @@ impl Supervisor {
             .ok_or_else(|| anyhow!("release source is not configured"))?;
         let channel = record.document.channel_for(name);
         let channel_name = channel.as_tag().trim_start_matches("channel:");
-        let artifact = release
-            .resolve(name, channel_name, version.as_deref())
+        let sequence_key = format!("release.sequence.{}.{}", release.repo, channel_name);
+        let minimum_sequence = self
+            .store
+            .get_setting(&sequence_key)?
+            .and_then(|value| value.parse::<u64>().ok());
+        let (artifact, sequence) = release
+            .resolve_checked(name, channel_name, version.as_deref(), minimum_sequence)
             .await?;
+        self.store
+            .set_setting(&sequence_key, &sequence.to_string())?;
 
         let component_dir = self.component_dir(slug, name);
         let releases_dir = component_dir.join("releases");
@@ -1296,7 +1314,8 @@ impl Supervisor {
         };
         for backup in backups.into_iter().skip(retention) {
             let path = self.backups_dir(slug).join(&backup.name);
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_file_name(format!("{}.sha256", backup.name)));
         }
     }
 
@@ -1378,6 +1397,13 @@ impl Supervisor {
         }
 
         result?;
+        let digest = crate::backup::sha256_file(&destination)?;
+        let file_name = destination
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        let sidecar = destination.with_file_name(format!("{file_name}.sha256"));
+        std::fs::write(&sidecar, format!("{digest}  {file_name}\n"))?;
         let size = std::fs::metadata(&destination)?.len();
         let policy = self
             .store
@@ -1416,6 +1442,10 @@ impl Supervisor {
             if !entry.file_type()?.is_file() {
                 continue;
             }
+            let file_name = entry.file_name();
+            if file_name.to_string_lossy().ends_with(".sha256") {
+                continue;
+            }
             let metadata = entry.metadata()?;
             backups.push(BackupInfo {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -1445,6 +1475,17 @@ impl Supervisor {
         let source = self.backups_dir(slug).join(name);
         if !source.is_file() {
             bail!("backup {name} does not exist");
+        }
+        let sidecar = source.with_file_name(format!("{name}.sha256"));
+        if sidecar.is_file() {
+            let contents = std::fs::read_to_string(&sidecar)?;
+            let expected = contents.split_whitespace().next().unwrap_or_default();
+            let actual = crate::backup::sha256_file(&source)?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                bail!("backup {name} failed its SHA-256 integrity check");
+            }
+        } else {
+            tracing::warn!(%name, "backup has no SHA-256 sidecar; restoring legacy backup");
         }
         let stopped = self.stop_running_components(slug).await?;
         let base_dir = stopped
@@ -1815,6 +1856,12 @@ fn component_environment(
         }
     }
     env
+}
+
+fn restart_backoff(attempt: u32) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(6);
+    let seconds = 5u64.saturating_mul(1u64 << exponent).min(300);
+    Duration::from_secs(seconds)
 }
 
 fn listener_accepts(listen: &str) -> bool {

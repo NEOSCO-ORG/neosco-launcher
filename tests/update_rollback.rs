@@ -663,3 +663,19 @@ async fn rollback_api_returns_409_when_schema_is_too_new() {
     server.abort();
     mock_server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_a_lower_index_sequence() {
+    let state = MockState {
+        token: "release-token".into(),
+        artifacts: Arc::new(Mutex::new(Vec::new())),
+    };
+    let (url, server) = start_mock(state).await;
+    let client = ReleaseClient::new(url, "site-test".into(), "release-token".into()).unwrap();
+    let error = client
+        .resolve_checked("app", "stable", None, Some(2))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("index rollback"), "{error}");
+    server.abort();
+}

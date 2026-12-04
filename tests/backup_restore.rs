@@ -167,6 +167,10 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
     let name = backup["name"].as_str().unwrap().to_string();
     assert!(name.ends_with(".mv.db.gz"), "name: {name}");
     assert!(backup["size"].as_u64().unwrap() > 0);
+    let backup_path = supervisor.backups_dir("backup").join(&name);
+    assert!(backup_path
+        .with_file_name(format!("{name}.sha256"))
+        .is_file());
 
     let list: serde_json::Value = client
         .get(format!("{base}/backups"))
@@ -192,6 +196,24 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
         std::fs::read(&database_file).unwrap(),
         b"changed database content"
     );
+
+    let original_backup = std::fs::read(&backup_path).unwrap();
+    let mut tampered = original_backup.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xff;
+    std::fs::write(&backup_path, &tampered).unwrap();
+    let response = client
+        .post(format!("{base}/restore"))
+        .json(&json!({ "name": name, "confirm": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409, "{}", response.text().await.unwrap());
+    assert_eq!(
+        std::fs::read(&database_file).unwrap(),
+        b"changed database content"
+    );
+    std::fs::write(&backup_path, &original_backup).unwrap();
 
     let response = client
         .post(format!("{base}/restore"))

@@ -115,13 +115,9 @@ async fn backup_policy_compresses_and_retains() {
     assert_eq!(response.status(), 201, "{}", response.text().await.unwrap());
     let name = std::fs::read_dir(artifacts.join(".backups/policy"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .into_owned();
-    assert!(name.ends_with(".mv.db.gz"), "filename: {name}");
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|name| name.ends_with(".mv.db.gz"))
+        .expect("backup file");
 
     let list: serde_json::Value = client
         .get(format!("{base}/backups"))

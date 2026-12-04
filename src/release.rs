@@ -128,6 +128,40 @@ impl ReleaseClient {
         version: Option<&str>,
     ) -> Result<IndexEntry> {
         let index = self.fetch_index(channel).await?;
+        self.resolve_from_index(index, component, channel, version)
+    }
+
+    /// Resolve with a monotonic index-sequence guard. A lower sequence than the
+    /// last accepted one is treated as a rollback and rejected.
+    pub async fn resolve_checked(
+        &self,
+        component: &str,
+        channel: &str,
+        version: Option<&str>,
+        minimum_sequence: Option<u64>,
+    ) -> Result<(IndexEntry, u64)> {
+        let index = self.fetch_index(channel).await?;
+        if let Some(minimum) = minimum_sequence {
+            if index.sequence < minimum {
+                bail!(
+                    "index rollback for repository {} channel {channel}: got sequence {}, previously accepted {minimum}",
+                    self.repo,
+                    index.sequence
+                );
+            }
+        }
+        let sequence = index.sequence;
+        let entry = self.resolve_from_index(index, component, channel, version)?;
+        Ok((entry, sequence))
+    }
+
+    pub fn resolve_from_index(
+        &self,
+        index: ArtifactIndex,
+        component: &str,
+        channel: &str,
+        version: Option<&str>,
+    ) -> Result<IndexEntry> {
         let os = platform_os();
         let arch = platform_arch();
         let mut candidates: Vec<IndexEntry> = index

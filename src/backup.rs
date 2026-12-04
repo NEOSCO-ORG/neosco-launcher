@@ -10,6 +10,14 @@ use anyhow::{bail, Context, Result};
 
 use crate::domain::Database;
 
+pub fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 pub fn h2_file(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("jdbc:h2:file:")?;
     let path = rest.split(';').next()?.trim();

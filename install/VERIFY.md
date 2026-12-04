@@ -38,6 +38,7 @@ Self-update:
 ```powershell
 neosco-launcher.exe --check-launcher-update --update-repo NEOSCO-ORG/neosco-launcher
 neosco-launcher.exe --update-launcher --update-repo NEOSCO-ORG/neosco-launcher
+neosco-launcher.exe --rollback-launcher
 Restart-Service neosco-launcher
 ```
 
@@ -56,6 +57,7 @@ Self-update:
 ```bash
 neosco-launcher --check-launcher-update --update-repo NEOSCO-ORG/neosco-launcher
 neosco-launcher --update-launcher --update-repo NEOSCO-ORG/neosco-launcher
+neosco-launcher --rollback-launcher
 sudo launchctl kickstart -k system/com.neosco.launcher
 ```
 
