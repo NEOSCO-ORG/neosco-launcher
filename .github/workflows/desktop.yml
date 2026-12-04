@@ -23,9 +23,13 @@ jobs:
         run: |
           cargo build --release --locked
           ./desktop/prepare-sidecar.sh release
-      - name: Build desktop bundles
+      - name: Build deb
         working-directory: desktop
-        run: npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+        run: npx --yes @tauri-apps/cli@2 build --bundles deb
+      - name: Build AppImage
+        working-directory: desktop
+        continue-on-error: true
+        run: npx --yes @tauri-apps/cli@2 build --bundles appimage
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-linux
@@ -36,7 +40,7 @@ jobs:
           retention-days: 14
 
   macos:
-    runs-on: macos-13
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -99,4 +103,4 @@ jobs:
           done
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null
           find dist -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' \) -print0 \
-            | xargs -0 gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber
+            | xargs -0 -r gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber

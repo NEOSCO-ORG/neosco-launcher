@@ -394,4 +394,4 @@ jobs:
           cp dist/sma-launcher-windows-amd64/*.zip release/
           gh release create "${{ github.ref_name }}" release/* \
             --title "Neosco Launcher $VERSION" \
-            --notes "Launcher $VERSION. Public installers and update assets."
+            --notes "Launcher $VERSION. Public installers, update assets, and desktop bundles."
