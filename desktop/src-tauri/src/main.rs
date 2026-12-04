@@ -9,6 +9,29 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_shell::ShellExt;
 
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+struct DesktopPrefs {
+    #[serde(default)]
+    web_ui_enabled: bool,
+}
+
+fn prefs_path(data: &Path) -> std::path::PathBuf {
+    data.join("desktop.json")
+}
+
+fn load_prefs(data: &Path) -> DesktopPrefs {
+    std::fs::read_to_string(prefs_path(data))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_prefs(data: &Path, prefs: &DesktopPrefs) {
+    if let Ok(text) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(prefs_path(data), text + "\n");
+    }
+}
+
 struct Engine {
     child: Mutex<Option<CommandChild>>,
     url: String,
@@ -23,6 +46,7 @@ fn main() {
             std::fs::create_dir_all(&data)?;
             let address_file = data.join("engine.addr");
             let _ = std::fs::remove_file(&address_file);
+            let prefs = load_prefs(&data);
             let args = vec![
                 "--listen".to_string(),
                 "127.0.0.1:0".to_string(),
@@ -62,7 +86,7 @@ fn main() {
                 "web-ui",
                 "Open Web UI in browser",
                 true,
-                false,
+                prefs.web_ui_enabled,
                 None::<&str>,
             )?;
             let menu = Menu::with_items(app, &[&web_ui])?;
@@ -71,6 +95,9 @@ fn main() {
                 .title("Neosco Launcher")
                 .inner_size(1280.0, 860.0)
                 .build()?;
+            if prefs.web_ui_enabled {
+                let _ = open::that(&url);
+            }
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -81,6 +108,15 @@ fn main() {
                     .and_then(|item| item.as_check_menuitem().cloned())
                     .and_then(|item| item.is_checked().ok())
                     .unwrap_or(false);
+                let data = app.path().app_data_dir().ok();
+                if let Some(data) = &data {
+                    save_prefs(
+                        data,
+                        &DesktopPrefs {
+                            web_ui_enabled: checked,
+                        },
+                    );
+                }
                 if checked {
                     if let Some(engine) = app.try_state::<Engine>() {
                         let _ = open::that(&engine.url);

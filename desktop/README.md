@@ -27,6 +27,9 @@ cargo tauri build
 Tauri's `externalBin`. The browser-facing Web UI is off by default; use the
 desktop menu item to open it in the system browser.
 
+The **Open Web UI in browser** preference is stored in `desktop.json` in the
+same app-data directory. It is off by default.
+
 The desktop app stores its engine in the platform app-data directory. On Linux
 that is normally `~/.local/share/com.neosco.launcher/`. The SQLite database,
 activity history, artifacts, logs, and master key live there and survive app
