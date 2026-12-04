@@ -42,6 +42,10 @@ apps survive and are re-adopted.
 
 ## macOS (launchd)
 
+For normal desktop use, install the universal desktop `.dmg` from GitHub
+Releases. The launchd section below is only for a headless service
+installation.
+
 ```bash
 sudo install -m 0755 neosco-launcher /usr/local/bin/neosco-launcher
 sudo install -d /usr/local/var/neosco
