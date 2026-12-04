@@ -1931,7 +1931,7 @@ dependencies = [
 
 [[package]]
 name = "neosco-launcher-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "open",
  "serde",

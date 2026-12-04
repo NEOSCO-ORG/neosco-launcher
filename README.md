@@ -49,6 +49,10 @@ automatic self-update:
 ```bash
 neosco-launcher --check-launcher-update
 neosco-launcher --update-launcher
+
+# Preview channel
+neosco-launcher --check-launcher-update --update-channel preview
+neosco-launcher --update-launcher --update-channel preview
 ```
 
 The updater uses the GitHub release API and its `sha256:` asset digest. It does
@@ -72,13 +76,16 @@ environment, port, backup, maintenance, update, and API actions. It survives
 restarts and upgrades; see the Activity panel or `GET /api/v1/activity`.
 
 Backups are written with a SHA-256 sidecar and verified before restore. Restore
-refuses a modified or truncated backup. Crash restarts use exponential backoff
-capped at five minutes.
+refuses a modified or truncated backup. Encrypted backups use a password entered
+in the Backups panel; the password is not stored, and the derived key is held in
+memory only for the current launcher process. Crash restarts use exponential
+backoff capped at five minutes. See [backups](docs/operations/backups.md).
 
 ## Docs
 
 - [Ports](docs/operations/ports.md)
 - [Private artifact source](docs/operations/artifact-source.md)
 - [Activity log](docs/operations/activity-log.md)
+- [Backups](docs/operations/backups.md)
 - [Launcher API](contracts/launcher-api.md)
 - [Routes](contracts/routes.md)

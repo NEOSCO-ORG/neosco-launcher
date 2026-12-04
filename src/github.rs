@@ -19,6 +19,10 @@ pub struct Release {
     pub tag_name: String,
     #[serde(default)]
     pub body: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
     pub assets: Vec<Asset>,
 }
 
@@ -71,6 +75,43 @@ impl GithubReleases {
             );
         }
         response.json().await.context("parse GitHub release")
+    }
+
+    pub async fn latest_for_channel(&self, channel: &str) -> Result<Release> {
+        match channel {
+            "stable" => self.latest().await,
+            "preview" => self
+                .list(30)
+                .await?
+                .into_iter()
+                .find(|release| !release.draft)
+                .ok_or_else(|| anyhow::anyhow!("no preview release is available")),
+            other => bail!("unsupported update channel {other}; use stable or preview"),
+        }
+    }
+
+    pub async fn list(&self, limit: usize) -> Result<Vec<Release>> {
+        let url = format!(
+            "https://api.github.com/repos/{}/{}/releases?per_page={}",
+            self.owner,
+            self.repo,
+            limit.clamp(1, 100)
+        );
+        let response = self
+            .client
+            .get(url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .context("GitHub release list")?;
+        if !response.status().is_success() {
+            bail!(
+                "GitHub release list returned {}: {}",
+                response.status(),
+                response.text().await.unwrap_or_default()
+            );
+        }
+        response.json().await.context("parse GitHub releases")
     }
 
     pub async fn asset(&self, release: &Release, name: &str) -> Result<Asset> {
@@ -195,6 +236,8 @@ mod tests {
         Release {
             tag_name: "v1.2.3".into(),
             body: Some("notes".into()),
+            draft: false,
+            prerelease: false,
             assets: vec![
                 Asset {
                     name: "launcher-linux-amd64.tar.gz".into(),

@@ -197,6 +197,10 @@ pub fn build_app_full_with_auth(
         )
         .route("/environments/{slug}/backups", get(list_backups))
         .route("/environments/{slug}/backup", post(create_backup))
+        .route(
+            "/environments/{slug}/backup/unlock",
+            post(unlock_backup).delete(lock_backup),
+        )
         .route("/environments/{slug}/restore", post(restore_backup))
         .route("/environments/{slug}/update", post(update_environment))
         .route("/environments/{slug}/rollback", post(rollback_environment))
@@ -1195,8 +1199,44 @@ async fn create_backup(
     State(state): State<AppState>,
     AxumPath(slug): AxumPath<String>,
 ) -> Result<(StatusCode, Json<BackupInfo>), ApiError> {
-    let info = state.supervisor.backup_environment(&slug).await?;
+    let info = state
+        .supervisor
+        .backup_environment(&slug)
+        .await
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.contains("backup encryption is locked") {
+                ApiError::conflict(text)
+            } else {
+                ApiError::from(error)
+            }
+        })?;
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+struct UnlockBackupRequest {
+    password: String,
+}
+
+async fn unlock_backup(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<UnlockBackupRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state
+        .supervisor
+        .unlock_backup(&slug, &body.password)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(Json(json!({ "unlocked": true })))
+}
+
+async fn lock_backup(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.supervisor.lock_backup(&slug);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1204,6 +1244,8 @@ struct RestoreRequest {
     name: String,
     #[serde(default)]
     confirm: bool,
+    #[serde(default)]
+    password: Option<String>,
 }
 
 async fn restore_backup(
@@ -1225,7 +1267,7 @@ async fn restore_backup(
     }
     state
         .supervisor
-        .restore_environment(&slug, &body.name)
+        .restore_environment(&slug, &body.name, body.password.as_deref())
         .await
         .map_err(|error| ApiError::conflict(error.to_string()))?;
     Ok(Json(json!({

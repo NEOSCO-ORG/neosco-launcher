@@ -117,7 +117,12 @@ pub fn restore(
         }
         let lock = path.with_extension("lock.db");
         let _ = std::fs::remove_file(lock);
-        if source.to_string_lossy().ends_with(".gz") {
+        use std::io::Read;
+        let mut probe = File::open(source).with_context(|| format!("open {}", source.display()))?;
+        let mut magic = [0u8; 2];
+        let gzip = probe.read_exact(&mut magic).is_ok() && magic == [0x1f, 0x8b];
+        drop(probe);
+        if gzip {
             let input = File::open(source).with_context(|| format!("open {}", source.display()))?;
             let mut decoder = GzDecoder::new(input);
             let mut output =

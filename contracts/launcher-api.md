@@ -199,6 +199,8 @@ No database URLs, ports, PIDs, paths, or secrets are returned.
 |---|---|---|
 | `GET` | `/environments/{slug}/backups` | list stored backups |
 | `POST` | `/environments/{slug}/backup` | create a backup now |
+| `POST` | `/environments/{slug}/backup/unlock` | unlock encrypted backups for this launcher session |
+| `DELETE` | `/environments/{slug}/backup/unlock` | remove the in-memory backup key |
 | `POST` | `/environments/{slug}/restore` | restore a backup explicitly |
 | `GET` | `/environments/{slug}/backup-policy` | read the backup policy |
 | `PUT` | `/environments/{slug}/backup-policy` | replace the backup policy |
@@ -207,8 +209,9 @@ Restore body:
 
 ```json
 {
-  "name": "20261130T120000Z-site-prod.mv.db",
-  "confirm": true
+  "name": "20261130T120000Z-site-prod.mv.db.enc",
+  "confirm": true,
+  "password": "backup password"
 }
 ```
 
@@ -224,7 +227,8 @@ Backup policy:
   "enabled": true,
   "intervalHours": 24,
   "retention": 7,
-  "beforeDeploy": true
+  "beforeDeploy": true,
+  "encrypt": true
 }
 ```
 
@@ -232,6 +236,14 @@ Backup policy:
 - `intervalHours`: minimum time between periodic backups.
 - `retention`: keep the newest N backup files.
 - `beforeDeploy`: take a backup before a process-component update.
+- `encrypt`: encrypt new backups with a password-derived AES-256-GCM key. The
+  password is never stored; the key is kept in memory only after an unlock call.
+
+Unlock body:
+
+```json
+{ "password": "backup password" }
+```
 
 Backups stay on the launcher host (`.backups/<slug>/`) and are compressed as
 `.mv.db.gz` for H2. There is no release source upload endpoint; off-host backup is not configured.

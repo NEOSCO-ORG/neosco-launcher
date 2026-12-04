@@ -5,6 +5,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -124,6 +126,7 @@ pub struct Supervisor {
     events: broadcast::Sender<LauncherEvent>,
     restart_after: tokio::sync::Mutex<HashMap<String, Instant>>,
     restart_counts: tokio::sync::Mutex<HashMap<String, u32>>,
+    backup_keys: std::sync::Mutex<HashMap<String, [u8; 32]>>,
 }
 
 impl Supervisor {
@@ -157,6 +160,7 @@ impl Supervisor {
             events,
             restart_after: tokio::sync::Mutex::new(HashMap::new()),
             restart_counts: tokio::sync::Mutex::new(HashMap::new()),
+            backup_keys: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -1273,6 +1277,70 @@ impl Supervisor {
         })
     }
 
+    fn backup_salt(&self, slug: &str) -> Result<Option<Vec<u8>>> {
+        self.store
+            .get_setting(&format!("backup.salt.{slug}"))?
+            .map(|value| STANDARD.decode(value).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn unlock_backup(&self, slug: &str, password: &str) -> Result<()> {
+        if password.trim().is_empty() {
+            bail!("backup password is required");
+        }
+        if self.store.get_environment(slug)?.is_none() {
+            bail!("unknown environment {slug}");
+        }
+        let salt = match self.backup_salt(slug)? {
+            Some(salt) => salt,
+            None => {
+                let salt = crate::backup_crypto::new_salt().to_vec();
+                self.store
+                    .set_setting(&format!("backup.salt.{slug}"), &STANDARD.encode(&salt))?;
+                let check = crate::backup_crypto::key_check(password, &salt)?;
+                self.store
+                    .set_setting(&format!("backup.key_check.{slug}"), &check)?;
+                salt
+            }
+        };
+        let check = self
+            .store
+            .get_setting(&format!("backup.key_check.{slug}"))?
+            .ok_or_else(|| anyhow!("backup encryption key check is missing"))?;
+        crate::backup_crypto::verify_key_check(password, &salt, &check)?;
+        let key = crate::backup_crypto::derive_key(password, &salt)?;
+        self.backup_keys
+            .lock()
+            .unwrap()
+            .insert(slug.to_string(), key);
+        self.emit(
+            Some(slug),
+            "backup.unlocked",
+            "backup encryption unlocked for this launcher session",
+        );
+        Ok(())
+    }
+
+    pub fn lock_backup(&self, slug: &str) {
+        self.backup_keys.lock().unwrap().remove(slug);
+        self.emit(
+            Some(slug),
+            "backup.locked",
+            "backup encryption key removed from memory",
+        );
+    }
+
+    fn backup_key(&self, slug: &str) -> Result<[u8; 32]> {
+        self.backup_keys
+            .lock()
+            .unwrap()
+            .get(slug)
+            .copied()
+            .ok_or_else(|| {
+                anyhow!("backup encryption is locked; enter the backup password to unlock it")
+            })
+    }
+
     pub fn backup_policy(&self, slug: &str) -> Result<BackupPolicyRecord> {
         if self.store.get_environment(slug)?.is_none() {
             bail!("unknown environment {slug}");
@@ -1295,6 +1363,12 @@ impl Supervisor {
         }
         if policy.retention == 0 {
             bail!("retention must be at least 1");
+        }
+        if policy.encrypt && self.backup_key(slug).is_err() {
+            bail!("unlock backup encryption before enabling encrypted backups");
+        }
+        if !policy.encrypt {
+            self.backup_keys.lock().unwrap().remove(slug);
         }
         self.store.set_backup_policy(slug, policy)?;
         self.emit(
@@ -1364,6 +1438,10 @@ impl Supervisor {
             .store
             .get_environment(slug)?
             .ok_or_else(|| anyhow!("unknown environment {slug}"))?;
+        let policy = self.backup_policy(slug)?.policy;
+        if policy.encrypt {
+            self.backup_key(slug)?;
+        }
         let stopped = self.stop_running_components(slug).await?;
         let base_dir = stopped
             .first()
@@ -1371,55 +1449,74 @@ impl Supervisor {
             .unwrap_or_else(|| self.artifacts_dir.clone());
 
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-        let name = crate::backup::backup_file_name(&record.document.database.url, slug, &stamp);
+        let base_name =
+            crate::backup::backup_file_name(&record.document.database.url, slug, &stamp);
+        let name = if policy.encrypt {
+            format!("{base_name}.enc")
+        } else {
+            base_name
+        };
         let directory = self.backups_dir(slug);
         std::fs::create_dir_all(&directory)?;
         let destination = directory.join(&name);
-        let password = self.database_password(&record);
+        let temporary = directory.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4()));
+        let db_password = self.database_password(&record);
         let result = crate::backup::backup(
             &record.document.database,
-            password.as_deref(),
-            &destination,
+            db_password.as_deref(),
+            &temporary,
             &base_dir,
         );
 
-        for name in stopped {
+        for stopped_name in stopped {
             if record
                 .document
-                .component(&name)
+                .component(&stopped_name)
                 .map(|component| component.enabled)
                 .unwrap_or(false)
             {
-                if let Err(error) = self.start_component(&record, &name).await {
-                    warn!(slug, component = %name, %error, "component restart after backup failed");
+                if let Err(error) = self.start_component(&record, &stopped_name).await {
+                    warn!(slug, component = %stopped_name, %error, "component restart after backup failed");
                 }
             }
         }
 
-        result?;
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+
+        if policy.encrypt {
+            let key = self.backup_key(slug)?;
+            let salt = self
+                .backup_salt(slug)?
+                .ok_or_else(|| anyhow!("backup encryption salt is missing"))?;
+            if let Err(error) =
+                crate::backup_crypto::encrypt_file_with_key(&key, &salt, &temporary, &destination)
+            {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(error);
+            }
+            let _ = std::fs::remove_file(&temporary);
+        } else {
+            std::fs::rename(&temporary, &destination)?;
+        }
+
         let digest = crate::backup::sha256_file(&destination)?;
-        let file_name = destination
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_else(|| name.clone());
-        let sidecar = destination.with_file_name(format!("{file_name}.sha256"));
-        std::fs::write(&sidecar, format!("{digest}  {file_name}\n"))?;
+        let sidecar = destination.with_file_name(format!("{name}.sha256"));
+        std::fs::write(&sidecar, format!("{digest}  {name}\n"))?;
         let size = std::fs::metadata(&destination)?.len();
-        let policy = self
-            .store
-            .get_backup_policy(slug)?
-            .unwrap_or(BackupPolicyRecord {
-                policy: BackupPolicy::default(),
-                last_backup_at: None,
-            });
-        self.prune_backups(slug, policy.policy.retention);
+        self.prune_backups(slug, policy.retention);
         if let Err(error) = self.store.set_last_backup(slug, &now()) {
             warn!(slug, %error, "failed to record last backup time");
         }
         self.emit(
             Some(slug),
             "database.backup",
-            &format!("database backup {name} ({size} bytes)"),
+            &format!(
+                "database backup {name} ({size} bytes, encrypted={})",
+                policy.encrypt
+            ),
         );
         Ok(BackupInfo {
             name,
@@ -1464,7 +1561,12 @@ impl Supervisor {
         Ok(backups)
     }
 
-    pub async fn restore_environment(&self, slug: &str, name: &str) -> Result<()> {
+    pub async fn restore_environment(
+        &self,
+        slug: &str,
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<()> {
         if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
             bail!("invalid backup name");
         }
@@ -1487,31 +1589,51 @@ impl Supervisor {
         } else {
             tracing::warn!(%name, "backup has no SHA-256 sidecar; restoring legacy backup");
         }
+
+        let encrypted = crate::backup_crypto::is_encrypted(&source)?;
+        let (restore_source, temporary) = if encrypted {
+            let password = password
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!("this backup is encrypted; enter its password to restore")
+                })?;
+            let temporary =
+                source.with_file_name(format!(".{name}.restore-{}", uuid::Uuid::new_v4()));
+            crate::backup_crypto::decrypt_file(password, &source, &temporary)
+                .map_err(|error| anyhow!("cannot decrypt backup {name}: {error}"))?;
+            (temporary.clone(), Some(temporary))
+        } else {
+            (source.clone(), None)
+        };
+
         let stopped = self.stop_running_components(slug).await?;
         let base_dir = stopped
             .first()
             .map(|name| self.artifact_dir(slug, name))
             .unwrap_or_else(|| self.artifacts_dir.clone());
 
-        let password = self.database_password(&record);
+        let db_password = self.database_password(&record);
         let result = crate::backup::restore(
             &record.document.database,
-            password.as_deref(),
-            &source,
+            db_password.as_deref(),
+            &restore_source,
             &base_dir,
         );
 
-        for name in stopped {
+        for stopped_name in stopped {
             if record
                 .document
-                .component(&name)
+                .component(&stopped_name)
                 .map(|component| component.enabled)
                 .unwrap_or(false)
             {
-                if let Err(error) = self.start_component(&record, &name).await {
-                    warn!(slug, component = %name, %error, "component restart after restore failed");
+                if let Err(error) = self.start_component(&record, &stopped_name).await {
+                    warn!(slug, component = %stopped_name, %error, "component restart after restore failed");
                 }
             }
+        }
+        if let Some(temporary) = temporary {
+            let _ = std::fs::remove_file(temporary);
         }
 
         result?;

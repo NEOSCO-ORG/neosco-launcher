@@ -244,6 +244,68 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
         .unwrap();
     assert_eq!(response.status(), 400);
 
+    supervisor.unlock_backup("backup", "backup-secret").unwrap();
+    let mut policy = supervisor.backup_policy("backup").unwrap().policy;
+    policy.encrypt = true;
+    supervisor.set_backup_policy("backup", &policy).unwrap();
+    let encrypted = supervisor.backup_environment("backup").await.unwrap();
+    assert!(encrypted.name.ends_with(".enc"), "{}", encrypted.name);
+    assert!(supervisor
+        .backups_dir("backup")
+        .join(format!("{}.sha256", encrypted.name))
+        .is_file());
+    std::fs::write(&database_file, b"changed again").unwrap();
+    assert!(supervisor
+        .restore_environment("backup", &encrypted.name, Some("wrong"))
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&database_file).unwrap(), b"changed again");
+    assert!(supervisor
+        .restore_environment("backup", &encrypted.name, None)
+        .await
+        .is_err());
+    supervisor
+        .restore_environment("backup", &encrypted.name, Some("backup-secret"))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&database_file).unwrap(),
+        b"original database content"
+    );
+
+    let response = client
+        .post(format!("{base}/backup/unlock"))
+        .json(&json!({ "password": "backup-secret" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response = client.post(format!("{base}/backup")).send().await.unwrap();
+    assert_eq!(response.status(), 201, "{}", response.text().await.unwrap());
+    let http_backup: serde_json::Value = response.json().await.unwrap();
+    let http_name = http_backup["name"].as_str().unwrap();
+    assert!(http_name.ends_with(".enc"), "{http_name}");
+    std::fs::write(&database_file, b"changed over http").unwrap();
+    let response = client
+        .post(format!("{base}/restore"))
+        .json(&json!({ "name": http_name, "confirm": true, "password": "wrong" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409, "{}", response.text().await.unwrap());
+    assert_eq!(std::fs::read(&database_file).unwrap(), b"changed over http");
+    let response = client
+        .post(format!("{base}/restore"))
+        .json(&json!({ "name": http_name, "confirm": true, "password": "backup-secret" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    assert_eq!(
+        std::fs::read(&database_file).unwrap(),
+        b"original database content"
+    );
+
     supervisor.stop_environment("backup").await.unwrap();
     server.abort();
 }

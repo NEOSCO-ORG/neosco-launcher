@@ -121,6 +121,13 @@ struct Args {
         default_value = "NEOSCO-ORG/neosco-launcher"
     )]
     update_repo: String,
+    #[arg(
+        long,
+        env = "NEOSCO_LAUNCHER_UPDATE_CHANNEL",
+        default_value = "stable",
+        value_parser = ["stable", "preview"]
+    )]
+    update_channel: String,
     #[arg(long, env = "NEOSCO_TLS_CERT")]
     tls_cert: Option<PathBuf>,
     #[arg(long, env = "NEOSCO_TLS_KEY")]
@@ -180,7 +187,8 @@ async fn main() -> Result<()> {
     }
 
     if args.check_launcher_update {
-        let info = neosco_launcher::launcher_update::check(&args.update_repo).await?;
+        let info = neosco_launcher::launcher_update::check(&args.update_repo, &args.update_channel)
+            .await?;
         println!("{}", serde_json::to_string_pretty(&info)?);
         return Ok(());
     }
@@ -189,17 +197,22 @@ async fn main() -> Result<()> {
             "updating the launcher from GitHub release repository {}",
             args.update_repo
         );
-        let outcome = neosco_launcher::launcher_update::run(&args.update_repo).await?;
+        let outcome =
+            neosco_launcher::launcher_update::run(&args.update_repo, &args.update_channel).await?;
         if let Ok(store) = neosco_launcher::store::Store::open(&args.state) {
             let mut event = neosco_launcher::store::AuditEvent::new(
                 "cli",
                 "security",
                 "info",
                 "launcher.updated",
-                format!("launcher updated to {}", outcome.version),
+                format!(
+                    "launcher updated to {} on channel {}",
+                    outcome.version, args.update_channel
+                ),
             );
             event.details = Some(serde_json::json!({
                 "version": outcome.version,
+                "channel": args.update_channel,
                 "asset": outcome.asset,
                 "sha256": outcome.sha256,
             }));

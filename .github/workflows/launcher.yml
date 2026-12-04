@@ -395,6 +395,10 @@ jobs:
           cp dist/neosco-launcher-macos-universal/*.dmg release/
           cp dist/neosco-launcher-windows-amd64/launcher-windows-amd64.tar.gz release/
           cp dist/neosco-launcher-windows-amd64/*.zip release/
-          gh release create "${{ github.ref_name }}" release/* \
+          PRERELEASE=""
+          case "$VERSION" in
+            *-*) PRERELEASE="--prerelease" ;;
+          esac
+          gh release create "${{ github.ref_name }}" release/* $PRERELEASE \
             --title "Neosco Launcher $VERSION" \
             --notes "Launcher $VERSION. Public installers, update assets, and desktop bundles."

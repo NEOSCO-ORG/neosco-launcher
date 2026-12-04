@@ -47,6 +47,8 @@ pub struct BackupPolicy {
     pub interval_hours: u64,
     pub retention: usize,
     pub before_deploy: bool,
+    #[serde(default)]
+    pub encrypt: bool,
 }
 
 impl Default for BackupPolicy {
@@ -56,6 +58,7 @@ impl Default for BackupPolicy {
             interval_hours: 24,
             retention: 7,
             before_deploy: false,
+            encrypt: false,
         }
     }
 }
@@ -257,6 +260,7 @@ impl Store {
                 interval_hours INTEGER NOT NULL,
                 retention INTEGER NOT NULL,
                 before_deploy INTEGER NOT NULL,
+                encrypt INTEGER NOT NULL DEFAULT 0,
                 upload INTEGER NOT NULL,
                 last_backup_at TEXT,
                 FOREIGN KEY (slug) REFERENCES environments(slug) ON DELETE CASCADE
@@ -342,6 +346,17 @@ impl Store {
             .any(|column| column == "port_base")
         {
             conn.execute("ALTER TABLE environments ADD COLUMN port_base INTEGER", [])?;
+        }
+        let policy_columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(backup_policy)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect();
+        if !policy_columns.iter().any(|column| column == "encrypt") {
+            conn.execute(
+                "ALTER TABLE backup_policy ADD COLUMN encrypt INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         let event_columns: Vec<String> = conn
             .prepare("PRAGMA table_info(events)")?
@@ -723,7 +738,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let row = conn
             .query_row(
-                "SELECT enabled, interval_hours, retention, before_deploy, upload, last_backup_at FROM backup_policy WHERE slug = ?1",
+                "SELECT enabled, interval_hours, retention, before_deploy, upload, last_backup_at, encrypt FROM backup_policy WHERE slug = ?1",
                 params![slug],
                 |row| {
                     Ok(BackupPolicyRecord {
@@ -732,6 +747,7 @@ impl Store {
                             interval_hours: row.get::<_, i64>(1)? as u64,
                             retention: row.get::<_, i64>(2)? as usize,
                             before_deploy: row.get::<_, i64>(3)? != 0,
+                            encrypt: row.get::<_, i64>(6)? != 0,
                         },
                         last_backup_at: row.get(5)?,
                     })
@@ -745,20 +761,22 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"INSERT INTO backup_policy
-                 (slug, enabled, interval_hours, retention, before_deploy, upload, last_backup_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL)
+                 (slug, enabled, interval_hours, retention, before_deploy, encrypt, upload, last_backup_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL)
                ON CONFLICT(slug) DO UPDATE SET
                  enabled = excluded.enabled,
                  interval_hours = excluded.interval_hours,
                  retention = excluded.retention,
                  before_deploy = excluded.before_deploy,
+                 encrypt = excluded.encrypt,
                  upload = 0"#,
             params![
                 slug,
                 policy.enabled as i64,
                 policy.interval_hours as i64,
                 policy.retention as i64,
-                policy.before_deploy as i64
+                policy.before_deploy as i64,
+                policy.encrypt as i64
             ],
         )?;
         Ok(())

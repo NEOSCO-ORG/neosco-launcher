@@ -4,19 +4,22 @@ use anyhow::{bail, Context, Result};
 
 use crate::github::{release_version, select_asset, GithubReleases};
 
-pub async fn check(repository: &str) -> Result<serde_json::Value> {
+pub async fn check(repository: &str, channel: &str) -> Result<serde_json::Value> {
     let (owner, repo) = repository
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("update repository must be owner/repo"))?;
     let github = GithubReleases::new(owner, repo)?;
-    let release = github.latest().await?;
+    let release = github.latest_for_channel(channel).await?;
     let latest = release_version(&release);
     let current = env!("CARGO_PKG_VERSION").to_string();
+    let (update_available, downgrade) = version_status(&current, &latest)?;
     let asset = select_asset(&release)?;
     Ok(serde_json::json!({
         "currentVersion": current,
         "latestVersion": latest,
-        "updateAvailable": latest != current,
+        "channel": channel,
+        "updateAvailable": update_available,
+        "downgrade": downgrade,
         "notes": release.body,
         "asset": asset.name,
         "rollbackAvailable": std::env::current_exe()
@@ -24,6 +27,12 @@ pub async fn check(repository: &str) -> Result<serde_json::Value> {
             .map(|path| path.with_extension("previous").is_file())
             .unwrap_or(false),
     }))
+}
+
+fn version_status(current: &str, latest: &str) -> Result<(bool, bool)> {
+    let current = semver::Version::parse(current)?;
+    let latest = semver::Version::parse(latest)?;
+    Ok((latest > current, latest < current))
 }
 
 #[derive(Debug, Clone)]
@@ -35,12 +44,12 @@ pub struct UpdateOutcome {
 
 /// Downloads and installs a launcher update. This is only called from an
 /// explicit CLI/desktop action; there is no background or self-update path.
-pub async fn run(repository: &str) -> Result<UpdateOutcome> {
+pub async fn run(repository: &str, channel: &str) -> Result<UpdateOutcome> {
     let (owner, repo) = repository
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("update repository must be owner/repo"))?;
     let github = GithubReleases::new(owner, repo)?;
-    let release = github.latest().await?;
+    let release = github.latest_for_channel(channel).await?;
     let latest = release_version(&release);
     let selected = select_asset(&release)?;
     let asset = github.asset(&release, selected.name).await?;
@@ -148,6 +157,13 @@ pub fn install_binary(new_binary: &Path, current_exe: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_versions_without_string_ordering() {
+        assert_eq!(version_status("0.9.0", "0.10.0").unwrap(), (true, false));
+        assert_eq!(version_status("1.0.0", "1.0.0").unwrap(), (false, false));
+        assert_eq!(version_status("1.1.0", "1.0.9").unwrap(), (false, true));
+    }
 
     #[test]
     fn keeps_the_previous_binary_and_can_roll_back() {

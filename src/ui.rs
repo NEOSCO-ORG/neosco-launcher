@@ -87,6 +87,32 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
   </section>
 
   <section class="env">
+    <div class="row"><strong>Backups</strong><span id="backup-state" class="meta">select an environment</span></div>
+    <div class="inline">
+      <select id="backup-env" onchange="loadBackupPanel()"></select>
+      <button onclick="loadBackupPanel()">refresh</button>
+    </div>
+    <form id="backup-policy" class="form" autocomplete="off">
+      <div class="checks">
+        <label><input type="checkbox" name="enabled"> scheduled backups</label>
+        <label><input type="checkbox" name="beforeDeploy"> before deploy</label>
+        <label><input type="checkbox" name="encrypt"> encrypt backups</label>
+      </div>
+      <input name="intervalHours" type="number" min="1" value="24" placeholder="interval hours">
+      <input name="retention" type="number" min="1" value="7" placeholder="retention">
+      <input class="full" name="password" type="password" placeholder="backup password (required to enable encryption)" autocomplete="new-password">
+      <input class="full" name="confirm" type="password" placeholder="confirm backup password" autocomplete="new-password">
+      <div id="backup-message" class="message"></div>
+      <div class="actions full">
+        <button class="primary" type="submit">Save policy</button>
+        <button type="button" onclick="backupNow()">Backup now</button>
+        <button type="button" onclick="lockBackup()">Lock encryption</button>
+      </div>
+    </form>
+    <div id="backup-list" class="meta">No environment selected.</div>
+  </section>
+
+  <section class="env">
     <div class="row"><strong>System check</strong><button onclick="runDoctor()">Run doctor</button></div>
     <div id="doctor-body" class="meta"></div>
   </section>
@@ -252,6 +278,13 @@ async function removeEnvironment(slug) {
 
 function render(environments) {
   document.getElementById('count').textContent = environments.length + ' environment(s)';
+  const backupSelect = document.getElementById('backup-env');
+  const selectedBackup = backupSelect.value;
+  backupSelect.innerHTML = '<option value="">select environment</option>' +
+    environments.map((environment) => `<option value="${esc(environment.slug)}">${esc(environment.slug)}</option>`).join('');
+  if (environments.some((environment) => environment.slug === selectedBackup)) {
+    backupSelect.value = selectedBackup;
+  }
   if (!environments.length) {
     root.className = 'empty env';
     root.textContent = 'No environments yet. Create one above.';
@@ -512,6 +545,154 @@ async function loadActivity() {
   }
 }
 
+function backupSlug() {
+  return document.getElementById('backup-env').value;
+}
+
+function backupMessage(text, error) {
+  const element = document.getElementById('backup-message');
+  element.textContent = text;
+  element.className = 'message ' + (error ? 'error' : 'ok');
+}
+
+async function unlockBackup(slug, password) {
+  await api('/environments/' + encodeURIComponent(slug) + '/backup/unlock', {
+    method: 'POST',
+    body: JSON.stringify({ password })
+  });
+}
+
+async function loadBackupPanel() {
+  const slug = backupSlug();
+  const state = document.getElementById('backup-state');
+  const list = document.getElementById('backup-list');
+  if (!slug) {
+    state.textContent = 'select an environment';
+    list.textContent = 'No environment selected.';
+    return;
+  }
+  try {
+    const record = await api('/environments/' + encodeURIComponent(slug) + '/backup-policy');
+    const policy = record.policy || {};
+    const form = document.getElementById('backup-policy');
+    form.elements.enabled.checked = !!policy.enabled;
+    form.elements.beforeDeploy.checked = !!policy.beforeDeploy;
+    form.elements.encrypt.checked = !!policy.encrypt;
+    form.elements.intervalHours.value = policy.intervalHours || 24;
+    form.elements.retention.value = policy.retention || 7;
+    form.elements.password.value = '';
+    form.elements.confirm.value = '';
+    state.textContent = policy.encrypt ? 'encryption enabled; key is needed for each backup/restore' : 'unencrypted';
+    const backups = await api('/environments/' + encodeURIComponent(slug) + '/backups');
+    if (!backups.length) {
+      list.innerHTML = '<p class="empty">No backups yet.</p>';
+      return;
+    }
+    list.innerHTML = '<table><thead><tr><th>name</th><th>size</th><th>created</th><th></th></tr></thead><tbody>' +
+      backups.map((backup) => `<tr><td>${esc(backup.name)}</td><td>${esc(backup.size)}</td><td>${esc(backup.createdAt)}</td><td><button onclick="restoreBackup('${esc(backup.name)}')">restore</button></td></tr>`).join('') +
+      '</tbody></table>';
+  } catch (error) {
+    state.textContent = 'unavailable';
+    list.textContent = error.message;
+  }
+}
+
+async function saveBackupPolicy(event) {
+  event.preventDefault();
+  const slug = backupSlug();
+  if (!slug) { backupMessage('Select an environment first.', true); return; }
+  const form = event.target;
+  const data = new FormData(form);
+  const encrypt = data.get('encrypt') === 'on';
+  const password = String(data.get('password') || '');
+  const confirm = String(data.get('confirm') || '');
+  if (encrypt) {
+    if (!password) { backupMessage('Enter the backup password to enable encryption.', true); return; }
+    if (password !== confirm) { backupMessage('Backup passwords do not match.', true); return; }
+    try { await unlockBackup(slug, password); } catch (error) { backupMessage(error.message, true); return; }
+  }
+  const policy = {
+    enabled: data.get('enabled') === 'on',
+    intervalHours: Number(data.get('intervalHours') || 24),
+    retention: Number(data.get('retention') || 7),
+    beforeDeploy: data.get('beforeDeploy') === 'on',
+    encrypt
+  };
+  try {
+    await api('/environments/' + encodeURIComponent(slug) + '/backup-policy', {
+      method: 'PUT',
+      body: JSON.stringify(policy)
+    });
+    form.elements.password.value = '';
+    form.elements.confirm.value = '';
+    backupMessage('Backup policy saved.', false);
+    await loadBackupPanel();
+  } catch (error) {
+    backupMessage(error.message, true);
+  }
+}
+
+async function backupNow() {
+  const slug = backupSlug();
+  if (!slug) { backupMessage('Select an environment first.', true); return; }
+  const form = document.getElementById('backup-policy');
+  let password = String(form.elements.password.value || '');
+  try {
+    if (form.elements.encrypt.checked && password) await unlockBackup(slug, password);
+    let response;
+    try {
+      response = await api('/environments/' + encodeURIComponent(slug) + '/backup', { method: 'POST' });
+    } catch (error) {
+      if (form.elements.encrypt.checked && /locked|unlock/i.test(error.message)) {
+        password = prompt('Backup password:') || '';
+        if (!password) return;
+        await unlockBackup(slug, password);
+        response = await api('/environments/' + encodeURIComponent(slug) + '/backup', { method: 'POST' });
+      } else {
+        throw error;
+      }
+    }
+    backupMessage('Backup created: ' + response.name, false);
+    form.elements.password.value = '';
+    form.elements.confirm.value = '';
+    await loadBackupPanel();
+  } catch (error) {
+    backupMessage(error.message, true);
+  }
+}
+
+async function restoreBackup(name) {
+  const slug = backupSlug();
+  if (!slug) return;
+  let password = null;
+  if (String(name).endsWith('.enc')) {
+    password = prompt('Backup password for ' + name + ':');
+    if (!password) return;
+  }
+  if (!confirm('Restore ' + name + ' over the current database? This is destructive.')) return;
+  try {
+    await api('/environments/' + encodeURIComponent(slug) + '/restore', {
+      method: 'POST',
+      body: JSON.stringify({ name, confirm: true, password })
+    });
+    backupMessage('Restored ' + name + '.', false);
+    await refresh();
+  } catch (error) {
+    backupMessage(error.message, true);
+  }
+}
+
+async function lockBackup() {
+  const slug = backupSlug();
+  if (!slug) return;
+  try {
+    await api('/environments/' + encodeURIComponent(slug) + '/backup/unlock', { method: 'DELETE' });
+    backupMessage('Backup encryption locked.', false);
+  } catch (error) {
+    backupMessage(error.message, true);
+  }
+}
+
 function connectEvents() {
   const source = new EventSource(API + '/events');
   source.onmessage = () => {
@@ -521,6 +702,7 @@ function connectEvents() {
 }
 
 document.getElementById('create-environment').addEventListener('submit', createEnvironment);
+document.getElementById('backup-policy').addEventListener('submit', saveBackupPolicy);
 window.act = act;
 window.updateComponent = updateComponent;
 window.rollbackComponent = rollbackComponent;
@@ -529,10 +711,15 @@ window.toggleReleaseForm = toggleReleaseForm;
 window.disconnectRelease = disconnectRelease;
 window.runDoctor = runDoctor;
 window.loadActivity = loadActivity;
+window.loadBackupPanel = loadBackupPanel;
+window.backupNow = backupNow;
+window.restoreBackup = restoreBackup;
+window.lockBackup = lockBackup;
 refresh();
 loadPorts();
 loadRelease();
 loadActivity();
+loadBackupPanel();
 connectEvents();
 setInterval(refresh, 5000);
 </script>
