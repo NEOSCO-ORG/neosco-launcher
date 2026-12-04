@@ -1369,6 +1369,9 @@ impl Supervisor {
         }
         if !policy.encrypt {
             self.backup_keys.lock().unwrap().remove(slug);
+            self.store.delete_setting(&format!("backup.salt.{slug}"))?;
+            self.store
+                .delete_setting(&format!("backup.key_check.{slug}"))?;
         }
         self.store.set_backup_policy(slug, policy)?;
         self.emit(
