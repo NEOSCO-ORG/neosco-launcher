@@ -226,8 +226,7 @@ jobs:
               "passwordRef": "mac-db"
             },
             "components": {
-              "app": { "enabled": true },
-              "console": { "enabled": false },
+              "app": { "enabled": true }
             }
           }
           JSON
