@@ -10,9 +10,9 @@ use rand::RngCore;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use sma_launcher::release::ReleaseClient;
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::release::ReleaseClient;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum AuthMode {
@@ -55,87 +55,97 @@ enum PortAction {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "sma-launcher", version, about = "SMA mega launcher")]
+#[command(name = "neosco-launcher", version, about = "Neosco Launcher")]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(
         long,
-        env = "SMA_LAUNCHER_LISTEN",
+        env = "NEOSCO_LAUNCHER_LISTEN",
         default_value = "127.0.0.1:8080",
         global = true
     )]
     listen: String,
     #[arg(
         long,
-        env = "SMA_LAUNCHER_STATE",
+        env = "NEOSCO_LAUNCHER_STATE",
         default_value = "./data/launcher.db",
         global = true
     )]
     state: PathBuf,
     #[arg(
         long,
-        env = "SMA_LAUNCHER_ARTIFACTS",
+        env = "NEOSCO_LAUNCHER_ARTIFACTS",
         default_value = "./data/artifacts",
         global = true
     )]
     artifacts: PathBuf,
     #[arg(
         long,
-        env = "SMA_LAUNCHER_LOGS",
+        env = "NEOSCO_LAUNCHER_LOGS",
         default_value = "./data/logs",
         global = true
     )]
     logs: PathBuf,
     #[arg(
         long,
-        env = "SMA_PROXY_KEY",
+        env = "NEOSCO_PROXY_KEY",
         default_value = "development-proxy-key",
         global = true
     )]
     proxy_key: String,
-    #[arg(long, env = "SMA_PUBLIC_SCHEME", default_value = "http", global = true)]
+    #[arg(
+        long,
+        env = "NEOSCO_PUBLIC_SCHEME",
+        default_value = "http",
+        global = true
+    )]
     public_scheme: String,
-    #[arg(long, env = "SMA_RELEASE_URL")]
+    #[arg(long, env = "NEOSCO_RELEASE_URL")]
     release_url: Option<String>,
-    #[arg(long, env = "SMA_RELEASE_REPO")]
+    #[arg(long, env = "NEOSCO_RELEASE_REPO")]
     release_repo: Option<String>,
-    #[arg(long, env = "SMA_RELEASE_TOKEN")]
+    #[arg(long, env = "NEOSCO_RELEASE_TOKEN")]
     release_token: Option<String>,
-    #[arg(long, env = "SMA_LAUNCHER_DRAIN_SECONDS", default_value = "2")]
+    #[arg(long, env = "NEOSCO_LAUNCHER_DRAIN_SECONDS", default_value = "2")]
     drain_seconds: u64,
-    #[arg(long, env = "SMA_LAUNCHER_CHECK_UPDATE", default_value_t = false)]
+    #[arg(long, env = "NEOSCO_LAUNCHER_CHECK_UPDATE", default_value_t = false)]
     check_launcher_update: bool,
-    #[arg(long, env = "SMA_LAUNCHER_UPDATE", default_value_t = false)]
+    #[arg(long, env = "NEOSCO_LAUNCHER_UPDATE", default_value_t = false)]
     update_launcher: bool,
     #[arg(
         long,
-        env = "SMA_LAUNCHER_UPDATE_REPO",
+        env = "NEOSCO_LAUNCHER_UPDATE_REPO",
         default_value = "NEOSCO-ORG/neosco-launcher"
     )]
     update_repo: String,
-    #[arg(long, env = "SMA_TLS_CERT")]
+    #[arg(long, env = "NEOSCO_TLS_CERT")]
     tls_cert: Option<PathBuf>,
-    #[arg(long, env = "SMA_TLS_KEY")]
+    #[arg(long, env = "NEOSCO_TLS_KEY")]
     tls_key: Option<PathBuf>,
-    #[arg(long, env = "SMA_LAUNCHER_ADMIN_TOKEN")]
+    #[arg(long, env = "NEOSCO_LAUNCHER_ADMIN_TOKEN")]
     admin_token: Option<String>,
-    #[arg(long, env = "SMA_LAUNCHER_ADDRESS_FILE")]
+    #[arg(long, env = "NEOSCO_LAUNCHER_ADDRESS_FILE")]
     address_file: Option<PathBuf>,
     /// `password` enables the first-run setup and sign-in screen; `none` keeps
     /// the control API open (use only on loopback).
-    #[arg(long, env = "SMA_LAUNCHER_AUTH", default_value = "none")]
+    #[arg(long, env = "NEOSCO_LAUNCHER_AUTH", default_value = "none")]
     auth: AuthMode,
-    #[arg(long, env = "SMA_TRUSTED_PROXIES", default_value = "")]
+    #[arg(long, env = "NEOSCO_TRUSTED_PROXIES", default_value = "")]
     trusted_proxies: String,
     #[arg(
         long,
-        env = "SMA_PORT_RANGE",
+        env = "NEOSCO_PORT_RANGE",
         default_value = "41000-41999",
         global = true
     )]
     port_range: String,
-    #[arg(long, env = "SMA_PORT_BLOCK_SIZE", default_value_t = 8, global = true)]
+    #[arg(
+        long,
+        env = "NEOSCO_PORT_BLOCK_SIZE",
+        default_value_t = 8,
+        global = true
+    )]
     port_block_size: u16,
 }
 
@@ -162,13 +172,13 @@ async fn main() -> Result<()> {
                 .all(|character| character.is_ascii_alphanumeric() || "-._~".contains(character))
         {
             return Err(anyhow::anyhow!(
-                "SMA_LAUNCHER_ADMIN_TOKEN may contain only letters, digits, -, ., _, ~"
+                "NEOSCO_LAUNCHER_ADMIN_TOKEN may contain only letters, digits, -, ., _, ~"
             ));
         }
     }
 
     if args.check_launcher_update {
-        let info = sma_launcher::launcher_update::check(&args.update_repo).await?;
+        let info = neosco_launcher::launcher_update::check(&args.update_repo).await?;
         println!("{}", serde_json::to_string_pretty(&info)?);
         return Ok(());
     }
@@ -177,9 +187,9 @@ async fn main() -> Result<()> {
             "updating the launcher from GitHub release repository {}",
             args.update_repo
         );
-        let outcome = sma_launcher::launcher_update::run(&args.update_repo).await?;
-        if let Ok(store) = sma_launcher::store::Store::open(&args.state) {
-            let mut event = sma_launcher::store::AuditEvent::new(
+        let outcome = neosco_launcher::launcher_update::run(&args.update_repo).await?;
+        if let Ok(store) = neosco_launcher::store::Store::open(&args.state) {
+            let mut event = neosco_launcher::store::AuditEvent::new(
                 "cli",
                 "security",
                 "info",
@@ -202,7 +212,8 @@ async fn main() -> Result<()> {
 
     let store = Arc::new(Store::open(&args.state)?);
     let master_key = load_master_key(&args.state.with_file_name("master.key"))?;
-    let port_range = sma_launcher::ports::PortRange::parse(&args.port_range, args.port_block_size)?;
+    let port_range =
+        neosco_launcher::ports::PortRange::parse(&args.port_range, args.port_block_size)?;
     let cookie_secure = args.public_scheme == "https";
     let release = release_client(&args)?;
     let mut supervisor = Supervisor::new(
@@ -234,7 +245,7 @@ async fn main() -> Result<()> {
     let previous_run = supervisor.store.begin_runtime(std::process::id())?;
     if let Some(previous) = previous_run {
         if !previous.clean_shutdown {
-            let mut event = sma_launcher::store::AuditEvent::new(
+            let mut event = neosco_launcher::store::AuditEvent::new(
                 "system",
                 "security",
                 "warn",
@@ -249,7 +260,7 @@ async fn main() -> Result<()> {
             supervisor.audit(event);
         }
     }
-    let mut started = sma_launcher::store::AuditEvent::new(
+    let mut started = neosco_launcher::store::AuditEvent::new(
         "system",
         "security",
         "info",
@@ -287,10 +298,10 @@ async fn main() -> Result<()> {
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(sma_launcher::domain::parse_network)
+        .map(neosco_launcher::domain::parse_network)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| anyhow::anyhow!(error))?;
-    let app = sma_launcher::api::build_app_full_with_auth(
+    let app = neosco_launcher::api::build_app_full_with_auth(
         supervisor.clone(),
         args.admin_token.clone(),
         args.auth == AuthMode::Password || args.admin_token.is_some(),
@@ -298,7 +309,7 @@ async fn main() -> Result<()> {
         trusted_proxies,
     );
     let address: SocketAddr = args.listen.parse()?;
-    info!(%address, tls = args.tls_cert.is_some(), "SMA launcher listening");
+    info!(%address, tls = args.tls_cert.is_some(), "Neosco launcher listening");
     info!(
         "child processes are not stopped when the launcher exits; they are re-adopted on restart"
     );
@@ -327,7 +338,7 @@ async fn main() -> Result<()> {
             if let Some(path) = &args.address_file {
                 std::fs::write(path, local.to_string())?;
             }
-            let mut listening = sma_launcher::store::AuditEvent::new(
+            let mut listening = neosco_launcher::store::AuditEvent::new(
                 "system",
                 "security",
                 "info",
@@ -336,7 +347,7 @@ async fn main() -> Result<()> {
             );
             listening.details = Some(serde_json::json!({ "address": local.to_string() }));
             supervisor.audit(listening);
-            info!(%local, "SMA launcher listening");
+            info!(%local, "Neosco launcher listening");
             axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -346,7 +357,7 @@ async fn main() -> Result<()> {
         }
         _ => {
             return Err(anyhow::anyhow!(
-                "SMA_TLS_CERT and SMA_TLS_KEY must be set together"
+                "NEOSCO_TLS_CERT and NEOSCO_TLS_KEY must be set together"
             ))
         }
     }
@@ -360,7 +371,7 @@ struct RuntimeGuard {
 
 impl Drop for RuntimeGuard {
     fn drop(&mut self) {
-        let mut event = sma_launcher::store::AuditEvent::new(
+        let mut event = neosco_launcher::store::AuditEvent::new(
             "system",
             "security",
             "info",
@@ -375,7 +386,7 @@ impl Drop for RuntimeGuard {
 
 fn cli_supervisor(args: &Args) -> Result<Supervisor> {
     let store = Arc::new(Store::open(&args.state)?);
-    let range = sma_launcher::ports::PortRange::parse(&args.port_range, args.port_block_size)?;
+    let range = neosco_launcher::ports::PortRange::parse(&args.port_range, args.port_block_size)?;
     let mut supervisor = Supervisor::new(
         store,
         args.artifacts.clone(),
@@ -441,7 +452,7 @@ fn release_client(args: &Args) -> Result<Option<ReleaseClient>> {
             .clone()
             .filter(|token| !token.trim().is_empty()),
     ) else {
-        // Keep the URL so the UI can link to Artifact Keeper, but leave
+        // Keep the URL so the UI can link to release source, but leave
         // downloads disabled until the repository and token are set.
         return Ok(None);
     };
@@ -449,13 +460,13 @@ fn release_client(args: &Args) -> Result<Option<ReleaseClient>> {
 }
 
 fn load_master_key(path: &Path) -> Result<[u8; 32]> {
-    if let Ok(encoded) = std::env::var("SMA_LAUNCHER_MASTER_KEY") {
+    if let Ok(encoded) = std::env::var("NEOSCO_LAUNCHER_MASTER_KEY") {
         let decoded = STANDARD
             .decode(encoded.trim())
-            .map_err(|_| anyhow::anyhow!("SMA_LAUNCHER_MASTER_KEY is not base64"))?;
+            .map_err(|_| anyhow::anyhow!("NEOSCO_LAUNCHER_MASTER_KEY is not base64"))?;
         return decoded
             .try_into()
-            .map_err(|_| anyhow::anyhow!("SMA_LAUNCHER_MASTER_KEY must be 32 bytes"));
+            .map_err(|_| anyhow::anyhow!("NEOSCO_LAUNCHER_MASTER_KEY must be 32 bytes"));
     }
     if path.exists() {
         let bytes = std::fs::read(path)?;

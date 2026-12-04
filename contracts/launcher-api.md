@@ -63,12 +63,12 @@ Update body:
 
 ```json
 {
-  "component": "backend",
+  "component": "app",
   "version": "3.4.0"
 }
 ```
 
-- `component` is `backend`, `manager`, `mobile`, `kiosk`, or `all`.
+- `component` is any enabled component name, or `all`.
 - `version` is optional; without it the launcher resolves the newest artifact in
   the environment's channel that the account may use.
 - An update that is not entitled, or that fails compatibility checks, is rejected
@@ -78,7 +78,7 @@ Rollback body:
 
 ```json
 {
-  "component": "backend"
+  "component": "app"
 }
 ```
 
@@ -86,7 +86,7 @@ Rollback restores the previous artifact and returns a warning:
 
 ```json
 {
-  "environment": { "environment": "cnu-prod", "desiredState": "RUNNING", "components": [] },
+  "environment": { "environment": "site-prod", "desiredState": "RUNNING", "components": [] },
   "warning": "Application rollback only. The database schema was not reverted; restoring a database backup is a separate destructive action."
 }
 ```
@@ -106,7 +106,7 @@ current artifact is not `rollbackSafe`, or when compatibility metadata is missin
 
 Secret values are write-only. No endpoint returns a secret value. They are
 encrypted with AES-256-GCM before storage; the master key comes from
-`SMA_LAUNCHER_MASTER_KEY` or `<state-dir>/master.key`.
+`NEOSCO_LAUNCHER_MASTER_KEY` or `<state-dir>/master.key`.
 
 ## Component configuration
 
@@ -142,7 +142,7 @@ Body:
 ```
 
 During an active window, non-allowlisted clients receive `503` with
-`X-SMA-Maintenance: 1` and `Retry-After`. API requests return:
+`X-Neosco-Maintenance: 1` and `Retry-After`. API requests return:
 
 ```json
 {
@@ -154,7 +154,7 @@ During an active window, non-allowlisted clients receive `503` with
 }
 ```
 
-`SMA_TRUSTED_PROXIES` enables `X-Forwarded-For` handling only from trusted peers.
+`NEOSCO_TRUSTED_PROXIES` enables `X-Forwarded-For` handling only from trusted peers.
 
 ## Public status
 
@@ -171,12 +171,12 @@ These endpoints require no authentication:
   "generatedAt": "2026-11-30T12:00:00Z",
   "clients": [
     {
-      "client": "cnu",
-      "environment": "cnu-prod",
-      "displayName": "CNU production",
+      "client": "site",
+      "environment": "site-prod",
+      "displayName": "Site production",
       "status": "operational",
       "components": [
-        { "component": "backend", "version": "3.5.0", "health": "UP" }
+        { "component": "app", "version": "3.5.0", "health": "UP" }
       ],
       "maintenance": [
         {
@@ -207,13 +207,13 @@ Restore body:
 
 ```json
 {
-  "name": "20261130T120000Z-cnu-prod.mv.db",
+  "name": "20261130T120000Z-site-prod.mv.db",
   "confirm": true
 }
 ```
 
 `confirm` must be `true`; omitting it returns 400. Backup and restore stop the
-backend component if it is running and restart it afterwards. H2 uses a gzip
+process component if it is running and restart it afterwards. H2 uses a gzip
 compressed file copy; PostgreSQL uses `pg_dump`/`pg_restore` with the environment
 credentials. The launcher never restores a database automatically.
 
@@ -231,10 +231,10 @@ Backup policy:
 - `enabled`: periodic backups are on.
 - `intervalHours`: minimum time between periodic backups.
 - `retention`: keep the newest N backup files.
-- `beforeDeploy`: take a backup before a backend update.
+- `beforeDeploy`: take a backup before a process-component update.
 
 Backups stay on the launcher host (`.backups/<slug>/`) and are compressed as
-`.mv.db.gz` for H2. There is no Artifact Keeper upload endpoint; off-host backup is not configured.
+`.mv.db.gz` for H2. There is no release source upload endpoint; off-host backup is not configured.
 
 ## Ports and doctor
 
@@ -246,8 +246,8 @@ Backups stay on the launcher host (`.backups/<slug>/`) and are compressed as
 | `POST` | `/ports/check` | check `{"base":41000}` for overlap and bindability |
 | `GET` | `/doctor` | listener, state, directories, ports, release settings |
 
-Blocks default to `SMA_PORT_RANGE=41000-41999` and
-`SMA_PORT_BLOCK_SIZE=8`. The block is launcher state, not part of the environment
+Blocks default to `NEOSCO_PORT_RANGE=41000-41999` and
+`NEOSCO_PORT_BLOCK_SIZE=8`. The block is launcher state, not part of the environment
 document. Process components use a port inside the block; static components do
 not. See [docs/operations/ports.md](../docs/operations/ports.md).
 
@@ -261,23 +261,23 @@ not. See [docs/operations/ports.md](../docs/operations/ports.md).
 
 ```json
 {
-  "environment": "cnu-prod",
+  "environment": "site-prod",
   "desiredState": "RUNNING",
   "components": [
     {
-      "component": "backend",
+      "component": "app",
       "state": "RUNNING",
       "version": "3.4.0",
       "health": "UP",
       "port": 41001
     },
     {
-      "component": "manager",
+      "component": "console",
       "state": "SERVING",
       "version": "3.4.0"
     },
     {
-      "component": "kiosk",
+      "component": "site",
       "state": "STOPPED"
     }
   ]

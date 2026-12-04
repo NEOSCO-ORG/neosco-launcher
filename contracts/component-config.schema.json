@@ -1,11 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "$id": "https://example.invalid/schemas/component-config.schema.json",
-  "title": "SMA component configuration descriptor",
+  "title": "Neosco component configuration descriptor",
   "description": "Typed configuration fields declared by an artifact. Values are stored per environment and component and injected by the launcher.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["fields"],
+  "required": [
+    "fields"
+  ],
   "properties": {
     "fields": {
       "type": "array",
@@ -19,7 +21,10 @@
     "field": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["key", "type"],
+      "required": [
+        "key",
+        "type"
+      ],
       "properties": {
         "key": {
           "type": "string",
@@ -72,7 +77,9 @@
       "allOf": [
         {
           "if": {
-            "required": ["type"],
+            "required": [
+              "type"
+            ],
             "properties": {
               "type": {
                 "const": "select"
@@ -80,12 +87,16 @@
             }
           },
           "then": {
-            "required": ["options"]
+            "required": [
+              "options"
+            ]
           }
         },
         {
           "if": {
-            "required": ["type"],
+            "required": [
+              "type"
+            ],
             "properties": {
               "type": {
                 "const": "secret"

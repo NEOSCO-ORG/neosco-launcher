@@ -67,24 +67,24 @@ jobs:
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = "Stop"
-          $dir = Join-Path $env:RUNNER_TEMP "sma-service"
+          $dir = Join-Path $env:RUNNER_TEMP "neosco-service"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $dir "data") | Out-Null
           $python = (Get-Command python).Source
 
-          Copy-Item "target\release\sma-launcher.exe" (Join-Path $dir "sma-launcher.exe")
+          Copy-Item "target\release\neosco-launcher.exe" (Join-Path $dir "neosco-launcher.exe")
           choco install nssm -y --no-progress | Out-Null
           $nssm = (Get-Command nssm).Source
 
-          $artifact = Join-Path $dir "data\artifacts\win\backend\current"
+          $artifact = Join-Path $dir "data\artifacts\win\app\current"
           New-Item -ItemType Directory -Force -Path $artifact | Out-Null
           @{
             manifestVersion = "1"
             release = @{ version = "1.0.0"; commit = ("a" * 40); createdAt = "2026-11-30T09:00:00Z" }
             artifact = @{
-              id = "win-backend"
-              component = "backend"
-              tags = @("component:backend", "channel:stable")
+              id = "win-app"
+              component = "app"
+              tags = @("component:app", "channel:stable")
               platform = @{ os = "windows"; arch = "amd64" }
               payload = @{ filename = "win.tar.gz"; sha256 = ("a" * 64); size = 1 }
               runtime = @{
@@ -101,15 +101,13 @@ jobs:
             schemaVersion = "1"
             slug = "win"
             displayName = "Windows service test"
-            client = "cnu"
+            client = "site"
             channel = "stable"
             requireTags = @()
             database = @{ mode = "external"; url = "jdbc:postgresql://db:5432/win"; username = "win"; passwordRef = "win-db" }
             components = @{
-              backend = @{ enabled = $true }
-              manager = @{ enabled = $false }
-              mobile = @{ enabled = $false }
-              kiosk = @{ enabled = $false }
+              app = @{ enabled = $true }
+              console = @{ enabled = $false }
             }
           } | ConvertTo-Json -Depth 10
 
@@ -125,35 +123,35 @@ jobs:
           }
 
           try {
-            & $nssm install sma-launcher-ci "$dir\sma-launcher.exe" "--listen 127.0.0.1:8080 --state $dir\data\launcher.db --artifacts $dir\data\artifacts --logs $dir\data\logs"
-            & $nssm set sma-launcher-ci AppDirectory $dir
-            & $nssm set sma-launcher-ci AppKillProcessTree 0
-            & $nssm set sma-launcher-ci AppStopMethodSkip 7
-            & $nssm start sma-launcher-ci
+            & $nssm install neosco-launcher-ci "$dir\neosco-launcher.exe" "--listen 127.0.0.1:8080 --state $dir\data\launcher.db --artifacts $dir\data\artifacts --logs $dir\data\logs"
+            & $nssm set neosco-launcher-ci AppDirectory $dir
+            & $nssm set neosco-launcher-ci AppKillProcessTree 0
+            & $nssm set neosco-launcher-ci AppStopMethodSkip 7
+            & $nssm start neosco-launcher-ci
             $null = Wait-Launcher
 
             Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments" `
               -ContentType "application/json" -Body $envdoc | Out-Null
             Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/start" | Out-Null
             $before = Invoke-RestMethod -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/status"
-            $beforePid = ($before.components | Where-Object { $_.component -eq "backend" }).pid
-            Write-Output "before restart backend pid: $beforePid"
+            $beforePid = ($before.components | Where-Object { $_.component -eq "app" }).pid
+            Write-Output "before restart app pid: $beforePid"
 
-            & $nssm restart sma-launcher-ci
+            & $nssm restart neosco-launcher-ci
             Start-Sleep -Seconds 3
             $null = Wait-Launcher
             $after = Invoke-RestMethod -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/status"
-            $afterPid = ($after.components | Where-Object { $_.component -eq "backend" }).pid
-            Write-Output "after restart backend pid:  $afterPid"
+            $afterPid = ($after.components | Where-Object { $_.component -eq "app" }).pid
+            Write-Output "after restart app pid:  $afterPid"
             if (-not $beforePid -or $beforePid -ne $afterPid) {
-              throw "backend PID changed across service restart: $beforePid -> $afterPid"
+              throw "app PID changed across service restart: $beforePid -> $afterPid"
             }
 
             Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/neosco-launcher/api/v1/environments/win/stop" | Out-Null
           }
           finally {
-            & $nssm stop sma-launcher-ci 2>$null
-            & $nssm remove sma-launcher-ci confirm 2>$null
+            & $nssm stop neosco-launcher-ci 2>$null
+            & $nssm remove neosco-launcher-ci confirm 2>$null
           }
 
   macos-service:
@@ -168,16 +166,16 @@ jobs:
       - name: Install and exercise launchd service
         run: |
           set -euo pipefail
-          trap 'echo "=== launcher stderr ==="; sudo cat /usr/local/var/sma/launcher.err.log 2>/dev/null || true; echo "=== launcher stdout ==="; sudo cat /usr/local/var/sma/launcher.log 2>/dev/null || true' ERR
+          trap 'echo "=== launcher stderr ==="; sudo cat /usr/local/var/neosco/launcher.err.log 2>/dev/null || true; echo "=== launcher stdout ==="; sudo cat /usr/local/var/neosco/launcher.log 2>/dev/null || true' ERR
           PYTHON="$(command -v python3)"
-          sudo mkdir -p /usr/local/bin /usr/local/var/sma
-          sudo cp target/release/sma-launcher /usr/local/bin/sma-launcher
-          sudo cp install/com.wiseneosco.sma.launcher.plist /Library/LaunchDaemons/
+          sudo mkdir -p /usr/local/bin /usr/local/var/neosco
+          sudo cp target/release/neosco-launcher /usr/local/bin/neosco-launcher
+          sudo cp install/com.neosco.launcher.plist /Library/LaunchDaemons/
           # This job tests restart/adoption, not the sign-in UI.
-          sudo plutil -remove ProgramArguments.1 /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist
-          sudo plutil -remove ProgramArguments.1 /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist
+          sudo plutil -remove ProgramArguments.1 /Library/LaunchDaemons/com.neosco.launcher.plist
+          sudo plutil -remove ProgramArguments.1 /Library/LaunchDaemons/com.neosco.launcher.plist
 
-          ARTIFACT=/usr/local/var/sma/artifacts/mac/backend/current
+          ARTIFACT=/usr/local/var/neosco/artifacts/mac/app/current
           sudo mkdir -p "$ARTIFACT/bin"
           sudo tee "$ARTIFACT/manifest.json" >/dev/null <<JSON
           {
@@ -188,9 +186,9 @@ jobs:
               "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-              "id": "mac-backend",
-              "component": "backend",
-              "tags": ["component:backend", "channel:stable"],
+              "id": "mac-app",
+              "component": "app",
+              "tags": ["component:app", "channel:stable"],
               "platform": { "os": "macos", "arch": "arm64" },
               "payload": {
                 "filename": "mac.tar.gz",
@@ -209,7 +207,7 @@ jobs:
 
           sudo tee "$ARTIFACT/bin/server.sh" >/dev/null <<SH
           #!/bin/sh
-          exec "$PYTHON" -m http.server "\${SMA_PORT}" --bind 127.0.0.1
+          exec "$PYTHON" -m http.server "\${NEOSCO_PORT}" --bind 127.0.0.1
           SH
           sudo chmod +x "$ARTIFACT/bin/server.sh"
 
@@ -218,7 +216,7 @@ jobs:
             "schemaVersion": "1",
             "slug": "mac",
             "displayName": "macOS service test",
-            "client": "cnu",
+            "client": "site",
             "channel": "stable",
             "requireTags": [],
             "database": {
@@ -228,41 +226,39 @@ jobs:
               "passwordRef": "mac-db"
             },
             "components": {
-              "backend": { "enabled": true },
-              "manager": { "enabled": false },
-              "mobile": { "enabled": false },
-              "kiosk": { "enabled": false }
+              "app": { "enabled": true },
+              "console": { "enabled": false },
             }
           }
           JSON
           )
 
-          sudo launchctl bootstrap system /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist || true
+          sudo launchctl bootstrap system /Library/LaunchDaemons/com.neosco.launcher.plist || true
           for i in $(seq 1 40); do
             if curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/status >/dev/null; then break; fi
             sleep 1
           done
 
-          status="$(curl -sS -o /tmp/sma-env.json -w '%{http_code}' -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments \
+          status="$(curl -sS -o /tmp/neosco-env.json -w '%{http_code}' -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments \
             -H 'Content-Type: application/json' -d "$ENV_DOC")"
           echo "create environment: HTTP $status"
-          cat /tmp/sma-env.json
+          cat /tmp/neosco-env.json
           test "$status" = "201"
           curl -fsS -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/start >/dev/null
-          before="$(curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
-          echo "before restart backend pid: $before"
+          before="$(curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="app"))')"
+          echo "before restart app pid: $before"
 
-          sudo launchctl kickstart -k system/com.wiseneosco.sma.launcher
+          sudo launchctl kickstart -k system/com.neosco.launcher
           for i in $(seq 1 40); do
             if curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/status >/dev/null; then break; fi
             sleep 1
           done
-          after="$(curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="backend"))')"
-          echo "after restart backend pid:  $after"
-          test "$before" = "$after" || { echo "backend PID changed across launchd restart"; sudo launchctl print system/com.wiseneosco.sma.launcher || true; exit 1; }
+          after="$(curl -fsS http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/status | python3 -c 'import json,sys; print(next(c["pid"] for c in json.load(sys.stdin)["components"] if c["component"]=="app"))')"
+          echo "after restart app pid:  $after"
+          test "$before" = "$after" || { echo "app PID changed across launchd restart"; sudo launchctl print system/com.neosco.launcher || true; exit 1; }
 
           curl -fsS -X POST http://127.0.0.1:8080/neosco-launcher/api/v1/environments/mac/stop >/dev/null
-          sudo launchctl bootout system /Library/LaunchDaemons/com.wiseneosco.sma.launcher.plist || true
+          sudo launchctl bootout system /Library/LaunchDaemons/com.neosco.launcher.plist || true
 
   package-linux:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -277,10 +273,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          tar -czf dist/launcher-linux-amd64.tar.gz -C target/release sma-launcher
+          tar -czf dist/launcher-linux-amd64.tar.gz -C target/release neosco-launcher
       - uses: actions/upload-artifact@v4
         with:
-          name: sma-launcher-linux-amd64
+          name: neosco-launcher-linux-amd64
           path: dist/launcher-linux-amd64.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -301,46 +297,45 @@ jobs:
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           lipo -create \
-            target/aarch64-apple-darwin/release/sma-launcher \
-            target/x86_64-apple-darwin/release/sma-launcher \
-            -output target/release/sma-launcher-universal
-          codesign --force --sign - target/release/sma-launcher-universal
+            target/aarch64-apple-darwin/release/neosco-launcher \
+            target/x86_64-apple-darwin/release/neosco-launcher \
+            -output target/release/neosco-launcher-universal
+          codesign --force --sign - target/release/neosco-launcher-universal
       - name: Create dmg
         run: |
           set -euo pipefail
           VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
-          STAGE="dist/SMA Launcher"
+          STAGE="dist/Neosco Launcher"
           mkdir -p "$STAGE"
-          cp target/release/sma-launcher-universal "$STAGE/sma-launcher"
-          cp install/macos-start.command "$STAGE/Start SMA Launcher.command"
+          cp target/release/neosco-launcher-universal "$STAGE/neosco-launcher"
+          cp install/macos-start.command "$STAGE/Start Neosco Launcher.command"
           cp install/macos-install-service.command "$STAGE/Install as Service.command"
-          cp install/com.wiseneosco.sma.launcher.plist "$STAGE/"
+          cp install/com.neosco.launcher.plist "$STAGE/"
           cp install/MACOS-README.txt "$STAGE/README.txt"
-          chmod +x "$STAGE/sma-launcher" "$STAGE/Start SMA Launcher.command" "$STAGE/Install as Service.command"
-          hdiutil create -volname "SMA Launcher" -srcfolder "$STAGE" -ov -format UDZO \
-            "dist/sma-launcher-$VERSION-macos-universal.dmg"
-          export CI_COMMIT_SHA="${GITHUB_SHA:-0000000000000000000000000000000000000000}"
-          export SMA_PLATFORM_OS=macos
-          export SMA_PLATFORM_ARCH=any
-          ./ci/package.sh launcher "$VERSION" "$STAGE/sma-launcher" \
-            "dist/launcher-macos.tar.gz" "component:launcher,channel:stable"
+          chmod +x "$STAGE/neosco-launcher" "$STAGE/Start Neosco Launcher.command" "$STAGE/Install as Service.command"
+          hdiutil create -volname "Neosco Launcher" -srcfolder "$STAGE" -ov -format UDZO \
+            "dist/neosco-launcher-$VERSION-macos-universal.dmg"
+          mkdir -p dist/macos-update/bin
+          cp target/release/neosco-launcher-universal dist/macos-update/bin/neosco-launcher
+          chmod +x dist/macos-update/bin/neosco-launcher
+          tar -czf dist/launcher-macos.tar.gz -C dist/macos-update .
       - name: Verify dmg contents
         run: |
           set -euo pipefail
           VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
-          MOUNT="$RUNNER_TEMP/sma-dmg"
+          MOUNT="$RUNNER_TEMP/neosco-dmg"
           mkdir -p "$MOUNT"
           trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true' EXIT
-          hdiutil attach "dist/sma-launcher-$VERSION-macos-universal.dmg" \
+          hdiutil attach "dist/neosco-launcher-$VERSION-macos-universal.dmg" \
             -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
-          test -x "$MOUNT/sma-launcher"
-          test -f "$MOUNT/Start SMA Launcher.command"
+          test -x "$MOUNT/neosco-launcher"
+          test -f "$MOUNT/Start Neosco Launcher.command"
           test -f "$MOUNT/Install as Service.command"
-          test -f "$MOUNT/com.wiseneosco.sma.launcher.plist"
-          file "$MOUNT/sma-launcher" | grep -q 'universal binary'
+          test -f "$MOUNT/com.neosco.launcher.plist"
+          file "$MOUNT/neosco-launcher" | grep -q 'universal binary'
       - uses: actions/upload-artifact@v4
         with:
-          name: sma-launcher-macos-universal
+          name: neosco-launcher-macos-universal
           path: |
             dist/*.dmg
             dist/*.tar.gz
@@ -362,16 +357,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-          $stage = "dist/SMA Launcher"
+          $stage = "dist/Neosco Launcher"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/sma-launcher.exe" "$stage/sma-launcher.exe"
+          Copy-Item "target/release/neosco-launcher.exe" "$stage/neosco-launcher.exe"
           Copy-Item "install/install-windows.ps1" "$stage/install-windows.ps1"
           Copy-Item "install/WINDOWS-README.txt" "$stage/README.txt"
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/sma-launcher-$version-windows-amd64.zip" -Force
-          tar -czf "dist/launcher-windows-amd64.tar.gz" -C $stage "sma-launcher.exe"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/neosco-launcher-$version-windows-amd64.zip" -Force
+          tar -czf "dist/launcher-windows-amd64.tar.gz" -C $stage "neosco-launcher.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: sma-launcher-windows-amd64
+          name: neosco-launcher-windows-amd64
           path: |
             dist/*.zip
             dist/launcher-windows-amd64.tar.gz
@@ -395,11 +390,11 @@ jobs:
           set -euo pipefail
           VERSION="${VERSION#v}"
           mkdir -p release
-          cp dist/sma-launcher-linux-amd64/launcher-linux-amd64.tar.gz release/
-          cp dist/sma-launcher-macos-universal/launcher-macos.tar.gz release/launcher-macos-universal.tar.gz
-          cp dist/sma-launcher-macos-universal/*.dmg release/
-          cp dist/sma-launcher-windows-amd64/launcher-windows-amd64.tar.gz release/
-          cp dist/sma-launcher-windows-amd64/*.zip release/
+          cp dist/neosco-launcher-linux-amd64/launcher-linux-amd64.tar.gz release/
+          cp dist/neosco-launcher-macos-universal/launcher-macos.tar.gz release/launcher-macos-universal.tar.gz
+          cp dist/neosco-launcher-macos-universal/*.dmg release/
+          cp dist/neosco-launcher-windows-amd64/launcher-windows-amd64.tar.gz release/
+          cp dist/neosco-launcher-windows-amd64/*.zip release/
           gh release create "${{ github.ref_name }}" release/* \
             --title "Neosco Launcher $VERSION" \
             --notes "Launcher $VERSION. Public installers, update assets, and desktop bundles."

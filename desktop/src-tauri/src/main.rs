@@ -63,7 +63,7 @@ fn main() {
                 "--auth".to_string(),
                 "password".to_string(),
             ];
-            let sidecar = app.shell().sidecar("sma-launcher")?;
+            let sidecar = app.shell().sidecar("neosco-launcher")?;
             eprintln!("spawning launcher sidecar");
             let (mut rx, child) = sidecar.args(args).kill_on_drop(true).spawn()?;
             eprintln!("launcher sidecar spawned");

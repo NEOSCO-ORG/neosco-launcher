@@ -3,7 +3,7 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SMA Launcher</title>
+<title>Neosco Launcher</title>
 <style>
   :root { color-scheme: dark; --bg:#111315; --panel:#181b1e; --line:#2a2f34; --text:#e7e9ea; --muted:#9aa3ab; --accent:#6ee7b7; --danger:#f87171; }
   * { box-sizing:border-box; }
@@ -50,16 +50,16 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
 </head>
 <body>
 <header>
-  <div><h1>SMA Launcher</h1><span id="count"></span></div>
+  <div><h1>Neosco Launcher</h1><span id="count"></span></div>
   <form method="post" action="/neosco-launcher/logout"><button class="logout" type="submit">sign out</button></form>
 </header>
 <main>
   <section class="env">
     <div class="row"><strong>New environment</strong><span class="meta">database and components</span></div>
     <form id="create-environment" class="form" autocomplete="off">
-      <input name="slug" placeholder="slug (cnu-prod)" pattern="[a-z0-9-]+" required>
+      <input name="slug" placeholder="slug (site-prod)" pattern="[a-z0-9-]+" required>
       <input name="displayName" placeholder="display name (optional)">
-      <input name="client" placeholder="client (cnu)" required>
+      <input name="client" placeholder="client (site)" required>
       <select name="channel">
         <option value="stable">stable</option>
         <option value="preview">preview</option>
@@ -68,13 +68,7 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
       <input name="databaseUser" placeholder="database user" required>
       <input name="databasePassword" type="password" placeholder="database password" autocomplete="new-password" required>
       <input name="portBase" type="number" min="1" placeholder="port block base (optional, e.g. 41000)">
-      <div class="checks">
-        <span class="meta">Components:</span>
-        <label><input type="checkbox" name="components" value="backend" checked> backend</label>
-        <label><input type="checkbox" name="components" value="manager"> manager</label>
-        <label><input type="checkbox" name="components" value="mobile"> mobile</label>
-        <label><input type="checkbox" name="components" value="kiosk"> kiosk</label>
-      </div>
+      <input class="full" name="components" placeholder="components (comma separated)" required>
       <div id="create-message" class="message"></div>
       <button class="primary full" type="submit">Create environment</button>
     </form>
@@ -83,7 +77,7 @@ pub const INDEX_HTML: &str = r##"<!doctype html>
   <section id="environments" class="empty">loading...</section>
 
   <section class="env">
-    <div class="row"><strong>Artifact manager</strong><span id="release-state" class="meta">checking...</span></div>
+    <div class="row"><strong>Release source</strong><span id="release-state" class="meta">checking...</span></div>
     <div id="release-body"></div>
   </section>
 
@@ -156,10 +150,12 @@ async function createEnvironment(event) {
   const data = new FormData(form);
   const slug = String(data.get('slug') || '').trim();
   const components = {};
-  for (const name of ['backend', 'manager', 'mobile', 'kiosk']) {
-    if (data.getAll('components').includes(name)) components[name] = { enabled: true, config: {} };
+  const names = String(data.get('components') || '').split(',').map((name) => name.trim()).filter(Boolean);
+  for (const name of names) {
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) { message('Invalid component name: ' + name, true); return; }
+    components[name] = { enabled: true, config: {} };
   }
-  if (!Object.keys(components).length) { message('Select at least one component.', true); return; }
+  if (!Object.keys(components).length) { message('Enter at least one component name.', true); return; }
   const portBase = String(data.get('portBase') || '').trim();
   const document = {
     schemaVersion: '1',
@@ -334,9 +330,10 @@ async function queryArtifacts(event) {
   event.preventDefault();
   const data = new FormData(event.target);
   const params = new URLSearchParams({
-    component: String(data.get('component') || 'launcher'),
     channel: String(data.get('channel') || 'stable')
   });
+  const component = String(data.get('component') || '').trim();
+  if (component) params.set('component', component);
   const results = document.getElementById('artifact-results');
   results.textContent = 'loading...';
   try {
@@ -434,19 +431,13 @@ async function loadRelease() {
     if (info.url) {
       const base = String(info.url).replace(/\/+$/, '');
       html += `<div class="meta">${esc(base)}</div>`;
-      html += `<div class="inline"><a href="${esc(base)}" target="_blank" rel="noopener">Open Artifact Keeper</a></div>`;
+      html += `<div class="inline"><a href="${esc(base)}" target="_blank" rel="noopener">Open release source</a></div>`;
     }
     if (info.repo) html += `<div class="meta">repository ${esc(info.repo)}</div>`;
     if (info.configured) {
       html += `
         <form id="artifact-query" class="inline">
-          <select name="component">
-            <option value="launcher">launcher</option>
-            <option value="backend">backend</option>
-            <option value="manager">manager</option>
-            <option value="mobile">mobile</option>
-            <option value="kiosk">kiosk</option>
-          </select>
+          <input name="component" placeholder="component (blank = all)">
           <select name="channel"><option value="stable">stable</option><option value="preview">preview</option></select>
           <button type="submit">Check artifacts</button>
         </form>
@@ -494,7 +485,7 @@ async function saveRelease(event) {
 }
 
 async function disconnectRelease() {
-  if (!confirm('Remove the saved Artifact Keeper connection?')) return;
+  if (!confirm('Remove the saved release source connection?')) return;
   try {
     await api('/release/config', { method: 'DELETE' });
     await loadRelease();
@@ -554,7 +545,7 @@ const LOGIN_PAGE: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SMA Launcher · Sign in</title>
+<title>Neosco Launcher · Sign in</title>
 <style>
   :root { color-scheme: dark; --bg:#111315; --panel:#181b1e; --line:#2a2f34; --text:#e7e9ea; --muted:#9aa3ab; --accent:#6ee7b7; --danger:#f87171; }
   * { box-sizing:border-box; }
@@ -569,7 +560,7 @@ const LOGIN_PAGE: &str = r#"<!doctype html>
 </head>
 <body>
 <form method="post" action="/neosco-launcher/login">
-  <h1>SMA Launcher</h1>
+  <h1>Neosco Launcher</h1>
   <p>Enter the admin password, or the admin token when this installation uses one.</p>
   <!--error-->
   <input type="password" name="password" autocomplete="current-password" autofocus required>
@@ -584,7 +575,7 @@ const SETUP_PAGE: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SMA Launcher · First run</title>
+<title>Neosco Launcher · First run</title>
 <style>
   :root { color-scheme: dark; --bg:#111315; --panel:#181b1e; --line:#2a2f34; --text:#e7e9ea; --muted:#9aa3ab; --accent:#6ee7b7; --danger:#f87171; }
   * { box-sizing:border-box; }
@@ -731,7 +722,7 @@ pub fn public_status_html(status: &PublicStatus) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>SMA service status</title>
+<title>Neosco service status</title>
 <style>
   :root {{ color-scheme: dark; --bg:#111315; --panel:#181b1e; --line:#2a2f34; --text:#e7e9ea; --muted:#9aa3ab; --accent:#6ee7b7; --warn:#fbbf24; --bad:#f87171; }}
   * {{ box-sizing:border-box; }}
@@ -761,7 +752,7 @@ pub fn public_status_html(status: &PublicStatus) -> String {
 </head>
 <body>
 <header class="page">
-  <h1>SMA service status</h1>
+  <h1>Neosco service status</h1>
   <div class="meta">Generated {generated}. Public summary only.</div>
 </header>
 <main>{cards}</main>

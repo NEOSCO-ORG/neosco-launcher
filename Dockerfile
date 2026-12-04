@@ -11,18 +11,18 @@ FROM eclipse-temurin:21-jre-jammy
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system sma \
-    && useradd --system --gid sma --home-dir /app sma \
+    && groupadd --system neosco \
+    && useradd --system --gid neosco --home-dir /app neosco \
     && mkdir -p /app /data \
-    && chown -R sma:sma /app /data
+    && chown -R neosco:neosco /app /data
 
-COPY --from=build /src/target/release/sma-launcher /usr/local/bin/sma-launcher
+COPY --from=build /src/target/release/neosco-launcher /usr/local/bin/neosco-launcher
 
-USER sma
+USER neosco
 WORKDIR /app
 
 EXPOSE 8080 8443
 VOLUME ["/data"]
 
-ENTRYPOINT ["sma-launcher"]
+ENTRYPOINT ["neosco-launcher"]
 CMD ["--listen", "0.0.0.0:8080", "--state", "/data/launcher.db", "--artifacts", "/data/artifacts", "--logs", "/data/logs"]

@@ -11,7 +11,7 @@ use tokio::sync::broadcast;
 use tracing::{info, warn};
 
 use crate::domain::{
-    ArtifactManifest, ComponentState, DesiredState, MaintenanceWindow, RuntimeSpec, COMPONENT_ORDER,
+    ArtifactManifest, ComponentState, DesiredState, MaintenanceWindow, RuntimeSpec,
 };
 use crate::ports::{self, PortRange};
 use crate::release::{ReleaseClient, ReleaseConfig};
@@ -326,7 +326,7 @@ impl Supervisor {
         for (name, path) in [("artifacts", &self.artifacts_dir), ("logs", &self.logs_dir)] {
             let status = std::fs::create_dir_all(path)
                 .and_then(|_| {
-                    let probe = path.join(".sma-write-check");
+                    let probe = path.join(".neosco-write-check");
                     std::fs::write(&probe, b"ok")?;
                     std::fs::remove_file(&probe)
                 })
@@ -434,7 +434,7 @@ impl Supervisor {
         *self.release_url.write().unwrap() = url;
     }
 
-    /// Loads Artifact Keeper settings saved from the web UI. Environment
+    /// Loads release source settings saved from the web UI. Environment
     /// variables still win: `main` calls this after applying env overrides.
     pub fn load_stored_release(&self) -> Result<()> {
         let Some(url) = self.store.get_setting("release.url")? else {
@@ -453,7 +453,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Saves the Artifact Keeper configuration, encrypting the read token with
+    /// Saves the release source configuration, encrypting the read token with
     /// the launcher master key, and applies it without a restart.
     pub fn configure_release(&self, config: ReleaseConfig) -> Result<()> {
         let url = config
@@ -587,7 +587,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Watch running environments and restart crashed backend processes.
+    /// Watch running environments and restart crashed process components.
     pub async fn monitor(self: Arc<Self>, interval: Duration) {
         loop {
             tokio::time::sleep(interval).await;
@@ -603,7 +603,7 @@ impl Supervisor {
             if record.desired_state != DesiredState::Running {
                 continue;
             }
-            for name in COMPONENT_ORDER {
+            for name in record.document.components.keys() {
                 let enabled = record
                     .document
                     .component(name)
@@ -711,7 +711,7 @@ impl Supervisor {
         self.store.set_desired_state(slug, DesiredState::Running)?;
 
         let mut errors = Vec::new();
-        for name in COMPONENT_ORDER {
+        for name in record.document.components.keys() {
             let enabled = record
                 .document
                 .component(name)
@@ -742,11 +742,12 @@ impl Supervisor {
     }
 
     pub async fn stop_environment(&self, slug: &str) -> Result<()> {
-        if self.store.get_environment(slug)?.is_none() {
-            bail!("unknown environment {slug}");
-        }
+        let record = self
+            .store
+            .get_environment(slug)?
+            .ok_or_else(|| anyhow!("unknown environment {slug}"))?;
         self.store.set_desired_state(slug, DesiredState::Stopped)?;
-        for name in COMPONENT_ORDER.iter().rev() {
+        for name in record.document.components.keys().rev() {
             if let Err(error) = self.stop_component(slug, name).await {
                 warn!(slug, component = %name, %error, "component stop failed");
             }
@@ -1030,21 +1031,19 @@ impl Supervisor {
         if !component.enabled {
             bail!("component {name} is disabled in {slug}");
         }
-        if name == "backend" {
-            let policy = self
-                .store
-                .get_backup_policy(slug)?
-                .unwrap_or(BackupPolicyRecord {
-                    policy: BackupPolicy::default(),
-                    last_backup_at: None,
-                });
-            if policy.policy.before_deploy {
-                self.backup_environment(slug).await?;
-            }
+        let policy = self
+            .store
+            .get_backup_policy(slug)?
+            .unwrap_or(BackupPolicyRecord {
+                policy: BackupPolicy::default(),
+                last_backup_at: None,
+            });
+        if policy.policy.before_deploy {
+            self.backup_environment(slug).await?;
         }
         let release = self
             .release_client()
-            .ok_or_else(|| anyhow!("Artifact Keeper is not configured"))?;
+            .ok_or_else(|| anyhow!("release source is not configured"))?;
         let channel = record.document.channel_for(name);
         let channel_name = channel.as_tag().trim_start_matches("channel:");
         let artifact = release
@@ -1187,7 +1186,7 @@ impl Supervisor {
             let active = windows.iter().any(|window| window.is_active(now_dt));
             let mut components = Vec::new();
             let mut degraded = false;
-            for name in COMPONENT_ORDER {
+            for name in record.document.components.keys() {
                 let enabled = record
                     .document
                     .component(name)
@@ -1196,7 +1195,9 @@ impl Supervisor {
                 if !enabled {
                     continue;
                 }
-                let runtime = runtimes.iter().find(|runtime| runtime.component == name);
+                let runtime = runtimes
+                    .iter()
+                    .find(|runtime| runtime.component == name.as_str());
                 let health = match runtime {
                     Some(runtime) => match runtime.state {
                         ComponentState::Running => "UP".to_string(),
@@ -1344,15 +1345,11 @@ impl Supervisor {
             .store
             .get_environment(slug)?
             .ok_or_else(|| anyhow!("unknown environment {slug}"))?;
-        let runtime = self.store.get_component(slug, "backend")?;
-        let backend_was_running = runtime
-            .as_ref()
-            .and_then(|runtime| runtime.pid)
-            .map(process_alive)
-            .unwrap_or(false);
-        if backend_was_running {
-            self.stop_component(slug, "backend").await?;
-        }
+        let stopped = self.stop_running_components(slug).await?;
+        let base_dir = stopped
+            .first()
+            .map(|name| self.artifact_dir(slug, name))
+            .unwrap_or_else(|| self.artifacts_dir.clone());
 
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let name = crate::backup::backup_file_name(&record.document.database.url, slug, &stamp);
@@ -1360,7 +1357,6 @@ impl Supervisor {
         std::fs::create_dir_all(&directory)?;
         let destination = directory.join(&name);
         let password = self.database_password(&record);
-        let base_dir = self.artifact_dir(slug, "backend");
         let result = crate::backup::backup(
             &record.document.database,
             password.as_deref(),
@@ -1368,15 +1364,16 @@ impl Supervisor {
             &base_dir,
         );
 
-        if backend_was_running
-            && record
+        for name in stopped {
+            if record
                 .document
-                .component("backend")
+                .component(&name)
                 .map(|component| component.enabled)
                 .unwrap_or(false)
-        {
-            if let Err(error) = self.start_component(&record, "backend").await {
-                warn!(slug, %error, "backend restart after backup failed");
+            {
+                if let Err(error) = self.start_component(&record, &name).await {
+                    warn!(slug, component = %name, %error, "component restart after backup failed");
+                }
             }
         }
 
@@ -1449,18 +1446,13 @@ impl Supervisor {
         if !source.is_file() {
             bail!("backup {name} does not exist");
         }
-        let runtime = self.store.get_component(slug, "backend")?;
-        let backend_was_running = runtime
-            .as_ref()
-            .and_then(|runtime| runtime.pid)
-            .map(process_alive)
-            .unwrap_or(false);
-        if backend_was_running {
-            self.stop_component(slug, "backend").await?;
-        }
+        let stopped = self.stop_running_components(slug).await?;
+        let base_dir = stopped
+            .first()
+            .map(|name| self.artifact_dir(slug, name))
+            .unwrap_or_else(|| self.artifacts_dir.clone());
 
         let password = self.database_password(&record);
-        let base_dir = self.artifact_dir(slug, "backend");
         let result = crate::backup::restore(
             &record.document.database,
             password.as_deref(),
@@ -1468,15 +1460,16 @@ impl Supervisor {
             &base_dir,
         );
 
-        if backend_was_running
-            && record
+        for name in stopped {
+            if record
                 .document
-                .component("backend")
+                .component(&name)
                 .map(|component| component.enabled)
                 .unwrap_or(false)
-        {
-            if let Err(error) = self.start_component(&record, "backend").await {
-                warn!(slug, %error, "backend restart after restore failed");
+            {
+                if let Err(error) = self.start_component(&record, &name).await {
+                    warn!(slug, component = %name, %error, "component restart after restore failed");
+                }
             }
         }
 
@@ -1489,6 +1482,17 @@ impl Supervisor {
         Ok(())
     }
 
+    async fn stop_running_components(&self, slug: &str) -> Result<Vec<String>> {
+        let mut stopped = Vec::new();
+        for runtime in self.store.list_components(slug)? {
+            if runtime.pid.map(process_alive).unwrap_or(false) {
+                self.stop_component(slug, &runtime.component).await?;
+                stopped.push(runtime.component);
+            }
+        }
+        Ok(stopped)
+    }
+
     fn database_password(&self, record: &EnvironmentRecord) -> Option<String> {
         if let Ok(Some(encrypted)) = self
             .store
@@ -1499,7 +1503,7 @@ impl Supervisor {
             }
         }
         std::env::var(format!(
-            "SMA_SECRET_{}",
+            "NEOSCO_SECRET_{}",
             record
                 .document
                 .database
@@ -1626,7 +1630,7 @@ impl Supervisor {
             .ok_or_else(|| anyhow!("unknown environment {slug}"))?;
         let runtimes = self.store.list_components(slug)?;
         let mut components = Vec::new();
-        for name in COMPONENT_ORDER {
+        for name in record.document.components.keys() {
             let enabled = record
                 .document
                 .component(name)
@@ -1635,7 +1639,9 @@ impl Supervisor {
             if !enabled {
                 continue;
             }
-            let runtime = runtimes.iter().find(|runtime| runtime.component == name);
+            let runtime = runtimes
+                .iter()
+                .find(|runtime| runtime.component == name.as_str());
             components.push(ComponentStatus {
                 component: name.to_string(),
                 state: runtime
@@ -1758,19 +1764,21 @@ fn component_environment(
     secrets: &SecretBox,
 ) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    env.insert("SMA_PORT".into(), port.to_string());
-    env.insert("SMA_COMPONENT".into(), name.to_string());
-    env.insert("SMA_ENV_SLUG".into(), record.slug.clone());
-    env.insert("SMA_ENV_CLIENT".into(), record.document.client.clone());
+    env.insert("NEOSCO_PORT".into(), port.to_string());
+    env.insert("NEOSCO_COMPONENT".into(), name.to_string());
+    env.insert("NEOSCO_ENV_SLUG".into(), record.slug.clone());
+    env.insert("NEOSCO_ENVIRONMENT".into(), record.slug.clone());
+    env.insert("NEOSCO_INSTALLATION_CODE".into(), record.slug.clone());
+    env.insert("NEOSCO_ENV_CLIENT".into(), record.document.client.clone());
     env.insert(
-        "SMA_ENV_CHANNEL".into(),
+        "NEOSCO_ENV_CHANNEL".into(),
         record.document.channel.as_tag().into(),
     );
-    env.insert("SMA_PROXY_KEY".into(), proxy_key.to_string());
-    env.insert("SMA_PUBLIC_SCHEME".into(), public_scheme.to_string());
-    env.insert("SMA_DB_URL".into(), record.document.database.url.clone());
+    env.insert("NEOSCO_PROXY_KEY".into(), proxy_key.to_string());
+    env.insert("NEOSCO_PUBLIC_SCHEME".into(), public_scheme.to_string());
+    env.insert("NEOSCO_DB_URL".into(), record.document.database.url.clone());
     env.insert(
-        "SMA_DB_USER".into(),
+        "NEOSCO_DB_USER".into(),
         record.document.database.username.clone(),
     );
 
@@ -1778,10 +1786,10 @@ fn component_environment(
         store.get_secret(&record.slug, &record.document.database.password_ref)
     {
         if let Ok(secret) = secrets.decrypt(&encrypted) {
-            env.insert("SMA_DB_PASSWORD".into(), secret);
+            env.insert("NEOSCO_DB_PASSWORD".into(), secret);
         }
     } else if let Ok(secret) = std::env::var(format!(
-        "SMA_SECRET_{}",
+        "NEOSCO_SECRET_{}",
         record
             .document
             .database
@@ -1789,12 +1797,12 @@ fn component_environment(
             .to_uppercase()
             .replace('-', "_")
     )) {
-        env.insert("SMA_DB_PASSWORD".into(), secret);
+        env.insert("NEOSCO_DB_PASSWORD".into(), secret);
     }
 
     if let Some(component) = record.document.component(name) {
         for (key, value) in &component.config {
-            let env_key = format!("SMA_{}", key.to_uppercase().replace('.', "_"));
+            let env_key = format!("NEOSCO_{}", key.to_uppercase().replace('.', "_"));
             let value = match value {
                 serde_json::Value::String(value) => value.clone(),
                 serde_json::Value::Null => continue,
@@ -1803,7 +1811,7 @@ fn component_environment(
             env.insert(env_key, value);
         }
         if let Some(channel) = component.channel {
-            env.insert("SMA_COMPONENT_CHANNEL".into(), channel.as_tag().into());
+            env.insert("NEOSCO_COMPONENT_CHANNEL".into(), channel.as_tag().into());
         }
     }
     env
@@ -1895,12 +1903,12 @@ mod tests {
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "backend-1.0.0",
-                "component": "backend",
-                "tags": ["component:backend", "channel:stable"],
+                "id": "app-1.0.0",
+                "component": "app",
+                "tags": ["component:app", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
-                    "filename": "backend.tar.gz",
+                    "filename": "app.tar.gz",
                     "sha256": "a".repeat(64),
                     "size": 1,
                 },
@@ -1936,16 +1944,16 @@ mod tests {
             .insert_environment(
                 &EnvironmentDocument {
                     schema_version: "1".into(),
-                    slug: "cnu-prod".into(),
+                    slug: "site-prod".into(),
                     display_name: None,
-                    client: "cnu".into(),
+                    client: "site".into(),
                     channel: crate::domain::Channel::Stable,
                     require_tags: vec![],
                     database: crate::domain::Database {
                         mode: crate::domain::DatabaseMode::External,
-                        url: "jdbc:postgresql://db:5432/cnu".into(),
-                        username: "cnu".into(),
-                        password_ref: "cnu-db".into(),
+                        url: "jdbc:postgresql://db:5432/site".into(),
+                        username: "site".into(),
+                        password_ref: "site-db".into(),
                     },
                     components: BTreeMap::new(),
                 },
@@ -1953,28 +1961,24 @@ mod tests {
             )
             .unwrap();
 
-        store
-            .set_compat("cnu-prod", "backend", 5, 4, 5, true)
-            .unwrap();
+        store.set_compat("site-prod", "app", 5, 4, 5, true).unwrap();
         let error = supervisor
-            .check_rollback_compat("cnu-prod", "backend", &manifest_with_compat(4))
+            .check_rollback_compat("site-prod", "app", &manifest_with_compat(4))
             .unwrap_err();
         assert!(error
             .to_string()
             .contains("outside release 1.0.0 supported range 2..=4"));
 
-        store
-            .set_compat("cnu-prod", "backend", 4, 3, 5, true)
-            .unwrap();
+        store.set_compat("site-prod", "app", 4, 3, 5, true).unwrap();
         supervisor
-            .check_rollback_compat("cnu-prod", "backend", &manifest_with_compat(5))
+            .check_rollback_compat("site-prod", "app", &manifest_with_compat(5))
             .unwrap();
 
         store
-            .set_compat("cnu-prod", "backend", 4, 3, 5, false)
+            .set_compat("site-prod", "app", 4, 3, 5, false)
             .unwrap();
         let error = supervisor
-            .check_rollback_compat("cnu-prod", "backend", &manifest_with_compat(5))
+            .check_rollback_compat("site-prod", "app", &manifest_with_compat(5))
             .unwrap_err();
         assert!(error.to_string().contains("rollbackSafe=false"));
     }
@@ -1983,8 +1987,8 @@ mod tests {
     fn expands_placeholders() {
         let args = vec!["--port".into(), "${PORT}".into(), "--slug=${SLUG}".into()];
         assert_eq!(
-            expand_arguments(&args, 41001, "cnu-prod", "backend"),
-            vec!["--port", "41001", "--slug=cnu-prod"]
+            expand_arguments(&args, 41001, "site-prod", "app"),
+            vec!["--port", "41001", "--slug=site-prod"]
         );
     }
 }

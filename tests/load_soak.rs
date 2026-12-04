@@ -5,13 +5,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 fn artifact(root: &std::path::Path, component: &str, runtime: serde_json::Value) {
     let current = root.join(format!("load/{component}/current"));
@@ -51,19 +51,19 @@ async fn proxy_sustains_parallel_load_and_a_soak_window() {
 
     artifact(
         &artifacts,
-        "manager",
+        "console",
         json!({ "type": "static", "root": "dist", "spa": true }),
     );
-    std::fs::create_dir_all(artifacts.join("load/manager/current/dist")).unwrap();
+    std::fs::create_dir_all(artifacts.join("load/console/current/dist")).unwrap();
     std::fs::write(
-        artifacts.join("load/manager/current/dist/index.html"),
+        artifacts.join("load/console/current/dist/index.html"),
         "<!doctype html><html><head><title>load</title></head><body>load</body></html>",
     )
     .unwrap();
 
     artifact(
         &artifacts,
-        "backend",
+        "app",
         json!({
             "type": "process",
             "executable": "bin/server.py",
@@ -71,7 +71,7 @@ async fn proxy_sustains_parallel_load_and_a_soak_window() {
             "stopTimeoutSeconds": 5
         }),
     );
-    let script = artifacts.join("load/backend/current/bin/server.py");
+    let script = artifacts.join("load/app/current/bin/server.py");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(
         &script,
@@ -90,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-ThreadingHTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", int(os.environ["NEOSCO_PORT"])), Handler).serve_forever()
 "#,
     )
     .unwrap();
@@ -100,7 +100,7 @@ ThreadingHTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_f
 
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
-    for name in ["backend", "manager"] {
+    for name in ["app", "console"] {
         components.insert(
             name.to_string(),
             ComponentConfig {
@@ -117,7 +117,7 @@ ThreadingHTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_f
                 schema_version: "1".into(),
                 slug: "load".into(),
                 display_name: None,
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {
@@ -154,11 +154,11 @@ ThreadingHTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_f
         .build()
         .unwrap();
     let urls = [
-        format!("http://{address}/load/sma-backend/"),
-        format!("http://{address}/load/manager/"),
+        format!("http://{address}/load/app/"),
+        format!("http://{address}/load/console/"),
     ];
 
-    // Warm the proxy and the Python backend.
+    // Warm the proxy and the Python app.
     for url in &urls {
         assert_eq!(client.get(url).send().await.unwrap().status(), 200);
     }
@@ -235,8 +235,8 @@ ThreadingHTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_f
     assert_eq!(status.desired_state, DesiredState::Running);
     assert!(status.components.iter().all(|component| matches!(
         component.state,
-        sma_launcher::domain::ComponentState::Running
-            | sma_launcher::domain::ComponentState::Serving
+        neosco_launcher::domain::ComponentState::Running
+            | neosco_launcher::domain::ComponentState::Serving
     )));
     assert_eq!(
         client

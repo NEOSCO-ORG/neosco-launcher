@@ -1,11 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "$id": "https://example.invalid/schemas/environment.schema.json",
-  "title": "SMA environment definition",
+  "title": "Neosco environment definition",
   "description": "One fully separate environment managed by a launcher. Runtime state (desired state, ports, PIDs) is not part of this document.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "slug", "client", "channel", "database", "components"],
+  "required": [
+    "schemaVersion",
+    "slug",
+    "client",
+    "channel",
+    "database",
+    "components"
+  ],
   "properties": {
     "schemaVersion": {
       "const": "1"
@@ -51,7 +58,10 @@
       "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
     },
     "channel": {
-      "enum": ["stable", "preview"]
+      "enum": [
+        "stable",
+        "preview"
+      ]
     },
     "tag": {
       "type": "string",
@@ -64,10 +74,18 @@
     "database": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["mode", "url", "username", "passwordRef"],
+      "required": [
+        "mode",
+        "url",
+        "username",
+        "passwordRef"
+      ],
       "properties": {
         "mode": {
-          "enum": ["external", "compose"],
+          "enum": [
+            "external",
+            "compose"
+          ],
           "description": "compose is provisional until gate B is decided."
         },
         "url": {
@@ -88,7 +106,9 @@
     "component": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled"],
+      "required": [
+        "enabled"
+      ],
       "properties": {
         "enabled": {
           "type": "boolean"
@@ -105,28 +125,24 @@
             "pattern": "^[A-Za-z][A-Za-z0-9._-]*$"
           },
           "additionalProperties": {
-            "type": ["string", "number", "boolean", "null"]
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
           }
         }
       }
     },
     "components": {
       "type": "object",
-      "additionalProperties": false,
       "minProperties": 1,
-      "properties": {
-        "backend": {
-          "$ref": "#/$defs/component"
-        },
-        "manager": {
-          "$ref": "#/$defs/component"
-        },
-        "mobile": {
-          "$ref": "#/$defs/component"
-        },
-        "kiosk": {
-          "$ref": "#/$defs/component"
-        }
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/component"
       }
     }
   }

@@ -3,20 +3,20 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn windows_process_starts_proxies_adopts_and_stops() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let current = artifacts.join("win/backend/current");
+    let current = artifacts.join("win/app/current");
     std::fs::create_dir_all(&current).unwrap();
     std::fs::write(
         current.join("manifest.json"),
@@ -28,9 +28,9 @@ async fn windows_process_starts_proxies_adopts_and_stops() {
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "win-backend",
-                "component": "backend",
-                "tags": ["component:backend", "channel:stable"],
+                "id": "win-app",
+                "component": "app",
+                "tags": ["component:app", "channel:stable"],
                 "platform": { "os": "windows", "arch": "amd64" },
                 "payload": {
                     "filename": "win.tar.gz",
@@ -53,7 +53,7 @@ async fn windows_process_starts_proxies_adopts_and_stops() {
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
     components.insert(
-        "backend".to_string(),
+        "app".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -67,7 +67,7 @@ async fn windows_process_starts_proxies_adopts_and_stops() {
                 schema_version: "1".into(),
                 slug: "win".into(),
                 display_name: None,
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {
@@ -95,7 +95,7 @@ async fn windows_process_starts_proxies_adopts_and_stops() {
     supervisor.start_environment("win").await.unwrap();
     let pid = supervisor
         .store
-        .get_component("win", "backend")
+        .get_component("win", "app")
         .unwrap()
         .unwrap()
         .pid
@@ -112,7 +112,7 @@ async fn windows_process_starts_proxies_adopts_and_stops() {
         .await
         .unwrap();
     });
-    let response = reqwest::get(format!("http://{address}/win/sma-backend/"))
+    let response = reqwest::get(format!("http://{address}/win/app/"))
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
@@ -123,7 +123,7 @@ async fn windows_process_starts_proxies_adopts_and_stops() {
     assert_eq!(
         second
             .store
-            .get_component("win", "backend")
+            .get_component("win", "app")
             .unwrap()
             .unwrap()
             .pid,

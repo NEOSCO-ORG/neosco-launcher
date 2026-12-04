@@ -1,9 +1,7 @@
 # Route and base-path contract
 
-Status: draft for Phase 0 review.
-
-One listener serves the launcher and every environment. The public port is
-configurable; port 80 is only an example.
+One listener serves the launcher and every managed environment. The public port
+is configurable.
 
 ## Reserved path
 
@@ -18,51 +16,40 @@ configurable; port 80 is only an example.
 
 | Path | Serves |
 |---|---|
-| `/<slug>/manager/` | web manager |
-| `/<slug>/mLibrary/` | mobile PWA |
-| `/<slug>/kiosk/` | kiosk UI, when enabled |
-| `/<slug>/sma-backend/` | backend API |
+| `/<slug>/<component>/` | the enabled component named in the environment |
 
-Slugs match `^[a-z0-9][a-z0-9-]{0,31}$`, are unique, and are compared
-case-sensitively. An unknown slug returns 404; it must not fall through to the
-launcher or to another environment.
+Slugs and component names match `^[a-z0-9][a-z0-9-]{0,31}$`, are unique, and are
+compared case-sensitively. An unknown slug or component returns 404; it must not
+fall through to the launcher or to another environment.
 
 ## Base-path requirements
 
-Every application must work when it is not hosted at the origin root.
-
-Frontends:
+Every managed application must work when it is not hosted at the origin root.
 
 - build with a configurable base path, or derive the base from the current path
 - reference assets relatively, or with the base path prefix
 - use a router basename equal to the component base path
 - call the API through `apiBase`, never a hard-coded `/api/v1`
 - keep `<base href>` or equivalent consistent with the mount path
-
-Backend:
-
 - accept a prefix-stripped path from the launcher, or serve the same prefix itself
 - trust `X-Forwarded-Prefix` only from a trusted proxy
 - generate absolute URLs and redirects with the prefix
 - set cookies with `Path=/<slug>/`
 - keep SSE working under the prefix with buffering disabled
 
-The launcher forwards backend requests with the `/<slug>/sma-backend` prefix
-removed and sets:
+The launcher forwards requests with the `/<slug>/<component>` prefix removed and
+sets:
 
 ```text
-X-Forwarded-Prefix: /<slug>/sma-backend
+X-Forwarded-Prefix: /<slug>/<component>
 ```
-
-The backend must generate absolute URLs and redirects from `X-Forwarded-Prefix`
-when the request comes from the trusted launcher.
 
 ## Cookies
 
 - Cookie path is `/<slug>/` or narrower.
 - Cookies are not scoped to `/`.
 - No cookie is shared across environments by the launcher.
-- `SameSite` and `Secure` are set by the backend according to the public scheme.
+- `SameSite` and `Secure` are set by the application according to the public scheme.
 
 ## SPA fallback
 
@@ -77,11 +64,10 @@ Static components receive a public configuration document:
 
 ```json
 {
-  "environment": "cnu-prod",
-  "component": "manager",
-  "basePath": "/cnu-prod/manager/",
-  "apiBase": "/cnu-prod/sma-backend/api/v1",
-  "branding": "cnu"
+  "environment": "site-prod",
+  "component": "app",
+  "basePath": "/site-prod/app/",
+  "branding": "site"
 }
 ```
 
@@ -96,7 +82,7 @@ in the component configuration schema may appear here.
 
 ## Proxy headers
 
-The launcher is the only process that reaches a backend directly.
+The launcher is the only process that reaches a process component directly.
 
 The launcher strips incoming:
 
@@ -112,31 +98,31 @@ X-Real-IP
 It injects:
 
 ```text
-X-SMA-Client-IP: <derived client address>
+X-Neosco-Client-IP: <derived client address>
 X-Forwarded-Proto: http | https
 X-Forwarded-Host: <public host>
-X-Forwarded-Prefix: /<slug>/sma-backend
-X-SMA-Proxy-Key: <per-installation shared key>
+X-Forwarded-Prefix: /<slug>/<component>
+X-Neosco-Proxy-Key: <per-installation shared key>
 ```
 
-The backend accepts injected headers only when the connection comes from a
+The application accepts injected headers only when the connection comes from a
 trusted proxy address and the proxy key matches. Otherwise it uses the socket
 address and ignores forwarded values.
 
-When an external IIS, Traefik, or nginx terminates at the edge, its CIDRs are added
-to the trusted list, it must send the same proxy key, and only the nearest proxy is
+When an external reverse proxy terminates at the edge, its CIDRs are added to
+the trusted list, it must send the same proxy key, and only the nearest proxy is
 trusted.
 
 ## Caching
 
 - Hashed assets: immutable, long cache.
 - `index.html` and `runtime-config.json`: no store, must revalidate.
-- API responses: controlled by the backend.
+- API responses: controlled by the application.
 - SSE: no buffering, no compression that delays events.
 
 ## Internal ports
 
-- Backend processes bind to `127.0.0.1` or a private container interface.
+- Process components bind to `127.0.0.1` or a private container interface.
 - Ports are allocated randomly and are not part of the public contract.
 - Static components have no port.
 - The launcher owns the mapping from public path to internal port and swaps it

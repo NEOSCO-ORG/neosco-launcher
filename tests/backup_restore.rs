@@ -8,23 +8,23 @@ fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn database_backup_and_restore_are_explicit_and_verified() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let manager = artifacts.join("backup/manager/current");
-    std::fs::create_dir_all(manager.join("dist")).unwrap();
+    let console = artifacts.join("backup/console/current");
+    std::fs::create_dir_all(console.join("dist")).unwrap();
     std::fs::write(
-        manager.join("manifest.json"),
+        console.join("manifest.json"),
         serde_json::to_string_pretty(&json!({
             "manifestVersion": "1",
             "release": {
@@ -33,9 +33,9 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "backup-manager",
-                "component": "manager",
-                "tags": ["component:manager", "channel:stable"],
+                "id": "backup-console",
+                "component": "console",
+                "tags": ["component:console", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
                     "filename": "backup.tar.gz",
@@ -48,12 +48,12 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
         .unwrap(),
     )
     .unwrap();
-    std::fs::write(manager.join("dist/index.html"), "backup manager").unwrap();
+    std::fs::write(console.join("dist/index.html"), "backup console").unwrap();
 
-    let backend = artifacts.join("backup/backend/current");
-    std::fs::create_dir_all(backend.join("bin")).unwrap();
+    let app = artifacts.join("backup/app/current");
+    std::fs::create_dir_all(app.join("bin")).unwrap();
     std::fs::write(
-        backend.join("manifest.json"),
+        app.join("manifest.json"),
         serde_json::to_string_pretty(&json!({
             "manifestVersion": "1",
             "release": {
@@ -62,12 +62,12 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "backup-backend",
-                "component": "backend",
-                "tags": ["component:backend", "channel:stable"],
+                "id": "backup-app",
+                "component": "app",
+                "tags": ["component:app", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
-                    "filename": "backup-backend.tar.gz",
+                    "filename": "backup-app.tar.gz",
                     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "size": 1
                 },
@@ -82,10 +82,10 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
         .unwrap(),
     )
     .unwrap();
-    let script = backend.join("bin/server.sh");
+    let script = app.join("bin/server.sh");
     std::fs::write(
         &script,
-        "#!/bin/sh\nexec python3 -m http.server \"${SMA_PORT}\" --bind 127.0.0.1\n",
+        "#!/bin/sh\nexec python3 -m http.server \"${NEOSCO_PORT}\" --bind 127.0.0.1\n",
     )
     .unwrap();
     let mut permissions = std::fs::metadata(&script).unwrap().permissions();
@@ -101,7 +101,7 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
 
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
-    for name in ["backend", "manager"] {
+    for name in ["app", "console"] {
         components.insert(
             name.to_string(),
             ComponentConfig {
@@ -118,7 +118,7 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
                 schema_version: "1".into(),
                 slug: "backup".into(),
                 display_name: None,
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {
@@ -159,10 +159,10 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
     let backup: serde_json::Value = response.json().await.unwrap();
     let after = supervisor
         .store
-        .get_component("backup", "backend")
+        .get_component("backup", "app")
         .unwrap()
         .unwrap();
-    assert!(after.pid.is_some(), "backend is running after backup");
+    assert!(after.pid.is_some(), "app is running after backup");
     assert!(process_alive(after.pid.unwrap()));
     let name = backup["name"].as_str().unwrap().to_string();
     assert!(name.ends_with(".mv.db.gz"), "name: {name}");
@@ -207,11 +207,11 @@ async fn database_backup_and_restore_are_explicit_and_verified() {
     assert_eq!(
         supervisor
             .store
-            .get_component("backup", "backend")
+            .get_component("backup", "app")
             .unwrap()
             .unwrap()
             .state,
-        sma_launcher::domain::ComponentState::Running
+        neosco_launcher::domain::ComponentState::Running
     );
 
     let response = client

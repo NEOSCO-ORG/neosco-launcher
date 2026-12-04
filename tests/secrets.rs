@@ -4,20 +4,20 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secret_is_encrypted_injected_and_never_returned() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let current = artifacts.join("sec/backend/current");
+    let current = artifacts.join("sec/app/current");
     std::fs::create_dir_all(current.join("bin")).unwrap();
 
     let script = current.join("bin/echo.py");
@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"db_password": os.environ.get("SMA_DB_PASSWORD")}).encode()
+        body = json.dumps({"db_password": os.environ.get("NEOSCO_DB_PASSWORD")}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -38,7 +38,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
+HTTPServer(("127.0.0.1", int(os.environ["NEOSCO_PORT"])), Handler).serve_forever()
 "#,
     )
     .unwrap();
@@ -56,9 +56,9 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "sec-backend",
-                "component": "backend",
-                "tags": ["component:backend", "channel:stable"],
+                "id": "sec-app",
+                "component": "app",
+                "tags": ["component:app", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
                     "filename": "sec.tar.gz",
@@ -81,7 +81,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     let store = Arc::new(Store::open(&database_path).unwrap());
     let mut components = BTreeMap::new();
     components.insert(
-        "backend".to_string(),
+        "app".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -95,7 +95,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
                 schema_version: "1".into(),
                 slug: "sec".into(),
                 display_name: None,
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {
@@ -162,7 +162,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     assert_eq!(response.status(), 200);
 
     let body: serde_json::Value = client
-        .get(format!("{base}/sec/sma-backend/"))
+        .get(format!("{base}/sec/app/"))
         .send()
         .await
         .unwrap()

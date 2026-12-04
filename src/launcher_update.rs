@@ -44,7 +44,8 @@ pub async fn run(repository: &str) -> Result<UpdateOutcome> {
         bail!("release {} asset {} is empty", release.tag_name, asset.name);
     }
 
-    let temp = std::env::temp_dir().join(format!("sma-launcher-update-{}", uuid::Uuid::new_v4()));
+    let temp =
+        std::env::temp_dir().join(format!("neosco-launcher-update-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&temp)?;
     let archive = temp.join(selected.name);
     github.download(&asset, &archive).await?;
@@ -106,7 +107,7 @@ mod tests {
     #[test]
     fn replaces_binary_and_sets_executable_mode() {
         let directory = tempfile::tempdir().unwrap();
-        let current = directory.path().join("sma-launcher");
+        let current = directory.path().join("neosco-launcher");
         let new = directory.path().join("new-launcher");
         std::fs::write(&current, b"old").unwrap();
         std::fs::write(&new, b"new").unwrap();

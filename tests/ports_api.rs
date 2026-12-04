@@ -2,17 +2,19 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
+    Channel, ComponentConfig, Database, DatabaseMode, EnvironmentDocument,
+};
+use neosco_launcher::ports::PortRange;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
 use serde_json::{json, Value};
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{Channel, ComponentConfig, Database, DatabaseMode, EnvironmentDocument};
-use sma_launcher::ports::PortRange;
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
 
 fn environment(slug: &str) -> Value {
     let mut components = BTreeMap::new();
     components.insert(
-        "backend".to_string(),
+        "app".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -24,7 +26,7 @@ fn environment(slug: &str) -> Value {
         schema_version: "1".into(),
         slug: slug.into(),
         display_name: None,
-        client: "cnu".into(),
+        client: "site".into(),
         channel: Channel::Stable,
         require_tags: vec![],
         database: Database {
@@ -43,7 +45,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
     let directory = tempfile::tempdir().unwrap();
     let start = (44000u16..=44900)
         .step_by(8)
-        .find(|base| (0..24).all(|offset| sma_launcher::ports::port_available(base + offset)))
+        .find(|base| (0..24).all(|offset| neosco_launcher::ports::port_available(base + offset)))
         .expect("a free three-block range");
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let supervisor = Arc::new(
@@ -73,7 +75,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
 
     let response = client
         .post(format!("{base}/environments"))
-        .json(&environment("cnu-prod"))
+        .json(&environment("site-prod"))
         .send()
         .await
         .unwrap();
@@ -86,7 +88,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
 
     let response = client
         .post(format!("{base}/environments"))
-        .json(&environment("cnu-test"))
+        .json(&environment("site-test"))
         .send()
         .await
         .unwrap();
@@ -104,7 +106,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
     assert_eq!(check["available"], true);
 
     let response = client
-        .put(format!("{base}/environments/cnu-prod/ports"))
+        .put(format!("{base}/environments/site-prod/ports"))
         .json(&json!({"base": start + 16}))
         .send()
         .await
@@ -112,7 +114,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
     assert_eq!(response.status(), 200);
 
     let response = client
-        .put(format!("{base}/environments/cnu-test/ports"))
+        .put(format!("{base}/environments/site-test/ports"))
         .json(&json!({"base": start + 16}))
         .send()
         .await
@@ -120,7 +122,7 @@ async fn environment_port_blocks_are_allocated_checked_and_released() {
     assert_eq!(response.status(), 409);
 
     let response = client
-        .delete(format!("{base}/environments/cnu-test"))
+        .delete(format!("{base}/environments/site-test"))
         .send()
         .await
         .unwrap();

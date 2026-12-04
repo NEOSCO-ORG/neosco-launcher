@@ -26,12 +26,13 @@ impl Default for PortRange {
 
 impl PortRange {
     pub fn from_env() -> Result<Self> {
-        let range = std::env::var("SMA_PORT_RANGE").unwrap_or_else(|_| DEFAULT_RANGE.to_string());
-        let block_size = std::env::var("SMA_PORT_BLOCK_SIZE")
+        let range =
+            std::env::var("NEOSCO_PORT_RANGE").unwrap_or_else(|_| DEFAULT_RANGE.to_string());
+        let block_size = std::env::var("NEOSCO_PORT_BLOCK_SIZE")
             .ok()
             .map(|value| value.parse::<u16>())
             .transpose()
-            .context("SMA_PORT_BLOCK_SIZE must be a number")?
+            .context("NEOSCO_PORT_BLOCK_SIZE must be a number")?
             .unwrap_or(DEFAULT_BLOCK_SIZE);
         Self::parse(&range, block_size)
     }
@@ -139,7 +140,7 @@ pub fn allocate_block(
         range.validate_base(base)?;
         if let Some(used) = overlaps(base) {
             bail!(
-                "port block {base}-{} overlaps environment block {used}-{}. Run `sma-launcher port list`.",
+                "port block {base}-{} overlaps environment block {used}-{}. Run `neosco-launcher port list`.",
                 range.block_end(base)?,
                 used.saturating_add(range.block_size - 1)
             );
@@ -147,7 +148,7 @@ pub fn allocate_block(
         let conflicts = block_conflicts(base, range.block_size);
         if !conflicts.is_empty() {
             bail!(
-                "port block {base}-{} has ports already in use: {}. Run `sma-launcher port check --base {base}`.",
+                "port block {base}-{} has ports already in use: {}. Run `neosco-launcher port check --base {base}`.",
                 range.block_end(base)?,
                 conflicts
                     .iter()
@@ -168,7 +169,7 @@ pub fn allocate_block(
         }
     }
     bail!(
-        "no free port block in {}-{} (block size {}). Run `sma-launcher port list`.",
+        "no free port block in {}-{} (block size {}). Run `neosco-launcher port list`.",
         range.start,
         range.end,
         range.block_size
@@ -198,7 +199,7 @@ pub fn allocate_port(
         }
     }
     bail!(
-        "no free port in block {base}-{end}. Stop the conflicting process or run `sma-launcher port set --slug <slug> --base <base>`."
+        "no free port in block {base}-{end}. Stop the conflicting process or run `neosco-launcher port set --slug <slug> --base <base>`."
     )
 }
 

@@ -1,9 +1,9 @@
-SMA Launcher for macOS (universal: Apple Silicon and Intel)
+Neosco Launcher for macOS (universal: Apple Silicon and Intel)
 
 Quick start
 -----------
 1. Copy this folder out of the disk image if you want to keep it.
-2. Right-click "Start SMA Launcher.command" and choose Open.
+2. Right-click "Start Neosco Launcher.command" and choose Open.
    macOS may warn that the file is from an unidentified developer.
 3. The launcher UI opens at http://127.0.0.1:8080/neosco-launcher/
 4. On first run, create the launcher admin password. It is stored as an
@@ -19,8 +19,8 @@ client-specific read-only token in the launcher UI.
 
 If macOS blocks the scripts, run this once in Terminal:
 
-  xattr -dr com.apple.quarantine "/Volumes/SMA Launcher"
-  chmod +x "/Volumes/SMA Launcher/"*.command
+  xattr -dr com.apple.quarantine "/Volumes/Neosco Launcher"
+  chmod +x "/Volumes/Neosco Launcher/"*.command
 
 Service install (starts at boot, survives logout)
 -------------------------------------------------
@@ -32,14 +32,14 @@ It installs the binary under /usr/local/bin and a LaunchDaemon under
 
 Data locations
 --------------
-Quick start: ~/Library/Application Support/SMA Launcher
-Service:     /usr/local/var/sma
+Quick start: ~/Library/Application Support/Neosco Launcher
+Service:     /usr/local/var/neosco
 
 Notes
 -----
 This build is ad-hoc signed but not notarized by Apple. The universal binary
 contains both arm64 and x86_64 slices.
 
-Launcher binaries update themselves from the artifact manager when
-SMA_RELEASE_URL, SMA_RELEASE_REPO, and SMA_RELEASE_TOKEN are set, or entered in
+Launcher binaries update themselves from the artifact console when
+NEOSCO_RELEASE_URL, NEOSCO_RELEASE_REPO, and NEOSCO_RELEASE_TOKEN are set, or entered in
 the launcher UI.

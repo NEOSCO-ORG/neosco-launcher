@@ -8,7 +8,7 @@
     {
       "identifier": "shell:allow-spawn",
       "allow": [
-        { "name": "binaries/sma-launcher", "sidecar": true }
+        { "name": "binaries/neosco-launcher", "sidecar": true }
       ]
     }
   ]

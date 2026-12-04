@@ -1,21 +1,20 @@
 # Launcher port management
 
 The launcher owns one public listener and a small, persisted port block per
-environment. Process components (currently the backend) use a port inside that
-block. Static components (manager, mobile, kiosk) do not consume ports; the
-launcher serves them on the public listener.
+environment. Process components use a port inside that block. Static components
+do not consume ports; the launcher serves them on the public listener.
 
 ## Defaults
 
 ```text
-SMA_PORT_RANGE=41000-41999
-SMA_PORT_BLOCK_SIZE=8
+NEOSCO_PORT_RANGE=41000-41999
+NEOSCO_PORT_BLOCK_SIZE=8
 ```
 
 ```text
-cnu-prod   41000-41007   backend 41000
-cnu-test   41008-41015   backend 41008
-hanbat     41016-41023   backend 41016
+site-prod  41000-41007   app 41000
+site-test  41008-41015   app 41008
+site-b     41016-41023   app 41016
 ```
 
 The public listener is independent:
@@ -52,17 +51,17 @@ An existing environment without a block gets one on its next component start.
 ## CLI
 
 ```bash
-sma-launcher port list
-sma-launcher port check --base 41000
-sma-launcher port set --slug cnu-prod --base 41000
-sma-launcher port free --slug cnu-prod
-sma-launcher doctor
+neosco-launcher port list
+neosco-launcher port check --base 41000
+neosco-launcher port set --slug site-prod --base 41000
+neosco-launcher port free --slug site-prod
+neosco-launcher doctor
 ```
 
 `port list` prints blocks, active component ports, and external conflicts.
 `port set` requires the environment to be stopped. `port free` releases the
 block; it is allocated again on next start. `doctor` checks the listener, state
-database, artifact/log directories, port conflicts, and Artifact Keeper settings.
+database, artifact/log directories, port conflicts, and release-source settings.
 
 ## API
 
@@ -76,7 +75,7 @@ database, artifact/log directories, port conflicts, and Artifact Keeper settings
 
 ## UI
 
-The environment card shows `Ports 41000–41007` and the active backend port. A
+The environment card shows `Ports 41000–41007` and the active process port. A
 **Ports** panel lists every block, active ports, and conflicts, with a block
 change form. The **System check** panel runs the doctor. The create form accepts
 an optional `port block base`; leaving it empty auto-allocates.

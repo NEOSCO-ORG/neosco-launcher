@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1",
+  "slug": "site-prod",
+  "displayName": "Site production",
+  "client": "site",
+  "channel": "stable",
+  "requireTags": [],
+  "database": {
+    "mode": "external",
+    "url": "jdbc:postgresql://db.internal:5432/site_prod",
+    "username": "site_prod",
+    "passwordRef": "site-prod-db-password"
+  },
+  "components": {
+    "app": {
+      "enabled": true
+    },
+    "console": {
+      "enabled": false
+    }
+  }
+}

@@ -2,23 +2,23 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_policy_compresses_and_retains() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let manager = artifacts.join("policy/manager/current");
-    std::fs::create_dir_all(manager.join("dist")).unwrap();
+    let console = artifacts.join("policy/console/current");
+    std::fs::create_dir_all(console.join("dist")).unwrap();
     std::fs::write(
-        manager.join("manifest.json"),
+        console.join("manifest.json"),
         serde_json::to_string_pretty(&json!({
             "manifestVersion": "1",
             "release": {
@@ -27,9 +27,9 @@ async fn backup_policy_compresses_and_retains() {
                 "createdAt": "2026-12-01T00:00:00Z"
             },
             "artifact": {
-                "id": "policy-manager",
-                "component": "manager",
-                "tags": ["component:manager", "channel:stable"],
+                "id": "policy-console",
+                "component": "console",
+                "tags": ["component:console", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
                     "filename": "policy.tar.gz",
@@ -42,7 +42,7 @@ async fn backup_policy_compresses_and_retains() {
         .unwrap(),
     )
     .unwrap();
-    std::fs::write(manager.join("dist/index.html"), "policy").unwrap();
+    std::fs::write(console.join("dist/index.html"), "policy").unwrap();
 
     let db_path = directory.path().join("data");
     std::fs::write(db_path.with_extension("mv.db"), b"database snapshot").unwrap();
@@ -50,7 +50,7 @@ async fn backup_policy_compresses_and_retains() {
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
     components.insert(
-        "manager".to_string(),
+        "console".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -64,7 +64,7 @@ async fn backup_policy_compresses_and_retains() {
                 schema_version: "1".into(),
                 slug: "policy".into(),
                 display_name: None,
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {

@@ -1,8 +1,8 @@
 # Neosco Launcher
 
-Generic application launcher: one public listener, environment supervision,
-static/process runtimes, private artifact updates, persisted port blocks,
-and a first-run admin UI.
+Neosco Launcher: one public listener, environment supervision, static/process
+runtimes, private release updates, persisted port blocks, and a first-run admin
+UI.
 
 ## Layout
 
@@ -12,7 +12,7 @@ desktop/         Tauri 2 desktop shell for Linux/macOS/Windows
 tests/           integration, auth, backup, ports, live artifact source
 install/         macOS/Windows/Linux service installers
 contracts/       environment, artifact, component-config, launcher API
-ci/              packaging and release assets
+ci/              release assets
 docs/            ports and private artifact source
 ```
 
@@ -21,7 +21,7 @@ docs/            ports and private artifact source
 ```bash
 cargo test
 cargo build --release
-./target/release/sma-launcher --listen 127.0.0.1:8080 --auth password
+./target/release/neosco-launcher --listen 127.0.0.1:8080 --auth password
 ```
 
 Open `http://127.0.0.1:8080/neosco-launcher/`. On first run, create the launcher
@@ -47,8 +47,8 @@ Launcher updates are **explicit user actions**. There is no background or
 automatic self-update:
 
 ```bash
-sma-launcher --check-launcher-update
-sma-launcher --update-launcher
+neosco-launcher --check-launcher-update
+neosco-launcher --update-launcher
 ```
 
 The updater uses the GitHub release API and its `sha256:` asset digest. It does

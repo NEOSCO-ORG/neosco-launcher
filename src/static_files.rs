@@ -112,10 +112,10 @@ async fn file_response(path: &Path, base_path: Option<&str>) -> Response {
 
 /// Insert the launcher mount point before Vite's relative asset tags resolve.
 fn inject_base(html: &str, base: &str) -> String {
-    if html.contains("name=\"sma-base\"") {
+    if html.contains("name=\"neosco-base\"") {
         return html.to_string();
     }
-    let tags = format!("<base href=\"{base}\"><meta name=\"sma-base\" content=\"{base}\">");
+    let tags = format!("<base href=\"{base}\"><meta name=\"neosco-base\" content=\"{base}\">");
     if let Some(index) = html.find("<head>") {
         let at = index + "<head>".len();
         format!("{}{}{}", &html[..at], tags, &html[at..])
@@ -148,9 +148,9 @@ mod tests {
     #[test]
     fn injects_base_once() {
         let html = "<!doctype html><head><script src=\"./assets/app.js\"></script></head>";
-        let injected = inject_base(html, "/cnu-prod/manager/");
-        assert!(injected.contains("<base href=\"/cnu-prod/manager/\">"));
-        assert!(injected.contains("name=\"sma-base\""));
+        let injected = inject_base(html, "/site-prod/console/");
+        assert!(injected.contains("<base href=\"/site-prod/console/\">"));
+        assert!(injected.contains("name=\"neosco-base\""));
         assert!(!inject_base(&injected, "/other/").contains("/other/"));
     }
 }

@@ -14,7 +14,7 @@ async fn launcher_serves_https_when_tls_is_configured() {
     let address = listener.local_addr().unwrap();
     drop(listener);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sma-launcher"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_neosco-launcher"))
         .args([
             "--listen",
             &address.to_string(),

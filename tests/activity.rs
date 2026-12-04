@@ -1,10 +1,10 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use neosco_launcher::api::build_app_with_admin;
+use neosco_launcher::store::{AuditEvent, Store};
+use neosco_launcher::supervisor::Supervisor;
 use serde_json::json;
-use sma_launcher::api::build_app_with_admin;
-use sma_launcher::store::{AuditEvent, Store};
-use sma_launcher::supervisor::Supervisor;
 
 #[test]
 fn audit_history_survives_reopen_and_keeps_details() {

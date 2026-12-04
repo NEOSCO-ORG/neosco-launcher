@@ -1,10 +1,10 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use neosco_launcher::api::build_app_with_admin;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
 use serde_json::json;
-use sma_launcher::api::build_app_with_admin;
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn release_config_accepts_url_repo_and_token_only() {

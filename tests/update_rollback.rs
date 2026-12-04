@@ -12,15 +12,15 @@ use axum::routing::get;
 use axum::{Json, Router};
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::ports::PortRange;
-use sma_launcher::release::{ArtifactIndex, IndexEntry, ReleaseClient};
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::ports::PortRange;
+use neosco_launcher::release::{ArtifactIndex, IndexEntry, ReleaseClient};
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
@@ -172,7 +172,7 @@ fn manifest(component: &str, version: &str, runtime: serde_json::Value) -> Vec<u
 fn environment() -> EnvironmentDocument {
     let mut components = BTreeMap::new();
     components.insert(
-        "manager".to_string(),
+        "console".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -184,7 +184,7 @@ fn environment() -> EnvironmentDocument {
         schema_version: "1".into(),
         slug: "roll".into(),
         display_name: None,
-        client: "cnu".into(),
+        client: "site".into(),
         channel: Channel::Stable,
         require_tags: vec![],
         database: Database {
@@ -197,19 +197,19 @@ fn environment() -> EnvironmentDocument {
     }
 }
 
-fn write_initial_manager(root: &std::path::Path) {
-    let current = root.join("roll/manager/current");
+fn write_initial_console(root: &std::path::Path) {
+    let current = root.join("roll/console/current");
     std::fs::create_dir_all(current.join("dist")).unwrap();
     std::fs::write(
         current.join("manifest.json"),
         manifest(
-            "manager",
+            "console",
             "1.0.0",
             json!({ "type": "static", "root": "dist", "spa": true }),
         ),
     )
     .unwrap();
-    std::fs::write(current.join("dist/index.html"), "manager v1").unwrap();
+    std::fs::write(current.join("dist/index.html"), "console v1").unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -217,28 +217,28 @@ async fn static_update_and_rollback_switch_atomically() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    write_initial_manager(&artifacts);
+    write_initial_console(&artifacts);
 
     let v2 = tarball(&[
         (
             "manifest.json",
             &manifest(
-                "manager",
+                "console",
                 "2.0.0",
                 json!({ "type": "static", "root": "dist", "spa": true }),
             ),
         ),
-        ("dist/index.html", b"manager v2"),
+        ("dist/index.html", b"console v2"),
     ]);
     let v2_hash = sha256_hex(&v2);
     let mock_state = MockState {
         token: "release-token".into(),
         artifacts: Arc::new(Mutex::new(vec![MockArtifact {
-            id: "manager-v2".into(),
-            component: "manager".into(),
+            id: "console-v2".into(),
+            component: "console".into(),
             version: "2.0.0".into(),
-            tags: vec!["component:manager".into(), "channel:stable".into()],
-            filename: "manager-v2.tar.gz".into(),
+            tags: vec!["component:console".into(), "channel:stable".into()],
+            filename: "console-v2.tar.gz".into(),
             sha: v2_hash,
             bytes: v2,
         }])),
@@ -260,7 +260,7 @@ async fn static_update_and_rollback_switch_atomically() {
         .unwrap()
         .with_port_range(test_range(43000))
         .with_release(
-            ReleaseClient::new(release_url, "sma-test".into(), "release-token".into()).unwrap(),
+            ReleaseClient::new(release_url, "site-test".into(), "release-token".into()).unwrap(),
             0,
         ),
     );
@@ -278,7 +278,7 @@ async fn static_update_and_rollback_switch_atomically() {
         .unwrap();
     });
     let client = reqwest::Client::new();
-    let url = format!("http://{address}/roll/manager/");
+    let url = format!("http://{address}/roll/console/");
     assert!(client
         .get(&url)
         .send()
@@ -287,10 +287,10 @@ async fn static_update_and_rollback_switch_atomically() {
         .text()
         .await
         .unwrap()
-        .contains("manager v1"));
+        .contains("console v1"));
 
     let runtime = supervisor
-        .update_component("roll", "manager", None)
+        .update_component("roll", "console", None)
         .await
         .unwrap();
     assert_eq!(runtime.version.as_deref(), Some("2.0.0"));
@@ -302,10 +302,10 @@ async fn static_update_and_rollback_switch_atomically() {
         .text()
         .await
         .unwrap()
-        .contains("manager v2"));
+        .contains("console v2"));
 
     let runtime = supervisor
-        .rollback_component("roll", "manager")
+        .rollback_component("roll", "console")
         .await
         .unwrap();
     assert_eq!(runtime.version.as_deref(), Some("1.0.0"));
@@ -317,12 +317,12 @@ async fn static_update_and_rollback_switch_atomically() {
         .text()
         .await
         .unwrap()
-        .contains("manager v1"));
+        .contains("console v1"));
 
-    let current = supervisor.artifact_dir("roll", "manager");
+    let current = supervisor.artifact_dir("roll", "console");
     assert!(current.is_symlink(), "current must be an atomic pointer");
     assert!(supervisor
-        .component_dir("roll", "manager")
+        .component_dir("roll", "console")
         .join("releases")
         .exists());
 
@@ -330,7 +330,7 @@ async fn static_update_and_rollback_switch_atomically() {
     mock_server.abort();
 }
 
-fn backend_manifest(version: &str) -> Vec<u8> {
+fn app_manifest(version: &str) -> Vec<u8> {
     serde_json::to_vec_pretty(&json!({
         "manifestVersion": "1",
         "release": {
@@ -339,12 +339,12 @@ fn backend_manifest(version: &str) -> Vec<u8> {
             "createdAt": "2026-11-30T09:00:00Z"
         },
         "artifact": {
-            "id": format!("backend-{version}"),
-            "component": "backend",
-            "tags": ["component:backend", "channel:stable"],
+            "id": format!("app-{version}"),
+            "component": "app",
+            "tags": ["component:app", "channel:stable"],
             "platform": { "os": "any", "arch": "any" },
             "payload": {
-                "filename": "backend.tar.gz",
+                "filename": "app.tar.gz",
                 "sha256": "a".repeat(64),
                 "size": 1
             },
@@ -365,7 +365,7 @@ fn backend_manifest(version: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn backend_script(version: &str) -> Vec<u8> {
+fn app_script(version: &str) -> Vec<u8> {
     format!(
         r#"#!/usr/bin/env python3
 import os
@@ -384,25 +384,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
+HTTPServer(("127.0.0.1", int(os.environ["NEOSCO_PORT"])), Handler).serve_forever()
 "#
     )
     .into_bytes()
 }
 
-fn write_initial_backend(root: &std::path::Path) {
-    let current = root.join("blue/backend/current");
+fn write_initial_app(root: &std::path::Path) {
+    let current = root.join("blue/app/current");
     std::fs::create_dir_all(current.join("bin")).unwrap();
-    std::fs::write(current.join("manifest.json"), backend_manifest("1.0.0")).unwrap();
+    std::fs::write(current.join("manifest.json"), app_manifest("1.0.0")).unwrap();
     let script = current.join("bin/server.py");
-    std::fs::write(&script, backend_script("v1")).unwrap();
+    std::fs::write(&script, app_script("v1")).unwrap();
     let mut permissions = std::fs::metadata(&script).unwrap().permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(&script, permissions).unwrap();
 }
 
-fn backend_manifest_with_compat(version: &str, schema: u32, min: u32, max: u32) -> Vec<u8> {
-    let mut value: serde_json::Value = serde_json::from_slice(&backend_manifest(version)).unwrap();
+fn app_manifest_with_compat(version: &str, schema: u32, min: u32, max: u32) -> Vec<u8> {
+    let mut value: serde_json::Value = serde_json::from_slice(&app_manifest(version)).unwrap();
     value["artifact"]["compatibility"] = json!({
         "schemaVersion": schema,
         "minSchemaVersion": min,
@@ -412,16 +412,16 @@ fn backend_manifest_with_compat(version: &str, schema: u32, min: u32, max: u32) 
     serde_json::to_vec_pretty(&value).unwrap()
 }
 
-fn backend_environment_for(slug: &str) -> EnvironmentDocument {
-    let mut document = backend_environment();
+fn app_environment_for(slug: &str) -> EnvironmentDocument {
+    let mut document = app_environment();
     document.slug = slug.to_string();
     document
 }
 
-fn backend_environment() -> EnvironmentDocument {
+fn app_environment() -> EnvironmentDocument {
     let mut components = BTreeMap::new();
     components.insert(
-        "backend".to_string(),
+        "app".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -433,7 +433,7 @@ fn backend_environment() -> EnvironmentDocument {
         schema_version: "1".into(),
         slug: "blue".into(),
         display_name: None,
-        client: "cnu".into(),
+        client: "site".into(),
         channel: Channel::Stable,
         require_tags: vec![],
         database: Database {
@@ -447,25 +447,25 @@ fn backend_environment() -> EnvironmentDocument {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn backend_update_is_blue_green_and_rollback_restores_previous() {
+async fn app_update_is_blue_green_and_rollback_restores_previous() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    write_initial_backend(&artifacts);
+    write_initial_app(&artifacts);
 
     let v2_tar = tarball(&[
-        ("manifest.json", &backend_manifest("2.0.0")),
-        ("bin/server.py", &backend_script("v2")),
+        ("manifest.json", &app_manifest("2.0.0")),
+        ("bin/server.py", &app_script("v2")),
     ]);
     let v2_hash = sha256_hex(&v2_tar);
     let mock_state = MockState {
         token: "release-token".into(),
         artifacts: Arc::new(Mutex::new(vec![MockArtifact {
-            id: "backend-v2".into(),
-            component: "backend".into(),
+            id: "app-v2".into(),
+            component: "app".into(),
             version: "2.0.0".into(),
-            tags: vec!["component:backend".into(), "channel:stable".into()],
-            filename: "backend-v2.tar.gz".into(),
+            tags: vec!["component:app".into(), "channel:stable".into()],
+            filename: "app-v2.tar.gz".into(),
             sha: v2_hash,
             bytes: v2_tar,
         }])),
@@ -474,7 +474,7 @@ async fn backend_update_is_blue_green_and_rollback_restores_previous() {
 
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     store
-        .insert_environment(&backend_environment(), DesiredState::Stopped)
+        .insert_environment(&app_environment(), DesiredState::Stopped)
         .unwrap();
     let supervisor = Arc::new(
         Supervisor::new(
@@ -487,14 +487,14 @@ async fn backend_update_is_blue_green_and_rollback_restores_previous() {
         .unwrap()
         .with_port_range(test_range(43008))
         .with_release(
-            ReleaseClient::new(release_url, "sma-test".into(), "release-token".into()).unwrap(),
+            ReleaseClient::new(release_url, "site-test".into(), "release-token".into()).unwrap(),
             1,
         ),
     );
     supervisor.start_environment("blue").await.unwrap();
     let before = supervisor
         .store
-        .get_component("blue", "backend")
+        .get_component("blue", "app")
         .unwrap()
         .unwrap();
     let old_pid = before.pid.unwrap();
@@ -510,7 +510,7 @@ async fn backend_update_is_blue_green_and_rollback_restores_previous() {
         .await
         .unwrap();
     });
-    let url = format!("http://{address}/blue/sma-backend/");
+    let url = format!("http://{address}/blue/app/");
     let client = reqwest::Client::new();
     assert_eq!(
         client.get(&url).send().await.unwrap().text().await.unwrap(),
@@ -538,7 +538,7 @@ async fn backend_update_is_blue_green_and_rollback_restores_previous() {
     });
 
     let runtime = supervisor
-        .update_component("blue", "backend", None)
+        .update_component("blue", "app", None)
         .await
         .unwrap();
     assert_eq!(runtime.version.as_deref(), Some("2.0.0"));
@@ -558,10 +558,7 @@ async fn backend_update_is_blue_green_and_rollback_restores_previous() {
     assert!(bodies.contains("v1"));
     assert!(bodies.contains("v2"));
 
-    let runtime = supervisor
-        .rollback_component("blue", "backend")
-        .await
-        .unwrap();
+    let runtime = supervisor.rollback_component("blue", "app").await.unwrap();
     assert_eq!(runtime.version.as_deref(), Some("1.0.0"));
     assert_ne!(runtime.pid.unwrap(), new_pid);
     assert_eq!(
@@ -579,34 +576,31 @@ async fn rollback_api_returns_409_when_schema_is_too_new() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let current = artifacts.join("blocked/backend/current");
+    let current = artifacts.join("blocked/app/current");
     std::fs::create_dir_all(current.join("bin")).unwrap();
     std::fs::write(
         current.join("manifest.json"),
-        backend_manifest_with_compat("1.0.0", 3, 2, 4),
+        app_manifest_with_compat("1.0.0", 3, 2, 4),
     )
     .unwrap();
     let script = current.join("bin/server.py");
-    std::fs::write(&script, backend_script("v1")).unwrap();
+    std::fs::write(&script, app_script("v1")).unwrap();
     let mut permissions = std::fs::metadata(&script).unwrap().permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(&script, permissions).unwrap();
 
     let v2_tar = tarball(&[
-        (
-            "manifest.json",
-            &backend_manifest_with_compat("2.0.0", 5, 4, 5),
-        ),
-        ("bin/server.py", &backend_script("v2")),
+        ("manifest.json", &app_manifest_with_compat("2.0.0", 5, 4, 5)),
+        ("bin/server.py", &app_script("v2")),
     ]);
     let v2_hash = sha256_hex(&v2_tar);
     let mock_state = MockState {
         token: "release-token".into(),
         artifacts: Arc::new(Mutex::new(vec![MockArtifact {
             id: "blocked-v2".into(),
-            component: "backend".into(),
+            component: "app".into(),
             version: "2.0.0".into(),
-            tags: vec!["component:backend".into(), "channel:stable".into()],
+            tags: vec!["component:app".into(), "channel:stable".into()],
             filename: "blocked-v2.tar.gz".into(),
             sha: v2_hash,
             bytes: v2_tar,
@@ -616,20 +610,21 @@ async fn rollback_api_returns_409_when_schema_is_too_new() {
 
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     store
-        .insert_environment(&backend_environment_for("blocked"), DesiredState::Stopped)
+        .insert_environment(&app_environment_for("blocked"), DesiredState::Stopped)
         .unwrap();
     let supervisor = Arc::new(
         Supervisor::new(store, artifacts.clone(), logs, "key".into(), "http".into())
             .unwrap()
             .with_port_range(test_range(43016))
             .with_release(
-                ReleaseClient::new(release_url, "sma-test".into(), "release-token".into()).unwrap(),
+                ReleaseClient::new(release_url, "site-test".into(), "release-token".into())
+                    .unwrap(),
                 0,
             ),
     );
     supervisor.start_environment("blocked").await.unwrap();
     supervisor
-        .update_component("blocked", "backend", None)
+        .update_component("blocked", "app", None)
         .await
         .unwrap();
 
@@ -649,7 +644,7 @@ async fn rollback_api_returns_409_when_schema_is_too_new() {
         .post(format!(
             "http://{address}/neosco-launcher/api/v1/environments/blocked/rollback"
         ))
-        .json(&json!({ "component": "backend" }))
+        .json(&json!({ "component": "app" }))
         .send()
         .await
         .unwrap();

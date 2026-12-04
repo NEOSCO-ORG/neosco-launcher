@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use sma_launcher::api::{build_app_full_with_auth, build_app_with_admin};
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::api::{build_app_full_with_auth, build_app_with_admin};
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn launcher_admin_token_protects_api_and_ui() {
@@ -86,7 +86,7 @@ async fn launcher_admin_token_protects_api_and_ui() {
         .next()
         .unwrap()
         .to_string();
-    assert!(cookie.starts_with("sma_launcher=admin-secret"));
+    assert!(cookie.starts_with("neosco_launcher=admin-secret"));
 
     let response = client
         .get(format!("{base}/neosco-launcher/api/v1/status"))
@@ -184,7 +184,7 @@ async fn password_setup_and_login_protect_the_ui() {
         .next()
         .unwrap()
         .to_string();
-    assert!(cookie.starts_with("sma_launcher="));
+    assert!(cookie.starts_with("neosco_launcher="));
 
     let response = client
         .get(format!("{base}/neosco-launcher/api/v1/status"))

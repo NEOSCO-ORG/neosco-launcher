@@ -6,13 +6,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 use tempfile::TempDir;
 
 fn process_alive(pid: u32) -> bool {
@@ -73,46 +73,46 @@ fn fixture() -> Fixture {
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
 
-    let backend_dir = artifacts.join("cnu-prod/backend/current");
+    let app_dir = artifacts.join("site-prod/app/current");
     write_artifact(
-        &backend_dir,
+        &app_dir,
         base_manifest(
-            "backend",
+            "app",
             json!({
                 "type": "process",
-                "executable": "bin/backend.sh",
+                "executable": "bin/app.sh",
                 "arguments": [],
                 "healthPath": "/",
                 "stopTimeoutSeconds": 5
             }),
-            vec!["component:backend", "channel:stable"],
+            vec!["component:app", "channel:stable"],
         ),
     );
-    let script = backend_dir.join("bin/backend.sh");
+    let script = app_dir.join("bin/app.sh");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(
         &script,
-        "#!/bin/sh\nexec python3 -m http.server \"${SMA_PORT}\" --bind 127.0.0.1\n",
+        "#!/bin/sh\nexec python3 -m http.server \"${NEOSCO_PORT}\" --bind 127.0.0.1\n",
     )
     .unwrap();
     let mut permissions = std::fs::metadata(&script).unwrap().permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(&script, permissions).unwrap();
 
-    let manager_dir = artifacts.join("cnu-prod/manager/current");
+    let console_dir = artifacts.join("site-prod/console/current");
     write_artifact(
-        &manager_dir,
+        &console_dir,
         base_manifest(
-            "manager",
+            "console",
             json!({ "type": "static", "root": "dist", "spa": true }),
-            vec!["component:manager", "channel:stable"],
+            vec!["component:console", "channel:stable"],
         ),
     );
-    let dist = manager_dir.join("dist");
+    let dist = console_dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(
         dist.join("index.html"),
-        "<!doctype html><html><head><title>manager index</title></head><body><div>manager index</div></body></html>",
+        "<!doctype html><html><head><title>console index</title></head><body><div>console index</div></body></html>",
     )
     .unwrap();
     std::fs::create_dir_all(dist.join("assets")).unwrap();
@@ -121,7 +121,7 @@ fn fixture() -> Fixture {
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
     components.insert(
-        "backend".to_string(),
+        "app".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -130,7 +130,7 @@ fn fixture() -> Fixture {
         },
     );
     components.insert(
-        "manager".to_string(),
+        "console".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -140,16 +140,16 @@ fn fixture() -> Fixture {
     );
     let document = EnvironmentDocument {
         schema_version: "1".into(),
-        slug: "cnu-prod".into(),
-        display_name: Some("CNU production".into()),
-        client: "cnu".into(),
+        slug: "site-prod".into(),
+        display_name: Some("Site production".into()),
+        client: "site".into(),
         channel: Channel::Stable,
         require_tags: vec![],
         database: Database {
             mode: DatabaseMode::External,
-            url: "jdbc:postgresql://db:5432/cnu".into(),
-            username: "cnu".into(),
-            password_ref: "cnu-db".into(),
+            url: "jdbc:postgresql://db:5432/site".into(),
+            username: "site".into(),
+            password_ref: "site-db".into(),
         },
         components,
     };
@@ -194,57 +194,60 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
         .unwrap(),
     );
 
-    supervisor.start_environment("cnu-prod").await.unwrap();
-    let status = supervisor.status("cnu-prod").unwrap();
+    supervisor.start_environment("site-prod").await.unwrap();
+    let status = supervisor.status("site-prod").unwrap();
     assert_eq!(status.desired_state, DesiredState::Running);
-    let backend = status
+    let app = status
         .components
         .iter()
-        .find(|component| component.component == "backend")
+        .find(|component| component.component == "app")
         .unwrap();
-    assert_eq!(backend.health.as_deref(), Some("UP"));
-    let manager = status
+    assert_eq!(app.health.as_deref(), Some("UP"));
+    let console = status
         .components
         .iter()
-        .find(|component| component.component == "manager")
+        .find(|component| component.component == "console")
         .unwrap();
-    assert_eq!(manager.state, sma_launcher::domain::ComponentState::Serving);
+    assert_eq!(
+        console.state,
+        neosco_launcher::domain::ComponentState::Serving
+    );
 
     let (address, server) = spawn_launcher(supervisor.clone()).await;
     let client = reqwest::Client::new();
     let base = format!("http://{address}");
 
     let response = client
-        .get(format!("{base}/cnu-prod/manager/"))
+        .get(format!("{base}/site-prod/console/"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
     let body = response.text().await.unwrap();
-    assert!(body.contains("manager index"));
+    assert!(body.contains("console index"));
     assert!(
-        body.contains("<base href=\"/cnu-prod/manager/\">"),
+        body.contains("<base href=\"/site-prod/console/\">"),
         "body: {body}"
     );
-    assert!(body.contains("name=\"sma-base\""));
+    assert!(body.contains("name=\"neosco-base\""));
 
     let response = client
-        .get(format!("{base}/cnu-prod/manager/deep/route"))
+        .get(format!("{base}/site-prod/console/deep/route"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    assert!(response.text().await.unwrap().contains("manager index"));
+    assert!(response.text().await.unwrap().contains("console index"));
 
     let response = client
-        .get(format!("{base}/cnu-prod/manager/missing.js"))
+        .get(format!("{base}/site-prod/console/missing.js"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 404);
 
     let response = client
-        .get(format!("{base}/cnu-prod/manager/assets/app.js"))
+        .get(format!("{base}/site-prod/console/assets/app.js"))
         .send()
         .await
         .unwrap();
@@ -258,16 +261,15 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
     );
 
     let response = client
-        .get(format!("{base}/cnu-prod/manager/runtime-config.json"))
+        .get(format!("{base}/site-prod/console/runtime-config.json"))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
     let config: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(config["apiBase"], "/cnu-prod/sma-backend/api/v1");
 
     let response = client
-        .get(format!("{base}/cnu-prod/sma-backend/"))
+        .get(format!("{base}/site-prod/app/"))
         .send()
         .await
         .unwrap();
@@ -282,7 +284,7 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let environments: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(environments[0]["slug"], "cnu-prod");
+    assert_eq!(environments[0]["slug"], "site-prod");
 
     let response = client
         .get(format!("{base}/neosco-launcher/"))
@@ -290,25 +292,25 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    assert!(response.text().await.unwrap().contains("SMA Launcher"));
+    assert!(response.text().await.unwrap().contains("Neosco Launcher"));
 
     let response = client
         .post(format!(
-            "{base}/neosco-launcher/api/v1/environments/cnu-prod/stop"
+            "{base}/neosco-launcher/api/v1/environments/site-prod/stop"
         ))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let stopped = supervisor.status("cnu-prod").unwrap();
+    let stopped = supervisor.status("site-prod").unwrap();
     assert_eq!(stopped.desired_state, DesiredState::Stopped);
     assert!(stopped
         .components
         .iter()
-        .all(|component| component.state == sma_launcher::domain::ComponentState::Stopped));
+        .all(|component| component.state == neosco_launcher::domain::ComponentState::Stopped));
 
     let response = client
-        .get(format!("{base}/cnu-prod/manager/"))
+        .get(format!("{base}/site-prod/console/"))
         .send()
         .await
         .unwrap();
@@ -316,7 +318,7 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
 
     let response = client
         .post(format!(
-            "{base}/neosco-launcher/api/v1/environments/cnu-prod/start"
+            "{base}/neosco-launcher/api/v1/environments/site-prod/start"
         ))
         .send()
         .await
@@ -327,20 +329,20 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|component| component["component"] == "backend")
+        .find(|component| component["component"] == "app")
         .and_then(|component| component["port"].as_u64())
         .unwrap();
-    assert!(port > 0, "backend restarted with a port");
+    assert!(port > 0, "app restarted with a port");
     assert_eq!(
-        supervisor.status("cnu-prod").unwrap().desired_state,
+        supervisor.status("site-prod").unwrap().desired_state,
         DesiredState::Running
     );
 
-    // A new supervisor over the same state must adopt the live backend instead of
+    // A new supervisor over the same state must adopt the live app instead of
     // spawning a duplicate.
     let current_pid = supervisor
         .store
-        .get_component("cnu-prod", "backend")
+        .get_component("site-prod", "app")
         .unwrap()
         .unwrap()
         .pid
@@ -358,17 +360,14 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
     second.reconcile().await.unwrap();
     let adopted_pid = second
         .store
-        .get_component("cnu-prod", "backend")
+        .get_component("site-prod", "app")
         .unwrap()
         .unwrap()
         .pid
         .unwrap();
-    assert_eq!(
-        adopted_pid, current_pid,
-        "backend was adopted, not duplicated"
-    );
+    assert_eq!(adopted_pid, current_pid, "app was adopted, not duplicated");
 
-    // Kill the backend without stopping the environment. The health pass must
+    // Kill the app without stopping the environment. The health pass must
     // detect it and start a new process.
     let status = std::process::Command::new("kill")
         .args(["-9", &current_pid.to_string()])
@@ -379,17 +378,17 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
     second.check_once().await.unwrap();
     let restarted_pid = second
         .store
-        .get_component("cnu-prod", "backend")
+        .get_component("site-prod", "app")
         .unwrap()
         .unwrap()
         .pid
         .unwrap();
-    assert_ne!(restarted_pid, current_pid, "crashed backend was restarted");
+    assert_ne!(restarted_pid, current_pid, "crashed app was restarted");
     assert!(process_alive(restarted_pid));
     assert_eq!(
         second
             .store
-            .get_component("cnu-prod", "backend")
+            .get_component("site-prod", "app")
             .unwrap()
             .unwrap()
             .health
@@ -397,17 +396,17 @@ async fn launcher_serves_proxy_static_api_and_restores_state() {
         Some("UP")
     );
 
-    second.stop_environment("cnu-prod").await.unwrap();
+    second.stop_environment("site-prod").await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         !process_alive(restarted_pid),
-        "backend process must be gone after stop"
+        "app process must be gone after stop"
     );
     assert_eq!(
         second
             .store
-            .get_environment("cnu-prod")
+            .get_environment("site-prod")
             .unwrap()
             .unwrap()
             .desired_state,

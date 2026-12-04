@@ -7,11 +7,11 @@
     "pipeline": "woodpecker-1234"
   },
   "artifact": {
-    "id": "backend-3.4.0-linux-amd64",
-    "component": "backend",
-    "description": "SMA backend, GraalVM-style native binary for Linux amd64.",
+    "id": "app-3.4.0-linux-amd64",
+    "component": "app",
+    "description": "app, GraalVM-style native binary for Linux amd64.",
     "tags": [
-      "component:backend",
+      "component:app",
       "channel:stable"
     ],
     "platform": {
@@ -19,14 +19,14 @@
       "arch": "amd64"
     },
     "payload": {
-      "filename": "sma-backend-3.4.0-linux-amd64.tar.gz",
+      "filename": "app-3.4.0-linux-amd64.tar.gz",
       "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "size": 48123904,
       "mediaType": "application/gzip"
     },
     "runtime": {
       "type": "process",
-      "executable": "bin/sma-backend",
+      "executable": "bin/app",
       "arguments": [],
       "healthPath": "/actuator/health",
       "stopTimeoutSeconds": 30

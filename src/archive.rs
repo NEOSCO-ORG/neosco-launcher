@@ -96,12 +96,12 @@ mod tests {
     fn extracts_launcher_archive_without_manifest() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("launcher.tar.gz");
-        std::fs::write(&path, archive(&[("sma-launcher", b"binary")])).unwrap();
+        std::fs::write(&path, archive(&[("neosco-launcher", b"binary")])).unwrap();
         let target = directory.path().join("launcher");
         std::fs::create_dir_all(&target).unwrap();
         extract_tar_gz(&path, &target).unwrap();
         assert_eq!(
-            std::fs::read(target.join("sma-launcher")).unwrap(),
+            std::fs::read(target.join("neosco-launcher")).unwrap(),
             b"binary"
         );
         assert!(extract_artifact_tar_gz(&path, &target).is_err());

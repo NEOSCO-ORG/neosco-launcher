@@ -144,9 +144,9 @@ pub fn select_asset(release: &Release) -> Result<UpdateAsset> {
     let os = platform_os();
     let arch = platform_arch();
     let (name, binary) = match (os, arch) {
-        ("linux", "amd64") => ("launcher-linux-amd64.tar.gz", "sma-launcher"),
-        ("macos", _) => ("launcher-macos-universal.tar.gz", "bin/sma-launcher"),
-        ("windows", "amd64") => ("launcher-windows-amd64.tar.gz", "sma-launcher.exe"),
+        ("linux", "amd64") => ("launcher-linux-amd64.tar.gz", "neosco-launcher"),
+        ("macos", _) => ("launcher-macos-universal.tar.gz", "bin/neosco-launcher"),
+        ("windows", "amd64") => ("launcher-windows-amd64.tar.gz", "neosco-launcher.exe"),
         _ => {
             bail!(
                 "launcher release {} has no asset for {os}/{arch}",

@@ -56,10 +56,10 @@ pub async fn proxy_request(ctx: ProxyContext<'_>, request: Request<Body>) -> Res
     } else {
         ctx.public_prefix.to_string()
     };
-    insert(&mut headers, "x-sma-client-ip", ctx.client_ip);
+    insert(&mut headers, "x-neosco-client-ip", ctx.client_ip);
     insert(&mut headers, "x-forwarded-proto", ctx.public_scheme);
     insert(&mut headers, "x-forwarded-prefix", &forwarded_prefix);
-    insert(&mut headers, "x-sma-proxy-key", ctx.proxy_key);
+    insert(&mut headers, "x-neosco-proxy-key", ctx.proxy_key);
     if let Some(host) = public_host {
         insert(&mut headers, "x-forwarded-host", &host);
     }
@@ -120,7 +120,7 @@ fn should_strip(name: &HeaderName) -> bool {
         || lower == "forwarded"
         || lower == "x-real-ip"
         || lower.starts_with("x-forwarded-")
-        || lower.starts_with("x-sma-")
+        || lower.starts_with("x-neosco-")
 }
 
 fn insert(headers: &mut reqwest::header::HeaderMap, name: &'static str, value: &str) {

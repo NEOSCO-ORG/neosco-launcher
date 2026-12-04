@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
-fn write_manager(root: &std::path::Path, slug: &str, text: &str) {
-    let current = root.join(format!("{slug}/manager/current"));
+fn write_console(root: &std::path::Path, slug: &str, text: &str) {
+    let current = root.join(format!("{slug}/console/current"));
     std::fs::create_dir_all(current.join("dist")).unwrap();
     std::fs::write(
         current.join("dist/index.html"),
@@ -30,12 +30,12 @@ fn write_manager(root: &std::path::Path, slug: &str, text: &str) {
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": format!("{slug}-manager"),
-                "component": "manager",
-                "tags": ["component:manager", "channel:stable"],
+                "id": format!("{slug}-console"),
+                "component": "console",
+                "tags": ["component:console", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
-                    "filename": "manager.tar.gz",
+                    "filename": "console.tar.gz",
                     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "size": 1
                 },
@@ -50,7 +50,7 @@ fn write_manager(root: &std::path::Path, slug: &str, text: &str) {
 fn document(slug: &str) -> EnvironmentDocument {
     let mut components = BTreeMap::new();
     components.insert(
-        "manager".to_string(),
+        "console".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -62,7 +62,7 @@ fn document(slug: &str) -> EnvironmentDocument {
         schema_version: "1".into(),
         slug: slug.into(),
         display_name: None,
-        client: "cnu".into(),
+        client: "site".into(),
         channel: Channel::Stable,
         require_tags: vec![],
         database: Database {
@@ -80,8 +80,8 @@ async fn environments_are_isolated_on_one_listener() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    write_manager(&artifacts, "alpha", "alpha manager");
-    write_manager(&artifacts, "beta", "beta manager");
+    write_console(&artifacts, "alpha", "alpha console");
+    write_console(&artifacts, "beta", "beta console");
 
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     store
@@ -112,7 +112,7 @@ async fn environments_are_isolated_on_one_listener() {
     let client = reqwest::Client::new();
     let base = format!("http://{address}");
     let alpha = client
-        .get(format!("{base}/alpha/manager/"))
+        .get(format!("{base}/alpha/console/"))
         .send()
         .await
         .unwrap()
@@ -120,20 +120,20 @@ async fn environments_are_isolated_on_one_listener() {
         .await
         .unwrap();
     let beta = client
-        .get(format!("{base}/beta/manager/"))
+        .get(format!("{base}/beta/console/"))
         .send()
         .await
         .unwrap()
         .text()
         .await
         .unwrap();
-    assert!(alpha.contains("alpha manager"));
-    assert!(beta.contains("beta manager"));
-    assert!(alpha.contains("/alpha/manager/"));
-    assert!(beta.contains("/beta/manager/"));
+    assert!(alpha.contains("alpha console"));
+    assert!(beta.contains("beta console"));
+    assert!(alpha.contains("/alpha/console/"));
+    assert!(beta.contains("/beta/console/"));
 
     let alpha_config: serde_json::Value = client
-        .get(format!("{base}/alpha/manager/runtime-config.json"))
+        .get(format!("{base}/alpha/console/runtime-config.json"))
         .send()
         .await
         .unwrap()
@@ -141,20 +141,18 @@ async fn environments_are_isolated_on_one_listener() {
         .await
         .unwrap();
     let beta_config: serde_json::Value = client
-        .get(format!("{base}/beta/manager/runtime-config.json"))
+        .get(format!("{base}/beta/console/runtime-config.json"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(alpha_config["apiBase"], "/alpha/sma-backend/api/v1");
-    assert_eq!(beta_config["apiBase"], "/beta/sma-backend/api/v1");
 
     supervisor.stop_environment("alpha").await.unwrap();
     assert_eq!(
         client
-            .get(format!("{base}/alpha/manager/"))
+            .get(format!("{base}/alpha/console/"))
             .send()
             .await
             .unwrap()
@@ -163,7 +161,7 @@ async fn environments_are_isolated_on_one_listener() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/beta/manager/"))
+            .get(format!("{base}/beta/console/"))
             .send()
             .await
             .unwrap()
@@ -204,7 +202,7 @@ async fn environments_are_isolated_on_one_listener() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/beta/manager/"))
+            .get(format!("{base}/beta/console/"))
             .send()
             .await
             .unwrap()

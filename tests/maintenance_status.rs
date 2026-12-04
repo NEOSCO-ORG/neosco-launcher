@@ -3,14 +3,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use chrono::{Duration, SecondsFormat, Utc};
-use serde_json::json;
-use sma_launcher::api::build_app_full;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app_full;
+use neosco_launcher::domain::{
     parse_network, Channel, ComponentConfig, Database, DatabaseMode, DesiredState,
     EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 fn stamp(offset: Duration) -> String {
     (Utc::now() + offset).to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -31,10 +31,10 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let manager = artifacts.join("maint/manager/current");
-    std::fs::create_dir_all(manager.join("dist")).unwrap();
+    let console = artifacts.join("maint/console/current");
+    std::fs::create_dir_all(console.join("dist")).unwrap();
     std::fs::write(
-        manager.join("manifest.json"),
+        console.join("manifest.json"),
         serde_json::to_string_pretty(&json!({
             "manifestVersion": "1",
             "release": {
@@ -43,9 +43,9 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "maint-manager",
-                "component": "manager",
-                "tags": ["component:manager", "channel:stable"],
+                "id": "maint-console",
+                "component": "console",
+                "tags": ["component:console", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
                     "filename": "maint.tar.gz",
@@ -58,12 +58,12 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
         .unwrap(),
     )
     .unwrap();
-    std::fs::write(manager.join("dist/index.html"), "maintenance target").unwrap();
+    std::fs::write(console.join("dist/index.html"), "maintenance target").unwrap();
 
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
     components.insert(
-        "manager".to_string(),
+        "console".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -77,7 +77,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
                 schema_version: "1".into(),
                 slug: "maint".into(),
                 display_name: Some("Maintenance test".into()),
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {
@@ -125,7 +125,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
 
     let response = client
-        .get(format!("{base}/maint/manager/"))
+        .get(format!("{base}/maint/console/"))
         .send()
         .await
         .unwrap();
@@ -133,7 +133,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert_eq!(
         response
             .headers()
-            .get("x-sma-maintenance")
+            .get("x-neosco-maintenance")
             .and_then(|value| value.to_str().ok()),
         Some("1")
     );
@@ -143,7 +143,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert!(body.contains("/neosco-launcher/status"));
 
     let response = client
-        .get(format!("{base}/maint/sma-backend/api/v1/health"))
+        .get(format!("{base}/maint/app/api/v1/health"))
         .header("accept", "application/json")
         .send()
         .await
@@ -161,7 +161,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
         .json()
         .await
         .unwrap();
-    assert_eq!(status["clients"][0]["client"], "cnu");
+    assert_eq!(status["clients"][0]["client"], "site");
     assert_eq!(status["clients"][0]["environment"], "maint");
     assert_eq!(status["clients"][0]["status"], "maintenance");
     assert_eq!(status["clients"][0]["components"][0]["version"], "3.5.0");
@@ -189,7 +189,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let html = response.text().await.unwrap();
-    assert!(html.contains("SMA service status"));
+    assert!(html.contains("Neosco service status"));
     assert!(html.contains("3.5.0"));
     assert!(html.contains("maintenance"));
 
@@ -216,7 +216,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     assert_eq!(response.status(), 200);
     assert_eq!(
         client
-            .get(format!("{base}/maint/manager/"))
+            .get(format!("{base}/maint/console/"))
             .send()
             .await
             .unwrap()
@@ -243,7 +243,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
 
     assert_eq!(
         client
-            .get(format!("{base}/maint/manager/"))
+            .get(format!("{base}/maint/console/"))
             .header("x-forwarded-for", "198.51.100.7")
             .send()
             .await
@@ -253,7 +253,7 @@ async fn maintenance_blocks_non_whitelisted_ips_and_public_status_is_minimal() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/maint/manager/"))
+            .get(format!("{base}/maint/console/"))
             .header("x-forwarded-for", "203.0.113.9")
             .send()
             .await

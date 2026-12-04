@@ -1074,14 +1074,14 @@ mod tests {
             schema_version: "1".into(),
             slug: slug.into(),
             display_name: None,
-            client: "cnu".into(),
+            client: "site".into(),
             channel: Channel::Stable,
             require_tags: vec![],
             database: Database {
                 mode: DatabaseMode::External,
-                url: "jdbc:postgresql://db:5432/cnu".into(),
-                username: "cnu".into(),
-                password_ref: "cnu-db".into(),
+                url: "jdbc:postgresql://db:5432/site".into(),
+                username: "site".into(),
+                password_ref: "site-db".into(),
             },
             components: BTreeMap::new(),
         }
@@ -1094,16 +1094,16 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             store
-                .insert_environment(&document("cnu-prod"), DesiredState::Running)
+                .insert_environment(&document("site-prod"), DesiredState::Running)
                 .unwrap();
             store
-                .add_event(Some("cnu-prod"), "created", "environment created")
+                .add_event(Some("site-prod"), "created", "environment created")
                 .unwrap();
         }
         let store = Store::open(&path).unwrap();
         let environments = store.list_environments().unwrap();
         assert_eq!(environments.len(), 1);
-        assert_eq!(environments[0].slug, "cnu-prod");
+        assert_eq!(environments[0].slug, "site-prod");
         assert_eq!(environments[0].desired_state, DesiredState::Running);
         assert_eq!(store.event_count().unwrap(), 1);
     }
@@ -1112,12 +1112,12 @@ mod tests {
     fn cascade_deletes_components() {
         let store = Store::open_in_memory().unwrap();
         store
-            .insert_environment(&document("cnu-prod"), DesiredState::Stopped)
+            .insert_environment(&document("site-prod"), DesiredState::Stopped)
             .unwrap();
         store
             .upsert_component(&ComponentRuntime {
-                slug: "cnu-prod".into(),
-                component: "backend".into(),
+                slug: "site-prod".into(),
+                component: "app".into(),
                 enabled: true,
                 version: Some("3.4.0".into()),
                 artifact_dir: None,
@@ -1128,8 +1128,8 @@ mod tests {
                 started_at: None,
             })
             .unwrap();
-        assert_eq!(store.list_components("cnu-prod").unwrap().len(), 1);
-        store.delete_environment("cnu-prod").unwrap();
-        assert_eq!(store.list_components("cnu-prod").unwrap().len(), 0);
+        assert_eq!(store.list_components("site-prod").unwrap().len(), 1);
+        store.delete_environment("site-prod").unwrap();
+        assert_eq!(store.list_components("site-prod").unwrap().len(), 0);
     }
 }

@@ -1177,6 +1177,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "neosco-launcher"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "argon2",
+ "axum",
+ "axum-server",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures-util",
+ "hex",
+ "http-body-util",
+ "ipnet",
+ "libc",
+ "mime_guess",
+ "percent-encoding",
+ "plist",
+ "rand 0.8.8",
+ "rcgen",
+ "reqwest",
+ "roxmltree",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1784,48 +1826,6 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
-
-[[package]]
-name = "sma-launcher"
-version = "0.1.7"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "argon2",
- "axum",
- "axum-server",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "futures-util",
- "hex",
- "http-body-util",
- "ipnet",
- "libc",
- "mime_guess",
- "percent-encoding",
- "plist",
- "rand 0.8.8",
- "rcgen",
- "reqwest",
- "roxmltree",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
 
 [[package]]
 name = "smallvec"

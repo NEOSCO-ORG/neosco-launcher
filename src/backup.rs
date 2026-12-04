@@ -59,7 +59,7 @@ pub fn backup(
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let program = std::env::var("SMA_PG_DUMP").unwrap_or_else(|_| "pg_dump".to_string());
+        let program = std::env::var("NEOSCO_PG_DUMP").unwrap_or_else(|_| "pg_dump".to_string());
         let mut command = Command::new(program);
         command
             .args([
@@ -125,7 +125,8 @@ pub fn restore(
 
     if database.url.starts_with("jdbc:postgresql://") {
         let (host, port, name) = postgres_target(&database.url)?;
-        let program = std::env::var("SMA_PG_RESTORE").unwrap_or_else(|_| "pg_restore".to_string());
+        let program =
+            std::env::var("NEOSCO_PG_RESTORE").unwrap_or_else(|_| "pg_restore".to_string());
         let mut command = Command::new(program);
         command.args([
             "--clean",
@@ -211,16 +212,17 @@ mod tests {
     #[test]
     fn parses_h2_and_postgres_targets() {
         assert_eq!(
-            h2_file("jdbc:h2:file:/tmp/sma;MODE=PostgreSQL"),
-            Some(PathBuf::from("/tmp/sma"))
+            h2_file("jdbc:h2:file:/tmp/neosco;MODE=PostgreSQL"),
+            Some(PathBuf::from("/tmp/neosco"))
         );
         assert_eq!(
-            postgres_target("jdbc:postgresql://db.internal:5433/cnu_prod?sslmode=require").unwrap(),
-            ("db.internal".into(), "5433".into(), "cnu_prod".into())
+            postgres_target("jdbc:postgresql://db.internal:5433/site_prod?sslmode=require")
+                .unwrap(),
+            ("db.internal".into(), "5433".into(), "site_prod".into())
         );
         assert_eq!(
-            postgres_target("jdbc:postgresql://db/cnu").unwrap(),
-            ("db".into(), "5432".into(), "cnu".into())
+            postgres_target("jdbc:postgresql://db/site").unwrap(),
+            ("db".into(), "5432".into(), "site".into())
         );
     }
 

@@ -14,7 +14,7 @@ These files define the launcher, environment, and artifact interfaces.
 ## Release selection
 
 Artifacts are **not** selected by tags. The launcher reads an
-`<channel>/index.json` from its Artifact Keeper client repository, selects the
+`<channel>/index.json` from its release source client repository, selects the
 entry matching component, channel, OS, and architecture, then verifies the
 SHA-256 before installing.
 

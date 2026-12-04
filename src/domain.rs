@@ -65,8 +65,6 @@ pub struct EnvironmentDocument {
     pub components: BTreeMap<String, ComponentConfig>,
 }
 
-pub const COMPONENT_ORDER: [&str; 4] = ["backend", "manager", "mobile", "kiosk"];
-
 impl EnvironmentDocument {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != "1" {
@@ -80,9 +78,7 @@ impl EnvironmentDocument {
             return Err("at least one component is required".into());
         }
         for name in self.components.keys() {
-            if !COMPONENT_ORDER.contains(&name.as_str()) {
-                return Err(format!("unknown component {name}"));
-            }
+            validate_component_name(name)?;
         }
         Ok(())
     }
@@ -97,6 +93,26 @@ impl EnvironmentDocument {
             .and_then(|component| component.channel)
             .unwrap_or(self.channel)
     }
+}
+
+pub fn validate_component_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 32 {
+        return Err("component name must be 1-32 characters".into());
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+        return Err("component name must start with a lowercase letter or digit".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(
+            "component name may contain only lowercase letters, digits, and hyphens".into(),
+        );
+    }
+    Ok(())
 }
 
 pub fn validate_slug(slug: &str) -> Result<(), String> {
@@ -161,39 +177,6 @@ impl ComponentState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ComponentKind {
-    Backend,
-    Manager,
-    Mobile,
-    Kiosk,
-    Launcher,
-}
-
-impl ComponentKind {
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "backend" => Some(ComponentKind::Backend),
-            "manager" => Some(ComponentKind::Manager),
-            "mobile" => Some(ComponentKind::Mobile),
-            "kiosk" => Some(ComponentKind::Kiosk),
-            "launcher" => Some(ComponentKind::Launcher),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ComponentKind::Backend => "backend",
-            ComponentKind::Manager => "manager",
-            ComponentKind::Mobile => "mobile",
-            ComponentKind::Kiosk => "kiosk",
-            ComponentKind::Launcher => "launcher",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactManifest {
@@ -216,7 +199,7 @@ pub struct ReleaseInfo {
 #[serde(rename_all = "camelCase")]
 pub struct Artifact {
     pub id: String,
-    pub component: ComponentKind,
+    pub component: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub tags: Vec<String>,
@@ -343,12 +326,16 @@ mod tests {
 
     #[test]
     fn slug_rules() {
-        assert!(validate_slug("cnu-prod").is_ok());
+        assert!(validate_slug("site-prod").is_ok());
         assert!(validate_slug("neosco-launcher").is_ok());
-        assert!(validate_slug("CNU").is_err());
-        assert!(validate_slug("-cnu").is_err());
+        assert!(validate_slug("SITE").is_err());
+        assert!(validate_slug("-site").is_err());
         assert!(validate_slug("").is_err());
         assert!(validate_slug(&"a".repeat(33)).is_err());
+        assert!(validate_component_name("app").is_ok());
+        assert!(validate_component_name("console-2").is_ok());
+        assert!(validate_component_name("App").is_err());
+        assert!(validate_component_name("").is_err());
     }
 }
 

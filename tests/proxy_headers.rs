@@ -4,20 +4,20 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use serde_json::json;
-use sma_launcher::api::build_app;
-use sma_launcher::domain::{
+use neosco_launcher::api::build_app;
+use neosco_launcher::domain::{
     Channel, ComponentConfig, Database, DatabaseMode, DesiredState, EnvironmentDocument,
 };
-use sma_launcher::store::Store;
-use sma_launcher::supervisor::Supervisor;
+use neosco_launcher::store::Store;
+use neosco_launcher::supervisor::Supervisor;
+use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_strips_spoofed_headers_and_injects_trusted_ones() {
     let directory = tempfile::tempdir().unwrap();
     let artifacts = directory.path().join("artifacts");
     let logs = directory.path().join("logs");
-    let current = artifacts.join("echo/backend/current");
+    let current = artifacts.join("echo/app/current");
     std::fs::create_dir_all(current.join("bin")).unwrap();
 
     let script = current.join("bin/echo.py");
@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
+HTTPServer(("127.0.0.1", int(os.environ["NEOSCO_PORT"])), Handler).serve_forever()
 "#,
     )
     .unwrap();
@@ -59,9 +59,9 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
                 "createdAt": "2026-11-30T09:00:00Z"
             },
             "artifact": {
-                "id": "echo-backend",
-                "component": "backend",
-                "tags": ["component:backend", "channel:stable"],
+                "id": "echo-app",
+                "component": "app",
+                "tags": ["component:app", "channel:stable"],
                 "platform": { "os": "any", "arch": "any" },
                 "payload": {
                     "filename": "echo.tar.gz",
@@ -83,7 +83,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     let store = Arc::new(Store::open(&directory.path().join("launcher.db")).unwrap());
     let mut components = BTreeMap::new();
     components.insert(
-        "backend".to_string(),
+        "app".to_string(),
         ComponentConfig {
             enabled: true,
             version: None,
@@ -97,7 +97,7 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
                 schema_version: "1".into(),
                 slug: "echo".into(),
                 display_name: None,
-                client: "cnu".into(),
+                client: "site".into(),
                 channel: Channel::Stable,
                 require_tags: vec![],
                 database: Database {
@@ -130,11 +130,11 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     });
 
     let response = reqwest::Client::new()
-        .get(format!("http://{address}/echo/sma-backend/probe?x=1"))
+        .get(format!("http://{address}/echo/app/probe?x=1"))
         .header("X-Forwarded-For", "1.2.3.4")
         .header("X-Forwarded-Prefix", "/spoofed")
-        .header("X-SMA-Client-IP", "5.6.7.8")
-        .header("X-SMA-Proxy-Key", "spoofed")
+        .header("X-Neosco-Client-IP", "5.6.7.8")
+        .header("X-Neosco-Proxy-Key", "spoofed")
         .header("X-Real-IP", "9.9.9.9")
         .send()
         .await
@@ -144,13 +144,13 @@ HTTPServer(("127.0.0.1", int(os.environ["SMA_PORT"])), Handler).serve_forever()
     let headers = body["headers"].as_object().unwrap();
 
     assert_eq!(body["path"], "/probe?x=1");
-    assert_eq!(headers["x-sma-client-ip"], "127.0.0.1");
-    assert_eq!(headers["x-sma-proxy-key"], "trusted-key");
-    assert_eq!(headers["x-forwarded-prefix"], "/echo/sma-backend");
+    assert_eq!(headers["x-neosco-client-ip"], "127.0.0.1");
+    assert_eq!(headers["x-neosco-proxy-key"], "trusted-key");
+    assert_eq!(headers["x-forwarded-prefix"], "/echo/app");
     assert_eq!(headers["x-forwarded-proto"], "https");
     assert!(!headers.contains_key("x-forwarded-for"));
     assert!(!headers.contains_key("x-real-ip"));
-    assert_ne!(headers["x-sma-client-ip"], "5.6.7.8");
+    assert_ne!(headers["x-neosco-client-ip"], "5.6.7.8");
 
     supervisor.stop_environment("echo").await.unwrap();
     server.abort();

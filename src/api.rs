@@ -267,7 +267,7 @@ fn authorized(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
         .map(str::trim);
     if let Some(expected) = state.admin_token.as_deref() {
         if bearer == Some(expected)
-            || cookie_token(headers, "sma_launcher").as_deref() == Some(expected)
+            || cookie_token(headers, "neosco_launcher").as_deref() == Some(expected)
         {
             return true;
         }
@@ -275,7 +275,7 @@ fn authorized(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
     if !state.auth_required {
         return true;
     }
-    let Some(token) = cookie_token(headers, "sma_launcher") else {
+    let Some(token) = cookie_token(headers, "neosco_launcher") else {
         return false;
     };
     state
@@ -287,7 +287,7 @@ fn authorized(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
 
 fn actor_label(state: &AppState, headers: &HeaderMap) -> String {
     if let Some(client) = headers
-        .get("x-sma-client")
+        .get("x-neosco-client")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -303,7 +303,7 @@ fn actor_label(state: &AppState, headers: &HeaderMap) -> String {
         if bearer == Some(expected) {
             return "admin-token".into();
         }
-        if cookie_token(headers, "sma_launcher").as_deref() == Some(expected) {
+        if cookie_token(headers, "neosco_launcher").as_deref() == Some(expected) {
             return "admin-session".into();
         }
     }
@@ -391,7 +391,7 @@ const SESSION_SECONDS: i64 = 12 * 60 * 60;
 
 fn session_cookie(state: &AppState, token: &str, max_age: i64) -> String {
     format!(
-        "sma_launcher={token}; Path=/neosco-launcher; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",
+        "neosco_launcher={token}; Path=/neosco-launcher; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",
         if state.cookie_secure { "; Secure" } else { "" }
     )
 }
@@ -659,7 +659,7 @@ async fn logout(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(token) = cookie_token(&headers, "sma_launcher") {
+    if let Some(token) = cookie_token(&headers, "neosco_launcher") {
         if state.admin_token.is_none() {
             let _ = state.supervisor.store.delete_admin_session(&token);
         }
@@ -682,7 +682,7 @@ async fn logout(
         [
             (
                 header::SET_COOKIE,
-                "sma_launcher=; Path=/neosco-launcher; HttpOnly; SameSite=Strict; Max-Age=0"
+                "neosco_launcher=; Path=/neosco-launcher; HttpOnly; SameSite=Strict; Max-Age=0"
                     .to_string(),
             ),
             (header::LOCATION, "/neosco-launcher/".to_string()),
@@ -807,7 +807,7 @@ async fn release_artifacts(
     let release = state
         .supervisor
         .release_client()
-        .ok_or_else(|| ApiError::conflict("Artifact Keeper is not configured"))?;
+        .ok_or_else(|| ApiError::conflict("release source is not configured"))?;
     let component = query.component.as_deref().unwrap_or("launcher");
     let channel = query.channel.as_deref().unwrap_or("stable");
     let index = release
@@ -905,12 +905,11 @@ fn maintenance_message(window: &MaintenanceWindow) -> String {
 fn maintenance_response(
     window: &MaintenanceWindow,
     now: chrono::DateTime<Utc>,
-    is_api: bool,
     accept_json: bool,
 ) -> Response {
     let retry_after = window.retry_after_seconds(now);
     let message = maintenance_message(window);
-    let body = if is_api || accept_json {
+    let body = if accept_json {
         Json(json!({
             "code": "maintenance",
             "message": message,
@@ -938,7 +937,7 @@ fn maintenance_response(
         axum::http::HeaderValue::from_static("no-store"),
     );
     headers.insert(
-        axum::http::HeaderName::from_static("x-sma-maintenance"),
+        axum::http::HeaderName::from_static("x-neosco-maintenance"),
         axum::http::HeaderValue::from_static("1"),
     );
     response
@@ -1545,7 +1544,7 @@ async fn handle_public(
             .and_then(|value| value.to_str().ok())
             .map(|value| value.contains("application/json"))
             .unwrap_or(false);
-        return maintenance_response(&window, now, component == "sma-backend", accept_json);
+        return maintenance_response(&window, now, accept_json);
     }
 
     let Some(runtime_name) = runtime_component(component) else {
@@ -1560,16 +1559,13 @@ async fn handle_public(
         return (StatusCode::NOT_FOUND, "unknown component").into_response();
     };
 
-    if runtime_name == "backend" {
-        let Some(port) = runtime.port else {
-            return (StatusCode::SERVICE_UNAVAILABLE, "backend is not running").into_response();
-        };
+    if let Some(port) = runtime.port {
         let upstream_path = if rest.is_empty() {
             "/".to_string()
         } else {
             format!("/{rest}")
         };
-        let public_prefix = format!("/{slug}/sma-backend");
+        let public_prefix = format!("/{slug}/{component}");
         let client_ip = client_address.to_string();
         return proxy_request(
             ProxyContext {
@@ -1595,7 +1591,6 @@ async fn handle_public(
             "environment": slug,
             "component": component,
             "basePath": format!("/{slug}/{component}/"),
-            "apiBase": format!("/{slug}/sma-backend/api/v1"),
             "branding": record.document.client,
         }))
         .into_response();
@@ -1631,12 +1626,8 @@ fn static_runtime(artifact_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
     }
 }
 
-fn runtime_component(public: &str) -> Option<&'static str> {
-    match public {
-        "sma-backend" => Some("backend"),
-        "manager" => Some("manager"),
-        "mLibrary" => Some("mobile"),
-        "kiosk" => Some("kiosk"),
-        _ => None,
-    }
+fn runtime_component(public: &str) -> Option<&str> {
+    crate::domain::validate_component_name(public)
+        .ok()
+        .map(|_| public)
 }
