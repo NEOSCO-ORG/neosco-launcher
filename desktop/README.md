@@ -43,5 +43,5 @@ npx --yes @tauri-apps/cli@2 build --bundles deb   # Linux example
 ```
 
 Tag builds use `.github/workflows/desktop.yml` to attach `.deb`/`.AppImage`,
-`.dmg`, and `.exe` installers to the GitHub release.
+`.dmg` (Apple Silicon), and `.exe` installers to the GitHub release.
 
