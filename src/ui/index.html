@@ -460,7 +460,7 @@ function renderApps() {
     ${values.map((app) => `
       <div class="app-item ${app.name === state.app ? 'selected' : ''}" data-app="${esc(app.name)}">
         <span class="app-icon">${icon(ICONS[app.kind] || 'i-server', 'icon-sm')}</span>
-        <div class="app-copy"><div class="app-name">${esc(app.name)}</div><div class="app-meta">${esc(app.provider || kind)}${app.runtime?.version ? ' · v' + esc(app.runtime.version) : ''}</div></div>
+        <div class="app-copy"><div class="app-name">${esc(app.name)}</div><div class="app-meta">${esc(app.provider || kind)}${app.runtime?.version ? ' · v' + esc(app.runtime.version) : ''}${app.settings?.maintenance?.enabled ? ' · maintenance' : ''}</div></div>
         ${statusPill(app.runtime, app.kind)}
       </div>`).join('')}
     </div>`).join('');
@@ -484,7 +484,7 @@ function detailHeader(app) {
 function tabsFor(app) {
   const tabs = [['overview', 'Overview'], ['settings', 'Settings']];
   if (app.kind === 'database') tabs.push(['backups', 'Backups'], ['query', 'Query']);
-  if (app.kind !== 'database') tabs.push(['logs', 'Logs']);
+  if (app.kind !== 'database') tabs.push(['maintenance', 'Maintenance'], ['logs', 'Logs']);
   return tabs;
 }
 function appActions(app) {
@@ -510,6 +510,7 @@ async function renderDetail() {
     else if (state.tab === 'settings') body.innerHTML = settingsTab(app);
     else if (state.tab === 'backups') body.innerHTML = await backupsTab(app);
     else if (state.tab === 'query') body.innerHTML = queryTab(app);
+    else if (state.tab === 'maintenance') body.innerHTML = maintenanceTab(app);
     else if (state.tab === 'logs') body.innerHTML = await logsTab(app);
     bindTab(app);
   } catch (error) { body.innerHTML = `<div class="error-text">${esc(error.message)}</div>`; }
@@ -530,6 +531,8 @@ function overviewTab(app) {
     cards.push(`<div class="card"><div class="card-label">Context path</div><div class="card-value">${esc(s.contextPath || '—')}</div><div class="card-code">${esc(s.deployment || '')}</div></div>`);
     cards.push(`<div class="card"><div class="card-label">Channel</div><div class="card-value">${esc(s.channel || 'stable')}</div><div class="card-code">${esc(s.version || 'newest')}</div></div>`);
     cards.push(`<div class="card"><div class="card-label">Release source</div><div class="card-value">${esc(s.releaseSource || 'default')}</div><div class="card-code">named connection</div></div>`);
+    const maintenance = s.maintenance || {};
+    cards.push(`<div class="card"><div class="card-label">Maintenance</div><div class="card-value">${maintenance.enabled ? 'enabled' : 'off'}</div><div class="card-code">${maintenance.enabled ? 'HTTP 503 · content negotiated' : 'normal service'}</div></div>`);
   }
   return `<div class="cards">${cards.join('')}</div>
     <div class="section"><h3>Environment</h3><div class="hint">${esc(state.environment)} · ${esc(KIND_LABEL[app.kind] || app.kind)} app</div></div>
@@ -570,6 +573,26 @@ function settingsTab(app) {
     <div class="field full"><label>Environment variables (KEY=value per line)</label><textarea name="env">${esc(env)}</textarea></div>
     <div class="hint full">Ports and named release sources are managed in <a href="/neosco-launcher/classic">Tools</a>.</div>
   </div><div class="actions-row"><button class="btn primary" onclick="saveAppSettings()">Save settings</button></div>`;
+}
+function toLocalInput(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+function maintenanceTab(app) {
+  const m = app.settings?.maintenance || {};
+  const ips = (m.allowedIps || []).join('\n');
+  return `<div class="form-grid">
+    <div class="field full"><label class="check"><input name="maintEnabled" type="checkbox" ${m.enabled ? 'checked' : ''}> Enable maintenance mode</label><div class="hint">All requests to this app return 503. The launcher UI and other apps are unaffected.</div></div>
+    <div class="field full"><label>Message</label><input name="maintMessage" maxlength="500" value="${esc(m.message || '')}" placeholder="Application maintenance is in progress."></div>
+    <div class="field"><label>Retry after (seconds)</label><input name="maintRetry" type="number" min="1" max="86400" value="${esc(m.retryAfterSeconds || 300)}"></div>
+    <div class="field"><label>Starts at (optional)</label><input name="maintStarts" type="datetime-local" value="${esc(toLocalInput(m.startsAt))}"></div>
+    <div class="field"><label>Ends at (optional)</label><input name="maintEnds" type="datetime-local" value="${esc(toLocalInput(m.endsAt))}"></div>
+    <div class="field full"><label>Allowed IPs (one per line)</label><textarea name="maintIps" placeholder="10.0.0.0/8">${esc(ips)}</textarea><div class="hint">Matching client IPs bypass maintenance and reach the app normally.</div></div>
+    <div class="hint full">Responses are JSON when requested with Accept, Content-Type, ?format=json, or a .json path; XML for XML equivalents; HTML otherwise.</div>
+  </div><div class="actions-row"><button class="btn primary" onclick="saveAppMaintenance()">Save maintenance</button></div>`;
 }
 async function backupsTab(app) {
   const data = await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}/backups`);
@@ -694,6 +717,31 @@ async function saveAppSettings() {
     await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}`, { method: 'PUT', body: JSON.stringify(body) });
     await refreshApps();
     toast('Settings saved');
+  } catch (error) { toast(error.message, true); }
+}
+async function saveAppMaintenance() {
+  const app = selectedApp();
+  if (!app) return;
+  const startsValue = document.querySelector('[name=maintStarts]').value;
+  const endsValue = document.querySelector('[name=maintEnds]').value;
+  const starts = startsValue ? new Date(startsValue) : null;
+  const ends = endsValue ? new Date(endsValue) : null;
+  if ((starts && Number.isNaN(starts.getTime())) || (ends && Number.isNaN(ends.getTime()))) {
+    toast('Enter valid maintenance start and end times', true);
+    return;
+  }
+  const body = {
+    enabled: document.querySelector('[name=maintEnabled]').checked,
+    message: document.querySelector('[name=maintMessage]').value.trim() || null,
+    retryAfterSeconds: Number(document.querySelector('[name=maintRetry]').value || 300),
+    startsAt: starts ? starts.toISOString() : null,
+    endsAt: ends ? ends.toISOString() : null,
+    allowedIps: document.querySelector('[name=maintIps]').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+  };
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}/maintenance`, { method: 'PUT', body: JSON.stringify(body) });
+    await refreshApps();
+    toast(body.enabled ? 'Maintenance mode enabled' : 'Maintenance mode disabled');
   } catch (error) { toast(error.message, true); }
 }
 async function saveBackupPolicy() {

@@ -91,7 +91,21 @@ fn escape_html(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String {
+pub fn maintenance_html(
+    message: &str,
+    starts_at: Option<&str>,
+    ends_at: Option<&str>,
+    app: Option<&str>,
+) -> String {
+    let app_row = app
+        .map(|app| format!("<dt>Application</dt><dd>{}</dd>\n    ", escape_html(app)))
+        .unwrap_or_default();
+    let starts = starts_at
+        .map(escape_html)
+        .unwrap_or_else(|| "Immediate".into());
+    let ends = ends_at
+        .map(escape_html)
+        .unwrap_or_else(|| "Until disabled".into());
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -101,7 +115,7 @@ pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String
 <link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Scheduled maintenance</title>
+<title>Maintenance in progress</title>
 <style>
   :root {{ color-scheme: dark; --bg:#111315; --panel:#181b1e; --line:#2a2f34; --text:#e7e9ea; --muted:#9aa3ab; --accent:#fbbf24; }}
   * {{ box-sizing:border-box; }}
@@ -119,7 +133,7 @@ pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String
   <h1><img src="/neosco-launcher/icon.png" alt="" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:8px">Maintenance in progress</h1>
   <p>{message}</p>
   <dl>
-    <dt>Starts</dt><dd>{starts}</dd>
+    {app_row}<dt>Starts</dt><dd>{starts}</dd>
     <dt>Ends</dt><dd>{ends}</dd>
   </dl>
   <p>Status and schedule: <a href="/neosco-launcher/status">/neosco-launcher/status</a></p>
@@ -127,8 +141,9 @@ pub fn maintenance_html(message: &str, starts_at: &str, ends_at: &str) -> String
 </body>
 </html>"#,
         message = escape_html(message),
-        starts = escape_html(starts_at),
-        ends = escape_html(ends_at),
+        app_row = app_row,
+        starts = starts,
+        ends = ends,
     )
 }
 

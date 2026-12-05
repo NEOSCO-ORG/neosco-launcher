@@ -20,9 +20,11 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 use crate::domain::{
-    ArtifactManifest, ComponentState, DesiredState, EnvironmentDocument, RuntimeSpec,
+    AppMaintenance, ArtifactManifest, ComponentState, DesiredState, EnvironmentDocument,
+    RuntimeSpec,
 };
 use crate::domain::{Channel, MaintenanceWindow};
+use crate::negotiation::{preferred_response_format, ResponseFormat};
 use crate::proxy::{proxy_request, ProxyContext};
 use crate::static_files::serve_static;
 use crate::store::{AppRecord, AuditEvent, BackupPolicy, EnvironmentRecord, StoredEvent};
@@ -209,6 +211,10 @@ pub fn build_app_full_with_auth(
         .route(
             "/environments/{slug}/apps/{name}/query",
             post(run_app_query),
+        )
+        .route(
+            "/environments/{slug}/apps/{name}/maintenance",
+            get(get_app_maintenance).put(put_app_maintenance),
         )
         .route("/ports", get(port_report))
         .route("/ports/check", post(check_ports))
@@ -1087,34 +1093,77 @@ fn maintenance_message(window: &MaintenanceWindow) -> String {
         .unwrap_or_else(|| "Scheduled maintenance is in progress.".to_string())
 }
 
-fn maintenance_response(
-    window: &MaintenanceWindow,
-    now: chrono::DateTime<Utc>,
-    accept_json: bool,
-) -> Response {
-    let retry_after = window.retry_after_seconds(now);
-    let message = maintenance_message(window);
-    let body = if accept_json {
-        Json(json!({
-            "code": "maintenance",
-            "message": message,
-            "startsAt": window.starts_at,
-            "endsAt": window.ends_at,
-            "statusUrl": "/neosco-launcher/status"
-        }))
-        .into_response()
-    } else {
-        Html(crate::ui::maintenance_html(
-            &message,
-            &window.starts_at,
-            &window.ends_at,
-        ))
-        .into_response()
+struct MaintenanceReply<'a> {
+    environment: &'a str,
+    app: Option<&'a str>,
+    message: &'a str,
+    starts_at: Option<&'a str>,
+    ends_at: Option<&'a str>,
+    retry_after: u64,
+    format: ResponseFormat,
+    head: bool,
+}
+
+fn maintenance_response(reply: MaintenanceReply<'_>) -> Response {
+    let body = match reply.format {
+        ResponseFormat::Json => {
+            let mut payload = serde_json::Map::new();
+            payload.insert("code".into(), json!("maintenance"));
+            payload.insert("message".into(), json!(reply.message));
+            payload.insert("environment".into(), json!(reply.environment));
+            if let Some(app) = reply.app {
+                payload.insert("app".into(), json!(app));
+            }
+            if let Some(starts_at) = reply.starts_at {
+                payload.insert("startsAt".into(), json!(starts_at));
+            }
+            if let Some(ends_at) = reply.ends_at {
+                payload.insert("endsAt".into(), json!(ends_at));
+            }
+            payload.insert("retryAfter".into(), json!(reply.retry_after));
+            payload.insert("statusUrl".into(), json!("/neosco-launcher/status"));
+            serde_json::Value::Object(payload).to_string()
+        }
+        ResponseFormat::Xml => {
+            let mut body =
+                String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<maintenance>\n");
+            body.push_str("  <code>maintenance</code>\n");
+            body.push_str(&format!(
+                "  <message>{}</message>\n",
+                escape_xml(reply.message)
+            ));
+            body.push_str(&format!(
+                "  <environment>{}</environment>\n",
+                escape_xml(reply.environment)
+            ));
+            if let Some(app) = reply.app {
+                body.push_str(&format!("  <app>{}</app>\n", escape_xml(app)));
+            }
+            if let Some(starts_at) = reply.starts_at {
+                body.push_str(&format!(
+                    "  <startsAt>{}</startsAt>\n",
+                    escape_xml(starts_at)
+                ));
+            }
+            if let Some(ends_at) = reply.ends_at {
+                body.push_str(&format!("  <endsAt>{}</endsAt>\n", escape_xml(ends_at)));
+            }
+            body.push_str(&format!(
+                "  <retryAfter>{}</retryAfter>\n",
+                reply.retry_after
+            ));
+            body.push_str("  <statusUrl>/neosco-launcher/status</statusUrl>\n</maintenance>\n");
+            body
+        }
+        ResponseFormat::Html => {
+            crate::ui::maintenance_html(reply.message, reply.starts_at, reply.ends_at, reply.app)
+        }
     };
-    let mut response = body;
+    let mut response =
+        ([(header::CONTENT_TYPE, reply.format.content_type())], body).into_response();
     *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
     let headers = response.headers_mut();
-    if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after.to_string()) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&reply.retry_after.to_string()) {
         headers.insert(header::RETRY_AFTER, value);
     }
     headers.insert(
@@ -1122,10 +1171,34 @@ fn maintenance_response(
         axum::http::HeaderValue::from_static("no-store"),
     );
     headers.insert(
-        axum::http::HeaderName::from_static("x-neosco-maintenance"),
+        header::HeaderName::from_static("x-neosco-maintenance"),
         axum::http::HeaderValue::from_static("1"),
     );
+    headers.insert(
+        header::HeaderName::from_static("x-neosco-maintenance-scope"),
+        axum::http::HeaderValue::from_static(if reply.app.is_some() {
+            "application"
+        } else {
+            "environment"
+        }),
+    );
+    headers.insert(
+        header::VARY,
+        axum::http::HeaderValue::from_static("Accept, Content-Type"),
+    );
+    if reply.head {
+        *response.body_mut() = Body::empty();
+    }
     response
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 async fn global_status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
@@ -1370,6 +1443,15 @@ fn validate_app_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_app_maintenance(settings: &serde_json::Value) -> Result<(), String> {
+    let Some(value) = settings.get("maintenance").filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    let maintenance: AppMaintenance = serde_json::from_value(value.clone())
+        .map_err(|error| format!("invalid maintenance settings: {error}"))?;
+    maintenance.validate()
+}
+
 fn validate_app_release_source(
     state: &AppState,
     kind: &str,
@@ -1494,6 +1576,7 @@ async fn create_app(
     validate_app_kind(&body.kind).map_err(ApiError::bad_request)?;
     validate_app_release_source(&state, &body.kind, &body.settings)
         .map_err(ApiError::bad_request)?;
+    validate_app_maintenance(&body.settings).map_err(ApiError::bad_request)?;
     let name = body
         .name
         .as_deref()
@@ -1550,6 +1633,7 @@ async fn update_app(
     validate_app_kind(&body.kind).map_err(ApiError::bad_request)?;
     validate_app_release_source(&state, &body.kind, &body.settings)
         .map_err(ApiError::bad_request)?;
+    validate_app_maintenance(&body.settings).map_err(ApiError::bad_request)?;
     let existing = state
         .supervisor
         .store
@@ -1600,6 +1684,53 @@ async fn update_app(
     };
     state.supervisor.store.update_app(&app)?;
     Ok(Json(app_view(&state, &app)))
+}
+
+async fn get_app_maintenance(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.supervisor.store.get_app(&slug, &name)?.is_none() {
+        return Err(ApiError::not_found(format!("unknown app {name}")));
+    }
+    let maintenance = state
+        .supervisor
+        .app_maintenance(&slug, &name)
+        .map_err(ApiError::from)?;
+    Ok(Json(maintenance_view(&maintenance)))
+}
+
+async fn put_app_maintenance(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+    Json(body): Json<AppMaintenance>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let maintenance = state
+        .supervisor
+        .set_app_maintenance(&slug, &name, body)
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.starts_with("unknown app") {
+                ApiError::not_found(text)
+            } else {
+                ApiError::bad_request(text)
+            }
+        })?
+        .settings
+        .get("maintenance")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    Ok(Json(maintenance_view(&maintenance)))
+}
+
+fn maintenance_view(maintenance: &AppMaintenance) -> serde_json::Value {
+    let now = Utc::now();
+    json!({
+        "maintenance": maintenance,
+        "active": maintenance.is_active(now),
+        "retryAfterSeconds": maintenance.retry_after_seconds(now),
+    })
 }
 
 async fn delete_app(
@@ -2130,17 +2261,23 @@ async fn handle_public(
 
     let client_address = client_ip(address, request.headers(), &state.trusted_proxies);
     let now = Utc::now();
+    let response_format = preferred_response_format(request.headers(), request.uri());
+    let head = request.method() == Method::HEAD;
     if let Ok(Some(window)) = state
         .supervisor
         .maintenance_blocks(slug, now, client_address)
     {
-        let accept_json = request
-            .headers()
-            .get(header::ACCEPT)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.contains("application/json"))
-            .unwrap_or(false);
-        return maintenance_response(&window, now, accept_json);
+        let message = maintenance_message(&window);
+        return maintenance_response(MaintenanceReply {
+            environment: slug,
+            app: None,
+            message: &message,
+            starts_at: Some(&window.starts_at),
+            ends_at: Some(&window.ends_at),
+            retry_after: window.retry_after_seconds(now),
+            format: response_format,
+            head,
+        });
     }
 
     let runtime_name = if state
@@ -2158,6 +2295,25 @@ async fn handle_public(
             None => return (StatusCode::NOT_FOUND, "unknown component").into_response(),
         }
     };
+    if let Ok(maintenance) = state.supervisor.app_maintenance(slug, &runtime_name) {
+        if maintenance.is_active(now) && !maintenance.allows(client_address) {
+            let message = maintenance
+                .message
+                .clone()
+                .unwrap_or_else(|| "Application maintenance is in progress.".to_string());
+            return maintenance_response(MaintenanceReply {
+                environment: slug,
+                app: Some(runtime_name.as_str()),
+                message: &message,
+                starts_at: maintenance.starts_at.as_deref(),
+                ends_at: maintenance.ends_at.as_deref(),
+                retry_after: maintenance.retry_after_seconds(now),
+                format: response_format,
+                head,
+            });
+        }
+    }
+
     let Some(runtime) = state
         .supervisor
         .runtime_for(slug, &runtime_name)

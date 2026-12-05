@@ -95,6 +95,8 @@ Each environment contains typed applications:
   strategy, context path, environment variables.
 - **Static** — selected release source, channel, atomic deployment, context
   path, SPA fallback.
+- **Maintenance mode** — per-app 503 with `Retry-After`, scheduled windows,
+  allowed IPs, and JSON/XML/HTML content negotiation based on the request.
 
 The launcher UI is a three-column workspace: environment, application, and
 application settings.

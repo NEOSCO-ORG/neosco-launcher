@@ -229,6 +229,272 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
         .release_client_for("site", "analytics")
         .is_err());
 
+    let public_base = format!("http://{address}/site/api");
+    let starts_at = (chrono::Utc::now() - chrono::Duration::minutes(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let ends_at = (chrono::Utc::now() + chrono::Duration::minutes(10))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let response = client
+        .put(format!("{base}/maintenance"))
+        .json(&json!({
+            "windows": [{
+                "id": "env-window",
+                "startsAt": starts_at,
+                "endsAt": ends_at,
+                "message": "Environment work"
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-neosco-maintenance-scope")
+            .unwrap(),
+        "environment"
+    );
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["message"], "Environment work");
+    assert!(body.get("app").is_none());
+    let response = client
+        .put(format!("{base}/maintenance"))
+        .json(&json!({ "windows": [] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+
+    let response = client
+        .put(format!("{base}/apps/api/maintenance"))
+        .json(&json!({
+            "enabled": true,
+            "message": "Planned database work",
+            "retryAfterSeconds": 120,
+            "allowedIps": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["active"], true);
+    assert_eq!(body["retryAfterSeconds"], 120);
+
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    assert_eq!(
+        response
+            .headers()
+            .get("x-neosco-maintenance-scope")
+            .unwrap(),
+        "application"
+    );
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "maintenance");
+    assert_eq!(body["app"], "api");
+    assert_eq!(body["message"], "Planned database work");
+    assert_eq!(body["retryAfter"], 120);
+
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "application/xml")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("application/xml"));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("<app>api</app>"), "{body}");
+    assert!(
+        body.contains("<message>Planned database work</message>"),
+        "{body}"
+    );
+
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("Planned database work"), "{body}");
+
+    let response = client
+        .get(format!("{public_base}/?format=json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+
+    let response = client
+        .get(format!("http://{address}/site/api/report.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+
+    let response = client
+        .post(format!("{public_base}/"))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "text/html,application/json;q=0.9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "application/vnd.api+json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+
+    let response = client
+        .head(format!("{public_base}/"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response.bytes().await.unwrap().is_empty());
+
+    let response = client
+        .put(format!("{base}/apps/api/maintenance"))
+        .json(&json!({
+            "enabled": true,
+            "startsAt": "2026-12-05T13:00:00Z",
+            "endsAt": "2026-12-05T12:00:00Z"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400, "{}", response.text().await.unwrap());
+
+    let response = client
+        .put(format!("{base}/apps/analytics/maintenance"))
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400, "{}", response.text().await.unwrap());
+
+    let response = client
+        .put(format!("{base}/apps/api/maintenance"))
+        .json(&json!({
+            "enabled": true,
+            "message": "Only local clients can pass",
+            "allowedIps": ["127.0.0.1"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        404,
+        "allowed IP should bypass maintenance"
+    );
+
+    let response = client
+        .put(format!("{base}/apps/api/maintenance"))
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let response = client
+        .get(format!("{public_base}/"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+
     let apps: serde_json::Value = client
         .get(format!("{base}/apps"))
         .send()

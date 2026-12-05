@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use tracing::{info, warn};
 
 use crate::domain::{
-    ArtifactManifest, ComponentState, DesiredState, MaintenanceWindow, RuntimeSpec,
+    AppMaintenance, ArtifactManifest, ComponentState, DesiredState, MaintenanceWindow, RuntimeSpec,
 };
 use crate::ports::{self, PortRange};
 use crate::release::{ReleaseClient, ReleaseConfig, ReleaseSourceInfo, StoredReleaseSource};
@@ -1397,6 +1397,55 @@ impl Supervisor {
             bail!("unknown environment {slug}");
         }
         self.store.list_maintenance(slug)
+    }
+
+    pub fn app_maintenance(&self, slug: &str, app_name: &str) -> Result<AppMaintenance> {
+        let app = self
+            .store
+            .get_app(slug, app_name)?
+            .ok_or_else(|| anyhow!("unknown app {app_name}"))?;
+        Ok(app
+            .settings
+            .get("maintenance")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_app_maintenance(
+        &self,
+        slug: &str,
+        app_name: &str,
+        maintenance: AppMaintenance,
+    ) -> Result<AppRecord> {
+        maintenance.validate().map_err(anyhow::Error::msg)?;
+        let mut app = self
+            .store
+            .get_app(slug, app_name)?
+            .ok_or_else(|| anyhow!("unknown app {app_name}"))?;
+        if app.kind != "process" && app.kind != "static" {
+            bail!("maintenance mode applies to process and static apps");
+        }
+        let mut settings = app.settings.as_object().cloned().unwrap_or_default();
+        settings.insert(
+            "maintenance".into(),
+            serde_json::to_value(&maintenance).context("encode app maintenance")?,
+        );
+        app.settings = serde_json::Value::Object(settings);
+        app.updated_at = now();
+        self.store.update_app(&app)?;
+        self.emit(
+            Some(slug),
+            "maintenance.app",
+            &format!(
+                "app {app_name} maintenance {}",
+                if maintenance.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            ),
+        );
+        Ok(app)
     }
 
     pub fn maintenance_blocks(

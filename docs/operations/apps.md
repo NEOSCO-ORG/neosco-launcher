@@ -39,6 +39,34 @@ A static bundle: release source, channel, context path, deployment strategy, and
 SPA fallback. It selects a named release source like a process app. Deployments
 switch atomically and keep the previous version.
 
+## Maintenance mode
+
+Process and static apps can be placed in maintenance mode without stopping the
+environment. All public requests to the app return `503 Service Unavailable`
+before the upstream is contacted, even when the app is stopped.
+
+Every response includes `Retry-After`, `Cache-Control: no-store`, and
+`X-Neosco-Maintenance: 1`. The response format follows the request:
+
+1. `?format=json|xml|html`
+2. a `.json` or `.xml` path suffix
+3. `Accept` with quality values and `+json`/`+xml` suffixes
+4. request `Content-Type`
+5. `X-Requested-With: XMLHttpRequest`
+6. HTML fallback
+
+`HEAD` keeps the status and headers but sends no body. `allowedIps` entries
+(CIDR or plain IP) bypass maintenance. Optional `startsAt`/`endsAt` schedule the
+window; without them the mode is active while `enabled` is true. The same
+negotiation is used for environment maintenance windows.
+
+Endpoints:
+
+```text
+GET /api/v1/environments/{slug}/apps/{name}/maintenance
+PUT /api/v1/environments/{slug}/apps/{name}/maintenance
+```
+
 ## Release sources
 
 Named sources hold a URL, repository, and encrypted read token. Applications
@@ -65,6 +93,8 @@ GET    /api/v1/environments/{slug}/apps/{name}/backups
 POST   /api/v1/environments/{slug}/apps/{name}/backup
 POST   /api/v1/environments/{slug}/apps/{name}/restore
 POST   /api/v1/environments/{slug}/apps/{name}/query
+GET    /api/v1/environments/{slug}/apps/{name}/maintenance
+PUT    /api/v1/environments/{slug}/apps/{name}/maintenance
 
 GET    /api/v1/release/sources
 PUT    /api/v1/release/sources/{name}

@@ -228,6 +228,30 @@ App body:
 Process/static app settings include `releaseSource` (name or `default`),
 `channel`, `version`, `contextPath`, `deployment`, `healthPath`, and `env`.
 
+## App maintenance
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments/{slug}/apps/{name}/maintenance` | read maintenance settings and active state |
+| `PUT` | `/environments/{slug}/apps/{name}/maintenance` | replace maintenance settings |
+
+```json
+{
+  "enabled": true,
+  "message": "Release rollover in progress",
+  "retryAfterSeconds": 300,
+  "startsAt": "2026-12-05T13:00:00Z",
+  "endsAt": "2026-12-05T13:30:00Z",
+  "allowedIps": ["10.0.0.0/8", "192.0.2.10"]
+}
+```
+
+`startsAt`, `endsAt`, and `allowedIps` are optional. Only process and static
+apps accept maintenance mode. Public requests return `503` with
+`Retry-After`. JSON, XML, or HTML is returned from `?format=`, a `.json`/`.xml`
+path suffix, `Accept`, request `Content-Type`, or XHR conventions, in that
+priority order. `HEAD` returns the same headers without a body.
+
 ## Release sources
 
 | Method | Path | Purpose |

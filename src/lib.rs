@@ -7,6 +7,7 @@ pub mod db_apps;
 pub mod domain;
 pub mod github;
 pub mod launcher_update;
+pub mod negotiation;
 pub mod ports;
 pub mod proxy;
 pub mod release;

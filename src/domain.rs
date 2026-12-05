@@ -334,6 +334,31 @@ mod tests {
         assert!(validate_component_name("App").is_err());
         assert!(validate_component_name("").is_err());
     }
+
+    #[test]
+    fn app_maintenance_activation_and_retry() {
+        let now = DateTime::parse_from_rfc3339("2026-12-05T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut maintenance = AppMaintenance {
+            enabled: true,
+            retry_after_seconds: 120,
+            ..AppMaintenance::default()
+        };
+        assert!(maintenance.is_active(now));
+        assert_eq!(maintenance.retry_after_seconds(now), 120);
+        maintenance.allowed_ips = vec!["127.0.0.1".into(), "10.0.0.0/8".into()];
+        assert!(maintenance.allows("127.0.0.1".parse().unwrap()));
+        assert!(!maintenance.allows("192.0.2.1".parse().unwrap()));
+        maintenance.starts_at = Some("2026-12-05T13:00:00Z".into());
+        assert!(!maintenance.is_active(now));
+        maintenance.starts_at = None;
+        maintenance.ends_at = Some("2026-12-05T12:30:00Z".into());
+        assert!(maintenance.is_active(now));
+        assert_eq!(maintenance.retry_after_seconds(now), 1800);
+        maintenance.enabled = false;
+        assert!(!maintenance.is_active(now));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -413,6 +438,134 @@ impl MaintenanceWindow {
             .and_then(|end| (end - now).to_std().ok())
             .map(|duration| duration.as_secs().max(1))
             .unwrap_or(60)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppMaintenance {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default = "default_app_maintenance_retry")]
+    pub retry_after_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
+}
+
+fn default_app_maintenance_retry() -> u64 {
+    300
+}
+
+impl Default for AppMaintenance {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            message: None,
+            retry_after_seconds: default_app_maintenance_retry(),
+            starts_at: None,
+            ends_at: None,
+            allowed_ips: Vec::new(),
+        }
+    }
+}
+
+impl AppMaintenance {
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .message
+            .as_deref()
+            .is_some_and(|message| message.len() > 500)
+        {
+            return Err("maintenance message must be at most 500 characters".into());
+        }
+        if self.retry_after_seconds > 86400 {
+            return Err("maintenance retryAfterSeconds must be at most 86400".into());
+        }
+        let start = match self.starts_at.as_deref() {
+            Some(value) => Some(
+                DateTime::parse_from_rfc3339(value)
+                    .map(|value| value.with_timezone(&Utc))
+                    .map_err(|_| "maintenance startsAt must be RFC3339".to_string())?,
+            ),
+            None => None,
+        };
+        let end = match self.ends_at.as_deref() {
+            Some(value) => Some(
+                DateTime::parse_from_rfc3339(value)
+                    .map(|value| value.with_timezone(&Utc))
+                    .map_err(|_| "maintenance endsAt must be RFC3339".to_string())?,
+            ),
+            None => None,
+        };
+        if let (Some(start), Some(end)) = (start, end) {
+            if end <= start {
+                return Err("maintenance endsAt must be after startsAt".into());
+            }
+        }
+        for entry in &self.allowed_ips {
+            parse_network(entry)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_active(&self, now: DateTime<Utc>) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let start = match self.starts_at.as_deref() {
+            Some(value) => match DateTime::parse_from_rfc3339(value) {
+                Ok(value) => Some(value.with_timezone(&Utc)),
+                Err(_) => return false,
+            },
+            None => None,
+        };
+        let end = match self.ends_at.as_deref() {
+            Some(value) => match DateTime::parse_from_rfc3339(value) {
+                Ok(value) => Some(value.with_timezone(&Utc)),
+                Err(_) => return false,
+            },
+            None => None,
+        };
+        if start.is_some_and(|start| now < start) {
+            return false;
+        }
+        if end.is_some_and(|end| now >= end) {
+            return false;
+        }
+        true
+    }
+
+    pub fn allows(&self, ip: IpAddr) -> bool {
+        self.allowed_ips.iter().any(|entry| {
+            parse_network(entry)
+                .map(|network| network.contains(&ip))
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn retry_after_seconds(&self, now: DateTime<Utc>) -> u64 {
+        if let Some(end) = self
+            .ends_at
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        {
+            let end = end.with_timezone(&Utc);
+            if end > now {
+                if let Ok(duration) = (end - now).to_std() {
+                    return duration.as_secs().max(1);
+                }
+            }
+        }
+        match self.retry_after_seconds {
+            0 => default_app_maintenance_retry(),
+            value => value.min(86400),
+        }
     }
 }
 
