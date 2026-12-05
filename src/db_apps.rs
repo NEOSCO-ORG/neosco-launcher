@@ -13,9 +13,17 @@ pub fn database(app: &AppRecord) -> Result<Database> {
         .and_then(|value| value.as_str())
         .map(str::to_string)
         .or_else(|| build_url(app));
-    let Some(url) = url else {
+    let Some(mut url) = url else {
         bail!("database app {} has no url", app.name);
     };
+    let provider = app
+        .provider
+        .as_deref()
+        .or_else(|| settings.get("provider").and_then(|value| value.as_str()))
+        .unwrap_or("");
+    if provider == "sqlite" && !url.starts_with("jdbc:sqlite:") {
+        url = format!("jdbc:sqlite:{url}");
+    }
     let username = settings
         .get("username")
         .and_then(|value| value.as_str())
