@@ -49,6 +49,7 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
         )
         .unwrap(),
     );
+    let supervisor_for_test = supervisor.clone();
     let app = build_app(supervisor);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -61,6 +62,7 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
         .unwrap();
     });
     let base = format!("http://{address}/neosco-launcher/api/v1/environments/site");
+    let api_root = format!("http://{address}/neosco-launcher/api/v1");
 
     let initial: serde_json::Value = reqwest::get(format!("{base}/apps"))
         .await
@@ -164,16 +166,68 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
     assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
 
     let response = client
+        .put(format!("{api_root}/release/sources/team-store"))
+        .json(&json!({
+            "url": "https://artifacts.example",
+            "repo": "site-repo",
+            "token": "read-token"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let sources: serde_json::Value = client
+        .get(format!("{api_root}/release/sources"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let source = sources["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["name"] == "team-store")
+        .unwrap();
+    assert_eq!(source["tokenSet"], true);
+    assert_eq!(source["default"], false);
+    assert!(source.get("token").is_none());
+
+    let response = client
+        .post(format!("{base}/apps"))
+        .json(&json!({
+            "name": "missing-source",
+            "kind": "process",
+            "settings": { "releaseSource": "does-not-exist", "channel": "stable" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400, "{}", response.text().await.unwrap());
+
+    let response = client
         .post(format!("{base}/apps"))
         .json(&json!({
             "name": "api",
             "kind": "process",
-            "settings": { "channel": "stable", "contextPath": "/site/api/", "deployment": "blue-green", "env": { "FEATURE": "on" } }
+            "settings": { "releaseSource": "team-store", "channel": "stable", "contextPath": "/site/api/", "deployment": "blue-green", "env": { "FEATURE": "on" } }
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 201, "{}", response.text().await.unwrap());
+    let api_app: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(api_app["settings"]["releaseSource"], "team-store");
+    let (selected, selected_name) = supervisor_for_test
+        .release_client_for("site", "api")
+        .unwrap();
+    assert_eq!(selected_name, "team-store");
+    assert_eq!(selected.base_url, "https://artifacts.example");
+    assert_eq!(selected.repo, "site-repo");
+    assert!(supervisor_for_test
+        .release_client_for("site", "analytics")
+        .is_err());
 
     let apps: serde_json::Value = client
         .get(format!("{base}/apps"))
@@ -189,7 +243,7 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
         .put(format!("{base}/apps/api"))
         .json(&json!({
             "kind": "static",
-            "settings": { "channel": "preview", "contextPath": "/site/api/", "deployment": "atomic", "spa": true }
+            "settings": { "releaseSource": "team-store", "channel": "preview", "contextPath": "/site/api/", "deployment": "atomic", "spa": true }
         }))
         .send()
         .await
@@ -211,7 +265,21 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
     assert_eq!(component["channel"], "preview");
 
     let response = client
+        .delete(format!("{api_root}/release/sources/team-store"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409, "{}", response.text().await.unwrap());
+
+    let response = client
         .delete(format!("{base}/apps/api"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+
+    let response = client
+        .delete(format!("{api_root}/release/sources/team-store"))
         .send()
         .await
         .unwrap();

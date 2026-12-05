@@ -7,6 +7,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 
 use crate::domain::Database;
 
@@ -40,6 +41,10 @@ pub fn backup_file_name(url: &str, slug: &str, stamp: &str) -> String {
         format!("{stamp}-{slug}.sqlite.gz")
     } else if url.starts_with("jdbc:mysql:") {
         format!("{stamp}-{slug}.mysql.sql.gz")
+    } else if url.starts_with("jdbc:sqlserver:") {
+        format!("{stamp}-{slug}.mssql.tar.gz")
+    } else if url.starts_with("jdbc:oracle:") {
+        format!("{stamp}-{slug}.oracle.dmp")
     } else {
         format!("{stamp}-{slug}.dump")
     }
@@ -169,6 +174,14 @@ pub fn backup(
         return Ok(());
     }
 
+    if database.url.starts_with("jdbc:sqlserver:") {
+        return mssql_backup(database, password, destination);
+    }
+
+    if database.url.starts_with("jdbc:oracle:") {
+        return oracle_backup(database, password, destination);
+    }
+
     bail!("database backup is not supported for {}", database.url)
 }
 
@@ -296,7 +309,358 @@ pub fn restore(
         return Ok(());
     }
 
+    if database.url.starts_with("jdbc:sqlserver:") {
+        return mssql_restore(database, password, source);
+    }
+
+    if database.url.starts_with("jdbc:oracle:") {
+        return oracle_restore(database, password, source);
+    }
+
     bail!("database restore is not supported for {}", database.url)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MssqlManifest {
+    provider: String,
+    database: String,
+    tables: Vec<MssqlTableFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MssqlTableFile {
+    table: String,
+    file: String,
+}
+
+fn mssql_backup(database: &Database, password: Option<&str>, destination: &Path) -> Result<()> {
+    let (host, port, name) = mssql_target(&database.url)?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("backup destination has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let work = parent.join(format!(".mssql-backup-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&work)?;
+    let result = (|| -> Result<()> {
+        let tables = mssql_tables(&host, &port, &name, database, password)?;
+        if tables.is_empty() {
+            bail!("SQL Server database {name} has no user tables to back up");
+        }
+        let bcp = std::env::var("NEOSCO_BCP").unwrap_or_else(|_| "bcp".to_string());
+        let mut files = Vec::new();
+        for (index, table) in tables.iter().enumerate() {
+            let file = format!("table-{index}.bcp");
+            mssql_bcp(
+                &bcp,
+                &host,
+                &port,
+                &name,
+                database,
+                password,
+                table,
+                "out",
+                &work.join(&file),
+            )?;
+            files.push(MssqlTableFile {
+                table: table.clone(),
+                file,
+            });
+        }
+        let manifest = MssqlManifest {
+            provider: "mssql".into(),
+            database: name.clone(),
+            tables: files,
+        };
+        let manifest_path = work.join("manifest.json");
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+        let archive = File::create(destination)
+            .with_context(|| format!("create {}", destination.display()))?;
+        let encoder = GzEncoder::new(archive, Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for table in &manifest.tables {
+            builder
+                .append_path_with_name(work.join(&table.file), &table.file)
+                .with_context(|| format!("archive table {}", table.table))?;
+        }
+        builder.append_path_with_name(&manifest_path, "manifest.json")?;
+        let encoder = builder.into_inner().context("finish SQL Server archive")?;
+        encoder.finish()?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+fn mssql_restore(database: &Database, password: Option<&str>, source: &Path) -> Result<()> {
+    let (host, port, name) = mssql_target(&database.url)?;
+    let parent = source
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("backup source has no parent"))?;
+    let work = parent.join(format!(".mssql-restore-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&work)?;
+    let result = (|| -> Result<()> {
+        crate::archive::extract_tar_gz(source, &work)?;
+        let manifest: MssqlManifest = serde_json::from_slice(
+            &std::fs::read(work.join("manifest.json")).context("read SQL Server manifest")?,
+        )
+        .context("parse SQL Server manifest")?;
+        if manifest.provider != "mssql" {
+            bail!("backup is not a SQL Server data archive");
+        }
+        let sqlcmd = std::env::var("NEOSCO_SQLCMD").unwrap_or_else(|_| "sqlcmd".to_string());
+        let bcp = std::env::var("NEOSCO_BCP").unwrap_or_else(|_| "bcp".to_string());
+        for table in &manifest.tables {
+            if table.file.contains('/')
+                || table.file.contains('\\')
+                || table.file.contains("..")
+                || table.table.trim().is_empty()
+            {
+                bail!("invalid SQL Server backup manifest entry");
+            }
+            let qualified = mssql_quote_table(&table.table);
+            mssql_sqlcmd(
+                &sqlcmd,
+                &host,
+                &port,
+                &name,
+                database,
+                password,
+                &format!("SET NOCOUNT ON; TRUNCATE TABLE {qualified};"),
+            )?;
+            mssql_bcp(
+                &bcp,
+                &host,
+                &port,
+                &name,
+                database,
+                password,
+                &qualified,
+                "in",
+                &work.join(&table.file),
+            )?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+fn mssql_tables(
+    host: &str,
+    port: &str,
+    name: &str,
+    database: &Database,
+    password: Option<&str>,
+) -> Result<Vec<String>> {
+    let sqlcmd = std::env::var("NEOSCO_SQLCMD").unwrap_or_else(|_| "sqlcmd".to_string());
+    let output = mssql_sqlcmd(
+        &sqlcmd,
+        host,
+        port,
+        name,
+        database,
+        password,
+        "SET NOCOUNT ON; SELECT s.name + '.' + t.name FROM sys.tables t JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE t.is_ms_shipped = 0 ORDER BY 1;",
+    )?;
+    let mut tables = Vec::new();
+    for line in output.lines() {
+        let table = line.trim();
+        if table.is_empty() || table.starts_with('(') {
+            continue;
+        }
+        if !tables.iter().any(|existing| existing == table) {
+            tables.push(table.to_string());
+        }
+    }
+    Ok(tables)
+}
+
+fn mssql_sqlcmd(
+    program: &str,
+    host: &str,
+    port: &str,
+    name: &str,
+    database: &Database,
+    password: Option<&str>,
+    sql: &str,
+) -> Result<String> {
+    let mut command = Command::new(program);
+    command.args([
+        "-S",
+        &format!("{host},{port}"),
+        "-U",
+        &database.username,
+        "-d",
+        name,
+        "-h",
+        "-1",
+        "-W",
+        "-Q",
+        sql,
+    ]);
+    if let Some(password) = password {
+        command.arg("-P").arg(password);
+    }
+    let output = command
+        .output()
+        .with_context(|| format!("run {program} (is the SQL Server client installed?)"))?;
+    if !output.status.success() {
+        bail!(
+            "sqlcmd failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mssql_bcp(
+    program: &str,
+    host: &str,
+    port: &str,
+    name: &str,
+    database: &Database,
+    password: Option<&str>,
+    table: &str,
+    direction: &str,
+    file: &Path,
+) -> Result<()> {
+    let mut command = Command::new(program);
+    command.args([
+        table,
+        direction,
+        &file.to_string_lossy(),
+        "-S",
+        &format!("{host},{port}"),
+        "-U",
+        &database.username,
+        "-d",
+        name,
+        "-n",
+        "-b",
+        "10000",
+    ]);
+    if let Some(password) = password {
+        command.arg("-P").arg(password);
+    }
+    let output = command
+        .output()
+        .with_context(|| format!("run {program} (is the SQL Server bcp client installed?)"))?;
+    if !output.status.success() {
+        bail!(
+            "bcp {direction} {table} failed with {}: {}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    Ok(())
+}
+
+fn mssql_quote_table(table: &str) -> String {
+    let (schema, name) = table.split_once('.').unwrap_or(("dbo", table));
+    format!(
+        "[{}].[{}]",
+        schema.replace(']', "]]"),
+        name.replace(']', "]]")
+    )
+}
+
+fn oracle_backup(database: &Database, password: Option<&str>, destination: &Path) -> Result<()> {
+    let (host, port, service) = oracle_target(&database.url)?;
+    let password = password
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Oracle password is required for exp"))?;
+    let program = std::env::var("NEOSCO_EXP").unwrap_or_else(|_| "exp".to_string());
+    let log = destination.with_extension("exp.log");
+    let status = Command::new(&program)
+        .arg(format!(
+            "{}/{}@//{host}:{port}/{service}",
+            database.username, password
+        ))
+        .arg(format!("file={}", destination.display()))
+        .arg(format!("log={}", log.display()))
+        .args(["consistent=y", "statistics=none", "compress=n"])
+        .status()
+        .with_context(|| format!("run {program} (is the Oracle export client installed?)"))?;
+    let _ = std::fs::remove_file(&log);
+    if !oracle_status_ok(status) {
+        bail!("{program} failed with {status}");
+    }
+    Ok(())
+}
+
+fn oracle_restore(database: &Database, password: Option<&str>, source: &Path) -> Result<()> {
+    let (host, port, service) = oracle_target(&database.url)?;
+    let password = password
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Oracle password is required for imp"))?;
+    let program = std::env::var("NEOSCO_IMP").unwrap_or_else(|_| "imp".to_string());
+    let log = source.with_extension("imp.log");
+    let status = Command::new(&program)
+        .arg(format!(
+            "{}/{}@//{host}:{port}/{service}",
+            database.username, password
+        ))
+        .arg(format!("file={}", source.display()))
+        .arg(format!("log={}", log.display()))
+        .args(["ignore=y", "commit=y"])
+        .status()
+        .with_context(|| format!("run {program} (is the Oracle import client installed?)"))?;
+    let _ = std::fs::remove_file(&log);
+    if !oracle_status_ok(status) {
+        bail!("{program} failed with {status}");
+    }
+    Ok(())
+}
+
+/// Oracle export/import exit code 5 means completed with warnings.
+fn oracle_status_ok(status: std::process::ExitStatus) -> bool {
+    status.success() || status.code() == Some(5)
+}
+
+fn mssql_target(url: &str) -> Result<(String, String, String)> {
+    let rest = url
+        .strip_prefix("jdbc:sqlserver://")
+        .ok_or_else(|| anyhow::anyhow!("invalid SQL Server URL"))?;
+    let authority = rest.split(';').next().unwrap_or(rest);
+    let database = rest
+        .split("databaseName=")
+        .nth(1)
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("");
+    let (host, port) = split_host_port(authority, "1433");
+    if host.is_empty() || database.is_empty() {
+        bail!("invalid SQL Server URL");
+    }
+    Ok((host, port, database.to_string()))
+}
+
+fn oracle_target(url: &str) -> Result<(String, String, String)> {
+    let rest = url
+        .strip_prefix("jdbc:oracle:thin:@//")
+        .or_else(|| url.strip_prefix("jdbc:oracle:thin:@"))
+        .ok_or_else(|| anyhow::anyhow!("invalid Oracle URL"))?;
+    let (authority, service) = rest
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("Oracle URL must include a service name"))?;
+    let (host, port) = split_host_port(authority, "1521");
+    if host.is_empty() || service.is_empty() {
+        bail!("invalid Oracle URL");
+    }
+    Ok((host, port, service.to_string()))
+}
+
+fn split_host_port(authority: &str, default_port: &str) -> (String, String) {
+    match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|character| character.is_ascii_digit()) => {
+            (host.to_string(), port.to_string())
+        }
+        _ => (authority.to_string(), default_port.to_string()),
+    }
 }
 
 fn resolve(path: PathBuf, base_dir: &Path) -> PathBuf {
@@ -395,6 +759,140 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn names_sqlserver_and_oracle_backups() {
+        assert_eq!(
+            backup_file_name(
+                "jdbc:sqlserver://db;databaseName=site",
+                "site",
+                "20260101T000000Z"
+            ),
+            "20260101T000000Z-site.mssql.tar.gz"
+        );
+        assert_eq!(
+            backup_file_name(
+                "jdbc:oracle:thin:@//db:1521/site",
+                "site",
+                "20260101T000000Z"
+            ),
+            "20260101T000000Z-site.oracle.dmp"
+        );
+        assert_eq!(
+            mssql_quote_table("sales.orders"),
+            "[sales].[orders]".to_string()
+        );
+        assert_eq!(
+            mssql_target("jdbc:sqlserver://db.internal:1444;databaseName=site;encrypt=false")
+                .unwrap(),
+            ("db.internal".into(), "1444".into(), "site".into())
+        );
+        assert_eq!(
+            oracle_target("jdbc:oracle:thin:@//db.internal:1522/site").unwrap(),
+            ("db.internal".into(), "1522".into(), "site".into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backs_up_and_restores_sqlserver_tables_with_bcp() {
+        let directory = tempfile::tempdir().unwrap();
+        let sqlcmd = directory.path().join("fake-sqlcmd.sh");
+        executable(
+            &sqlcmd,
+            "#!/bin/sh\ncase \" $* \" in\n  *sys.tables*) printf 'dbo.users\\ndbo.orders\\n' ;;\nesac\nexit 0\n",
+        );
+        let in_log = directory.path().join("bcp-in.log");
+        let bcp = directory.path().join("fake-bcp.sh");
+        executable(
+            &bcp,
+            &format!(
+                "#!/bin/sh\nif [ \"$2\" = out ]; then printf 'data-for-%s' \"$1\" > \"$3\"; else printf '%s ' \"$1\" >> '{}'; cat \"$3\" >> '{}'; printf '\\n' >> '{}'; fi\nexit 0\n",
+                in_log.display(),
+                in_log.display(),
+                in_log.display()
+            ),
+        );
+        std::env::set_var("NEOSCO_SQLCMD", &sqlcmd);
+        std::env::set_var("NEOSCO_BCP", &bcp);
+        let db = Database {
+            mode: DatabaseMode::External,
+            url: "jdbc:sqlserver://db.internal:1433;databaseName=site".into(),
+            username: "sa".into(),
+            password_ref: "site-db".into(),
+        };
+        let backup_file = directory.path().join("site.mssql.tar.gz");
+        backup(&db, Some("secret"), &backup_file, directory.path()).unwrap();
+        assert!(backup_file.is_file());
+        let inspect = directory.path().join("inspect");
+        std::fs::create_dir_all(&inspect).unwrap();
+        crate::archive::extract_tar_gz(&backup_file, &inspect).unwrap();
+        let manifest: MssqlManifest =
+            serde_json::from_slice(&std::fs::read(inspect.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest.provider, "mssql");
+        assert_eq!(manifest.tables.len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(inspect.join("table-0.bcp")).unwrap(),
+            "data-for-dbo.users"
+        );
+
+        std::fs::write(&in_log, "").unwrap();
+        restore(&db, Some("secret"), &backup_file, directory.path()).unwrap();
+        let log = std::fs::read_to_string(&in_log).unwrap();
+        assert!(log.contains("[dbo].[users] data-for-dbo.users"), "{log}");
+        assert!(log.contains("[dbo].[orders] data-for-dbo.orders"), "{log}");
+        std::env::remove_var("NEOSCO_SQLCMD");
+        std::env::remove_var("NEOSCO_BCP");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backs_up_and_restores_oracle_with_exp_and_imp() {
+        let directory = tempfile::tempdir().unwrap();
+        let exp = directory.path().join("fake-exp.sh");
+        executable(
+            &exp,
+            "#!/bin/sh\nfile=\"\"\nfor arg in \"$@\"; do case \"$arg\" in file=*) file=\"${arg#file=}\" ;; esac; done\nprintf 'oracle-data' > \"$file\"\nexit 0\n",
+        );
+        let imp_log = directory.path().join("imp.log");
+        let imp = directory.path().join("fake-imp.sh");
+        executable(
+            &imp,
+            &format!(
+                "#!/bin/sh\nfile=\"\"\nfor arg in \"$@\"; do case \"$arg\" in file=*) file=\"${{arg#file=}}\" ;; esac; done\nprintf '%s' \"$file\" > '{}'\nexit 0\n",
+                imp_log.display()
+            ),
+        );
+        std::env::set_var("NEOSCO_EXP", &exp);
+        std::env::set_var("NEOSCO_IMP", &imp);
+        let db = Database {
+            mode: DatabaseMode::External,
+            url: "jdbc:oracle:thin:@//db.internal:1521/site".into(),
+            username: "site".into(),
+            password_ref: "site-db".into(),
+        };
+        let backup_file = directory.path().join("site.oracle.dmp");
+        backup(&db, Some("secret"), &backup_file, directory.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&backup_file).unwrap(),
+            "oracle-data"
+        );
+        restore(&db, Some("secret"), &backup_file, directory.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&imp_log).unwrap(),
+            backup_file.display().to_string()
+        );
+        std::env::remove_var("NEOSCO_EXP");
+        std::env::remove_var("NEOSCO_IMP");
+    }
     #[test]
     fn backs_up_and_restores_h2_file() {
         let directory = tempfile::tempdir().unwrap();

@@ -369,6 +369,8 @@ async function queryArtifacts(event) {
   });
   const component = String(data.get('component') || '').trim();
   if (component) params.set('component', component);
+  const source = String(data.get('source') || '').trim();
+  if (source) params.set('source', source);
   const results = document.getElementById('artifact-results');
   results.textContent = 'loading...';
   try {
@@ -460,8 +462,11 @@ async function runDoctor() {
 async function loadRelease() {
   try {
     const info = await api('/release');
+    const sources = info.sources || [];
     const state = document.getElementById('release-state');
-    state.textContent = info.configured ? 'connected' : (info.url ? 'URL set, no credentials' : 'not configured');
+    state.textContent = info.configured
+      ? 'default connected'
+      : (sources.length ? sources.length + ' named source(s)' : (info.url ? 'URL set, no credentials' : 'not configured'));
     let html = '';
     if (info.url) {
       const base = String(info.url).replace(/\/+$/, '');
@@ -469,28 +474,87 @@ async function loadRelease() {
       html += `<div class="inline"><a href="${esc(base)}" target="_blank" rel="noopener">Open release source</a></div>`;
     }
     if (info.repo) html += `<div class="meta">repository ${esc(info.repo)}</div>`;
-    if (info.configured) {
+    if (info.configured || sources.length) {
+      const options = sources.length
+        ? sources.map((source) => `<option value="${esc(source.name)}">${esc(source.name)}${source.default ? ' (default)' : ''}</option>`).join('')
+        : '<option value="">none</option>';
       html += `
         <form id="artifact-query" class="inline">
           <input name="component" placeholder="component (blank = all)">
           <select name="channel"><option value="stable">stable</option><option value="preview">preview</option></select>
+          <select name="source">${options}</select>
           <button type="submit">Check artifacts</button>
         </form>
         <div id="artifact-results" class="meta"></div>
-        <div class="inline">
-          <button onclick="toggleReleaseForm()">Change connection</button>
-          <button class="danger" onclick="disconnectRelease()">Disconnect</button>
-        </div>`;
+        ${info.configured ? `<div class="inline">
+          <button onclick="toggleReleaseForm()">Change default connection</button>
+          <button class="danger" onclick="disconnectRelease()">Disconnect default</button>
+        </div>` : ''}`;
     }
     html += `<div id="release-form-wrap" ${info.configured ? 'hidden' : ''}>${releaseForm(info)}</div>`;
+    html += releaseSourcesPanel(sources);
     document.getElementById('release-body').innerHTML = html;
     const query = document.getElementById('artifact-query');
     if (query) query.addEventListener('submit', queryArtifacts);
     const config = document.getElementById('release-config');
     if (config) config.addEventListener('submit', saveRelease);
+    const named = document.getElementById('named-release-config');
+    if (named) named.addEventListener('submit', saveNamedRelease);
   } catch (error) {
     document.getElementById('release-state').textContent = 'unavailable';
     document.getElementById('release-body').textContent = error.message;
+  }
+}
+
+function releaseSourcesPanel(sources) {
+  const rows = sources.map((source) => `<tr>
+      <td>${esc(source.name)}${source.default ? ' <span class="meta">(default)</span>' : ''}</td>
+      <td>${esc(source.url)}</td>
+      <td>${esc(source.repo)}</td>
+      <td>${source.tokenSet ? 'saved' : 'missing'}</td>
+      <td>${source.default ? '' : `<button class="danger" onclick="deleteNamedRelease('${esc(source.name)}')">Remove</button>`}</td>
+    </tr>`).join('');
+  return `<h3 style="margin-top:24px">Named release sources</h3>
+    <table><thead><tr><th>Name</th><th>URL</th><th>Repository</th><th>Token</th><th></th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="meta">No named sources yet.</td></tr>'}</tbody></table>
+    <form id="named-release-config" class="form" autocomplete="off" style="margin-top:12px">
+      <input name="name" placeholder="source name (team-store)" pattern="[a-z0-9][a-z0-9-]*" maxlength="32" required>
+      <input name="url" placeholder="https://your-artifact-domain" required>
+      <input name="repo" placeholder="client repository" required>
+      <textarea class="full" name="token" placeholder="read-only repository token (blank keeps an existing token)"></textarea>
+      <div class="message full" id="named-release-message"></div>
+      <button class="primary full" type="submit">Save named source</button>
+    </form>`;
+}
+
+async function saveNamedRelease(event) {
+  event.preventDefault();
+  const data = new FormData(event.target);
+  const name = String(data.get('name') || '').trim();
+  const body = {
+    url: String(data.get('url') || '').trim(),
+    repo: String(data.get('repo') || '').trim() || null,
+    token: String(data.get('token') || '').trim() || null
+  };
+  const element = document.getElementById('named-release-message');
+  element.textContent = 'saving...';
+  element.className = 'message full';
+  try {
+    await api('/release/sources/' + encodeURIComponent(name), { method: 'PUT', body: JSON.stringify(body) });
+    await loadRelease();
+  } catch (error) {
+    element.textContent = error.message;
+    element.className = 'message full error';
+  }
+}
+
+async function deleteNamedRelease(name) {
+  if (!confirm('Remove release source ' + name + '?')) return;
+  try {
+    await api('/release/sources/' + encodeURIComponent(name), { method: 'DELETE' });
+    await loadRelease();
+  } catch (error) {
+    alert('remove failed: ' + error.message);
   }
 }
 

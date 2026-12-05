@@ -89,11 +89,12 @@ backoff capped at five minutes. See [backups](docs/operations/backups.md).
 Each environment contains typed applications:
 
 - **Database** — SQLite, PostgreSQL, MySQL, SQL Server, Oracle; query console,
-  backups, retention, optional backup encryption.
-- **Process** — release source, channel, pinned version, deployment strategy,
-  context path, environment variables.
-- **Static** — release source, channel, atomic deployment, context path, SPA
-  fallback.
+  backups, retention, optional backup encryption. SQL Server uses `bcp` data
+  archives; Oracle uses `exp`/`imp`.
+- **Process** — selected release source, channel, pinned version, deployment
+  strategy, context path, environment variables.
+- **Static** — selected release source, channel, atomic deployment, context
+  path, SPA fallback.
 
 The launcher UI is a three-column workspace: environment, application, and
 application settings.

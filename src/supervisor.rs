@@ -16,7 +16,7 @@ use crate::domain::{
     ArtifactManifest, ComponentState, DesiredState, MaintenanceWindow, RuntimeSpec,
 };
 use crate::ports::{self, PortRange};
-use crate::release::{ReleaseClient, ReleaseConfig};
+use crate::release::{ReleaseClient, ReleaseConfig, ReleaseSourceInfo, StoredReleaseSource};
 use crate::secrets::SecretBox;
 use crate::store::{
     AppRecord, BackupPolicy, BackupPolicyRecord, ComponentRuntime, EnvironmentRecord, Store,
@@ -511,10 +511,214 @@ impl Supervisor {
     }
 
     pub fn clear_release_config(&self) -> Result<()> {
-        self.store.delete_settings_prefix("release.")?;
+        for key in ["release.url", "release.repo", "release.token"] {
+            self.store.delete_setting(key)?;
+        }
         self.set_release_client(None);
         self.set_release_url(None);
         Ok(())
+    }
+
+    fn release_source_index(&self) -> Result<Vec<StoredReleaseSource>> {
+        match self.store.get_setting("release.sources")? {
+            Some(raw) if !raw.trim().is_empty() => {
+                serde_json::from_str(&raw).context("parse saved release source index")
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn write_release_source_index(&self, sources: &[StoredReleaseSource]) -> Result<()> {
+        self.store
+            .set_setting("release.sources", &serde_json::to_string(sources)?)
+    }
+
+    /// Loads a named release source. `default` resolves to the legacy global
+    /// connection so existing installations keep working.
+    pub fn release_client_named(&self, name: &str) -> Result<Option<ReleaseClient>> {
+        if name == "default" {
+            return Ok(self.release_client());
+        }
+        crate::domain::validate_component_name(name)
+            .map_err(|error| anyhow!("invalid release source name: {error}"))?;
+        let Some(source) = self
+            .release_source_index()?
+            .into_iter()
+            .find(|source| source.name == name)
+        else {
+            return Ok(None);
+        };
+        let Some(token) = self
+            .store
+            .get_setting(&format!("release.source.{name}.token"))?
+        else {
+            return Ok(None);
+        };
+        let token = self.secrets.decrypt(&token)?;
+        Ok(Some(ReleaseClient::new(source.url, source.repo, token)?))
+    }
+
+    pub fn release_source_exists(&self, name: &str) -> Result<bool> {
+        if name == "default" {
+            return Ok(true);
+        }
+        crate::domain::validate_component_name(name)
+            .map_err(|error| anyhow!("invalid release source name: {error}"))?;
+        Ok(self
+            .release_source_index()?
+            .iter()
+            .any(|source| source.name == name))
+    }
+
+    pub fn list_release_sources(&self) -> Result<Vec<ReleaseSourceInfo>> {
+        let mut sources = Vec::new();
+        if let Some(url) = self.release_url() {
+            let repo = self
+                .store
+                .get_setting("release.repo")?
+                .or_else(|| self.release_client().map(|client| client.repo))
+                .unwrap_or_default();
+            let token_set = self.store.get_setting("release.token")?.is_some()
+                || self.release_client().is_some();
+            sources.push(ReleaseSourceInfo {
+                name: "default".into(),
+                url,
+                repo,
+                token_set,
+                default: true,
+            });
+        }
+        for source in self.release_source_index()? {
+            let token_set = self
+                .store
+                .get_setting(&format!("release.source.{}.token", source.name))?
+                .is_some();
+            sources.push(ReleaseSourceInfo {
+                name: source.name,
+                url: source.url,
+                repo: source.repo,
+                token_set,
+                default: false,
+            });
+        }
+        Ok(sources)
+    }
+
+    /// Creates or updates a named release source. The token is encrypted at
+    /// rest; passing no token keeps the existing one.
+    pub fn configure_named_release(&self, name: &str, config: ReleaseConfig) -> Result<()> {
+        if name == "default" {
+            bail!("the default release source is configured through /release/config");
+        }
+        crate::domain::validate_component_name(name)
+            .map_err(|error| anyhow!("invalid release source name: {error}"))?;
+        let url = config
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow!("release URL is required"))?
+            .trim_end_matches('/')
+            .to_string();
+        let mut index = self.release_source_index()?;
+        let existing = index.iter().find(|source| source.name == name).cloned();
+        let existing_token = match self
+            .store
+            .get_setting(&format!("release.source.{name}.token"))?
+        {
+            Some(value) => Some(self.secrets.decrypt(&value)?),
+            None => None,
+        };
+        let repo = config
+            .repo
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| existing.as_ref().map(|source| source.repo.clone()))
+            .ok_or_else(|| anyhow!("release repository is required"))?;
+        let token = config
+            .token
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or(existing_token)
+            .ok_or_else(|| anyhow!("release read token is required"))?;
+        self.store
+            .set_setting(&format!("release.source.{name}.url"), &url)?;
+        self.store
+            .set_setting(&format!("release.source.{name}.repo"), &repo)?;
+        let encrypted = self.secrets.encrypt(&token)?;
+        self.store
+            .set_setting(&format!("release.source.{name}.token"), &encrypted)?;
+        index.retain(|source| source.name != name);
+        index.push(StoredReleaseSource {
+            name: name.to_string(),
+            url,
+            repo,
+        });
+        index.sort_by(|left, right| left.name.cmp(&right.name));
+        self.write_release_source_index(&index)?;
+        Ok(())
+    }
+
+    pub fn delete_named_release(&self, name: &str) -> Result<bool> {
+        if name == "default" {
+            bail!("the default release source is configured through /release/config");
+        }
+        crate::domain::validate_component_name(name)
+            .map_err(|error| anyhow!("invalid release source name: {error}"))?;
+        let mut index = self.release_source_index()?;
+        let before = index.len();
+        index.retain(|source| source.name != name);
+        if index.len() == before {
+            return Ok(false);
+        }
+        self.store
+            .delete_settings_prefix(&format!("release.source.{name}."))?;
+        self.write_release_source_index(&index)?;
+        Ok(true)
+    }
+
+    /// Lists `<environment>/<app>` pairs that point at a named source.
+    pub fn release_source_usage(&self, name: &str) -> Result<Vec<String>> {
+        let mut usage = Vec::new();
+        for environment in self.store.list_environments()? {
+            for app in self.store.list_apps(&environment.slug)? {
+                if app
+                    .settings
+                    .get("releaseSource")
+                    .and_then(|value| value.as_str())
+                    == Some(name)
+                {
+                    usage.push(format!("{}/{}", environment.slug, app.name));
+                }
+            }
+        }
+        usage.sort();
+        Ok(usage)
+    }
+
+    /// Resolves the release source selected by an application. Applications
+    /// without an explicit source use the default connection.
+    pub fn release_client_for(
+        &self,
+        slug: &str,
+        component: &str,
+    ) -> Result<(ReleaseClient, String)> {
+        let source_name = self
+            .store
+            .get_app(slug, component)?
+            .and_then(|app| {
+                app.settings
+                    .get("releaseSource")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            })
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        let client = self
+            .release_client_named(&source_name)?
+            .ok_or_else(|| anyhow!("release source {source_name} is not configured"))?;
+        Ok((client, source_name))
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<LauncherEvent> {
@@ -1066,12 +1270,17 @@ impl Supervisor {
         if policy.policy.before_deploy {
             self.backup_environment(slug).await?;
         }
-        let release = self
-            .release_client()
-            .ok_or_else(|| anyhow!("release source is not configured"))?;
+        let (release, source_name) = self.release_client_for(slug, name)?;
         let channel = record.document.channel_for(name);
         let channel_name = channel.as_tag().trim_start_matches("channel:");
-        let sequence_key = format!("release.sequence.{}.{}", release.repo, channel_name);
+        let sequence_key = if source_name == "default" {
+            format!("release.sequence.{}.{}", release.repo, channel_name)
+        } else {
+            format!(
+                "release.sequence.{}.{}.{}",
+                source_name, release.repo, channel_name
+            )
+        };
         let minimum_sequence = self
             .store
             .get_setting(&sequence_key)?

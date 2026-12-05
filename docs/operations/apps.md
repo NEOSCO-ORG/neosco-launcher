@@ -13,21 +13,38 @@ reference, read-only query default, and backup policy.
 - Backups: manual or scheduled, retention-limited, optional password encryption.
 - Restore: verifies the backup SHA-256 sidecar first, then stops and restarts
   the environment's running components.
-- SQLite and PostgreSQL backups use local file/dump tooling. MySQL uses
-  `mysqldump`. SQL Server and Oracle are query-capable when their client tools
-  are installed; their backup runners are not enabled yet.
+- SQLite and H2 use file snapshots. PostgreSQL uses `pg_dump`/`pg_restore`;
+  MySQL uses `mysqldump`/`mysql`.
+- SQL Server uses `sqlcmd` to list tables and `bcp` native-format export/import
+  for each table. The archive holds a manifest plus one file per table.
+  Requires `sqlcmd` and `bcp` (`NEOSCO_SQLCMD`, `NEOSCO_BCP`).
+- Oracle uses `exp`/`imp` (`NEOSCO_EXP`, `NEOSCO_IMP`). A password is required.
+  Oracle exit code 5 (completed with warnings) is accepted.
+- SQL Server data restore truncates each target table before importing. The
+  schema must already exist. Oracle `imp` runs with `ignore=y` and `commit=y`.
+  For both providers, the database client tools must be installed on the
+  launcher host; no server-side directory object is needed.
 
 ## Process
 
 A long-running application: release source, channel, pinned version, context
 path, deployment strategy, health path, environment variables, and secret
-references. Updates use the release source and the previous version is kept for
-rollback.
+references. Each application selects a named release source. Apps without a
+selection use the default connection. Updates use the selected source and the
+previous version is kept for rollback.
 
 ## Static
 
 A static bundle: release source, channel, context path, deployment strategy, and
-SPA fallback. Deployments switch atomically and keep the previous version.
+SPA fallback. It selects a named release source like a process app. Deployments
+switch atomically and keep the previous version.
+
+## Release sources
+
+Named sources hold a URL, repository, and encrypted read token. Applications
+reference a source by name in `settings.releaseSource`; `default` uses the
+global connection. Removing a source is rejected while any application uses it.
+Source-list responses never include tokens.
 
 ## Scheduling
 
@@ -48,4 +65,8 @@ GET    /api/v1/environments/{slug}/apps/{name}/backups
 POST   /api/v1/environments/{slug}/apps/{name}/backup
 POST   /api/v1/environments/{slug}/apps/{name}/restore
 POST   /api/v1/environments/{slug}/apps/{name}/query
+
+GET    /api/v1/release/sources
+PUT    /api/v1/release/sources/{name}
+DELETE /api/v1/release/sources/{name}
 ```

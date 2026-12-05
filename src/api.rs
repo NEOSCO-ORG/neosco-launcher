@@ -250,6 +250,11 @@ pub fn build_app_full_with_auth(
             "/release/config",
             put(put_release_config).delete(delete_release_config),
         )
+        .route("/release/sources", get(list_release_sources))
+        .route(
+            "/release/sources/{name}",
+            put(put_named_release_source).delete(delete_named_release_source),
+        )
         .route("/release/artifacts", get(release_artifacts))
         .route("/public/status", get(public_status))
         .route(
@@ -760,12 +765,14 @@ fn release_status_json(state: &AppState) -> serde_json::Value {
                 .ok()
                 .flatten()
         });
+    let sources = state.supervisor.list_release_sources().unwrap_or_default();
     json!({
         "configured": release.is_some(),
         "url": url
             .as_deref()
             .or_else(|| release.as_ref().map(|client| client.base_url.as_str())),
         "repo": repo,
+        "sources": sources,
     })
 }
 
@@ -849,20 +856,143 @@ async fn delete_release_config(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn list_release_sources(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let sources = state
+        .supervisor
+        .list_release_sources()
+        .map_err(ApiError::from)?;
+    Ok(Json(json!({ "sources": sources })))
+}
+
+async fn put_named_release_source(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+    Json(body): Json<ReleaseConfigBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let url = body.url.trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(ApiError::bad_request(
+            "release URL must start with http:// or https://",
+        ));
+    }
+    let repo = body.repo.clone();
+    let token_changed = body
+        .token
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    state
+        .supervisor
+        .configure_named_release(
+            &name,
+            crate::release::ReleaseConfig {
+                url: Some(url.to_string()),
+                repo: body.repo,
+                token: body.token,
+            },
+        )
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let mut event = AuditEvent::new(
+        actor_label(&state, &headers),
+        "registry",
+        "info",
+        "release.source.configured",
+        "named artifact source updated",
+    );
+    event.details = Some(json!({
+        "name": name,
+        "url": url,
+        "repo": repo,
+        "tokenChanged": token_changed,
+    }));
+    event.source_ip = Some(address.ip().to_string());
+    event.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(event);
+    Ok(Json(release_status_json(&state)))
+}
+
+async fn delete_named_release_source(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let usage = state
+        .supervisor
+        .release_source_usage(&name)
+        .map_err(ApiError::from)?;
+    if !usage.is_empty() {
+        return Err(ApiError::conflict(format!(
+            "release source {name} is used by {}",
+            usage.join(", ")
+        )));
+    }
+    if !state
+        .supervisor
+        .delete_named_release(&name)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?
+    {
+        return Err(ApiError::not_found(format!(
+            "unknown release source {name}"
+        )));
+    }
+    let mut event = AuditEvent::new(
+        actor_label(&state, &headers),
+        "registry",
+        "info",
+        "release.source.removed",
+        "named artifact source removed",
+    );
+    event.details = Some(json!({ "name": name }));
+    event.source_ip = Some(address.ip().to_string());
+    event.user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.supervisor.audit(event);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct ReleaseArtifactQuery {
     component: Option<String>,
     channel: Option<String>,
+    environment: Option<String>,
+    source: Option<String>,
 }
 
 async fn release_artifacts(
     State(state): State<AppState>,
     Query(query): Query<ReleaseArtifactQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let release = state
-        .supervisor
-        .release_client()
-        .ok_or_else(|| ApiError::conflict("release source is not configured"))?;
+    let release = if let Some(source) = query.source.as_deref() {
+        state
+            .supervisor
+            .release_client_named(source)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?
+            .ok_or_else(|| {
+                ApiError::conflict(format!("release source {source} is not configured"))
+            })?
+    } else if let (Some(environment), Some(component)) =
+        (query.environment.as_deref(), query.component.as_deref())
+    {
+        state
+            .supervisor
+            .release_client_for(environment, component)
+            .map_err(|error| ApiError::conflict(error.to_string()))?
+            .0
+    } else {
+        state
+            .supervisor
+            .release_client()
+            .ok_or_else(|| ApiError::conflict("release source is not configured"))?
+    };
     let component = query.component.as_deref();
     let channel = query.channel.as_deref().unwrap_or("stable");
     let index = release
@@ -1240,6 +1370,35 @@ fn validate_app_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_app_release_source(
+    state: &AppState,
+    kind: &str,
+    settings: &serde_json::Value,
+) -> Result<(), String> {
+    if kind == "database" {
+        return Ok(());
+    }
+    let Some(name) = settings
+        .get("releaseSource")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    if name == "default" {
+        return Ok(());
+    }
+    if !state
+        .supervisor
+        .release_source_exists(name)
+        .map_err(|error| error.to_string())?
+    {
+        return Err(format!("release source {name} is not configured"));
+    }
+    Ok(())
+}
+
 fn validate_app_kind(kind: &str) -> Result<(), String> {
     match kind {
         "database" | "process" | "static" => Ok(()),
@@ -1333,6 +1492,8 @@ async fn create_app(
     Json(body): Json<AppBody>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     validate_app_kind(&body.kind).map_err(ApiError::bad_request)?;
+    validate_app_release_source(&state, &body.kind, &body.settings)
+        .map_err(ApiError::bad_request)?;
     let name = body
         .name
         .as_deref()
@@ -1387,6 +1548,8 @@ async fn update_app(
     Json(body): Json<AppBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     validate_app_kind(&body.kind).map_err(ApiError::bad_request)?;
+    validate_app_release_source(&state, &body.kind, &body.settings)
+        .map_err(ApiError::bad_request)?;
     let existing = state
         .supervisor
         .store

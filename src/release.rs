@@ -43,6 +43,26 @@ pub struct ReleaseConfig {
     pub token: Option<String>,
 }
 
+/// Persisted index entry for a named release source. Tokens are never stored
+/// here; they live in encrypted settings keyed by source name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredReleaseSource {
+    pub name: String,
+    pub url: String,
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseSourceInfo {
+    pub name: String,
+    pub url: String,
+    pub repo: String,
+    pub token_set: bool,
+    pub default: bool,
+}
+
 /// Platform names used by the artifact manifest and index.
 pub fn platform_os() -> &'static str {
     match std::env::consts::OS {

@@ -18,7 +18,13 @@ to change the URL or repository, or paste a new read token; leaving the token
 blank keeps the stored one. A changed token is encrypted and applied without a
 restart.
 
-The launcher uses this source for managed application artifacts. Launcher
+The default connection can be joined by named sources. Give each one a name
+such as `team-store`, a URL, a repository, and a read token. Process and static
+applications select a source in their settings. Named tokens use the same
+master-key encryption as the default token. `DELETE` is refused while an app
+still references a source.
+
+The launcher uses the selected source for managed application artifacts. Launcher
 binary updates are separate and come from public GitHub Releases configured by
 `NEOSCO_LAUNCHER_UPDATE_REPO`. Launcher and application
 updates are explicit user actions with a confirmation; nothing is installed in

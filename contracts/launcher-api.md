@@ -225,6 +225,28 @@ App body:
 }
 ```
 
+Process/static app settings include `releaseSource` (name or `default`),
+`channel`, `version`, `contextPath`, `deployment`, `healthPath`, and `env`.
+
+## Release sources
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/release/sources` | list default and named sources without tokens |
+| `PUT` | `/release/sources/{name}` | create or update a named source |
+| `DELETE` | `/release/sources/{name}` | remove an unused named source |
+
+```json
+{
+  "url": "https://artifacts.example",
+  "repo": "site-repo",
+  "token": "read-only token; omit to keep the saved token"
+}
+```
+
+Tokens are never returned. Deleting a source used by an application returns
+`409`.
+
 ## Database backups
 
 | Method | Path | Purpose |
