@@ -196,6 +196,20 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
         .unwrap();
     assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
 
+    let environment: serde_json::Value = client
+        .get(format!(
+            "http://{address}/neosco-launcher/api/v1/environments/site"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let component = environment["document"]["components"]["api"].clone();
+    assert_eq!(component["enabled"], true);
+    assert_eq!(component["channel"], "preview");
+
     let response = client
         .delete(format!("{base}/apps/api"))
         .send()
