@@ -193,6 +193,38 @@ These endpoints require no authentication:
 
 No database URLs, ports, PIDs, paths, or secrets are returned.
 
+## Applications
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/environments/{slug}/apps` | list apps with runtime status |
+| `POST` | `/environments/{slug}/apps` | create a database, process, or static app |
+| `GET` | `/environments/{slug}/apps/{name}` | one app |
+| `PUT` | `/environments/{slug}/apps/{name}` | update kind, provider, or settings |
+| `DELETE` | `/environments/{slug}/apps/{name}` | remove an app |
+
+App body:
+
+```json
+{
+  "name": "analytics",
+  "kind": "database",
+  "provider": "postgresql",
+  "settings": {
+    "url": "jdbc:postgresql://db:5432/analytics",
+    "username": "analytics",
+    "passwordRef": "analytics-db",
+    "readOnly": true,
+    "backup": {
+      "enabled": true,
+      "intervalHours": 24,
+      "retention": 7,
+      "encrypt": false
+    }
+  }
+}
+```
+
 ## Database backups
 
 | Method | Path | Purpose |
@@ -202,8 +234,12 @@ No database URLs, ports, PIDs, paths, or secrets are returned.
 | `POST` | `/environments/{slug}/backup/unlock` | unlock encrypted backups for this launcher session |
 | `DELETE` | `/environments/{slug}/backup/unlock` | remove the in-memory backup key |
 | `POST` | `/environments/{slug}/restore` | restore a backup explicitly |
-| `GET` | `/environments/{slug}/backup-policy` | read the backup policy |
-| `PUT` | `/environments/{slug}/backup-policy` | replace the backup policy |
+| `GET` | `/environments/{slug}/backup-policy` | read the environment backup policy |
+| `PUT` | `/environments/{slug}/backup-policy` | replace the environment backup policy |
+| `GET` | `/environments/{slug}/apps/{name}/backups` | list database-app backups |
+| `POST` | `/environments/{slug}/apps/{name}/backup` | create a database-app backup |
+| `POST` | `/environments/{slug}/apps/{name}/restore` | restore a database-app backup |
+| `POST` | `/environments/{slug}/apps/{name}/query` | run a database-app query |
 
 Restore body:
 

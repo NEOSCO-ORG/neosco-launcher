@@ -73,6 +73,20 @@ pub struct BackupPolicyRecord {
     pub unlocked: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRecord {
+    pub id: String,
+    pub environment_slug: String,
+    pub name: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub settings: serde_json::Value,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentCompat {
@@ -180,6 +194,24 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+fn infer_database_provider(url: &str) -> String {
+    if url.starts_with("jdbc:postgresql:") {
+        "postgresql".into()
+    } else if url.starts_with("jdbc:mysql:") {
+        "mysql".into()
+    } else if url.starts_with("jdbc:sqlserver:") {
+        "mssql".into()
+    } else if url.starts_with("jdbc:oracle:") {
+        "oracle".into()
+    } else if url.starts_with("jdbc:sqlite:") {
+        "sqlite".into()
+    } else if url.starts_with("jdbc:h2:file:") {
+        "h2".into()
+    } else {
+        "unknown".into()
+    }
+}
+
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -267,6 +299,19 @@ impl Store {
                 last_backup_at TEXT,
                 FOREIGN KEY (slug) REFERENCES environments(slug) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS apps (
+                id TEXT PRIMARY KEY,
+                environment_slug TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                provider TEXT,
+                settings TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(environment_slug, name),
+                FOREIGN KEY (environment_slug) REFERENCES environments(slug) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS apps_environment ON apps(environment_slug, kind, name);
             CREATE TABLE IF NOT EXISTS maintenance (
                 slug TEXT NOT NULL,
                 id TEXT NOT NULL,
@@ -631,6 +676,23 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_component(&self, slug: &str, name: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM components WHERE slug = ?1 AND component = ?2",
+            params![slug, name],
+        )?;
+        conn.execute(
+            "DELETE FROM component_compat WHERE slug = ?1 AND component = ?2",
+            params![slug, name],
+        )?;
+        conn.execute(
+            "DELETE FROM component_previous WHERE slug = ?1 AND component = ?2",
+            params![slug, name],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_component(&self, runtime: &ComponentRuntime) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -734,6 +796,177 @@ impl Store {
             params![slug, name],
         )?;
         Ok(changed > 0)
+    }
+
+    pub fn list_apps(&self, slug: &str) -> Result<Vec<AppRecord>> {
+        self.ensure_default_apps(slug)?;
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare(
+            "SELECT id, environment_slug, name, kind, provider, settings, created_at, updated_at
+             FROM apps WHERE environment_slug = ?1 ORDER BY kind, name",
+        )?;
+        let rows = statement.query_map(params![slug], |row| {
+            let settings: String = row.get(5)?;
+            Ok(AppRecord {
+                id: row.get(0)?,
+                environment_slug: row.get(1)?,
+                name: row.get(2)?,
+                kind: row.get(3)?,
+                provider: row.get(4)?,
+                settings: serde_json::from_str(&settings).unwrap_or(serde_json::Value::Null),
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
+    }
+
+    pub fn get_app(&self, slug: &str, name: &str) -> Result<Option<AppRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, environment_slug, name, kind, provider, settings, created_at, updated_at
+                 FROM apps WHERE environment_slug = ?1 AND name = ?2",
+                params![slug, name],
+                |row| {
+                    let settings: String = row.get(5)?;
+                    Ok(AppRecord {
+                        id: row.get(0)?,
+                        environment_slug: row.get(1)?,
+                        name: row.get(2)?,
+                        kind: row.get(3)?,
+                        provider: row.get(4)?,
+                        settings: serde_json::from_str(&settings)
+                            .unwrap_or(serde_json::Value::Null),
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn insert_app(&self, app: &AppRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let settings = serde_json::to_string(&app.settings)?;
+        conn.execute(
+            r#"INSERT INTO apps
+               (id, environment_slug, name, kind, provider, settings, created_at, updated_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+            params![
+                app.id,
+                app.environment_slug,
+                app.name,
+                app.kind,
+                app.provider,
+                settings,
+                app.created_at,
+                app.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_app(&self, app: &AppRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let settings = serde_json::to_string(&app.settings)?;
+        conn.execute(
+            r#"UPDATE apps SET kind = ?2, provider = ?3, settings = ?4, updated_at = ?5
+               WHERE environment_slug = ?6 AND name = ?7"#,
+            params![
+                app.id,
+                app.kind,
+                app.provider,
+                settings,
+                app.updated_at,
+                app.environment_slug,
+                app.name
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_app(&self, slug: &str, name: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM apps WHERE environment_slug = ?1 AND name = ?2",
+            params![slug, name],
+        )?;
+        Ok(())
+    }
+
+    fn ensure_default_apps(&self, slug: &str) -> Result<()> {
+        let count: i64 = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM apps WHERE environment_slug = ?1",
+                params![slug],
+                |row| row.get(0),
+            )?
+        };
+        if count > 0 {
+            return Ok(());
+        }
+        let record = self
+            .get_environment(slug)?
+            .ok_or_else(|| anyhow::anyhow!("unknown environment {slug}"))?;
+        let now = now();
+        let provider = infer_database_provider(&record.document.database.url);
+        let database = AppRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            environment_slug: slug.to_string(),
+            name: "main".into(),
+            kind: "database".into(),
+            provider: Some(provider.clone()),
+            settings: serde_json::json!({
+                "provider": provider,
+                "url": record.document.database.url,
+                "username": record.document.database.username,
+                "passwordRef": record.document.database.password_ref,
+                "readOnly": true,
+                "backup": {
+                    "enabled": false,
+                    "intervalHours": 24,
+                    "retention": 7,
+                    "beforeDeploy": false,
+                    "encrypt": false
+                }
+            }),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        self.insert_app(&database)?;
+        for (name, component) in &record.document.components {
+            let app = AppRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                environment_slug: slug.to_string(),
+                name: name.clone(),
+                kind: "process".into(),
+                provider: None,
+                settings: serde_json::json!({
+                    "releaseSource": "default",
+                    "channel": match component.channel {
+                        Some(crate::domain::Channel::Preview) => "preview",
+                        _ => "stable",
+                    },
+                    "version": component.version,
+                    "contextPath": format!("/{slug}/{name}/"),
+                    "deployment": "blue-green",
+                    "healthPath": "/",
+                    "env": {},
+                    "secrets": []
+                }),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            };
+            self.insert_app(&app)?;
+        }
+        Ok(())
     }
 
     pub fn get_backup_policy(&self, slug: &str) -> Result<Option<BackupPolicyRecord>> {

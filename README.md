@@ -84,11 +84,26 @@ in the Backups panel; the password is not stored, and the derived key is held in
 memory only for the current launcher process. Crash restarts use exponential
 backoff capped at five minutes. See [backups](docs/operations/backups.md).
 
+## Applications
+
+Each environment contains typed applications:
+
+- **Database** — SQLite, PostgreSQL, MySQL, SQL Server, Oracle; query console,
+  backups, retention, optional backup encryption.
+- **Process** — release source, channel, pinned version, deployment strategy,
+  context path, environment variables.
+- **Static** — release source, channel, atomic deployment, context path, SPA
+  fallback.
+
+The launcher UI is a three-column workspace: environment, application, and
+application settings.
+
 ## Docs
 
 - [Ports](docs/operations/ports.md)
 - [Private artifact source](docs/operations/artifact-source.md)
 - [Activity log](docs/operations/activity-log.md)
 - [Backups](docs/operations/backups.md)
+- [Applications](docs/operations/apps.md)
 - [Launcher API](contracts/launcher-api.md)
 - [Routes](contracts/routes.md)

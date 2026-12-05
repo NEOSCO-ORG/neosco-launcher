@@ -74,9 +74,6 @@ impl EnvironmentDocument {
         if self.slug == "neosco-launcher" {
             return Err("neosco-launcher is reserved".into());
         }
-        if self.components.is_empty() {
-            return Err("at least one component is required".into());
-        }
         for name in self.components.keys() {
             validate_component_name(name)?;
         }

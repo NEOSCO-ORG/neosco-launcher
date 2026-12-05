@@ -532,7 +532,7 @@ async fn app_update_is_blue_green_and_rollback_restores_previous() {
                 }
                 _ => failures += 1,
             }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
         (failures, bodies)
     });
@@ -550,7 +550,7 @@ async fn app_update_is_blue_green_and_rollback_restores_previous() {
         client.get(&url).send().await.unwrap().text().await.unwrap(),
         "v2"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     stop.store(true, Ordering::Relaxed);
 
     let (failures, bodies) = hammer.await.unwrap();

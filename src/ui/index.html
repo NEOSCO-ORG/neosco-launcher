@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neosco Launcher</title>
+<link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
+<link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
+<style>
+:root {
+  --font-ui: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --topbar: 52px;
+  --rail: 52px;
+  --env-pane: 228px;
+  --app-pane: 304px;
+}
+html[data-theme="light"] {
+  --canvas: oklch(0.974199 0.002856 241.597);
+  --chrome: oklch(0.974199 0.002856 241.597);
+  --toolbar: oklch(0.974199 0.002856 241.597);
+  --toolbar-fg: oklch(0.222003 0.03479 328.979);
+  --toolbar-border: oklch(0.91295 0.018827 241.836);
+  --toolbar-control: oklch(0.939254 0.01193 241.729);
+  --toolbar-control-hover: oklch(0.91295 0.018827 241.836);
+  --surface: oklch(0.974199 0.002856 241.597);
+  --surface-raised: oklch(0.951058 0.002962 258.339);
+  --surface-overlay: oklch(0.934442 0.003181 269.1);
+  --text: oklch(0.222003 0.03479 328.979);
+  --muted: oklch(0.541555 0.017468 323.531);
+  --muted-fg: oklch(0.528741 0.01828 313.823);
+  --border: oklch(0.867646 0.013482 252.362);
+  --input: oklch(0.832939 0.017389 252.598);
+  --accent: oklch(0.536684 0.120219 247.01);
+  --accent-fg: oklch(0.990339 0.008411 325.64);
+  --accent-surface: oklch(0.91295 0.018827 241.836);
+  --sidebar: oklch(0.939254 0.01193 241.729);
+  --sidebar-fg: oklch(0.222003 0.03479 328.979);
+  --sidebar-muted: oklch(0.517366 0.018944 311.433);
+  --sidebar-hover: oklch(0.890798 0.024681 241.933);
+  --sidebar-selected: oklch(0.842113 0.037689 242.174);
+  --sidebar-border: oklch(0.862823 0.011384 256.926);
+  --success: oklch(0.55 0.14 155);
+  --success-surface: oklch(0.94 0.04 155);
+  --warning: oklch(0.77 0.17 65);
+  --warning-surface: oklch(0.95 0.04 75);
+  --danger: oklch(0.64 0.24 25);
+  --danger-surface: oklch(0.94 0.03 10);
+  --code-bg: oklch(0.957684 0.002906 253.68);
+  --shadow: 0 1px 2px oklch(0.2 0.02 250 / 0.06);
+}
+html[data-theme="dark"] {
+  --canvas: oklch(0.242641 0.024125 250.573);
+  --chrome: oklch(0.242641 0.024125 250.573);
+  --toolbar: oklch(0.242641 0.024125 250.573);
+  --toolbar-fg: oklch(0.990339 0.008411 325.64);
+  --toolbar-border: oklch(0.439946 0.0561 243.479);
+  --toolbar-control: oklch(0.358725 0.043145 244.911);
+  --toolbar-control-hover: oklch(0.413315 0.051874 243.855);
+  --surface: oklch(0.242641 0.024125 250.573);
+  --surface-raised: oklch(0.348439 0.019942 253.696);
+  --surface-overlay: oklch(0.398517 0.018232 255.72);
+  --text: oklch(0.990339 0.008411 325.64);
+  --muted: oklch(0.652227 0.01149 273.31);
+  --muted-fg: oklch(0.691936 0.016294 261.588);
+  --border: oklch(0.438653 0.039496 245.44);
+  --input: oklch(0.500905 0.043574 244.781);
+  --accent: oklch(0.758933 0.105833 241.548);
+  --accent-fg: oklch(0.222003 0.03479 328.979);
+  --accent-surface: oklch(0.413315 0.051874 243.855);
+  --sidebar: oklch(0.290387 0.032043 247.274);
+  --sidebar-fg: oklch(0.990339 0.008411 325.64);
+  --sidebar-muted: oklch(0.69099 0.01395 266.424);
+  --sidebar-hover: oklch(0.353381 0.042285 245.043);
+  --sidebar-selected: oklch(0.413744 0.051943 243.848);
+  --sidebar-border: oklch(0.55859 0.019001 256.223);
+  --success: oklch(0.78 0.13 155);
+  --success-surface: oklch(0.32 0.04 155);
+  --warning: oklch(0.83 0.17 81);
+  --warning-surface: oklch(0.33 0.04 84);
+  --danger: oklch(0.70 0.19 22);
+  --danger-surface: oklch(0.30 0.04 350);
+  --code-bg: oklch(0.29661 0.021883 251.968);
+  --shadow: 0 1px 2px oklch(0 0 0 / 0.2);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); text-decoration: none; }
+.icon { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.icon-lg { width: 20px; height: 20px; }
+.icon-sm { width: 14px; height: 14px; }
+.topbar {
+  height: var(--topbar);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-3);
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--toolbar-border);
+  color: var(--toolbar-fg);
+  position: relative;
+  z-index: 10;
+}
+.brand { display: flex; align-items: center; gap: var(--space-2); font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
+.brand img { width: 26px; height: 26px; border-radius: 7px; }
+.crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; min-width: 0; }
+.crumbs strong { color: var(--text); font-weight: 550; }
+.top-spacer { flex: 1; }
+.top-actions { display: flex; align-items: center; gap: var(--space-2); }
+.search {
+  display: flex; align-items: center; gap: 6px;
+  background: var(--toolbar-control);
+  border: 1px solid var(--toolbar-border);
+  border-radius: var(--radius-sm);
+  padding: 0 8px;
+  height: 30px;
+  min-width: 210px;
+}
+.search input { border: 0; background: transparent; outline: 0; width: 100%; font-size: 12px; }
+.search input::placeholder { color: var(--muted); }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px; padding: 0 10px;
+  border: 1px solid var(--border);
+  background: var(--toolbar-control);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  font-size: 12px; font-weight: 520;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--toolbar-control-hover); }
+.btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.btn.primary:hover { filter: brightness(1.04); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn.ghost:hover { background: var(--sidebar-hover); color: var(--text); }
+.btn.danger { color: var(--danger); }
+.btn.sm { height: 26px; padding: 0 8px; font-size: 11px; }
+.btn.icon-only { width: 30px; padding: 0; }
+.shell { height: calc(100vh - var(--topbar)); display: grid; grid-template-columns: var(--rail) var(--env-pane) var(--app-pane) minmax(0, 1fr); }
+.rail {
+  background: var(--sidebar);
+  border-right: 1px solid var(--sidebar-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: 10px 0; gap: 6px;
+}
+.rail button, .rail a {
+  width: 36px; height: 36px; display: grid; place-items: center;
+  border: 0; border-radius: 8px; background: transparent; color: var(--sidebar-muted);
+}
+.rail button.active, .rail a.active { background: var(--sidebar-selected); color: var(--sidebar-fg); }
+.rail button:hover, .rail a:hover { background: var(--sidebar-hover); color: var(--sidebar-fg); }
+.env-pane, .apps-pane { background: var(--sidebar); border-right: 1px solid var(--sidebar-border); min-width: 0; display: flex; flex-direction: column; }
+.apps-pane { background: var(--surface); border-right: 1px solid var(--border); }
+.pane-head {
+  height: 46px; flex: none; display: flex; align-items: center; gap: var(--space-2);
+  padding: 0 var(--space-3); border-bottom: 1px solid var(--sidebar-border);
+  font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--sidebar-muted);
+}
+.apps-pane .pane-head { border-bottom-color: var(--border); color: var(--muted); }
+.pane-head .spacer { flex: 1; }
+.scroll { overflow: auto; min-height: 0; flex: 1; }
+.env-group { padding: 12px 8px 4px; }
+.env-group-label { font-size: 10px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--sidebar-muted); padding: 0 8px 6px; }
+.env-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px; border-radius: 8px; cursor: pointer;
+  color: var(--sidebar-fg);
+}
+.env-item:hover { background: var(--sidebar-hover); }
+.env-item.selected { background: var(--sidebar-selected); }
+.env-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--muted); flex: none; }
+.env-item.selected .env-dot, .env-dot.production { background: var(--success); }
+.env-dot.stage { background: var(--warning); }
+.env-dot.development { background: var(--accent); }
+.env-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 540; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.env-meta { font-size: 10px; color: var(--sidebar-muted); }
+.apps-pane .pane-head { padding-left: var(--space-4); }
+.app-group { padding: 10px 10px 2px; }
+.app-group-label { font-size: 10px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 0 8px 6px; }
+.app-item {
+  display: flex; align-items: center; gap: 9px; padding: 8px; border-radius: 8px; cursor: pointer;
+}
+.app-item:hover { background: var(--accent-surface); }
+.app-item.selected { background: var(--accent-surface); box-shadow: inset 3px 0 0 var(--accent); }
+.app-icon { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; background: var(--surface-raised); color: var(--muted); flex: none; }
+.app-item.selected .app-icon { color: var(--accent); }
+.app-copy { min-width: 0; flex: 1; }
+.app-name { font-size: 12px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-meta { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 7px; font-size: 10px; font-weight: 600; border: 1px solid transparent; white-space: nowrap; }
+.pill.ok { color: var(--success); background: var(--success-surface); }
+.pill.warn { color: var(--warning); background: var(--warning-surface); }
+.pill.err { color: var(--danger); background: var(--danger-surface); }
+.pill.muted { color: var(--muted); background: var(--surface-raised); }
+.detail { min-width: 0; overflow: auto; background: var(--surface); }
+.detail-head { padding: 22px 24px 0; border-bottom: 1px solid var(--border); }
+.detail-title { display: flex; align-items: center; gap: 12px; }
+.detail-title .app-icon { width: 40px; height: 40px; border-radius: 10px; }
+.detail-title h1 { margin: 0; font-size: 20px; font-weight: 620; letter-spacing: -0.02em; }
+.detail-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.detail-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs { display: flex; gap: 2px; margin-top: 18px; }
+.tab { border: 0; background: transparent; color: var(--muted); height: 34px; padding: 0 10px; border-bottom: 2px solid transparent; font-size: 12px; font-weight: 560; }
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.detail-body { padding: 20px 24px 40px; }
+.empty-state { display: grid; place-items: center; height: 100%; min-height: 320px; color: var(--muted); text-align: center; gap: 8px; }
+.empty-state h2 { margin: 0; font-size: 16px; color: var(--text); font-weight: 600; }
+.empty-state p { margin: 0; font-size: 12px; max-width: 380px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.card { background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px; box-shadow: var(--shadow); }
+.card-label { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
+.card-value { font-size: 14px; font-weight: 560; margin-top: 4px; overflow-wrap: anywhere; }
+.card-code { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
+.section { margin-top: 22px; }
+.section h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.form-grid .full { grid-column: 1 / -1; }
+.field { display: grid; gap: 5px; }
+.field label { font-size: 11px; font-weight: 560; color: var(--muted); }
+.field input, .field select, .field textarea {
+  width: 100%; background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 7px 9px; font-size: 12px; outline: none;
+}
+.field textarea { min-height: 86px; resize: vertical; font-family: var(--font-mono); font-size: 11px; }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent); }
+.check { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text); }
+.check input { width: auto; }
+.actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.table-wrap { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 8px 10px; border-top: 1px solid var(--border); vertical-align: top; }
+th { background: var(--surface-raised); color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; font-weight: 650; }
+tbody tr:hover { background: var(--accent-surface); }
+pre.output {
+  margin: 10px 0 0; padding: 12px; min-height: 90px; max-height: 420px; overflow: auto;
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap;
+}
+.log-box { max-height: 420px; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px; }
+.hint { color: var(--muted); font-size: 11px; }
+.error-text { color: var(--danger); font-size: 12px; }
+dialog {
+  border: 1px solid var(--border); background: var(--surface-raised); color: var(--text);
+  border-radius: var(--radius-lg); padding: 0; width: min(620px, calc(100vw - 32px)); box-shadow: 0 24px 80px oklch(0 0 0 / .35);
+}
+dialog::backdrop { background: oklch(0 0 0 / .45); backdrop-filter: blur(2px); }
+.modal-head { display: flex; align-items: center; gap: 8px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+.modal-head h2 { margin: 0; font-size: 14px; font-weight: 620; }
+.modal-body { padding: 18px; max-height: min(70vh, 620px); overflow: auto; }
+.modal-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+.toast {
+  position: fixed; right: 18px; bottom: 18px; z-index: 100; max-width: 420px;
+  background: var(--surface-overlay); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 10px 12px; font-size: 12px; box-shadow: var(--shadow);
+  transform: translateY(10px); opacity: 0; pointer-events: none; transition: .16s ease;
+}
+.toast.show { transform: translateY(0); opacity: 1; }
+.toast.err { border-color: var(--danger); color: var(--danger); }
+.kind-db { color: var(--accent); }
+.kind-process { color: var(--success); }
+.kind-static { color: var(--warning); }
+@media (max-width: 1000px) {
+  .shell { grid-template-columns: var(--rail) 190px minmax(0, 1fr); }
+  .apps-pane { display: none; }
+}
+@media (max-width: 720px) {
+  .shell { grid-template-columns: var(--rail) minmax(0, 1fr); }
+  .env-pane { display: none; }
+  .search { display: none; }
+  .detail-head { padding: 16px 14px 0; }
+  .detail-body { padding: 16px 14px 32px; }
+  .form-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.7 1.7-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-2.4v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1-1.7-1.7.1-.1A1.7 1.7 0 0 0 8.6 15a1.7 1.7 0 0 0-1.6-1H6.8v-2.4h.2a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1 1.7-1.7.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6v-.2h2.4v.2a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1 1.7 1.7-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2V14h-.2a1.7 1.7 0 0 0-1.6 1Z"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2 6 4-12 2 6h6"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.8 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></symbol>
+  <symbol id="i-backup" viewBox="0 0 24 24"><path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></symbol>
+</svg>
+<header class="topbar">
+  <div class="brand"><img src="/neosco-launcher/icon.png" alt=""><span>Neosco Launcher</span></div>
+  <div class="crumbs" id="crumbs"><span>Environments</span></div>
+  <div class="top-spacer"></div>
+  <div class="top-actions">
+    <label class="search"><svg class="icon icon-sm"><use href="#i-search"/></svg><input id="app-search" placeholder="Search apps..."></label>
+    <button class="btn icon-only ghost" id="theme-toggle" title="Toggle theme"><svg class="icon"><use href="#i-moon"/></svg></button>
+    <a class="btn ghost" href="/neosco-launcher/classic" title="Release source, ports, activity, doctor"><svg class="icon icon-sm"><use href="#i-settings"/></svg>Tools</a>
+    <form method="post" action="/neosco-launcher/logout"><button class="btn ghost" type="submit"><svg class="icon icon-sm"><use href="#i-x"/></svg>Sign out</button></form>
+  </div>
+</header>
+<div class="shell">
+  <nav class="rail">
+    <button class="active" title="Environments"><svg class="icon icon-lg"><use href="#i-layout"/></svg></button>
+    <a href="/neosco-launcher/classic#activity" title="Activity"><svg class="icon icon-lg"><use href="#i-activity"/></svg></a>
+    <a href="/neosco-launcher/classic#system" title="Tools"><svg class="icon icon-lg"><use href="#i-settings"/></svg></a>
+  </nav>
+  <aside class="env-pane">
+    <div class="pane-head"><span>Environments</span><span class="spacer"></span><button class="btn sm icon-only ghost" id="add-env" title="New environment"><svg class="icon icon-sm"><use href="#i-plus"/></svg></button></div>
+    <div class="scroll" id="env-list"></div>
+  </aside>
+  <aside class="apps-pane">
+    <div class="pane-head"><span id="apps-title">Applications</span><span class="spacer"></span><button class="btn sm icon-only ghost" id="add-app" title="Add application"><svg class="icon icon-sm"><use href="#i-plus"/></svg></button></div>
+    <div class="scroll" id="apps-list"></div>
+  </aside>
+  <main class="detail" id="detail">
+    <div class="empty-state"><svg class="icon icon-lg"><use href="#i-layout"/></svg><h2>Select an environment</h2><p>Choose an environment, then an application, to manage its settings, releases, backups, and logs.</p></div>
+  </main>
+</div>
+<dialog id="modal">
+  <form id="modal-form" method="dialog">
+    <div class="modal-head"><h2 id="modal-title">New</h2><span class="spacer"></span><button class="btn icon-only ghost" value="cancel" formnovalidate><svg class="icon"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" id="modal-save" value="save">Save</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (selector) => document.querySelector(selector);
+const state = {
+  environments: [],
+  apps: [],
+  environment: localStorage.getItem('neosco.env') || '',
+  app: localStorage.getItem('neosco.app') || '',
+  tab: 'overview',
+  search: '',
+  theme: localStorage.getItem('neosco.theme') || 'dark'
+};
+const ICONS = { database: 'i-database', process: 'i-server', static: 'i-layout' };
+const KIND_LABEL = { database: 'Database', process: 'Process', static: 'Static' };
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+}
+function icon(name, cls = '') {
+  const id = String(name).startsWith('i-') ? String(name).slice(2) : String(name);
+  return `<svg class="icon ${cls}"><use href="#i-${id}"/></svg>`;
+}
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  $('#theme-toggle').innerHTML = icon(state.theme === 'dark' ? 'i-sun' : 'i-moon');
+  localStorage.setItem('neosco.theme', state.theme);
+}
+function toast(text, error = false) {
+  const element = $('#toast');
+  element.textContent = text;
+  element.className = 'toast show' + (error ? ' err' : '');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { element.className = 'toast'; }, 4200);
+}
+async function api(path, options) {
+  const response = await fetch('/neosco-launcher/api/v1' + path, {
+    headers: { 'content-type': 'application/json' },
+    ...options
+  });
+  if (response.status === 401) { window.location.href = '/neosco-launcher/'; throw new Error('signed out'); }
+  if (!response.ok) {
+    let message = await response.text();
+    try { message = JSON.parse(message).message || message; } catch (_) {}
+    throw new Error(message);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+function envKind(slug) {
+  if (/prod/.test(slug)) return 'production';
+  if (/stage|staging|uat/.test(slug)) return 'stage';
+  if (/dev|test|qa/.test(slug)) return 'development';
+  return 'custom';
+}
+function envKindLabel(kind) { return kind === 'development' ? 'Development' : kind.charAt(0).toUpperCase() + kind.slice(1); }
+function statusPill(runtime, kind) {
+  if (kind === 'database') return '<span class="pill muted">managed</span>';
+  const status = runtime && runtime.state ? runtime.state : 'STOPPED';
+  const cls = status === 'RUNNING' || status === 'SERVING' ? 'ok' : status === 'FAILED' ? 'err' : status === 'DEGRADED' ? 'warn' : 'muted';
+  return `<span class="pill ${cls}">${esc(status.toLowerCase())}</span>`;
+}
+function renderEnvironments() {
+  const list = $('#env-list');
+  if (!state.environments.length) {
+    list.innerHTML = '<div class="empty-state" style="min-height:220px"><h2>No environments</h2><p>Create an environment to begin.</p></div>';
+    return;
+  }
+  const groups = { production: [], stage: [], development: [], custom: [] };
+  for (const environment of state.environments) groups[envKind(environment.slug)].push(environment);
+  list.innerHTML = Object.entries(groups).filter(([, values]) => values.length).map(([kind, values]) => `
+    <div class="env-group"><div class="env-group-label">${esc(envKindLabel(kind))}</div>
+    ${values.map((environment) => `
+      <div class="env-item ${environment.slug === state.environment ? 'selected' : ''}" data-env="${esc(environment.slug)}">
+        <span class="env-dot ${kind}"></span>
+        <div class="env-name">${esc(environment.document?.displayName || environment.slug)}<div class="env-meta">${esc(environment.slug)} · ${environment.components?.filter((c) => c.state !== 'STOPPED').length || 0} active</div></div>
+      </div>`).join('')}
+    </div>`).join('');
+  list.querySelectorAll('[data-env]').forEach((element) => element.addEventListener('click', () => selectEnvironment(element.dataset.env)));
+}
+function renderApps() {
+  const title = $('#apps-title');
+  title.textContent = state.environment ? state.environment : 'Applications';
+  if (!state.environment) { $('#apps-list').innerHTML = ''; return; }
+  const search = state.search.toLowerCase();
+  const apps = state.apps.filter((app) => !search || app.name.toLowerCase().includes(search));
+  if (!apps.length) {
+    $('#apps-list').innerHTML = `<div class="empty-state" style="min-height:240px"><h2>No applications</h2><p>Add a database, process, or static application.</p></div>`;
+    return;
+  }
+  const groups = { database: [], process: [], static: [] };
+  for (const app of apps) (groups[app.kind] || groups.process).push(app);
+  $('#apps-list').innerHTML = Object.entries(groups).filter(([, values]) => values.length).map(([kind, values]) => `
+    <div class="app-group"><div class="app-group-label">${esc(KIND_LABEL[kind] || kind)}s</div>
+    ${values.map((app) => `
+      <div class="app-item ${app.name === state.app ? 'selected' : ''}" data-app="${esc(app.name)}">
+        <span class="app-icon">${icon(ICONS[app.kind] || 'i-server', 'icon-sm')}</span>
+        <div class="app-copy"><div class="app-name">${esc(app.name)}</div><div class="app-meta">${esc(app.provider || kind)}${app.runtime?.version ? ' · v' + esc(app.runtime.version) : ''}</div></div>
+        ${statusPill(app.runtime, app.kind)}
+      </div>`).join('')}
+    </div>`).join('');
+  $('#apps-list').querySelectorAll('[data-app]').forEach((element) => element.addEventListener('click', () => selectApp(element.dataset.app)));
+}
+function selectedApp() { return state.apps.find((app) => app.name === state.app); }
+function renderCrumbs() {
+  const env = state.environments.find((item) => item.slug === state.environment);
+  const app = selectedApp();
+  $('#crumbs').innerHTML = `<span>Environments</span>${env ? `${icon('i-chevron','icon-sm')}<strong>${esc(env.document?.displayName || env.slug)}</strong>` : ''}${app ? `${icon('i-chevron','icon-sm')}<span>${esc(app.name)}</span>` : ''}`;
+}
+function detailHeader(app) {
+  return `<div class="detail-head">
+    <div class="detail-title"><span class="app-icon">${icon(ICONS[app.kind] || 'i-server', 'icon-lg')}</span>
+      <div><h1>${esc(app.name)}</h1><div class="detail-sub">${esc(KIND_LABEL[app.kind] || app.kind)}${app.provider ? ' · ' + esc(app.provider) : ''} ${app.runtime?.version ? ' · v' + esc(app.runtime.version) : ''}</div></div>
+      <div class="detail-actions">${appActions(app)}</div>
+    </div>
+    <div class="tabs">${tabsFor(app).map(([id, label]) => `<button class="tab ${state.tab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`).join('')}</div>
+  </div>`;
+}
+function tabsFor(app) {
+  const tabs = [['overview', 'Overview'], ['settings', 'Settings']];
+  if (app.kind === 'database') tabs.push(['backups', 'Backups'], ['query', 'Query']);
+  if (app.kind !== 'database') tabs.push(['logs', 'Logs']);
+  return tabs;
+}
+function appActions(app) {
+  if (app.kind === 'database') {
+    return `<button class="btn" onclick="createAppBackup()">${icon('i-backup','icon-sm')}Backup now</button><button class="btn" onclick="testQuery()">${icon('i-terminal','icon-sm')}Test</button>`;
+  }
+  const running = app.runtime && ['RUNNING','SERVING','DEGRADED'].includes(app.runtime.state);
+  return `${running ? `<button class="btn" onclick="componentAction('stop')">${icon('i-stop','icon-sm')}Stop</button>` : `<button class="btn primary" onclick="componentAction('start')">${icon('i-play','icon-sm')}Start</button>`}
+    <button class="btn" onclick="componentAction('restart')">${icon('i-restart','icon-sm')}Restart</button>
+    <button class="btn" onclick="updateApp()">${icon('i-download','icon-sm')}Update</button>
+    <button class="btn" onclick="rollbackApp()">${icon('i-clock','icon-sm')}Rollback</button>`;
+}
+async function renderDetail() {
+  const app = selectedApp();
+  const detail = $('#detail');
+  if (!app) { detail.innerHTML = '<div class="empty-state"><h2>Select an application</h2><p>Choose an application from the middle column.</p></div>'; return; }
+  detail.innerHTML = detailHeader(app) + `<div class="detail-body" id="tab-body"><div class="hint">Loading…</div></div>`;
+  detail.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => { state.tab = button.dataset.tab; renderDetail(); }));
+  renderCrumbs();
+  const body = $('#tab-body');
+  try {
+    if (state.tab === 'overview') body.innerHTML = overviewTab(app);
+    else if (state.tab === 'settings') body.innerHTML = settingsTab(app);
+    else if (state.tab === 'backups') body.innerHTML = await backupsTab(app);
+    else if (state.tab === 'query') body.innerHTML = queryTab(app);
+    else if (state.tab === 'logs') body.innerHTML = await logsTab(app);
+    bindTab(app);
+  } catch (error) { body.innerHTML = `<div class="error-text">${esc(error.message)}</div>`; }
+}
+function overviewTab(app) {
+  const s = app.settings || {};
+  const cards = [];
+  cards.push(`<div class="card"><div class="card-label">Type</div><div class="card-value">${esc(KIND_LABEL[app.kind] || app.kind)}</div><div class="card-code">${esc(app.provider || 'runtime')}</div></div>`);
+  if (app.runtime) {
+    cards.push(`<div class="card"><div class="card-label">State</div><div class="card-value">${esc(app.runtime.state || 'STOPPED')}</div><div class="card-code">${app.runtime.port ? 'port ' + esc(app.runtime.port) : 'no port'}</div></div>`);
+    cards.push(`<div class="card"><div class="card-label">Version</div><div class="card-value">${esc(app.runtime.version || '—')}</div><div class="card-code">${esc(app.runtime.health || '')}</div></div>`);
+  }
+  if (app.kind === 'database') {
+    cards.push(`<div class="card"><div class="card-label">Database</div><div class="card-value">${esc(s.url || 'not configured')}</div><div class="card-code">${esc(s.username || '')}</div></div>`);
+    const backup = s.backup || {};
+    cards.push(`<div class="card"><div class="card-label">Backups</div><div class="card-value">${backup.enabled ? 'scheduled' : 'manual'}</div><div class="card-code">retention ${esc(backup.retention || 7)}${backup.encrypt ? ' · encrypted' : ''}</div></div>`);
+  } else {
+    cards.push(`<div class="card"><div class="card-label">Context path</div><div class="card-value">${esc(s.contextPath || '—')}</div><div class="card-code">${esc(s.deployment || '')}</div></div>`);
+    cards.push(`<div class="card"><div class="card-label">Channel</div><div class="card-value">${esc(s.channel || 'stable')}</div><div class="card-code">${esc(s.version || 'newest')}</div></div>`);
+  }
+  return `<div class="cards">${cards.join('')}</div>
+    <div class="section"><h3>Environment</h3><div class="hint">${esc(state.environment)} · ${esc(KIND_LABEL[app.kind] || app.kind)} app</div></div>
+    <div class="section"><h3>Advanced tools</h3><div class="hint">Release source, ports, activity, and doctor remain available in <a href="/neosco-launcher/classic">Tools</a>.</div></div>`;
+}
+function settingsTab(app) {
+  const s = app.settings || {};
+  if (app.kind === 'database') {
+    const b = s.backup || {};
+    return `<div class="form-grid">
+      <div class="field"><label>Provider</label><input name="provider" value="${esc(app.provider || s.provider || 'postgresql')}"></div>
+      <div class="field full"><label>JDBC URL</label><input name="url" value="${esc(s.url || '')}" placeholder="jdbc:postgresql://host:5432/database"></div>
+      <div class="field"><label>Username</label><input name="username" value="${esc(s.username || '')}"></div>
+      <div class="field"><label>Password secret name</label><input name="passwordRef" value="${esc(s.passwordRef || '')}"></div>
+      <div class="field"><label>Backup interval (hours)</label><input name="intervalHours" type="number" min="1" value="${esc(b.intervalHours || 24)}"></div>
+      <div class="field"><label>Retention</label><input name="retention" type="number" min="1" value="${esc(b.retention || 7)}"></div>
+      <div class="field full"><label class="check"><input name="backupEnabled" type="checkbox" ${b.enabled ? 'checked' : ''}> Scheduled backups</label></div>
+      <div class="field full"><label class="check"><input name="encrypt" type="checkbox" ${b.encrypt ? 'checked' : ''}> Encrypt backups (password required per backup)</label></div>
+      <div class="field full"><label class="check"><input name="readOnly" type="checkbox" ${s.readOnly ? 'checked' : ''}> Read-only query console by default</label></div>
+    </div><div class="actions-row"><button class="btn primary" onclick="saveAppSettings()">Save settings</button><button class="btn" onclick="saveBackupPolicy()">Save backup policy</button></div>`;
+  }
+  const env = Object.entries(s.env || {}).map(([key, value]) => `${key}=${value}`).join('\n');
+  return `<div class="form-grid">
+    <div class="field"><label>Channel</label><select name="channel"><option ${s.channel !== 'preview' ? 'selected' : ''}>stable</option><option ${s.channel === 'preview' ? 'selected' : ''}>preview</option></select></div>
+    <div class="field"><label>Pinned version (blank = newest)</label><input name="version" value="${esc(s.version || '')}"></div>
+    <div class="field"><label>Context path</label><input name="contextPath" value="${esc(s.contextPath || '')}" placeholder="/${esc(state.environment)}/${esc(app.name)}/"></div>
+    <div class="field"><label>Deployment strategy</label><select name="deployment"><option ${s.deployment !== 'replace' ? 'selected' : ''}>blue-green</option><option ${s.deployment === 'replace' ? 'selected' : ''}>replace</option></select></div>
+    <div class="field"><label>Health path</label><input name="healthPath" value="${esc(s.healthPath || '/')}"></div>
+    <div class="field full"><label>Environment variables (KEY=value per line)</label><textarea name="env">${esc(env)}</textarea></div>
+  </div><div class="actions-row"><button class="btn primary" onclick="saveAppSettings()">Save settings</button></div>`;
+}
+async function backupsTab(app) {
+  const data = await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}/backups`);
+  const rows = (data.backups || []).map((backup) => `<tr><td>${esc(backup.name)}</td><td>${esc(backup.size)}</td><td>${esc(backup.createdAt)}</td><td><button class="btn sm" onclick="restoreAppBackup('${esc(backup.name)}')">Restore</button></td></tr>`).join('');
+  return `<div class="actions-row"><button class="btn primary" onclick="createAppBackup()">${icon('i-backup','icon-sm')}Backup now</button></div>
+    <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Name</th><th>Size</th><th>Created</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="hint">No backups yet.</td></tr>'}</tbody></table></div>`;
+}
+function queryTab(app) {
+  const s = app.settings || {};
+  return `<div class="field"><label>SQL</label><textarea id="query-sql" placeholder="SELECT now();">SELECT now();</textarea></div>
+    <div class="actions-row"><label class="check"><input id="query-readonly" type="checkbox" ${s.readOnly === false ? '' : 'checked'}> Read-only</label><button class="btn primary" onclick="runQuery()">Run query</button></div>
+    <pre class="output" id="query-output">Query output appears here.</pre>`;
+}
+async function logsTab(app) {
+  const data = await fetch(`/neosco-launcher/api/v1/environments/${encodeURIComponent(state.environment)}/components/${encodeURIComponent(app.name)}/logs?lines=200`, { headers: { 'content-type': 'application/json' } });
+  if (!data.ok) throw new Error(await data.text());
+  const text = await data.text();
+  return `<div class="hint">Latest 200 lines · <button class="btn sm" onclick="renderDetail()">Refresh</button></div><div class="log-box" style="margin-top:10px">${esc(text || 'No logs yet.')}</div>`;
+}
+function bindTab(app) {
+  const save = $('#app-settings-save');
+  if (save) save.addEventListener('click', saveAppSettings);
+}
+async function selectEnvironment(slug) {
+  state.environment = slug;
+  state.app = '';
+  localStorage.setItem('neosco.env', slug);
+  await loadApps();
+  renderEnvironments();
+  renderApps();
+  if (state.apps.length) { state.app = state.apps[0].name; await selectApp(state.app); } else { renderDetail(); }
+}
+async function loadEnvironments() {
+  state.environments = await api('/environments');
+  if (!state.environments.some((environment) => environment.slug === state.environment)) {
+    state.environment = state.environments[0]?.slug || '';
+    localStorage.setItem('neosco.env', state.environment);
+  }
+  renderEnvironments();
+  await loadApps();
+}
+async function loadApps() {
+  if (!state.environment) { state.apps = []; return; }
+  const data = await api(`/environments/${encodeURIComponent(state.environment)}/apps`);
+  state.apps = data.apps || [];
+  if (!state.apps.some((app) => app.name === state.app)) state.app = state.apps[0]?.name || '';
+  renderApps();
+}
+async function selectApp(name) {
+  state.app = name;
+  state.tab = 'overview';
+  localStorage.setItem('neosco.app', name);
+  renderApps();
+  renderCrumbs();
+  await renderDetail();
+}
+async function refreshApps() {
+  await loadApps();
+  renderApps();
+  if (state.app) await renderDetail();
+}
+async function componentAction(action) {
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/${action}`, { method: 'POST' });
+    await refreshApps();
+    toast(`${action} requested`);
+  } catch (error) { toast(error.message, true); }
+}
+async function updateApp() {
+  const version = prompt('Version to install (blank = newest):', '');
+  if (version === null) return;
+  if (!confirm(`Update ${state.app} ${version ? 'to ' + version : 'to the newest release'}?`)) return;
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/update`, { method: 'POST', body: JSON.stringify({ component: state.app, version: version || null }) });
+    await refreshApps();
+    toast('Update requested');
+  } catch (error) { toast(error.message, true); }
+}
+async function rollbackApp() {
+  if (!confirm(`Roll back ${state.app} to its previous version?`)) return;
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/rollback`, { method: 'POST', body: JSON.stringify({ component: state.app }) });
+    await refreshApps();
+    toast('Rollback requested');
+  } catch (error) { toast(error.message, true); }
+}
+async function saveAppSettings() {
+  const app = selectedApp();
+  if (!app) return;
+  const body = { kind: app.kind, provider: app.provider, settings: { ...(app.settings || {}) } };
+  if (app.kind === 'database') {
+    body.settings.provider = document.querySelector('[name=provider]').value.trim();
+    body.settings.url = document.querySelector('[name=url]').value.trim();
+    body.settings.username = document.querySelector('[name=username]').value.trim();
+    body.settings.passwordRef = document.querySelector('[name=passwordRef]').value.trim();
+    body.settings.readOnly = document.querySelector('[name=readOnly]').checked;
+    body.settings.backup = { ...(body.settings.backup || {}), encrypt: document.querySelector('[name=encrypt]').checked };
+    body.provider = body.settings.provider;
+  } else {
+    body.settings.channel = document.querySelector('[name=channel]').value;
+    body.settings.version = document.querySelector('[name=version]').value.trim() || null;
+    body.settings.contextPath = document.querySelector('[name=contextPath]').value.trim();
+    body.settings.deployment = document.querySelector('[name=deployment]').value;
+    body.settings.healthPath = document.querySelector('[name=healthPath]').value.trim();
+    const env = {};
+    for (const line of document.querySelector('[name=env]').value.split('\n')) {
+      const index = line.indexOf('=');
+      if (index > 0) env[line.slice(0, index).trim()] = line.slice(index + 1);
+    }
+    body.settings.env = env;
+  }
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}`, { method: 'PUT', body: JSON.stringify(body) });
+    await refreshApps();
+    toast('Settings saved');
+  } catch (error) { toast(error.message, true); }
+}
+async function saveBackupPolicy() {
+  const app = selectedApp();
+  if (!app) return;
+  const settings = { ...(app.settings || {}) };
+  settings.backup = {
+    ...(settings.backup || {}),
+    enabled: document.querySelector('[name=backupEnabled]').checked,
+    intervalHours: Number(document.querySelector('[name=intervalHours]').value || 24),
+    retention: Number(document.querySelector('[name=retention]').value || 7),
+    encrypt: document.querySelector('[name=encrypt]').checked
+  };
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}`, { method: 'PUT', body: JSON.stringify({ kind: app.kind, provider: app.provider, settings }) });
+    await refreshApps();
+    toast('Backup policy saved');
+  } catch (error) { toast(error.message, true); }
+}
+async function createAppBackup() {
+  const app = selectedApp();
+  if (!app) return;
+  const encrypted = app.settings?.backup?.encrypt;
+  const password = encrypted ? prompt('Backup password:') : null;
+  if (encrypted && !password) return;
+  try {
+    const data = await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}/backup`, { method: 'POST', body: JSON.stringify({ password }) });
+    toast('Backup created: ' + data.name);
+    await renderDetail();
+  } catch (error) { toast(error.message, true); }
+}
+async function restoreAppBackup(name) {
+  const app = selectedApp();
+  if (!app) return;
+  const encrypted = String(name).endsWith('.enc');
+  const password = encrypted ? prompt('Backup password:') : null;
+  if (encrypted && !password) return;
+  if (!confirm('Restore ' + name + '? This replaces the current database.')) return;
+  try {
+    await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}/restore`, { method: 'POST', body: JSON.stringify({ name, confirm: true, password }) });
+    toast('Restore complete');
+    await refreshApps();
+  } catch (error) { toast(error.message, true); }
+}
+async function runQuery() {
+  const app = selectedApp();
+  if (!app) return;
+  const sql = $('#query-sql').value;
+  const readOnly = $('#query-readonly').checked;
+  const output = $('#query-output');
+  output.textContent = 'Running…';
+  try {
+    const data = await api(`/environments/${encodeURIComponent(state.environment)}/apps/${encodeURIComponent(app.name)}/query`, { method: 'POST', body: JSON.stringify({ sql, readOnly }) });
+    output.textContent = data.output || '(no rows)';
+  } catch (error) { output.textContent = error.message; }
+}
+async function testQuery() {
+  state.tab = 'query';
+  await renderDetail();
+  $('#query-sql').value = 'SELECT 1';
+  await runQuery();
+}
+function openModal(title, body, onSubmit) {
+  const dialog = $('#modal');
+  $('#modal-title').textContent = title;
+  $('#modal-body').innerHTML = body;
+  const form = $('#modal-form');
+  form.onsubmit = async (event) => {
+    if (event.submitter?.value !== 'save') return;
+    event.preventDefault();
+    try { await onSubmit(new FormData(form)); dialog.close(); } catch (error) { toast(error.message, true); }
+  };
+  dialog.showModal();
+}
+function addEnvironment() {
+  openModal('New environment', `<div class="form-grid">
+    <div class="field"><label>Slug</label><input name="slug" required placeholder="site-stage"></div>
+    <div class="field"><label>Display name</label><input name="displayName" placeholder="Site stage"></div>
+    <div class="field"><label>Client</label><input name="client" required placeholder="site"></div>
+    <div class="field"><label>Channel</label><select name="channel"><option>stable</option><option>preview</option></select></div>
+    <div class="field full"><label>Default database URL</label><input name="databaseUrl" value="jdbc:sqlite:./data/site.sqlite"></div>
+  </div>`, async (data) => {
+    const slug = String(data.get('slug')).trim();
+    await api('/environments', { method: 'POST', body: JSON.stringify({
+      schemaVersion: '1', slug, displayName: String(data.get('displayName') || '').trim() || null,
+      client: String(data.get('client')).trim(), channel: String(data.get('channel')),
+      requireTags: [], database: { mode: 'external', url: String(data.get('databaseUrl')), username: '', passwordRef: `${slug}-db` }, components: {}
+    }) });
+    await loadEnvironments();
+    await selectEnvironment(slug);
+    toast('Environment created');
+  });
+}
+function addApplication() {
+  if (!state.environment) { toast('Select an environment first', true); return; }
+  openModal('New application', `<div class="form-grid">
+    <div class="field"><label>Type</label><select name="kind" onchange="renderAppTypeFields(this.value)"><option value="database">Database</option><option value="process">Process</option><option value="static">Static</option></select></div>
+    <div class="field"><label>Name</label><input name="name" required placeholder="main"></div>
+    <div id="app-type-fields" class="full" style="display:contents">${appFields('database')}</div>
+  </div>`, async (data) => {
+    const kind = String(data.get('kind'));
+    const name = String(data.get('name')).trim();
+    const provider = kind === 'database' ? String(data.get('provider')) : null;
+    const settings = kind === 'database' ? {
+      provider, url: String(data.get('url') || ''), username: String(data.get('username') || ''),
+      passwordRef: String(data.get('passwordRef') || ''), readOnly: true,
+      backup: { enabled: false, intervalHours: 24, retention: 7, beforeDeploy: false, encrypt: false }
+    } : {
+      releaseSource: 'default', channel: 'stable', version: null,
+      contextPath: `/${state.environment}/${name}/`, deployment: kind === 'static' ? 'atomic' : 'blue-green', healthPath: '/', env: {}, secrets: []
+    };
+    await api(`/environments/${encodeURIComponent(state.environment)}/apps`, { method: 'POST', body: JSON.stringify({ name, kind, provider, settings }) });
+    await refreshApps();
+    await selectApp(name);
+    toast('Application created');
+  });
+  renderAppTypeFields('database');
+}
+function appFields(kind) {
+  if (kind === 'database') return `<div class="field"><label>Provider</label><select name="provider"><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option><option value="mssql">SQL Server</option><option value="oracle">Oracle</option><option value="sqlite">SQLite</option></select></div>
+    <div class="field full"><label>JDBC URL or SQLite path</label><input name="url" placeholder="jdbc:postgresql://localhost:5432/site" required></div>
+    <div class="field"><label>Username</label><input name="username" placeholder="site"></div>
+    <div class="field"><label>Password secret name</label><input name="passwordRef" placeholder="site-db-password"></div>`;
+  return `<div class="field"><label>Channel</label><select name="channel"><option>stable</option><option>preview</option></select></div><div class="field"><label>Version</label><input name="version" placeholder="blank = newest"></div>`;
+}
+function renderAppTypeFields(kind) {
+  const container = $('#app-type-fields');
+  if (container) container.innerHTML = appFields(kind);
+}
+$('#add-env').addEventListener('click', addEnvironment);
+$('#add-app').addEventListener('click', addApplication);
+$('#app-search').addEventListener('input', (event) => { state.search = event.target.value; renderApps(); });
+$('#theme-toggle').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); });
+applyTheme();
+loadEnvironments().then(async () => {
+  renderCrumbs();
+  if (state.environment && state.app) await selectApp(state.app);
+  else if (state.environment) await selectEnvironment(state.environment);
+  else renderDetail();
+}).catch((error) => toast(error.message, true));
+setInterval(() => { if (state.environment) loadApps().then(renderApps).catch(() => {}); }, 8000);
+</script>
+</body>
+</html>

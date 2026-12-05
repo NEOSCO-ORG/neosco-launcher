@@ -18,7 +18,9 @@ use crate::domain::{
 use crate::ports::{self, PortRange};
 use crate::release::{ReleaseClient, ReleaseConfig};
 use crate::secrets::SecretBox;
-use crate::store::{BackupPolicy, BackupPolicyRecord, ComponentRuntime, EnvironmentRecord, Store};
+use crate::store::{
+    AppRecord, BackupPolicy, BackupPolicyRecord, ComponentRuntime, EnvironmentRecord, Store,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1433,11 +1435,321 @@ impl Supervisor {
             if let Err(error) = self.run_due_backups(Utc::now()).await {
                 warn!(%error, "periodic backup iteration failed");
             }
+            if let Err(error) = self.run_due_app_backups(Utc::now()).await {
+                warn!(%error, "periodic app backup iteration failed");
+            }
+        }
+    }
+
+    pub async fn run_due_app_backups(&self, now: chrono::DateTime<Utc>) -> Result<usize> {
+        let mut count = 0;
+        for environment in self.store.list_environments()? {
+            for app in self.store.list_apps(&environment.slug)? {
+                if app.kind != "database" {
+                    continue;
+                }
+                let backup = app.settings.get("backup").cloned().unwrap_or_default();
+                let enabled = backup
+                    .get("enabled")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                if !enabled {
+                    continue;
+                }
+                let interval = backup
+                    .get("intervalHours")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(24)
+                    .max(1);
+                let key = format!("app.backup.last.{}.{}", environment.slug, app.name);
+                let due = match self.store.get_setting(&key)? {
+                    None => true,
+                    Some(value) => chrono::DateTime::parse_from_rfc3339(&value)
+                        .map(|last| {
+                            last.with_timezone(&Utc) + chrono::Duration::hours(interval as i64)
+                                <= now
+                        })
+                        .unwrap_or(true),
+                };
+                if !due {
+                    continue;
+                }
+                if backup
+                    .get("encrypt")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+                {
+                    warn!(app = %app.name, "scheduled encrypted app backup skipped; unlock it manually");
+                    continue;
+                }
+                match self.backup_app(&environment.slug, &app.name, None).await {
+                    Ok(_) => {
+                        self.store
+                            .set_setting(&key, &now.to_rfc3339_opts(SecondsFormat::Millis, true))?;
+                        let retention = backup
+                            .get("retention")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or(7)
+                            .max(1) as usize;
+                        self.prune_app_backups(&environment.slug, &app.name, retention);
+                        count += 1;
+                    }
+                    Err(error) => warn!(app = %app.name, %error, "scheduled app backup failed"),
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn prune_app_backups(&self, slug: &str, app: &str, retention: usize) {
+        let Ok(backups) = self.list_app_backups(slug, app) else {
+            return;
+        };
+        for backup in backups.into_iter().skip(retention) {
+            let path = self.app_backups_dir(slug, app).join(&backup.name);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_file_name(format!("{}.sha256", backup.name)));
         }
     }
 
     pub fn backups_dir(&self, slug: &str) -> PathBuf {
         self.artifacts_dir.join(".backups").join(slug)
+    }
+
+    pub fn app_backups_dir(&self, slug: &str, app: &str) -> PathBuf {
+        self.backups_dir(slug).join("apps").join(app)
+    }
+
+    pub fn app_password(&self, app: &AppRecord) -> Option<String> {
+        let reference = app
+            .settings
+            .get("passwordRef")
+            .and_then(|value| value.as_str())
+            .unwrap_or(&app.name);
+        if let Ok(Some(encrypted)) = self.store.get_secret(&app.environment_slug, reference) {
+            if let Ok(value) = self.secrets.decrypt(&encrypted) {
+                return Some(value);
+            }
+        }
+        std::env::var(format!(
+            "NEOSCO_SECRET_{}",
+            reference.to_uppercase().replace('-', "_")
+        ))
+        .ok()
+    }
+
+    pub fn list_app_backups(&self, slug: &str, app_name: &str) -> Result<Vec<BackupInfo>> {
+        let directory = self.app_backups_dir(slug, app_name);
+        if !directory.exists() {
+            return Ok(Vec::new());
+        }
+        let mut backups = Vec::new();
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            if file_name.to_string_lossy().ends_with(".sha256") {
+                continue;
+            }
+            let metadata = entry.metadata()?;
+            backups.push(BackupInfo {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                size: metadata.len(),
+                created_at: metadata
+                    .modified()
+                    .ok()
+                    .map(|time| {
+                        chrono::DateTime::<Utc>::from(time)
+                            .to_rfc3339_opts(SecondsFormat::Millis, true)
+                    })
+                    .unwrap_or_default(),
+            });
+        }
+        backups.sort_by(|left, right| right.name.cmp(&left.name));
+        Ok(backups)
+    }
+
+    pub async fn backup_app(
+        &self,
+        slug: &str,
+        app_name: &str,
+        password: Option<&str>,
+    ) -> Result<BackupInfo> {
+        let app = self
+            .store
+            .get_app(slug, app_name)?
+            .ok_or_else(|| anyhow!("unknown app {app_name}"))?;
+        if app.kind != "database" {
+            bail!("app {app_name} is not a database app");
+        }
+        let backup_settings = app.settings.get("backup").cloned().unwrap_or_default();
+        let encrypt = backup_settings
+            .get("encrypt")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if encrypt && password.filter(|value| !value.trim().is_empty()).is_none() {
+            bail!("this database backup is encrypted; enter its password");
+        }
+        let database = crate::db_apps::database(&app)?;
+        let stopped = self.stop_running_components(slug).await?;
+        let directory = self.app_backups_dir(slug, app_name);
+        std::fs::create_dir_all(&directory)?;
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let base_name = crate::backup::backup_file_name(&database.url, app_name, &stamp);
+        let name = if encrypt {
+            format!("{base_name}.enc")
+        } else {
+            base_name
+        };
+        let destination = directory.join(&name);
+        let temporary = directory.join(format!(".{name}.tmp-{}", uuid::Uuid::new_v4()));
+        let db_password = self.app_password(&app);
+        let result = crate::backup::backup(
+            &database,
+            db_password.as_deref(),
+            &temporary,
+            &self.artifacts_dir,
+        );
+
+        for name in stopped {
+            if self
+                .store
+                .get_environment(slug)?
+                .and_then(|record| record.document.component(&name).cloned())
+                .map(|component| component.enabled)
+                .unwrap_or(false)
+            {
+                let _ = self.start_component_by_name(slug, &name).await;
+            }
+        }
+
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+        if encrypt {
+            let password = password.unwrap();
+            let salt = crate::backup_crypto::new_salt();
+            if let Err(error) =
+                crate::backup_crypto::encrypt_file(password, &salt, &temporary, &destination)
+            {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(error);
+            }
+            let _ = std::fs::remove_file(&temporary);
+        } else {
+            std::fs::rename(&temporary, &destination)?;
+        }
+        let digest = crate::backup::sha256_file(&destination)?;
+        let sidecar = destination.with_file_name(format!("{name}.sha256"));
+        std::fs::write(&sidecar, format!("{digest}  {name}\n"))?;
+        let size = std::fs::metadata(&destination)?.len();
+        let retention = backup_settings
+            .get("retention")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(7)
+            .max(1) as usize;
+        self.prune_app_backups(slug, app_name, retention);
+        let _ = self
+            .store
+            .set_setting(&format!("app.backup.last.{slug}.{app_name}"), &now());
+        self.emit(
+            Some(slug),
+            "database.backup",
+            &format!("database app {app_name} backup {name} ({size} bytes)"),
+        );
+        Ok(BackupInfo {
+            name,
+            size,
+            created_at: now(),
+        })
+    }
+
+    pub async fn restore_app(
+        &self,
+        slug: &str,
+        app_name: &str,
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<()> {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+            bail!("invalid backup name");
+        }
+        let app = self
+            .store
+            .get_app(slug, app_name)?
+            .ok_or_else(|| anyhow!("unknown app {app_name}"))?;
+        if app.kind != "database" {
+            bail!("app {app_name} is not a database app");
+        }
+        let source = self.app_backups_dir(slug, app_name).join(name);
+        if !source.is_file() {
+            bail!("backup {name} does not exist");
+        }
+        let sidecar = source.with_file_name(format!("{name}.sha256"));
+        if sidecar.is_file() {
+            let contents = std::fs::read_to_string(&sidecar)?;
+            let expected = contents.split_whitespace().next().unwrap_or_default();
+            let actual = crate::backup::sha256_file(&source)?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                bail!("backup {name} failed its SHA-256 integrity check");
+            }
+        }
+        let encrypted = crate::backup_crypto::is_encrypted(&source)?;
+        let (restore_source, temporary) = if encrypted {
+            let password = password
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!("this backup is encrypted; enter its password to restore")
+                })?;
+            let temporary =
+                source.with_file_name(format!(".{name}.restore-{}", uuid::Uuid::new_v4()));
+            crate::backup_crypto::decrypt_file(password, &source, &temporary)
+                .map_err(|error| anyhow!("cannot decrypt backup {name}: {error}"))?;
+            (temporary.clone(), Some(temporary))
+        } else {
+            (source.clone(), None)
+        };
+        let database = crate::db_apps::database(&app)?;
+        let stopped = self.stop_running_components(slug).await?;
+        let db_password = self.app_password(&app);
+        let result = crate::backup::restore(
+            &database,
+            db_password.as_deref(),
+            &restore_source,
+            &self.artifacts_dir,
+        );
+        for name in stopped {
+            if self
+                .store
+                .get_environment(slug)?
+                .and_then(|record| record.document.component(&name).cloned())
+                .map(|component| component.enabled)
+                .unwrap_or(false)
+            {
+                let _ = self.start_component_by_name(slug, &name).await;
+            }
+        }
+        if let Some(temporary) = temporary {
+            let _ = std::fs::remove_file(temporary);
+        }
+        result?;
+        self.emit(
+            Some(slug),
+            "database.restore",
+            &format!("database app {app_name} restored from {name}"),
+        );
+        Ok(())
+    }
+
+    async fn start_component_by_name(&self, slug: &str, name: &str) -> Result<()> {
+        let record = self
+            .store
+            .get_environment(slug)?
+            .ok_or_else(|| anyhow!("unknown environment {slug}"))?;
+        self.start_component(&record, name).await
     }
 
     pub async fn backup_environment(&self, slug: &str) -> Result<BackupInfo> {
@@ -1648,6 +1960,25 @@ impl Supervisor {
             Some(slug),
             "database.restore",
             &format!("database restored from {name}"),
+        );
+        Ok(())
+    }
+
+    pub async fn remove_component(&self, slug: &str, name: &str) -> Result<()> {
+        if self.store.get_component(slug, name)?.is_some() {
+            self.stop_component(slug, name).await?;
+        }
+        let mut record = self
+            .store
+            .get_environment(slug)?
+            .ok_or_else(|| anyhow!("unknown environment {slug}"))?;
+        record.document.components.remove(name);
+        self.store.replace_environment(&record.document)?;
+        self.store.delete_component(slug, name)?;
+        self.emit(
+            Some(slug),
+            "component.removed",
+            &format!("app {name} removed"),
         );
         Ok(())
     }

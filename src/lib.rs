@@ -3,6 +3,7 @@ pub mod archive;
 pub mod auth;
 pub mod backup;
 pub mod backup_crypto;
+pub mod db_apps;
 pub mod domain;
 pub mod github;
 pub mod launcher_update;

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -18,13 +19,13 @@ use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::domain::MaintenanceWindow;
 use crate::domain::{
     ArtifactManifest, ComponentState, DesiredState, EnvironmentDocument, RuntimeSpec,
 };
+use crate::domain::{Channel, MaintenanceWindow};
 use crate::proxy::{proxy_request, ProxyContext};
 use crate::static_files::serve_static;
-use crate::store::{AuditEvent, BackupPolicy, EnvironmentRecord, StoredEvent};
+use crate::store::{AppRecord, AuditEvent, BackupPolicy, EnvironmentRecord, StoredEvent};
 use crate::supervisor::{BackupInfo, ComponentStatus, RollbackBlocked, Supervisor};
 use crate::ui::INDEX_HTML;
 
@@ -188,6 +189,27 @@ pub fn build_app_full_with_auth(
             "/environments/{slug}/ports",
             get(get_environment_ports).put(set_environment_ports),
         )
+        .route("/environments/{slug}/apps", get(list_apps).post(create_app))
+        .route(
+            "/environments/{slug}/apps/{name}",
+            get(get_app).put(update_app).delete(delete_app),
+        )
+        .route(
+            "/environments/{slug}/apps/{name}/backups",
+            get(list_app_backups),
+        )
+        .route(
+            "/environments/{slug}/apps/{name}/backup",
+            post(create_app_backup),
+        )
+        .route(
+            "/environments/{slug}/apps/{name}/restore",
+            post(restore_app_backup),
+        )
+        .route(
+            "/environments/{slug}/apps/{name}/query",
+            post(run_app_query),
+        )
         .route("/ports", get(port_report))
         .route("/ports/check", post(check_ports))
         .route("/doctor", get(doctor))
@@ -243,6 +265,7 @@ pub fn build_app_full_with_auth(
             get(|| async { Redirect::permanent("/neosco-launcher/") }),
         )
         .route("/neosco-launcher/", get(index_page))
+        .route("/neosco-launcher/classic", get(classic_page))
         .route("/neosco-launcher/icon.png", get(brand_icon))
         .route("/neosco-launcher/favicon.ico", get(brand_favicon))
         .route("/favicon.ico", get(brand_favicon))
@@ -458,6 +481,14 @@ async fn brand_favicon() -> impl IntoResponse {
 async fn index_page(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
     if authorized(&state, &headers) {
         Html(INDEX_HTML).into_response()
+    } else {
+        auth_page(&state)
+    }
+}
+
+async fn classic_page(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    if authorized(&state, &headers) {
+        Html(crate::ui::CLASSIC_HTML).into_response()
     } else {
         auth_page(&state)
     }
@@ -1174,6 +1205,328 @@ struct UpdateRequest {
     component: String,
     #[serde(default)]
     version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AppBody {
+    name: Option<String>,
+    kind: String,
+    provider: Option<String>,
+    #[serde(default)]
+    settings: serde_json::Value,
+}
+
+fn validate_app_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 32 {
+        return Err("app name must be 1-32 characters".into());
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+        return Err("app name must start with a lowercase letter or digit".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err("app name may contain only lowercase letters, digits, and hyphens".into());
+    }
+    Ok(())
+}
+
+fn validate_app_kind(kind: &str) -> Result<(), String> {
+    match kind {
+        "database" | "process" | "static" => Ok(()),
+        other => Err(format!("unsupported app kind {other}")),
+    }
+}
+
+fn app_view(state: &AppState, app: &AppRecord) -> serde_json::Value {
+    let runtime = state
+        .supervisor
+        .status(&app.environment_slug)
+        .ok()
+        .and_then(|status| {
+            status
+                .components
+                .into_iter()
+                .find(|component| component.component == app.name)
+        });
+    json!({
+        "id": app.id,
+        "environment": app.environment_slug,
+        "name": app.name,
+        "kind": app.kind,
+        "provider": app.provider,
+        "settings": app.settings,
+        "createdAt": app.created_at,
+        "updatedAt": app.updated_at,
+        "runtime": runtime,
+    })
+}
+
+async fn list_apps(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let apps = state.supervisor.store.list_apps(&slug)?;
+    Ok(Json(json!({
+        "apps": apps.iter().map(|app| app_view(&state, app)).collect::<Vec<_>>()
+    })))
+}
+
+async fn get_app(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let app = state
+        .supervisor
+        .store
+        .get_app(&slug, &name)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown app {name}")))?;
+    Ok(Json(app_view(&state, &app)))
+}
+
+fn apply_app_settings(
+    document: &mut EnvironmentDocument,
+    name: &str,
+    settings: &serde_json::Value,
+) {
+    let Some(component) = document.components.get_mut(name) else {
+        return;
+    };
+    if let Some(enabled) = settings.get("enabled").and_then(|value| value.as_bool()) {
+        component.enabled = enabled;
+    }
+    match settings.get("channel").and_then(|value| value.as_str()) {
+        Some("preview") => component.channel = Some(Channel::Preview),
+        Some("stable") => component.channel = Some(Channel::Stable),
+        _ => {}
+    }
+    component.version = settings
+        .get("version")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    if let Some(env) = settings.get("env").and_then(|value| value.as_object()) {
+        component.config = env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+    }
+}
+
+async fn create_app(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+    Json(body): Json<AppBody>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    validate_app_kind(&body.kind).map_err(ApiError::bad_request)?;
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("app name is required"))?;
+    validate_app_name(name).map_err(ApiError::bad_request)?;
+    let mut record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    if state.supervisor.store.get_app(&slug, name)?.is_some() {
+        return Err(ApiError::conflict(format!("app {name} already exists")));
+    }
+    if (body.kind == "process" || body.kind == "static")
+        && !record.document.components.contains_key(name)
+    {
+        record.document.components.insert(
+            name.to_string(),
+            crate::domain::ComponentConfig {
+                enabled: true,
+                version: None,
+                channel: None,
+                config: BTreeMap::new(),
+            },
+        );
+        apply_app_settings(&mut record.document, name, &body.settings);
+        state
+            .supervisor
+            .store
+            .replace_environment(&record.document)?;
+    }
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let app = AppRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        environment_slug: slug,
+        name: name.to_string(),
+        kind: body.kind,
+        provider: body.provider,
+        settings: body.settings,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    state.supervisor.store.insert_app(&app)?;
+    Ok((StatusCode::CREATED, Json(app_view(&state, &app))))
+}
+
+async fn update_app(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+    Json(body): Json<AppBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    validate_app_kind(&body.kind).map_err(ApiError::bad_request)?;
+    let existing = state
+        .supervisor
+        .store
+        .get_app(&slug, &name)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown app {name}")))?;
+    let mut record = state
+        .supervisor
+        .store
+        .get_environment(&slug)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    let was_component = existing.kind == "process" || existing.kind == "static";
+    let is_component = body.kind == "process" || body.kind == "static";
+    if !was_component && is_component && !record.document.components.contains_key(&name) {
+        record.document.components.insert(
+            name.clone(),
+            crate::domain::ComponentConfig {
+                enabled: true,
+                version: None,
+                channel: None,
+                config: BTreeMap::new(),
+            },
+        );
+    }
+    if was_component && !is_component {
+        record.document.components.remove(&name);
+    }
+    if is_component {
+        apply_app_settings(&mut record.document, &name, &body.settings);
+    }
+    state
+        .supervisor
+        .store
+        .replace_environment(&record.document)?;
+    let app = AppRecord {
+        id: existing.id,
+        environment_slug: slug,
+        name,
+        kind: body.kind,
+        provider: body.provider,
+        settings: body.settings,
+        created_at: existing.created_at,
+        updated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    state.supervisor.store.update_app(&app)?;
+    Ok(Json(app_view(&state, &app)))
+}
+
+async fn delete_app(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let app = state
+        .supervisor
+        .store
+        .get_app(&slug, &name)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown app {name}")))?;
+    if app.kind == "process" || app.kind == "static" {
+        state
+            .supervisor
+            .remove_component(&slug, &name)
+            .await
+            .map_err(ApiError::from)?;
+    }
+    state.supervisor.store.delete_app(&slug, &name)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+struct AppBackupRequest {
+    #[serde(default)]
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AppRestoreRequest {
+    name: String,
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AppQueryRequest {
+    sql: String,
+    #[serde(default)]
+    read_only: bool,
+}
+
+async fn list_app_backups(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(json!({
+        "backups": state.supervisor.list_app_backups(&slug, &name)?
+    })))
+}
+
+async fn create_app_backup(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+    Json(body): Json<AppBackupRequest>,
+) -> Result<(StatusCode, Json<BackupInfo>), ApiError> {
+    let info = state
+        .supervisor
+        .backup_app(&slug, &name, body.password.as_deref())
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+async fn restore_app_backup(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+    Json(body): Json<AppRestoreRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !body.confirm {
+        return Err(ApiError::bad_request(
+            "database restore is destructive; set confirm=true",
+        ));
+    }
+    state
+        .supervisor
+        .restore_app(&slug, &name, &body.name, body.password.as_deref())
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?;
+    Ok(Json(json!({ "ok": true, "restored": body.name })))
+}
+
+async fn run_app_query(
+    State(state): State<AppState>,
+    AxumPath((slug, name)): AxumPath<(String, String)>,
+    Json(body): Json<AppQueryRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let app = state
+        .supervisor
+        .store
+        .get_app(&slug, &name)?
+        .ok_or_else(|| ApiError::not_found(format!("unknown app {name}")))?;
+    if app.kind != "database" {
+        return Err(ApiError::bad_request(format!(
+            "app {name} is not a database app"
+        )));
+    }
+    let password = state.supervisor.app_password(&app);
+    let output = crate::db_apps::query(&app, password.as_deref(), &body.sql, body.read_only)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    Ok(Json(json!({
+        "provider": app.provider,
+        "readOnly": body.read_only,
+        "output": output,
+    })))
 }
 
 async fn get_backup_policy(
