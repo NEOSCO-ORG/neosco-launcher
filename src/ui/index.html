@@ -553,7 +553,7 @@ function settingsTab(app) {
   return `<div class="form-grid">
     <div class="field"><label>Channel</label><select name="channel"><option ${s.channel !== 'preview' ? 'selected' : ''}>stable</option><option ${s.channel === 'preview' ? 'selected' : ''}>preview</option></select></div>
     <div class="field"><label>Pinned version (blank = newest)</label><input name="version" value="${esc(s.version || '')}"></div>
-    <div class="field"><label>Context path</label><input name="contextPath" value="${esc(s.contextPath || '')}" placeholder="/${esc(state.environment)}/${esc(app.name)}/"><div class="hint">Public route is /${esc(state.environment)}/${esc(app.name)}/.</div></div>
+    <div class="field"><label>Context path</label><input name="contextPath" value="${esc(s.contextPath || '')}" placeholder="/${esc(state.environment)}/${esc(app.name)}/"><div class="hint">Public route is /${esc(state.environment)}/${esc(app.name)}/. A context path /<slug>/<alias>/ is also served as an alias.</div></div>
     <div class="field"><label>Deployment strategy</label>${app.kind === 'static' ? '<input value="atomic" readonly>' : '<select name="deployment"><option selected>blue-green</option></select>'}</div>
     <div class="field"><label>Health path</label><input name="healthPath" value="${esc(s.healthPath || '/')}"></div>
     <div class="field full"><label>Environment variables (KEY=value per line)</label><textarea name="env">${esc(env)}</textarea></div>

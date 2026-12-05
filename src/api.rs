@@ -1980,12 +1980,24 @@ async fn handle_public(
         return maintenance_response(&window, now, accept_json);
     }
 
-    let Some(runtime_name) = runtime_component(component) else {
-        return (StatusCode::NOT_FOUND, "unknown component").into_response();
+    let runtime_name = if state
+        .supervisor
+        .store
+        .get_component(slug, component)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        component.to_string()
+    } else {
+        match alias_component(&state, slug, component) {
+            Some(name) => name,
+            None => return (StatusCode::NOT_FOUND, "unknown component").into_response(),
+        }
     };
     let Some(runtime) = state
         .supervisor
-        .runtime_for(slug, runtime_name)
+        .runtime_for(slug, &runtime_name)
         .ok()
         .flatten()
     else {
@@ -2059,8 +2071,19 @@ fn static_runtime(artifact_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
     }
 }
 
-fn runtime_component(public: &str) -> Option<&str> {
-    crate::domain::validate_component_name(public)
-        .ok()
-        .map(|_| public)
+fn alias_component(state: &AppState, slug: &str, alias: &str) -> Option<String> {
+    let wanted = format!("/{slug}/{alias}/");
+    state
+        .supervisor
+        .store
+        .list_apps(slug)
+        .ok()?
+        .into_iter()
+        .find(|app| {
+            app.settings
+                .get("contextPath")
+                .and_then(|value| value.as_str())
+                == Some(wanted.as_str())
+        })
+        .map(|app| app.name)
 }

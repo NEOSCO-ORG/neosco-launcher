@@ -19,7 +19,8 @@ is configurable.
 | `/<slug>/<component>/` | the enabled component named in the environment |
 
 Slugs and component names match `^[a-z0-9][a-z0-9-]{0,31}$`, are unique, and are
-compared case-sensitively. An unknown slug or component returns 404; it must not
+compared case-sensitively. An application context path such as
+`/<slug>/<alias>/` is also accepted as a public alias. An unknown slug or component returns 404; it must not
 fall through to the launcher or to another environment.
 
 ## Base-path requirements
