@@ -1013,7 +1013,14 @@ impl Supervisor {
             &format!("{name} starting on 127.0.0.1:{port} pid {pid}"),
         );
 
-        let path = health_path.clone().unwrap_or_else(|| "/".to_string());
+        let path = record
+            .document
+            .component(name)
+            .and_then(|component| component.config.get("healthPath"))
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+            .or_else(|| health_path.clone())
+            .unwrap_or_else(|| "/".to_string());
         if let Err(error) = self.wait_health(port, &path).await {
             let _ = terminate_process(pid, *stop_timeout_seconds).await;
             self.emit(

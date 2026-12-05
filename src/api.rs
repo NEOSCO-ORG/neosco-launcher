@@ -1319,6 +1319,12 @@ fn apply_app_settings(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
     }
+    if let Some(health_path) = settings.get("healthPath").and_then(|value| value.as_str()) {
+        component.config.insert(
+            "healthPath".into(),
+            serde_json::Value::String(health_path.to_string()),
+        );
+    }
 }
 
 async fn create_app(

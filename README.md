@@ -105,5 +105,6 @@ application settings.
 - [Activity log](docs/operations/activity-log.md)
 - [Backups](docs/operations/backups.md)
 - [Applications](docs/operations/apps.md)
+- [Ocean workspace design](docs/design/ocean.md)
 - [Launcher API](contracts/launcher-api.md)
 - [Routes](contracts/routes.md)
