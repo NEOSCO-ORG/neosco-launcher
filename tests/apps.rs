@@ -121,6 +121,48 @@ async fn apps_are_environment_scoped_and_database_queries_work() {
         .unwrap();
     assert_eq!(backups["backups"].as_array().unwrap().len(), 1);
 
+    let analytics: serde_json::Value = client
+        .get(format!("{base}/apps/analytics"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut settings = analytics["settings"].clone();
+    settings["backup"]["encrypt"] = json!(true);
+    let response = client
+        .put(format!("{base}/apps/analytics"))
+        .json(&json!({ "kind": "database", "provider": "sqlite", "settings": settings }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    let response = client
+        .post(format!("{base}/apps/analytics/backup"))
+        .json(&json!({ "password": "app-secret" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201, "{}", response.text().await.unwrap());
+    let encrypted_backup: serde_json::Value = response.json().await.unwrap();
+    let encrypted_name = encrypted_backup["name"].as_str().unwrap();
+    assert!(encrypted_name.ends_with(".enc"), "{encrypted_name}");
+    let response = client
+        .post(format!("{base}/apps/analytics/restore"))
+        .json(&json!({ "name": encrypted_name, "confirm": true, "password": "wrong" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409, "{}", response.text().await.unwrap());
+    let response = client
+        .post(format!("{base}/apps/analytics/restore"))
+        .json(&json!({ "name": encrypted_name, "confirm": true, "password": "app-secret" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+
     let response = client
         .post(format!("{base}/apps"))
         .json(&json!({

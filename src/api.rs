@@ -268,6 +268,7 @@ pub fn build_app_full_with_auth(
         .route("/neosco-launcher/classic", get(classic_page))
         .route("/neosco-launcher/icon.png", get(brand_icon))
         .route("/neosco-launcher/favicon.ico", get(brand_favicon))
+        .route("/neosco-launcher/fonts/inter-var.woff2", get(inter_font))
         .route("/favicon.ico", get(brand_favicon))
         .route("/neosco-launcher/status", get(public_status_page))
         .route("/neosco-launcher/login", get(login_page).post(login))
@@ -469,6 +470,7 @@ async fn admin_guard(
 
 const BRAND_ICON: &[u8] = include_bytes!("../assets/icon.png");
 const BRAND_FAVICON: &[u8] = include_bytes!("../assets/favicon.png");
+const INTER_FONT: &[u8] = include_bytes!("../assets/fonts/inter-var.woff2");
 
 async fn brand_icon() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], BRAND_ICON)
@@ -476,6 +478,10 @@ async fn brand_icon() -> impl IntoResponse {
 
 async fn brand_favicon() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], BRAND_FAVICON)
+}
+
+async fn inter_font() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "font/woff2")], INTER_FONT)
 }
 
 async fn index_page(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
@@ -1387,6 +1393,14 @@ async fn update_app(
         .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
     let was_component = existing.kind == "process" || existing.kind == "static";
     let is_component = body.kind == "process" || body.kind == "static";
+    if was_component && !is_component {
+        state.supervisor.remove_component(&slug, &name).await?;
+        record = state
+            .supervisor
+            .store
+            .get_environment(&slug)?
+            .ok_or_else(|| ApiError::not_found(format!("unknown environment {slug}")))?;
+    }
     if !was_component && is_component && !record.document.components.contains_key(&name) {
         record.document.components.insert(
             name.clone(),
@@ -1397,9 +1411,6 @@ async fn update_app(
                 config: BTreeMap::new(),
             },
         );
-    }
-    if was_component && !is_component {
-        record.document.components.remove(&name);
     }
     if is_component {
         apply_app_settings(&mut record.document, &name, &body.settings);

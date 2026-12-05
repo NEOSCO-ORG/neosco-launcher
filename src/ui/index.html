@@ -7,6 +7,13 @@
 <link rel="icon" type="image/png" href="/neosco-launcher/favicon.ico">
 <link rel="apple-touch-icon" href="/neosco-launcher/icon.png">
 <style>
+@font-face {
+  font-family: "Inter Variable";
+  src: url("/neosco-launcher/fonts/inter-var.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   --font-ui: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -125,7 +132,7 @@ a { color: var(--accent); text-decoration: none; }
 .brand img { width: 26px; height: 26px; border-radius: 7px; }
 .crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; min-width: 0; }
 .crumbs strong { color: var(--text); font-weight: 550; }
-.top-spacer { flex: 1; }
+.top-spacer, .spacer { flex: 1; }
 .top-actions { display: flex; align-items: center; gap: var(--space-2); }
 .search {
   display: flex; align-items: center; gap: 6px;
@@ -369,6 +376,7 @@ const state = {
 };
 const ICONS = { database: 'i-database', process: 'i-server', static: 'i-layout' };
 const KIND_LABEL = { database: 'Database', process: 'Process', static: 'Static' };
+const KIND_PLURAL = { database: 'Databases', process: 'Processes', static: 'Static' };
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
@@ -447,7 +455,7 @@ function renderApps() {
   const groups = { database: [], process: [], static: [] };
   for (const app of apps) (groups[app.kind] || groups.process).push(app);
   $('#apps-list').innerHTML = Object.entries(groups).filter(([, values]) => values.length).map(([kind, values]) => `
-    <div class="app-group"><div class="app-group-label">${esc(KIND_LABEL[kind] || kind)}s</div>
+    <div class="app-group"><div class="app-group-label">${esc(KIND_PLURAL[kind] || kind)}</div>
     ${values.map((app) => `
       <div class="app-item ${app.name === state.app ? 'selected' : ''}" data-app="${esc(app.name)}">
         <span class="app-icon">${icon(ICONS[app.kind] || 'i-server', 'icon-sm')}</span>
@@ -545,10 +553,11 @@ function settingsTab(app) {
   return `<div class="form-grid">
     <div class="field"><label>Channel</label><select name="channel"><option ${s.channel !== 'preview' ? 'selected' : ''}>stable</option><option ${s.channel === 'preview' ? 'selected' : ''}>preview</option></select></div>
     <div class="field"><label>Pinned version (blank = newest)</label><input name="version" value="${esc(s.version || '')}"></div>
-    <div class="field"><label>Context path</label><input name="contextPath" value="${esc(s.contextPath || '')}" placeholder="/${esc(state.environment)}/${esc(app.name)}/"></div>
-    <div class="field"><label>Deployment strategy</label><select name="deployment"><option ${s.deployment !== 'replace' ? 'selected' : ''}>blue-green</option><option ${s.deployment === 'replace' ? 'selected' : ''}>replace</option></select></div>
+    <div class="field"><label>Context path</label><input name="contextPath" value="${esc(s.contextPath || '')}" placeholder="/${esc(state.environment)}/${esc(app.name)}/"><div class="hint">Public route is /${esc(state.environment)}/${esc(app.name)}/.</div></div>
+    <div class="field"><label>Deployment strategy</label>${app.kind === 'static' ? '<input value="atomic" readonly>' : '<select name="deployment"><option selected>blue-green</option></select>'}</div>
     <div class="field"><label>Health path</label><input name="healthPath" value="${esc(s.healthPath || '/')}"></div>
     <div class="field full"><label>Environment variables (KEY=value per line)</label><textarea name="env">${esc(env)}</textarea></div>
+    <div class="hint full">Release source and ports are managed globally in <a href="/neosco-launcher/classic">Tools</a>.</div>
   </div><div class="actions-row"><button class="btn primary" onclick="saveAppSettings()">Save settings</button></div>`;
 }
 async function backupsTab(app) {
@@ -652,7 +661,7 @@ async function saveAppSettings() {
     body.settings.channel = document.querySelector('[name=channel]').value;
     body.settings.version = document.querySelector('[name=version]').value.trim() || null;
     body.settings.contextPath = document.querySelector('[name=contextPath]').value.trim();
-    body.settings.deployment = document.querySelector('[name=deployment]').value;
+    body.settings.deployment = app.kind === 'static' ? 'atomic' : document.querySelector('[name=deployment]').value;
     body.settings.healthPath = document.querySelector('[name=healthPath]').value.trim();
     const env = {};
     for (const line of document.querySelector('[name=env]').value.split('\n')) {
