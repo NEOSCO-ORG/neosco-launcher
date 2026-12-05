@@ -78,6 +78,7 @@ pub fn query(
     password: Option<&str>,
     sql: &str,
     read_only: bool,
+    base_dir: &std::path::Path,
 ) -> Result<String> {
     let sql = sql.trim();
     if sql.is_empty() {
@@ -89,6 +90,11 @@ pub fn query(
     let database = database(app)?;
     let provider = provider(app);
     if let Some(path) = crate::backup::sqlite_file(&database.url) {
+        let path = if path.is_absolute() {
+            path
+        } else {
+            base_dir.join(path)
+        };
         return sqlite_query(&path, sql, read_only);
     }
     match provider.as_str() {

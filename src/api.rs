@@ -1537,8 +1537,14 @@ async fn run_app_query(
         )));
     }
     let password = state.supervisor.app_password(&app);
-    let output = crate::db_apps::query(&app, password.as_deref(), &body.sql, body.read_only)
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let output = crate::db_apps::query(
+        &app,
+        password.as_deref(),
+        &body.sql,
+        body.read_only,
+        &state.supervisor.artifacts_dir,
+    )
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(Json(json!({
         "provider": app.provider,
         "readOnly": body.read_only,
