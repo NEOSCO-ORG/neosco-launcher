@@ -6,14 +6,22 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use axum::Router;
+#[cfg(unix)]
 use axum::body::Body;
+#[cfg(unix)]
 use axum::extract::ws::{Message as AxumWsMessage, WebSocketUpgrade};
+#[cfg(unix)]
 use axum::http::{HeaderMap, StatusCode, header};
+#[cfg(unix)]
 use axum::routing::get;
+#[cfg(unix)]
 use bytes::Bytes;
+#[cfg(unix)]
 use futures_util::{SinkExt, StreamExt};
 use neosco_launcher::config::{LauncherConfig, PortRange};
+#[cfg(unix)]
 use neosco_launcher::contracts::app::{App, AppKind};
 use neosco_launcher::contracts::environment::{DesiredState, Environment};
 use neosco_launcher::crypto::{MASTER_KEY_FILE_NAME, MasterKey, load_or_create_master_key};
@@ -27,10 +35,15 @@ use neosco_launcher::supervisor::SupervisorManager;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+#[cfg(unix)]
 use tokio::sync::mpsc;
+#[cfg(unix)]
 use tokio_stream::wrappers::ReceiverStream;
+#[cfg(unix)]
 use tokio_tungstenite::connect_async;
+#[cfg(unix)]
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+#[cfg(unix)]
 use tokio_tungstenite::tungstenite::protocol::{
     Message as TungsteniteMessage, frame::coding::CloseCode,
 };

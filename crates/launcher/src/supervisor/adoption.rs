@@ -260,8 +260,6 @@ pub struct PlatformProcessHandle {
     #[cfg(unix)]
     pgid: u32,
     #[cfg(windows)]
-    job_name: String,
-    #[cfg(windows)]
     job_handle: OwnedWindowsHandle,
 }
 
@@ -308,9 +306,9 @@ pub fn attach_after_spawn(
 
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
 
+        let _ = pid;
         let job_name = windows_job_name(env_slug, app_name);
         let wide: Vec<u16> = job_name.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: creating a named Job Object with default limits (`LimitFlags == 0`, notably NOT
@@ -320,19 +318,15 @@ pub fn attach_after_spawn(
             return Err(SupervisorError::Io(std::io::Error::last_os_error()));
         }
         let owned = OwnedWindowsHandle(job);
-        let proc_handle = child.as_raw_handle();
+        let proc_handle = child.raw_handle().ok_or_else(|| {
+            SupervisorError::ProcessControl("spawned child has no OS handle".to_owned())
+        })?;
         // SAFETY: assigning the freshly spawned process handle to the named Job Object.
         let ok = unsafe { AssignProcessToJobObject(owned.0, proc_handle as _) };
         if ok == 0 {
             return Err(SupervisorError::Io(std::io::Error::last_os_error()));
         }
-        Ok((
-            PlatformProcessHandle {
-                job_name: job_name.clone(),
-                job_handle: owned,
-            },
-            Some(job_name),
-        ))
+        Ok((PlatformProcessHandle { job_handle: owned }, Some(job_name)))
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -357,10 +351,10 @@ pub fn reopen_for_adoption(
 
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_ALL_ACCESS, OpenJobObjectW,
-        };
+        use windows_sys::Win32::System::JobObjects::{CreateJobObjectW, OpenJobObjectW};
 
+        // STANDARD_RIGHTS_REQUIRED (0x000F_0000) | SYNCHRONIZE (0x0010_0000) | 0x1F.
+        const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_001F;
         let _ = pid;
         let resolved_name = job_name
             .map(str::to_owned)
@@ -380,7 +374,6 @@ pub fn reopen_for_adoption(
             }
         }
         Ok(PlatformProcessHandle {
-            job_name: resolved_name,
             job_handle: OwnedWindowsHandle(job),
         })
     }

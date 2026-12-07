@@ -198,7 +198,7 @@ impl SupervisorManager {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_monitor_timings(
         mut self,
         tick_interval: Duration,
@@ -888,6 +888,7 @@ fn is_loopback_port_available(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use serde_json::json;
 
     use crate::config::{LauncherConfig, PortRange};
@@ -910,6 +911,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn test_app(id: &str, env: &str, name: &str, settings: serde_json::Value) -> App {
         App {
             id: id.to_owned(),
