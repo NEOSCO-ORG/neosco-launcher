@@ -470,13 +470,34 @@ fn resolve_existing_ancestor(path: &Path) -> std::io::Result<std::path::PathBuf>
     }
 }
 
+fn normalize_path_for_mount_match(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        let stripped = raw
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or_else(|| raw.into_owned());
+        std::path::PathBuf::from(stripped.to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 fn find_matching_disk(disks: &Disks, path: &Path) -> Result<DiskStatus, DiskSpaceError> {
     let resolved = resolve_existing_ancestor(path)?;
+    let normalized_resolved = normalize_path_for_mount_match(&resolved);
 
     let best = disks
         .list()
         .iter()
-        .filter(|disk| resolved.starts_with(disk.mount_point()) && disk.total_space() > 0)
+        .filter(|disk| {
+            let normalized_mount = normalize_path_for_mount_match(disk.mount_point());
+            normalized_resolved.starts_with(&normalized_mount) && disk.total_space() > 0
+        })
         .max_by_key(|disk| disk.mount_point().as_os_str().len());
 
     if let Some(disk) = best {
