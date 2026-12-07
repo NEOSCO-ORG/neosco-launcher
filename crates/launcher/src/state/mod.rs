@@ -30,7 +30,9 @@ mod tests {
     use crate::contracts::app::{App, AppKind};
     use crate::contracts::environment::{DesiredState, Environment, EnvironmentDoc};
     use crate::contracts::maintenance::{AppMaintenance, MaintenanceWindow};
-    use crate::crypto::{MASTER_KEY_FILE_NAME, load_or_create_master_key, open_str};
+    #[cfg(unix)]
+    use crate::crypto::MASTER_KEY_FILE_NAME;
+    use crate::crypto::{load_or_create_master_key, open_str};
 
     use super::*;
 

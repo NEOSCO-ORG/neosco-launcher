@@ -1,17 +1,22 @@
 use std::fs;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use neosco_launcher::config::LauncherConfig;
-use neosco_launcher::server;
+use neosco_launcher::crypto::load_or_create_master_key;
+use neosco_launcher::observability::ObservabilityState;
+use neosco_launcher::observability::logging::LogController;
+use neosco_launcher::proxy::tls::{TlsMode, build_tls_acceptor};
+use neosco_launcher::server::{self, AppServerState};
 use neosco_launcher::state::{
     RuntimeInfo, StateStore, remove_runtime_json, reset_all_settings_in_pool,
     reset_setting_in_pool, restore_recovery_bundle, rotate_master_key, write_runtime_json,
 };
-use tracing_subscriber::EnvFilter;
+use neosco_launcher::supervisor::SupervisorManager;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -66,6 +71,9 @@ struct ServeArgs {
     /// Override the loopback admin listener port (defaults to first port in NEOSCO_PORT_RANGE).
     #[arg(long)]
     port: Option<u16>,
+    /// Bind address for the public HTTP/HTTPS listener (defaults to 0.0.0.0:8080; 'none' disables).
+    #[arg(long, env = "NEOSCO_PUBLIC_ADDR")]
+    public_addr: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -124,11 +132,13 @@ fn not_implemented(command: &str) -> ExitCode {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let initial_log_level = std::env::var("NEOSCO_LOG_LEVEL").unwrap_or_else(|_| "info".to_owned());
+    let log_controller = LogController::init_global_json(&initial_log_level).unwrap_or_else(|_| {
+        LogController::init_global_json("info").unwrap_or_else(|_| {
+            let (ctrl, _) = LogController::build_filter_layer("info").expect("default log layer");
+            ctrl
+        })
+    });
 
     let cli = Cli::parse();
 
@@ -137,8 +147,8 @@ async fn main() -> ExitCode {
     }
 
     match cli.command {
-        None => run_serve(ServeArgs::default()).await,
-        Some(Commands::Serve(args)) => run_serve(args).await,
+        None => run_serve(ServeArgs::default(), log_controller).await,
+        Some(Commands::Serve(args)) => run_serve(args, log_controller).await,
         Some(Commands::Config {
             action: ConfigAction::Reset { key, all },
         }) => run_config_reset(key, all).await,
@@ -186,7 +196,19 @@ fn run_self_check() -> ExitCode {
     }
 }
 
-async fn run_serve(args: ServeArgs) -> ExitCode {
+fn parse_bind_addr(raw: &str) -> Result<SocketAddr, String> {
+    let trimmed = raw.trim();
+    let candidate = if trimmed.starts_with(':') {
+        format!("0.0.0.0{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    candidate
+        .parse::<SocketAddr>()
+        .map_err(|e| format!("invalid bind address '{raw}': {e}"))
+}
+
+async fn run_serve(args: ServeArgs, log_controller: LogController) -> ExitCode {
     let mut cfg = match LauncherConfig::from_env() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -216,14 +238,163 @@ async fn run_serve(args: ServeArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let bind_addr = cfg.admin_bind_addr();
-    let (bound_addr, listener) = match server::bind_listener(bind_addr).await {
-        Ok(res) => res,
+    let master_key = match load_or_create_master_key(store.data_dir()) {
+        Ok(k) => k,
         Err(err) => {
-            eprintln!("failed to bind admin listener on {bind_addr}: {err}");
+            eprintln!("failed to load master key: {err}");
             store.close().await;
             return ExitCode::FAILURE;
         }
+    };
+    let observability = ObservabilityState::new(log_controller, master_key);
+
+    let supervisor = Arc::new(SupervisorManager::new(Arc::clone(&store)));
+    match supervisor.reconcile_on_startup().await {
+        Ok(report) => {
+            tracing::info!(
+                adopted = report.adopted.len(),
+                started = report.started.len(),
+                cleaned_stale = report.cleaned_stale.len(),
+                stopped_unwanted = report.stopped_unwanted.len(),
+                "startup supervisor reconciliation complete"
+            );
+        }
+        Err(err) => {
+            eprintln!("startup reconciliation failed: {err}");
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let tls_mode = match TlsMode::from_env(store.data_dir()) {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("TLS configuration error: {err}");
+            supervisor.shutdown_leaving_children().await;
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
+    let built_tls = match build_tls_acceptor(tls_mode) {
+        Ok(t) => t,
+        Err(err) => {
+            eprintln!("failed to initialize TLS acceptor: {err}");
+            supervisor.shutdown_leaving_children().await;
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
+    let tls_active = built_tls.is_some();
+    let (tls_acceptor, acme_resolver, tls_tasks) = match built_tls {
+        Some(b) => {
+            let acme = b.acceptor.acme_resolver().cloned();
+            (Some(b.acceptor), acme, b.background_tasks)
+        }
+        None => (None, None, Vec::new()),
+    };
+
+    let server_state = match AppServerState::initialize(
+        Arc::clone(&store),
+        Arc::clone(&supervisor),
+        Arc::clone(&observability),
+        true,
+        tls_active,
+        acme_resolver,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("failed to initialize server state: {err}");
+            for t in tls_tasks {
+                t.abort();
+            }
+            supervisor.shutdown_leaving_children().await;
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let bind_addr = cfg.admin_bind_addr();
+    let (bound_addr, admin_listener) = match server::bind_listener(bind_addr).await {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("failed to bind admin listener on {bind_addr}: {err}");
+            for t in tls_tasks {
+                t.abort();
+            }
+            supervisor.shutdown_leaving_children().await;
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let raw_public = args
+        .public_addr
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("0.0.0.0:8080");
+    let (bound_public_addr, public_listener) = if raw_public.is_empty()
+        || raw_public.eq_ignore_ascii_case("none")
+        || raw_public.eq_ignore_ascii_case("disabled")
+    {
+        (None, None)
+    } else {
+        let addr = match parse_bind_addr(raw_public) {
+            Ok(a) => a,
+            Err(msg) => {
+                eprintln!("{msg}");
+                for t in tls_tasks {
+                    t.abort();
+                }
+                supervisor.shutdown_leaving_children().await;
+                store.close().await;
+                return ExitCode::FAILURE;
+            }
+        };
+        match server::bind_listener(addr).await {
+            Ok((bound, listener)) => (Some(bound), Some(listener)),
+            Err(err) => {
+                eprintln!("failed to bind public listener on {addr}: {err}");
+                for t in tls_tasks {
+                    t.abort();
+                }
+                supervisor.shutdown_leaving_children().await;
+                store.close().await;
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    let http_redirect_listener = if tls_active
+        && let Ok(raw_redir) = std::env::var("NEOSCO_HTTP_REDIRECT_ADDR")
+        && !raw_redir.trim().is_empty()
+    {
+        match parse_bind_addr(&raw_redir) {
+            Ok(addr) => match server::bind_listener(addr).await {
+                Ok((_, listener)) => Some((listener, bound_public_addr.map(|a| a.port()))),
+                Err(err) => {
+                    eprintln!("failed to bind HTTP redirect listener on {addr}: {err}");
+                    for t in tls_tasks {
+                        t.abort();
+                    }
+                    supervisor.shutdown_leaving_children().await;
+                    store.close().await;
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(msg) => {
+                eprintln!("{msg}");
+                for t in tls_tasks {
+                    t.abort();
+                }
+                supervisor.shutdown_leaving_children().await;
+                store.close().await;
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
     };
 
     let admin_url = format!("http://{bound_addr}/neosco-launcher/");
@@ -234,17 +405,36 @@ async fn run_serve(args: ServeArgs) -> ExitCode {
     };
     if let Err(err) = write_runtime_json(store.data_dir(), &runtime) {
         eprintln!("failed to write runtime.json: {err}");
+        for t in tls_tasks {
+            t.abort();
+        }
+        supervisor.shutdown_leaving_children().await;
         store.close().await;
         return ExitCode::FAILURE;
     }
 
     tracing::info!(
         admin_url = %admin_url,
+        public_addr = ?bound_public_addr,
+        tls_active = tls_active,
+        admin_token_file = %server_state.admin_token_file,
         data_dir = %cfg.data_dir.display(),
-        "neosco-launcher admin listener started"
+        "neosco-launcher dual listeners started"
     );
 
-    let serve_result = server::serve(listener, Arc::clone(&store)).await;
+    let serve_result = server::serve_dual(
+        admin_listener,
+        public_listener,
+        http_redirect_listener,
+        tls_acceptor,
+        server_state,
+    )
+    .await;
+
+    for t in tls_tasks {
+        t.abort();
+    }
+    supervisor.shutdown_leaving_children().await;
     remove_runtime_json(store.data_dir());
     store.close().await;
 
