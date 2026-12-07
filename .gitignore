@@ -1,0 +1,10 @@
+/target/
+/ui/node_modules/
+/ui/dist/
+/desktop/src-tauri/gen/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+master.key
+runtime.json

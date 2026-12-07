@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Neosco Launcher</title>
+    <style>
+      :root {
+        --bg: #f4f9fc;
+        --surface: #ffffff;
+        --border: #cfe0ec;
+        --text: #0b1d2e;
+        --muted: #4b6780;
+        --accent: #0284c7;
+        --accent-soft: rgba(2, 132, 199, 0.12);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #09131d;
+          --surface: #0f1e2e;
+          --border: #1c354f;
+          --text: #e6f4fe;
+          --muted: #89a8c4;
+          --accent: #38bdf8;
+          --accent-soft: rgba(56, 189, 248, 0.14);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background-color: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      }
+
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+      }
+
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 2rem;
+        text-align: center;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+      }
+
+      .spinner {
+        width: 36px;
+        height: 36px;
+        margin: 0 auto 1.25rem;
+        border-radius: 50%;
+        border: 3px solid var(--accent-soft);
+        border-top-color: var(--accent);
+        animation: spin 0.9s linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.125rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      p {
+        margin: 0 0 1.25rem;
+        font-size: 0.875rem;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+
+      .fallback {
+        display: inline-block;
+        padding: 0.5rem 0.9rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        color: var(--accent);
+        text-decoration: none;
+        font-size: 0.8125rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+
+      .fallback:hover {
+        background: var(--accent-soft);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="spinner" aria-hidden="true"></div>
+      <h1>Neosco Launcher</h1>
+      <p>Connecting to the local launcher admin listener...</p>
+      <a class="fallback" href="http://127.0.0.1:41000/neosco-launcher/">
+        http://127.0.0.1:41000/neosco-launcher/
+      </a>
+    </main>
+  </body>
+</html>

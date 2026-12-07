@@ -22,4 +22,13 @@
   - Secrets, Artifact Keeper read tokens, exporter headers, CrowdSec keys, webhook URLs/keys, Relay Tokens, and TOTP secrets are write-only, encrypted at rest, and never logged or returned by any API.
 
 ## Build, Lint & Test Commands
-- Update this section in **Step 1 (Repository/contracts)** once the Cargo, Vite/Mantine, and Tauri workspace manifests are scaffolded.
+- **Rust engine (`neosco-launcher`):**
+  - Format check: `cargo fmt --all --check`
+  - Lint: `cargo clippy --all-targets -- -D warnings`
+  - Test: `cargo test -p neosco-launcher`
+  - Build (embeds `ui/dist` if built, otherwise placeholder): `cargo build -p neosco-launcher`
+- **Desktop shell (`desktop/src-tauri`):**
+  - Check / test: `cargo check -p neosco-launcher-desktop` / `cargo test -p neosco-launcher-desktop`
+- **Embedded UI (`ui/`):**
+  - Install: `cd ui && pnpm install --frozen-lockfile`
+  - Typecheck, lint, test, build & zero-CDN check: `cd ui && pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm check:zero-cdn`

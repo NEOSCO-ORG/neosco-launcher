@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/launcher", "desktop/src-tauri"]
+default-members = ["crates/launcher"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"

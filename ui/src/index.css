@@ -1,0 +1,47 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--ocean-canvas);
+  color: var(--ocean-text);
+}
+
+.ocean-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums,
+[data-tabular-nums='true'] {
+  font-variant-numeric: tabular-nums;
+}
+
+.ocean-header {
+  background-color: var(--ocean-surface);
+  border-bottom: 1px solid var(--ocean-border);
+}
+
+.ocean-pane {
+  background-color: var(--ocean-surface);
+  border: 1px solid var(--ocean-border);
+  border-radius: var(--mantine-radius-md);
+}
+
+.ocean-pane-elevated {
+  background-color: var(--ocean-surface-elevated);
+  border: 1px solid var(--ocean-border);
+  border-radius: var(--mantine-radius-md);
+}
+
+.ocean-tab-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
