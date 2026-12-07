@@ -8,6 +8,10 @@ license.workspace = true
 name = "neosco_launcher"
 path = "src/lib.rs"
 
+[features]
+default = []
+oracle-odpi = ["dep:oracle"]
+
 [[bin]]
 name = "neosco-launcher"
 path = "src/main.rs"
@@ -20,6 +24,8 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+cron = "0.13"
+csv = "1"
 dashmap = "6"
 directories = "6"
 flate2 = "1"
@@ -37,6 +43,7 @@ mime_guess = "2"
 opentelemetry = { version = "0.27", features = ["trace", "metrics", "logs"] }
 opentelemetry-otlp = { version = "0.27", default-features = false, features = ["trace", "metrics", "logs", "http-proto", "grpc-tonic", "reqwest-rustls"] }
 opentelemetry_sdk = { version = "0.27", features = ["rt-tokio", "trace", "metrics", "logs"] }
+oracle = { version = "0.6", optional = true }
 prometheus-client = "0.23"
 rand = "0.8"
 regex = "1"
@@ -51,14 +58,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres", "mysql", "migrate", "chrono", "json"] }
 subtle = "2"
 sysinfo = "0.33"
+tar = "0.4"
 thiserror = "2"
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "chrono", "tds73"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "io-util", "fs", "sync", "time", "process"] }
 tokio-rustls = "0.26"
 tokio-stream = "0.1"
 tokio-tungstenite = "0.26"
+tokio-util = { version = "0.7", features = ["compat"] }
 tower = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json", "registry"] }

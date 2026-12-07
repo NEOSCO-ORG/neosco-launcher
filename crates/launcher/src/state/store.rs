@@ -914,6 +914,38 @@ impl StateStore {
         row.as_ref().map(decode_port_block_row).transpose()
     }
 
+    pub async fn list_port_blocks(&self) -> Result<Vec<PortBlock>, StateError> {
+        let rows = sqlx::query(
+            "SELECT environment, block_index, base_port, block_size, updated_at \
+             FROM port_blocks ORDER BY block_index ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_port_block_row).collect()
+    }
+
+    /// Releases the port block assigned to a stopped environment.
+    pub async fn release_port_block(&self, env_slug: &str) -> Result<bool, StateError> {
+        let mut tx = self.pool.begin().await?;
+        let env = fetch_environment_tx(&mut tx, env_slug)
+            .await?
+            .ok_or_else(|| StateError::NotFound {
+                entity: "environment",
+                id: env_slug.to_owned(),
+            })?;
+        if env.desired_state == DesiredState::Running {
+            return Err(StateError::Conflict(format!(
+                "environment '{env_slug}' must be STOPPED before releasing its port block"
+            )));
+        }
+        let res = sqlx::query("DELETE FROM port_blocks WHERE environment = ?")
+            .bind(env_slug)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Manually assigns `block_index` (`>= 1`) to a stopped environment.
     pub async fn set_port_block_manual(
         &self,

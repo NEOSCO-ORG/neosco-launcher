@@ -159,7 +159,6 @@ fn cli_self_check_and_stub_commands() {
         vec!["stop-all"],
         vec!["service", "install"],
         vec!["service", "uninstall"],
-        vec!["auth", "reset-2fa"],
     ] {
         let out = Command::new(bin).args(&args).output().expect("run stub");
         assert!(!out.status.success());
@@ -169,6 +168,17 @@ fn cli_self_check_and_stub_commands() {
             "expected 'not implemented yet' for {args:?}, got: {stderr}"
         );
     }
+
+    let reset_2fa = Command::new(bin)
+        .args(["auth", "reset-2fa"])
+        .env("NEOSCO_DATA_DIR", tmp.path())
+        .output()
+        .expect("run auth reset-2fa");
+    assert!(
+        reset_2fa.status.success(),
+        "expected auth reset-2fa to succeed, stderr: {}",
+        String::from_utf8_lossy(&reset_2fa.stderr)
+    );
 }
 
 #[tokio::test]

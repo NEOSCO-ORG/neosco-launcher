@@ -769,4 +769,221 @@ mod tests {
         );
         rotated_store.close().await;
     }
+
+    #[tokio::test]
+    async fn rotate_master_key_reencrypts_all_encrypted_tables_atomically() {
+        use std::collections::BTreeMap;
+
+        use crate::backups::{unlock_backup_key, unseal_scheduled_key};
+        use crate::fleet::{CreateFleetNodeRequest, create_fleet_node, load_decrypted_fleet_node};
+        use crate::observability::alerts::{
+            AlertWebhookUpsert, WebhookKind, load_alert_target, upsert_alert_webhook,
+        };
+        use crate::observability::otel::{OtelSettings, load_otel_settings, save_otel_settings};
+        use crate::releases::sources::{UpsertReleaseSource, upsert_release_source};
+        use crate::security::config::{
+            GlobalSecOpsConfig, save_global_config, seed_and_load_global_config,
+        };
+        use crate::security::totp::enroll_totp;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(&test_config(tmp.path(), "41000-41999", 16))
+            .await
+            .expect("open store");
+        let old_key = load_or_create_master_key(tmp.path()).expect("old key");
+
+        // Env + DB app + secret
+        store
+            .create_environment(&sample_env("prod", None, vec![]))
+            .await
+            .unwrap();
+        let db_app = sample_app(
+            "db-1",
+            "prod",
+            "primary-db",
+            None,
+            AppKind::Database,
+            vec![],
+        );
+        store.create_app(&db_app).await.unwrap();
+        store
+            .set_secret("prod", "DB_PASS", "db-secret-val")
+            .await
+            .unwrap();
+
+        // Release source token
+        upsert_release_source(
+            store.pool(),
+            &old_key,
+            &UpsertReleaseSource {
+                name: "default".to_owned(),
+                url: "https://registry.example.com".to_owned(),
+                repository: Some("apps".to_owned()),
+                read_token: Some("ak-read-token-123".to_owned()),
+                clear_token: false,
+                is_default: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Backup key
+        unlock_backup_key(&store, &db_app.id, "backup-unlock-pw", Some(&old_key))
+            .await
+            .unwrap();
+
+        // Fleet node relay token
+        let node = create_fleet_node(
+            &store,
+            &old_key,
+            CreateFleetNodeRequest {
+                id: Some("spoke-1".to_owned()),
+                display_name: "Spoke 1".to_owned(),
+                group_name: None,
+                tags: vec![],
+                url: "https://spoke1.example.com".to_owned(),
+                ca_pem: None,
+                allow_insecure_http: false,
+                relay_token: "relay-secret-xyz".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Alert webhook URL + signing secret
+        upsert_alert_webhook(
+            store.pool(),
+            &old_key,
+            &AlertWebhookUpsert {
+                name: "ops-hook".to_owned(),
+                kind: WebhookKind::GenericJson,
+                url: "https://hooks.example.com/notify".to_owned(),
+                signing_secret: Some("hook-signing-secret".to_owned()),
+                events: vec![],
+                cooldown_seconds: 60,
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Admin TOTP secret
+        let enrollment = enroll_totp(store.pool(), &old_key, "neosco-launcher", "admin")
+            .await
+            .unwrap();
+
+        // Encrypted settings (OTEL headers & CrowdSec API key)
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_owned(), "Bearer otel-secret".to_owned());
+        save_otel_settings(
+            store.pool(),
+            &old_key,
+            &OtelSettings {
+                enabled: true,
+                endpoint: "https://otel.example.com".to_owned(),
+                headers,
+                ..OtelSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut sec_cfg = GlobalSecOpsConfig::default();
+        sec_cfg.crowdsec.api_key = Some("crowdsec-lapi-secret".to_owned());
+        save_global_config(&store, &old_key, &sec_cfg)
+            .await
+            .unwrap();
+
+        store.close().await;
+
+        // Rotate master key
+        rotate_master_key(tmp.path())
+            .await
+            .expect("multi-table rotate_master_key");
+        let new_key = load_or_create_master_key(tmp.path()).expect("new key");
+        assert_ne!(old_key.as_bytes(), new_key.as_bytes());
+
+        let rotated = StateStore::open(&test_config(tmp.path(), "41000-41999", 16))
+            .await
+            .unwrap();
+
+        // Verify all tables fail with old_key and decrypt cleanly with new_key
+        assert_eq!(
+            rotated
+                .resolve_secret_for_runtime("prod", "DB_PASS")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("db-secret-val")
+        );
+
+        let rs_enc: String = sqlx::query_scalar(
+            "SELECT encrypted_token FROM release_sources WHERE name = 'default'",
+        )
+        .fetch_one(rotated.pool())
+        .await
+        .unwrap();
+        assert!(open_str(&old_key, &rs_enc).is_err());
+        assert_eq!(open_str(&new_key, &rs_enc).unwrap(), "ak-read-token-123");
+
+        let bk_row =
+            sqlx::query("SELECT encrypted_key, salt_b64 FROM backup_keys WHERE app_id = ?")
+                .bind(&db_app.id)
+                .fetch_one(rotated.pool())
+                .await
+                .unwrap();
+        let bk_enc: String = bk_row.try_get("encrypted_key").unwrap();
+        let bk_salt: String = bk_row.try_get("salt_b64").unwrap();
+        assert!(open_str(&old_key, &bk_enc).is_err());
+        assert!(unseal_scheduled_key(&bk_enc, &bk_salt, &new_key).is_ok());
+
+        let fn_enc: String =
+            sqlx::query_scalar("SELECT encrypted_relay_token FROM fleet_nodes WHERE id = ?")
+                .bind(&node.id)
+                .fetch_one(rotated.pool())
+                .await
+                .unwrap();
+        assert!(open_str(&old_key, &fn_enc).is_err());
+        let decrypted_node = load_decrypted_fleet_node(&rotated, &new_key, &node.id)
+            .await
+            .unwrap();
+        assert_eq!(decrypted_node.relay_token, "relay-secret-xyz");
+
+        let hook_target = load_alert_target(rotated.pool(), &new_key, "ops-hook")
+            .await
+            .unwrap()
+            .expect("hook exists");
+        assert_eq!(hook_target.url, "https://hooks.example.com/notify");
+        assert_eq!(
+            hook_target.signing_secret.as_deref(),
+            Some("hook-signing-secret")
+        );
+
+        let totp_enc: String =
+            sqlx::query_scalar("SELECT totp_secret_encrypted FROM admin_auth WHERE id = 1")
+                .fetch_one(rotated.pool())
+                .await
+                .unwrap();
+        assert!(open_str(&old_key, &totp_enc).is_err());
+        assert_eq!(
+            open_str(&new_key, &totp_enc).unwrap(),
+            enrollment.secret_base32
+        );
+
+        let otel_loaded = load_otel_settings(rotated.pool(), &new_key).await.unwrap();
+        assert_eq!(
+            otel_loaded.headers.get("Authorization").map(String::as_str),
+            Some("Bearer otel-secret")
+        );
+
+        let loaded_sec = seed_and_load_global_config(&rotated, &new_key)
+            .await
+            .unwrap();
+        assert_eq!(
+            loaded_sec.crowdsec.api_key.as_deref(),
+            Some("crowdsec-lapi-secret")
+        );
+
+        rotated.close().await;
+    }
 }

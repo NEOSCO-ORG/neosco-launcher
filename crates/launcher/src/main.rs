@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use clap::{Args, Parser, Subcommand};
 use neosco_launcher::config::LauncherConfig;
@@ -11,9 +12,10 @@ use neosco_launcher::crypto::load_or_create_master_key;
 use neosco_launcher::observability::ObservabilityState;
 use neosco_launcher::observability::logging::LogController;
 use neosco_launcher::proxy::tls::{TlsMode, build_tls_acceptor};
+use neosco_launcher::security::totp::reset_totp;
 use neosco_launcher::server::{self, AppServerState};
 use neosco_launcher::state::{
-    RuntimeInfo, StateStore, remove_runtime_json, reset_all_settings_in_pool,
+    RuntimeInfo, StateStore, now_utc_rfc3339, remove_runtime_json, reset_all_settings_in_pool,
     reset_setting_in_pool, restore_recovery_bundle, rotate_master_key, write_runtime_json,
 };
 use neosco_launcher::supervisor::SupervisorManager;
@@ -175,7 +177,7 @@ async fn main() -> ExitCode {
         }) => not_implemented("service uninstall"),
         Some(Commands::Auth {
             action: AuthAction::Reset2fa,
-        }) => not_implemented("auth reset-2fa"),
+        }) => run_auth_reset_2fa().await,
     }
 }
 
@@ -422,6 +424,9 @@ async fn run_serve(args: ServeArgs, log_controller: LogController) -> ExitCode {
         "neosco-launcher dual listeners started"
     );
 
+    let stop_apps_flag = Arc::clone(&server_state.stop_apps_on_shutdown);
+    let (bg_shutdown_tx, bg_handles) = server::spawn_background_tasks(&server_state);
+
     let serve_result = server::serve_dual(
         admin_listener,
         public_listener,
@@ -431,10 +436,18 @@ async fn run_serve(args: ServeArgs, log_controller: LogController) -> ExitCode {
     )
     .await;
 
+    let _ = bg_shutdown_tx.send(true);
+    for h in bg_handles {
+        let _ = h.await;
+    }
     for t in tls_tasks {
         t.abort();
     }
-    supervisor.shutdown_leaving_children().await;
+    if stop_apps_flag.load(Ordering::Acquire) {
+        let _ = supervisor.stop_all_apps().await;
+    } else {
+        supervisor.shutdown_leaving_children().await;
+    }
     remove_runtime_json(store.data_dir());
     store.close().await;
 
@@ -626,6 +639,56 @@ async fn run_system_restore(bundle: &str, passphrase: Option<String>) -> ExitCod
         }
         Err(err) => {
             eprintln!("system restore failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run_auth_reset_2fa() -> ExitCode {
+    let cfg = match LauncherConfig::from_env() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("configuration error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let pool = match StateStore::open_existing_db_only(&cfg.data_dir).await {
+        Ok(Some(pool)) => pool,
+        Ok(None) => {
+            println!("no state database found; 2FA is not configured");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("failed to open state database: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let res = async {
+        reset_totp(&pool)
+            .await
+            .map_err(|e| format!("failed to reset 2FA: {e}"))?;
+        let now = now_utc_rfc3339();
+        sqlx::query(
+            "INSERT INTO audit_log (ts, actor, action, target, details_json) VALUES (?, 'cli', 'auth.reset_2fa', 'admin_auth', '{}')",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("failed to write audit log: {e}"))?;
+        Ok::<(), String>(())
+    }
+    .await;
+
+    pool.close().await;
+    match res {
+        Ok(()) => {
+            println!("reset admin TOTP 2FA configuration");
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
             ExitCode::FAILURE
         }
     }

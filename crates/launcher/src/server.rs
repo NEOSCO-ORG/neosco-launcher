@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -17,7 +18,6 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
-use chrono::{DateTime, Utc};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as HyperConnBuilder;
 use hyper_util::service::TowerToHyperService;
@@ -27,13 +27,25 @@ use rustls_acme::ResolvesServerCertAcme;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::net::TcpListener;
+use tokio::sync::{Notify, broadcast, watch};
 use uuid::Uuid;
 
+use crate::api::auth::{AuthMode, is_cookie_session_valid};
+use crate::api::{ActivityStreamEvent, build_api_v1_router};
+use crate::backups::BackupScheduler;
 use crate::contracts::app::AppKind;
 use crate::contracts::environment::DesiredState;
 use crate::contracts::manifest::AppManifest;
+use crate::db_tools::QueryCancellationRegistry;
+use crate::deploy::DeployManager;
+use crate::fleet::{
+    FleetOverviewCollector, RelayAuthError, authenticate_relay_request,
+    enforce_relay_depth_one_for_path, seed_relay_defaults_from_env,
+};
+use crate::maintenance::{MaintenanceScope, evaluate_maintenance_for_app};
 use crate::observability::ObservabilityState;
 use crate::observability::metrics::RouteKind;
+use crate::observability::otel::load_otel_settings;
 use crate::proxy::forward::{
     apply_security_response_headers, build_injected_proxy_headers, build_proxy_http_client,
     proxy_http_request, record_non_proxy_metrics, sample_request_body,
@@ -48,7 +60,7 @@ use crate::proxy::ws::{
     proxy_websocket_upgrade,
 };
 use crate::security::{RequestTargetContext, SecurityError, SecurityService};
-use crate::state::StateStore;
+use crate::state::{StateStore, now_utc_rfc3339};
 use crate::supervisor::adoption::ProcessRuntimeState;
 use crate::supervisor::static_files::{StaticServeConfig, serve_static_request};
 use crate::supervisor::{StaticAppSettings, SupervisorManager, load_app_manifest};
@@ -79,6 +91,12 @@ pub struct AppServerState {
     pub observability: Arc<ObservabilityState>,
     pub security: SecurityService,
     pub streams: Arc<StreamingConnectionRegistry>,
+    pub deploy: Arc<DeployManager>,
+    pub queries: Arc<QueryCancellationRegistry>,
+    pub fleet_overview: Arc<FleetOverviewCollector>,
+    pub activity_tx: broadcast::Sender<ActivityStreamEvent>,
+    pub auth_mode: AuthMode,
+    pub fleet_no_proxy: bool,
     pub http_client: reqwest::Client,
     pub admin_token_file: String,
     pub admin_token: String,
@@ -87,6 +105,8 @@ pub struct AppServerState {
     pub tls_active: bool,
     pub acme_resolver: Option<Arc<ResolvesServerCertAcme>>,
     pub canonical_redirect_mode: CanonicalRedirectMode,
+    pub shutdown_notify: Arc<Notify>,
+    pub stop_apps_on_shutdown: Arc<AtomicBool>,
 }
 
 impl AppServerState {
@@ -101,8 +121,22 @@ impl AppServerState {
         acme_resolver: Option<Arc<ResolvesServerCertAcme>>,
     ) -> Result<Self, ServerInitError> {
         let (admin_token_file, admin_token) = ensure_admin_token_file(store.data_dir())?;
+        let _ = seed_relay_defaults_from_env(&store).await;
         let security =
             SecurityService::load(Arc::clone(&store), Arc::clone(&observability)).await?;
+
+        let master_key = observability.master_key_snapshot();
+        if let Ok(otel_cfg) = load_otel_settings(store.pool(), &master_key).await
+            && otel_cfg.enabled
+            && let Err(err) = observability.apply_otel_settings(otel_cfg)
+        {
+            tracing::warn!(error = %err, "failed to apply persisted OpenTelemetry settings");
+        }
+        if let Ok(Some(rec)) = store.get_setting("logLevel").await
+            && let Some(level) = rec.value.as_str()
+        {
+            let _ = observability.set_log_level(level);
+        }
 
         let public_admin_ui = store
             .get_setting("publicAdminUi")
@@ -126,12 +160,27 @@ impl AppServerState {
             CanonicalRedirectMode::NotFound
         };
 
+        let streams = Arc::new(StreamingConnectionRegistry::new());
+        let deploy = Arc::new(DeployManager::new(
+            Arc::clone(&store),
+            Arc::clone(&supervisor),
+            Arc::clone(&observability),
+            Arc::clone(&streams),
+        ));
+        let (activity_tx, _) = broadcast::channel(512);
+
         Ok(Self {
             store,
             supervisor,
             observability,
             security,
-            streams: Arc::new(StreamingConnectionRegistry::new()),
+            streams,
+            deploy,
+            queries: Arc::new(QueryCancellationRegistry::new()),
+            fleet_overview: Arc::new(FleetOverviewCollector::new()),
+            activity_tx,
+            auth_mode: AuthMode::from_env(),
+            fleet_no_proxy: false,
             http_client: build_proxy_http_client(),
             admin_token_file,
             admin_token,
@@ -140,7 +189,24 @@ impl AppServerState {
             tls_active,
             acme_resolver,
             canonical_redirect_mode,
+            shutdown_notify: Arc::new(Notify::new()),
+            stop_apps_on_shutdown: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn with_auth_mode(mut self, mode: AuthMode) -> Self {
+        self.auth_mode = mode;
+        self
+    }
+
+    pub fn with_deploy(mut self, deploy: Arc<DeployManager>) -> Self {
+        self.deploy = deploy;
+        self
+    }
+
+    pub fn with_fleet_no_proxy(mut self, no_proxy: bool) -> Self {
+        self.fleet_no_proxy = no_proxy;
+        self
     }
 }
 
@@ -300,11 +366,13 @@ async fn simple_readyz(State(state): State<SimpleServerState>) -> StatusCode {
 
 /// Builds the full Axum router for the loopback admin listener (`127.0.0.1:<admin-port>`).
 pub fn build_admin_router(state: AppServerState) -> Router {
+    let api_router = build_api_v1_router(state.clone(), true);
     Router::new()
         .route("/neosco-launcher/healthz", get(admin_healthz))
         .route("/neosco-launcher/readyz", get(admin_readyz))
         .route("/neosco-launcher/status", get(admin_status))
         .route("/neosco-launcher/metrics", get(admin_metrics))
+        .nest("/neosco-launcher/api/v1", api_router)
         .route("/neosco-launcher/tools", get(ui_assets::serve_index))
         .route("/neosco-launcher", get(ui_assets::serve_index))
         .route("/neosco-launcher/", get(ui_assets::serve_index))
@@ -415,13 +483,29 @@ async fn admin_ui_asset(AxumPath(path): AxumPath<String>) -> Response {
     ui_assets::serve_asset(AxumPath(path)).await
 }
 
+#[derive(Clone)]
+struct PublicRouterState {
+    server: AppServerState,
+    api_router: Router,
+}
+
 /// Builds the Axum router for the public listener (`:80`/`:443`/`:8080`), enforcing full SecOps
 /// guards, §6 domain/alias/fallback routing, static SPA serving, HTTP/SSE proxy, and WebSockets.
 pub fn build_public_router(state: AppServerState) -> Router {
+    let api_router = Router::new()
+        .nest(
+            "/neosco-launcher/api/v1",
+            build_api_v1_router(state.clone(), false),
+        )
+        .with_state(state.clone());
+    let pub_state = PublicRouterState {
+        server: state,
+        api_router,
+    };
     Router::new()
         .route("/", any(public_dispatch))
         .route("/{*path}", any(public_dispatch))
-        .with_state(state)
+        .with_state(pub_state)
 }
 
 /// Builds an HTTP-to-HTTPS redirect router for port 80 when TLS is active, keeping
@@ -455,7 +539,11 @@ pub fn build_http_redirect_router(state: AppServerState, https_port: Option<u16>
     })
 }
 
-async fn public_dispatch(State(state): State<AppServerState>, req: Request<Body>) -> Response {
+async fn public_dispatch(
+    State(pub_state): State<PublicRouterState>,
+    req: Request<Body>,
+) -> Response {
+    let state = &pub_state.server;
     let start = Instant::now();
     let peer_ip = extract_peer_ip(&req);
 
@@ -478,8 +566,8 @@ async fn public_dispatch(State(state): State<AppServerState>, req: Request<Body>
         .unwrap_or_else(|| "/".to_owned());
     let headers = parts.headers.clone();
 
-    let is_valid_relay = false; // Wired in Step 12.
-    let is_admin_session = false; // Wired in Step 9.
+    let is_valid_relay = false;
+    let is_admin_session = false;
 
     let resolved = match state
         .security
@@ -598,8 +686,11 @@ async fn public_dispatch(State(state): State<AppServerState>, req: Request<Body>
     ) {
         RouteResolution::Reserved => {
             handle_reserved_public_route(
-                &state,
+                &pub_state,
                 &resolved,
+                peer_ip,
+                parts,
+                body,
                 &method,
                 &path,
                 query.as_deref(),
@@ -654,7 +745,7 @@ async fn public_dispatch(State(state): State<AppServerState>, req: Request<Body>
         }
         RouteResolution::Matched(route) => {
             handle_matched_app_route(
-                &state,
+                state,
                 &resolved,
                 &route,
                 &mut parts,
@@ -670,15 +761,20 @@ async fn public_dispatch(State(state): State<AppServerState>, req: Request<Body>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_reserved_public_route(
-    state: &AppServerState,
+    pub_state: &PublicRouterState,
     resolved: &crate::security::ResolvedClientContext,
+    peer_ip: IpAddr,
+    mut parts: axum::http::request::Parts,
+    body: Body,
     method: &Method,
     path: &str,
     query: Option<&str>,
     headers: &HeaderMap,
     start: Instant,
 ) -> Response {
+    let state = &pub_state.server;
     if path == "/neosco-launcher/healthz" {
         record_non_proxy_metrics(
             &state.observability,
@@ -756,6 +852,45 @@ async fn handle_reserved_public_route(
         return resp;
     }
 
+    if path == "/neosco-launcher/api/v1/public/status" {
+        let target = RequestTargetContext {
+            env_slug: None,
+            app_name: None,
+            is_admin_listener: false,
+            is_admin_authenticated: false,
+            is_valid_relay: false,
+            is_bypassed_probe_or_acme: false,
+            maintenance_active: false,
+            maintenance_scope: None,
+            maintenance_message: None,
+            maintenance_retry_after: None,
+            maintenance_allowed_ips: &[],
+            tls_active: state.tls_active,
+        };
+        let outcome = match state
+            .security
+            .evaluate_stages(resolved, &target, method, path, query, headers, None)
+            .await
+        {
+            Ok(o) => o,
+            Err(resp) => return resp,
+        };
+        parts.extensions.insert(resolved.clone());
+        let mut resp =
+            dispatch_into_router(&pub_state.api_router, Request::from_parts(parts, body)).await;
+        apply_security_response_headers(resp.headers_mut(), &outcome);
+        record_non_proxy_metrics(
+            &state.observability,
+            "_launcher",
+            "_status",
+            RouteKind::status,
+            method,
+            resp.status(),
+            start.elapsed(),
+        );
+        return resp;
+    }
+
     let public_admin_ui = state
         .store
         .get_setting("publicAdminUi")
@@ -764,6 +899,125 @@ async fn handle_reserved_public_route(
         .flatten()
         .and_then(|r| r.value.as_bool())
         .unwrap_or(state.public_admin_ui);
+
+    let is_api_v1 =
+        path == "/neosco-launcher/api/v1" || path.starts_with("/neosco-launcher/api/v1/");
+
+    if is_api_v1 {
+        let has_bearer = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("bearer "));
+
+        // Check spoke remote relay auth even when `publicAdminUi == false`.
+        if has_bearer && !verify_admin_token(headers, &state.admin_token) {
+            match authenticate_relay_request(
+                &state.store,
+                &state.security,
+                headers,
+                peer_ip,
+                method,
+                path,
+            )
+            .await
+            {
+                Ok(relay_principal) => {
+                    if let Err(resp) = enforce_relay_depth_one_for_path(true, path) {
+                        record_non_proxy_metrics(
+                            &state.observability,
+                            "_launcher",
+                            "_relay",
+                            RouteKind::admin,
+                            method,
+                            resp.status(),
+                            start.elapsed(),
+                        );
+                        return resp;
+                    }
+                    let target = RequestTargetContext {
+                        env_slug: None,
+                        app_name: None,
+                        is_admin_listener: false,
+                        is_admin_authenticated: false,
+                        is_valid_relay: true,
+                        is_bypassed_probe_or_acme: false,
+                        maintenance_active: false,
+                        maintenance_scope: None,
+                        maintenance_message: None,
+                        maintenance_retry_after: None,
+                        maintenance_allowed_ips: &[],
+                        tls_active: state.tls_active,
+                    };
+                    let outcome = match state
+                        .security
+                        .evaluate_stages(resolved, &target, method, path, query, headers, None)
+                        .await
+                    {
+                        Ok(o) => o,
+                        Err(resp) => return resp,
+                    };
+                    parts.extensions.insert(resolved.clone());
+                    parts.extensions.insert(relay_principal);
+                    let mut resp = dispatch_into_router(
+                        &pub_state.api_router,
+                        Request::from_parts(parts, body),
+                    )
+                    .await;
+                    apply_security_response_headers(resp.headers_mut(), &outcome);
+                    record_non_proxy_metrics(
+                        &state.observability,
+                        "_launcher",
+                        "_relay",
+                        RouteKind::admin,
+                        method,
+                        resp.status(),
+                        start.elapsed(),
+                    );
+                    return resp;
+                }
+                Err(RelayAuthError::Disabled) if !public_admin_ui => {
+                    let req_id = Uuid::new_v4().to_string();
+                    let resp = state
+                        .security
+                        .render_error_response(
+                            StatusCode::NOT_FOUND,
+                            None,
+                            None,
+                            "Not Found",
+                            "Public admin UI and remote relay are disabled.",
+                            &req_id,
+                            None,
+                            headers,
+                        )
+                        .await;
+                    record_non_proxy_metrics(
+                        &state.observability,
+                        "_launcher",
+                        "_admin",
+                        RouteKind::admin,
+                        method,
+                        resp.status(),
+                        start.elapsed(),
+                    );
+                    return resp;
+                }
+                Err(RelayAuthError::Disabled) => {}
+                Err(err) => {
+                    let resp = err.into_response();
+                    record_non_proxy_metrics(
+                        &state.observability,
+                        "_launcher",
+                        "_relay",
+                        RouteKind::admin,
+                        method,
+                        resp.status(),
+                        start.elapsed(),
+                    );
+                    return resp;
+                }
+            }
+        }
+    }
 
     if !public_admin_ui {
         let req_id = Uuid::new_v4().to_string();
@@ -823,11 +1077,18 @@ async fn handle_reserved_public_route(
         return resp;
     }
 
+    let is_admin_authenticated = if is_api_v1 {
+        verify_admin_token(headers, &state.admin_token)
+            || is_cookie_session_valid(state, headers).await
+    } else {
+        false
+    };
+
     let target = RequestTargetContext {
         env_slug: None,
         app_name: None,
         is_admin_listener: false,
-        is_admin_authenticated: false,
+        is_admin_authenticated,
         is_valid_relay: false,
         is_bypassed_probe_or_acme: false,
         maintenance_active: false,
@@ -858,7 +1119,10 @@ async fn handle_reserved_public_route(
         }
     };
 
-    let mut resp = if path == "/neosco-launcher"
+    let mut resp = if is_api_v1 {
+        parts.extensions.insert(resolved.clone());
+        dispatch_into_router(&pub_state.api_router, Request::from_parts(parts, body)).await
+    } else if path == "/neosco-launcher"
         || path == "/neosco-launcher/"
         || path == "/neosco-launcher/tools"
     {
@@ -886,6 +1150,17 @@ async fn handle_reserved_public_route(
     resp
 }
 
+async fn dispatch_into_router(router: &Router, req: Request<Body>) -> Response {
+    let mut svc = router.clone();
+    let _ = std::future::poll_fn(|cx| {
+        <Router as tower::Service<Request<Body>>>::poll_ready(&mut svc, cx)
+    })
+    .await;
+    <Router as tower::Service<Request<Body>>>::call(&mut svc, req)
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_matched_app_route(
     state: &AppServerState,
@@ -902,7 +1177,20 @@ async fn handle_matched_app_route(
     let env_slug = route.environment.slug.as_str();
     let app_name = route.app.name.as_str();
 
-    let maint = resolve_active_maintenance(&state.store, env_slug, app_name).await;
+    let maint = match evaluate_maintenance_for_app(
+        &state.store,
+        env_slug,
+        app_name,
+        Some(resolved.client_ip),
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err(err) => {
+            tracing::warn!(env = %env_slug, app = %app_name, error = %err, "failed to evaluate maintenance");
+            crate::maintenance::MaintenanceDecision::inactive()
+        }
+    };
     let target = RequestTargetContext {
         env_slug: Some(env_slug),
         app_name: Some(app_name),
@@ -911,9 +1199,9 @@ async fn handle_matched_app_route(
         is_valid_relay: false,
         is_bypassed_probe_or_acme: false,
         maintenance_active: maint.active,
-        maintenance_scope: maint.scope,
+        maintenance_scope: maint.scope.map(MaintenanceScope::as_str),
         maintenance_message: maint.message.as_deref(),
-        maintenance_retry_after: maint.retry_after,
+        maintenance_retry_after: maint.retry_after_seconds,
         maintenance_allowed_ips: &maint.allowed_ips,
         tls_active: state.tls_active,
     };
@@ -1261,73 +1549,6 @@ async fn handle_matched_app_route(
     }
 }
 
-struct ActiveMaintenanceInfo {
-    active: bool,
-    scope: Option<&'static str>,
-    message: Option<String>,
-    retry_after: Option<u64>,
-    allowed_ips: Vec<String>,
-}
-
-async fn resolve_active_maintenance(
-    store: &StateStore,
-    env_slug: &str,
-    app_name: &str,
-) -> ActiveMaintenanceInfo {
-    let now = Utc::now();
-
-    if let Ok(Some(app_maint)) = store.get_app_maintenance(env_slug, app_name).await
-        && app_maint.enabled
-    {
-        let after_start = app_maint
-            .starts_at
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_none_or(|dt| now >= dt.with_timezone(&Utc));
-        let before_end = app_maint
-            .ends_at
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_none_or(|dt| now < dt.with_timezone(&Utc));
-        if after_start && before_end {
-            return ActiveMaintenanceInfo {
-                active: true,
-                scope: Some("application"),
-                message: app_maint.message,
-                retry_after: Some(app_maint.retry_after_seconds),
-                allowed_ips: app_maint.allowed_ips,
-            };
-        }
-    }
-
-    if let Ok(windows) = store.list_maintenance_windows(env_slug).await {
-        for win in windows {
-            if let (Ok(start), Ok(end)) = (
-                DateTime::parse_from_rfc3339(&win.starts_at),
-                DateTime::parse_from_rfc3339(&win.ends_at),
-            ) && now >= start.with_timezone(&Utc)
-                && now < end.with_timezone(&Utc)
-            {
-                return ActiveMaintenanceInfo {
-                    active: true,
-                    scope: Some("environment"),
-                    message: win.message,
-                    retry_after: Some(300),
-                    allowed_ips: win.allowed_ips,
-                };
-            }
-        }
-    }
-
-    ActiveMaintenanceInfo {
-        active: false,
-        scope: None,
-        message: None,
-        retry_after: None,
-        allowed_ips: Vec::new(),
-    }
-}
-
 fn resolve_static_root_dir(
     data_dir: &Path,
     env_slug: &str,
@@ -1505,6 +1726,9 @@ pub async fn serve_dual(
         () = shutdown_signal() => {
             let _ = shutdown_tx.send(true);
         }
+        () = state.shutdown_notify.notified() => {
+            let _ = shutdown_tx.send(true);
+        }
     }
 
     if let Some(h) = public_handle {
@@ -1515,6 +1739,126 @@ pub async fn serve_dual(
     }
 
     Ok(())
+}
+
+/// Spawns background maintenance tasks alongside `serve_dual`:
+/// - `BackupScheduler` (every 15s)
+/// - periodic expired-ban pruning, CrowdSec bouncer sync, and expired auth session cleanup
+/// - periodic SQLite audit log retention pruning (`90d` default) + incremental vacuum
+pub fn spawn_background_tasks(
+    state: &AppServerState,
+) -> (watch::Sender<bool>, Vec<tokio::task::JoinHandle<()>>) {
+    let mut handles = Vec::new();
+
+    let scheduler = Arc::new(BackupScheduler::new(Arc::clone(&state.store)));
+    let (backup_tx, backup_handle) = scheduler.spawn();
+    handles.push(backup_handle);
+
+    let (bg_tx, bg_rx) = watch::channel(false);
+
+    // Periodic security maintenance: expired bans, CrowdSec sync, expired auth sessions.
+    {
+        let sec_state = state.clone();
+        let mut rx = bg_rx.clone();
+        handles.push(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_crowdsec_poll = Instant::now() - Duration::from_secs(3600);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        let _ = sec_state.security.prune_expired_bans().await;
+                        let now = now_utc_rfc3339();
+                        let _ = sqlx::query("DELETE FROM auth_sessions WHERE expires_at <= ?")
+                            .bind(&now)
+                            .execute(sec_state.store.pool())
+                            .await;
+                        let _ = sqlx::query("DELETE FROM auth_one_time_tokens WHERE expires_at <= ?")
+                            .bind(&now)
+                            .execute(sec_state.store.pool())
+                            .await;
+
+                        let cfg = sec_state.security.global_config().await;
+                        if cfg.crowdsec.enabled {
+                            let poll_every = Duration::from_secs(cfg.crowdsec.poll_interval_seconds.max(1));
+                            if last_crowdsec_poll.elapsed() >= poll_every {
+                                last_crowdsec_poll = Instant::now();
+                                if let Err(err) = sec_state.security.sync_crowdsec_once().await {
+                                    tracing::warn!(error = %err, "CrowdSec bouncer sync error");
+                                }
+                            }
+                        }
+                    }
+                    changed = rx.changed() => {
+                        if changed.is_err() || *rx.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }));
+    }
+
+    // Periodic audit log retention pruning + SQLite incremental vacuum.
+    {
+        let audit_state = state.clone();
+        let mut rx = bg_rx;
+        handles.push(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(3600));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        let retain_days = audit_state
+                            .store
+                            .get_setting("auditRetentionDays")
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|r| r.value.as_u64())
+                            .and_then(|d| u32::try_from(d).ok())
+                            .unwrap_or(90);
+                        let export_path = audit_state
+                            .store
+                            .get_setting("auditExportJsonlPath")
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|r| r.value.as_str().map(std::path::PathBuf::from));
+                        if let Err(err) = audit_state
+                            .store
+                            .prune_audit(retain_days, export_path.as_deref())
+                            .await
+                        {
+                            tracing::warn!(error = %err, "audit log retention pruning failed");
+                        }
+                        if let Err(err) = audit_state.store.incremental_vacuum().await {
+                            tracing::warn!(error = %err, "SQLite incremental vacuum failed");
+                        }
+                    }
+                    changed = rx.changed() => {
+                        if changed.is_err() || *rx.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }));
+    }
+
+    // Bridge bg_tx cancellation to backup_tx when bg_tx is dropped or signalled via helper.
+    let (master_tx, mut master_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        while !*master_rx.borrow() {
+            if master_rx.changed().await.is_err() {
+                break;
+            }
+        }
+        let _ = backup_tx.send(true);
+        let _ = bg_tx.send(true);
+    });
+
+    (master_tx, handles)
 }
 
 pub async fn shutdown_signal() {

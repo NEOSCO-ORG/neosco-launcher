@@ -1,8 +1,15 @@
+pub mod api;
+pub mod backups;
 pub mod config;
 pub mod contracts;
 pub mod crypto;
+pub mod db_tools;
+pub mod deploy;
+pub mod fleet;
+pub mod maintenance;
 pub mod observability;
 pub mod proxy;
+pub mod releases;
 pub mod security;
 pub mod server;
 pub mod state;

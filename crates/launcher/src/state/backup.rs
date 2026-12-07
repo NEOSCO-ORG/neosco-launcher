@@ -253,6 +253,15 @@ pub async fn restore_recovery_bundle(
     Ok(())
 }
 
+fn reencrypt_str(
+    old_key: &MasterKey,
+    new_key: &MasterKey,
+    ciphertext: &str,
+) -> Result<String, StateError> {
+    let plaintext = open_str(old_key, ciphertext)?;
+    Ok(seal_str(new_key, &plaintext)?)
+}
+
 /// Rotates the file-backed master encryption key and atomically re-encrypts all encrypted rows in
 /// `state.db` within a single SQLite transaction.
 ///
@@ -271,18 +280,17 @@ pub async fn rotate_master_key(data_dir: &Path) -> Result<(), StateError> {
 
     let result: Result<(), StateError> = async {
         let mut tx = pool.begin().await?;
-        let rows = sqlx::query("SELECT environment, name, encrypted_value FROM secrets")
+        let now = now_utc_rfc3339();
+
+        // 1. secrets.encrypted_value
+        let secret_rows = sqlx::query("SELECT environment, name, encrypted_value FROM secrets")
             .fetch_all(&mut *tx)
             .await?;
-
-        let now = now_utc_rfc3339();
-        for row in rows {
+        for row in secret_rows {
             let environment: String = row.try_get("environment")?;
             let name: String = row.try_get("name")?;
             let encrypted_value: String = row.try_get("encrypted_value")?;
-
-            let plaintext = open_str(&old_key, &encrypted_value)?;
-            let re_encrypted = seal_str(&new_key, &plaintext)?;
+            let re_encrypted = reencrypt_str(&old_key, &new_key, &encrypted_value)?;
 
             sqlx::query(
                 "UPDATE secrets SET encrypted_value = ?, updated_at = ? \
@@ -294,6 +302,135 @@ pub async fn rotate_master_key(data_dir: &Path) -> Result<(), StateError> {
             .bind(&name)
             .execute(&mut *tx)
             .await?;
+        }
+
+        // 2. alert_webhooks.encrypted_url & alert_webhooks.encrypted_secret
+        let webhook_rows =
+            sqlx::query("SELECT name, encrypted_url, encrypted_secret FROM alert_webhooks")
+                .fetch_all(&mut *tx)
+                .await?;
+        for row in webhook_rows {
+            let name: String = row.try_get("name")?;
+            let encrypted_url: String = row.try_get("encrypted_url")?;
+            let encrypted_secret: Option<String> = row.try_get("encrypted_secret")?;
+
+            let new_url = reencrypt_str(&old_key, &new_key, &encrypted_url)?;
+            let new_secret = match encrypted_secret {
+                Some(ref s) if !s.is_empty() => Some(reencrypt_str(&old_key, &new_key, s)?),
+                other => other,
+            };
+
+            sqlx::query(
+                "UPDATE alert_webhooks SET encrypted_url = ?, encrypted_secret = ?, updated_at = ? \
+                 WHERE name = ?",
+            )
+            .bind(&new_url)
+            .bind(&new_secret)
+            .bind(&now)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // 3. admin_auth.totp_secret_encrypted
+        let auth_rows = sqlx::query(
+            "SELECT id, totp_secret_encrypted FROM admin_auth WHERE totp_secret_encrypted IS NOT NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in auth_rows {
+            let id: i64 = row.try_get("id")?;
+            let encrypted_totp: String = row.try_get("totp_secret_encrypted")?;
+            if encrypted_totp.is_empty() {
+                continue;
+            }
+            let re_encrypted = reencrypt_str(&old_key, &new_key, &encrypted_totp)?;
+            sqlx::query("UPDATE admin_auth SET totp_secret_encrypted = ?, updated_at = ? WHERE id = ?")
+                .bind(&re_encrypted)
+                .bind(&now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        // 4. release_sources.encrypted_token
+        let source_rows = sqlx::query(
+            "SELECT name, encrypted_token FROM release_sources WHERE encrypted_token IS NOT NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in source_rows {
+            let name: String = row.try_get("name")?;
+            let encrypted_token: String = row.try_get("encrypted_token")?;
+            if encrypted_token.is_empty() {
+                continue;
+            }
+            let re_encrypted = reencrypt_str(&old_key, &new_key, &encrypted_token)?;
+            sqlx::query(
+                "UPDATE release_sources SET encrypted_token = ?, updated_at = ? WHERE name = ?",
+            )
+            .bind(&re_encrypted)
+            .bind(&now)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // 5. backup_keys.encrypted_key
+        let backup_key_rows = sqlx::query("SELECT app_id, encrypted_key FROM backup_keys")
+            .fetch_all(&mut *tx)
+            .await?;
+        for row in backup_key_rows {
+            let app_id: String = row.try_get("app_id")?;
+            let encrypted_key: String = row.try_get("encrypted_key")?;
+            let re_encrypted = reencrypt_str(&old_key, &new_key, &encrypted_key)?;
+            sqlx::query("UPDATE backup_keys SET encrypted_key = ?, updated_at = ? WHERE app_id = ?")
+                .bind(&re_encrypted)
+                .bind(&now)
+                .bind(&app_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        // 6. fleet_nodes.encrypted_relay_token
+        let fleet_rows = sqlx::query("SELECT id, encrypted_relay_token FROM fleet_nodes")
+            .fetch_all(&mut *tx)
+            .await?;
+        for row in fleet_rows {
+            let id: String = row.try_get("id")?;
+            let encrypted_relay_token: String = row.try_get("encrypted_relay_token")?;
+            let re_encrypted = reencrypt_str(&old_key, &new_key, &encrypted_relay_token)?;
+            sqlx::query(
+                "UPDATE fleet_nodes SET encrypted_relay_token = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&re_encrypted)
+            .bind(&now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // 7. Encrypted JSON string values in settings (OTEL exporter headers, CrowdSec LAPI key)
+        let encrypted_setting_rows = sqlx::query(
+            "SELECT key, value FROM settings \
+             WHERE key IN ('otelExporterHeadersEncrypted', 'secopsCrowdsecApiKeyEncrypted')",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in encrypted_setting_rows {
+            let key: String = row.try_get("key")?;
+            let raw_val: String = row.try_get("value")?;
+            let json_val: serde_json::Value = serde_json::from_str(&raw_val)?;
+            if let Some(sealed) = json_val.as_str().filter(|s| !s.is_empty()) {
+                let re_encrypted = reencrypt_str(&old_key, &new_key, sealed)?;
+                let new_json = serde_json::to_string(&re_encrypted)?;
+                sqlx::query("UPDATE settings SET value = ?, updated_at = ? WHERE key = ?")
+                    .bind(&new_json)
+                    .bind(&now)
+                    .bind(&key)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
 
         tx.commit().await?;
