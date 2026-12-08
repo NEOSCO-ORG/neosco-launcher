@@ -3242,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "neosco-launcher"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "neosco-launcher-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "serde",

@@ -9,7 +9,8 @@
 
 ## 1. Current State Snapshot
 
-- **Latest Published Release:** `v0.1.0` (GitHub Release at tag `v0.1.0` → commit `d5069e9`, workflow run `47985374202`).
+- **Latest Release:** `v0.1.1` (tag `v0.1.1`, cut from the functional-fix commit `6905d3c`; release workflow verification was in progress when this file was committed). It ships the Tools/Workspace/desktop fix waves and **no P0 security item** (P0 moves to `v0.1.2`).
+- **Previous Published Release:** `v0.1.0` (GitHub Release at tag `v0.1.0` → commit `d5069e9`, workflow run `47985374202`).
   - **All 9 Release Jobs Passed (0 warnings / 0 Node 20 deprecations):**
     - `Verify Version Parity & UI Zero-CDN`
     - `Headless Engine` (`linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-universal`)
@@ -19,12 +20,12 @@
     - Headless: `neosco-launcher-linux-x86_64.tar.gz`, `neosco-launcher-linux-aarch64.tar.gz`, `neosco-launcher-windows-x86_64.zip`, `neosco-launcher-macos-universal.tar.gz`
     - Desktop: `Neosco.Launcher_0.1.0_amd64.deb`, `Neosco.Launcher-0.1.0-1.x86_64.rpm`, `Neosco.Launcher_0.1.0_amd64.AppImage`, `Neosco.Launcher_0.1.0_universal.dmg`, `Neosco.Launcher_0.1.0_x64-setup.exe`, `Neosco.Launcher_0.1.0_x64_en-US.msi`
     - Metadata: `SHA256SUMS.txt`, `latest.json` *(Note: `MINISIGN_SECRET_KEY` is not yet configured in GitHub Secrets, so `.sig` generation is cleanly skipped and `latest.json` omits `signatureUrl` until signing keys are added.)*
-- **Latest CI Status (`main`):** All 5 jobs passing with zero warnings (`UI`, `Desktop Check (Linux)`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`, `Rust (macos-latest)`).
+- **Latest CI Status (`main`):** Re-verify after the `v0.1.1` push; the release workflow is the authoritative gate for the tag.
 - **Verified Local Test Counts:**
-  - Rust engine (`crates/launcher`): **155 passed** (`144` unit + `4` `api_integration` + `7` `server_integration`), Linux + `x86_64-pc-windows-gnu` Clippy `-D warnings` clean.
-  - Embedded UI (`ui/`): **18 passed** (`theme.test.ts` 4, `App.test.tsx` 12, `Tools.test.tsx` 2), `tsc`, `eslint`, Vite build, zero-CDN + circular-chunk + `jsdom` production bundle boot check all clean.
+  - Rust engine (`crates/launcher`): **160 passed** (`149` unit + `4` `api_integration` + `7` `server_integration`), Linux Clippy `-D warnings` clean.
+  - Embedded UI (`ui/`): **28 passed** (`theme.test.ts` 4, `App.test.tsx` 12, `Tools.test.tsx` 2, `ToolsSections.test.tsx` 6, `WorkspaceFlows.test.tsx` 4), `tsc`, `eslint`, Vite build, zero-CDN + circular-chunk + `jsdom` production bundle boot check all clean.
   - Desktop shell (`desktop/src-tauri`): **2 passed**, `cargo check` + `cargo clippy --all-targets -- -D warnings` clean.
-  - Version parity (`scripts/check-version-parity.mjs`): `Cargo.toml` = `desktop/src-tauri/tauri.conf.json` = `ui/package.json` = `0.1.0`.
+  - Version parity (`scripts/check-version-parity.mjs`): `Cargo.toml` = `desktop/src-tauri/tauri.conf.json` = `ui/package.json` = `0.1.1`.
 
 ---
 
@@ -77,7 +78,7 @@
 
 ---
 
-## 4. Active Next Backlog (`v0.1.1` — Approved in `/grill-me` on 2026-12-08)
+## 4. Active Next Backlog (`v0.1.2` — P0 gate; content carried from the planned `v0.1.1`)
 
 > **Superseding priority (2026-12-08 audit):** Implement [docs/plans/gap-remediation.md](plans/gap-remediation.md) in phase order. Its P0 security fixes (public-listener routing, signed self-update, admin Host/Origin checks) remain required; by product-owner direction they are deferred to `v0.1.2` and do **not** ship in `v0.1.1` (functional fix waves only). Accepted risk AR-1 (default `auth=none` + public admin UI allows first-run takeover) is recorded there.
 
@@ -106,11 +107,13 @@ All design decisions for `v0.1.1` are finalized in [docs/SPEC.md](SPEC.md) (§7,
    - **`ui/src/api/client.ts`**, **`ui/src/components/TopBar.tsx` / `EnvironmentPane.tsx` / `ToolsView.tsx`**: Show a clear **"Zero-downtime reload all drifted"** button whenever one or more apps have `pendingReload: true`, plus a host-service version mismatch banner when signaled.
    - **Tests:** Rust unit/API integration tests for `LAUNCH_CONTRACT_VERSION` drift and `/apps/reload-drifted` (parallel reload + single-instance skip); Vitest UI test for the bulk reload button.
 
-4. **Release `v0.1.1`:** Bump `0.1.0` → `0.1.1` in `Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, and `ui/package.json` (`node scripts/check-version-parity.mjs`), verify full local & CI suites, tag `v0.1.1`, and verify all 9 Release jobs + published assets.
+4. **Release `v0.1.2`:** Complete the P0 items first; bump `0.1.1` → `0.1.2` in `Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, and `ui/package.json` (`node scripts/check-version-parity.mjs`), verify full local & CI suites, tag `v0.1.2`, and verify all 9 Release jobs + published assets.
 
 ---
 
 ## 5. Chronological Milestone Log
+
+- **2026-12-08 — `v0.1.1` functional release (`6905d3c`):** Shipped the Tools, Workspace and desktop fix waves before P0 by product-owner direction. Added typed security-rule editing, safe rule loading/validation, two-step TOTP + QR, Observability/Backups fixes, environment settings/import, app delete, secret grants, portable Doctor view, workspace auto-refresh, log/event dedupe, Oracle driver checksum + symlink extraction fixes, OTel write-only retention, desktop download/external-link handling, and close-to-tray with Dock/tray reopen. Renamed the narrow viewport mode to `compact` and made the zero-CDN check exit after the jsdom mount. P0 remains the gate for `v0.1.2`; no P0 security item is in this release.
 
 - **2026-12-07 — Steps 1–2 (`12dfea8`):** Workspace contracts, crypto, WAL SQLite state, Mantine Ocean UI scaffold, Tauri scaffold, CI.
 - **2026-12-07 — Steps 3–6 (`ffc04a5`, `8b3fd45`, `49d1a9b`):** Supervisor, dual-listener proxy/TLS, observability/alerts, pure-Rust SecOps/WAF/TOTP.
