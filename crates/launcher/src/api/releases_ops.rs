@@ -1,16 +1,18 @@
-use std::time::Duration;
+use std::path::PathBuf;
 
 use axum::Json;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::releases::archive::{InstalledArtifact, list_installed_artifacts};
 use crate::releases::sources::{
     ReleaseSourceSummary, ReleaseSourceTestResult, UpsertReleaseSource, delete_release_source,
     get_release_source, list_release_sources, test_release_source, upsert_release_source,
+};
+use crate::self_update::{
+    SelfUpdateError, check_for_launcher_update, download_verify_and_install_update,
 };
 use crate::server::AppServerState;
 use crate::state::now_utc_rfc3339;
@@ -333,20 +335,6 @@ pub async fn list_artifacts(
     Ok(Json(all))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LatestManifest {
-    version: String,
-    #[serde(default)]
-    download_url: Option<String>,
-    #[serde(default)]
-    sha256: Option<String>,
-    #[serde(default)]
-    signature_url: Option<String>,
-    #[serde(default)]
-    notes: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherUpdateCheckResponse {
@@ -360,7 +348,46 @@ pub struct LauncherUpdateCheckResponse {
     pub download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     pub message: String,
+}
+
+fn map_self_update_err(err: SelfUpdateError) -> ApiError {
+    match &err {
+        SelfUpdateError::InvalidManifest(_) => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "INVALID_UPDATE_MANIFEST",
+            err.to_string(),
+        ),
+        SelfUpdateError::Http(_) => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "UPDATE_FEED_ERROR",
+            err.to_string(),
+        ),
+        SelfUpdateError::Sha256Mismatch(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "UPDATE_SHA256_MISMATCH",
+            err.to_string(),
+        ),
+        SelfUpdateError::SignatureVerificationFailed(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "UPDATE_SIGNATURE_FAILED",
+            err.to_string(),
+        ),
+        SelfUpdateError::SelfCheckFailed(_) => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "UPDATE_SELF_CHECK_FAILED",
+            err.to_string(),
+        ),
+        _ => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SELF_UPDATE_ERROR",
+            err.to_string(),
+        ),
+    }
 }
 
 pub async fn check_launcher_update(
@@ -370,12 +397,15 @@ pub async fn check_launcher_update(
     let current = env!("CARGO_PKG_VERSION").to_owned();
     let checked_at = now_utc_rfc3339();
 
-    let Some(update_url) = cfg
+    let env_url = std::env::var("NEOSCO_UPDATE_URL").ok();
+    let update_url = cfg
         .update_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    else {
+        .or_else(|| env_url.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
+    let Some(feed_url) = update_url else {
         return Ok(Json(LauncherUpdateCheckResponse {
             current_version: current,
             update_available: false,
@@ -384,65 +414,27 @@ pub async fn check_launcher_update(
             checked_at,
             download_url: None,
             sha256: None,
+            signature_url: None,
+            notes: None,
             message: "No launcher self-update feed URL configured.".to_owned(),
         }));
     };
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "HTTP_CLIENT_ERROR",
-                e.to_string(),
-            )
-        })?;
-
-    let resp = client.get(update_url).send().await.map_err(|e| {
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "UPDATE_FEED_UNREACHABLE",
-            format!("failed to fetch update manifest: {}", e.without_url()),
-        )
-    })?;
-    if !resp.status().is_success() {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "UPDATE_FEED_ERROR",
-            format!("update feed returned HTTP {}", resp.status().as_u16()),
-        ));
-    }
-
-    let manifest: LatestManifest = resp.json().await.map_err(|e| {
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "INVALID_UPDATE_MANIFEST",
-            format!("invalid latest.json manifest: {e}"),
-        )
-    })?;
-
-    let update_available = is_newer_semver(&manifest.version, &current);
-    let message = if update_available {
-        format!("Launcher update {} is available.", manifest.version)
-    } else {
-        "Launcher is up to date.".to_owned()
-    };
+    let (outcome, _manifest) = check_for_launcher_update(feed_url, &current, true)
+        .await
+        .map_err(map_self_update_err)?;
 
     Ok(Json(LauncherUpdateCheckResponse {
-        current_version: current,
-        update_available,
-        available_version: if update_available {
-            Some(manifest.version)
-        } else {
-            None
-        },
+        current_version: outcome.current_version,
+        update_available: outcome.update_available,
+        available_version: outcome.available_version,
         channel: cfg.update_channel,
         checked_at,
-        download_url: manifest.download_url,
-        sha256: manifest.sha256,
-        message,
+        download_url: outcome.download_url,
+        sha256: outcome.sha256,
+        signature_url: outcome.signature_url,
+        notes: outcome.notes,
+        message: outcome.message,
     }))
 }
 
@@ -451,6 +443,10 @@ pub async fn check_launcher_update(
 pub struct ApplyLauncherUpdateRequest {
     #[serde(default)]
     pub manifest_url: Option<String>,
+    #[serde(default)]
+    pub stage_only: bool,
+    #[serde(default)]
+    pub target_binary_path: Option<PathBuf>,
 }
 
 pub async fn apply_launcher_update(
@@ -462,6 +458,7 @@ pub async fn apply_launcher_update(
     let cfg = load_release_config(&state).await?;
     let current = env!("CARGO_PKG_VERSION").to_owned();
 
+    let env_url = std::env::var("NEOSCO_UPDATE_URL").ok();
     let feed_url = req
         .manifest_url
         .as_deref()
@@ -472,59 +469,22 @@ pub async fn apply_launcher_update(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-        });
+        })
+        .or_else(|| env_url.as_deref().map(str::trim).filter(|s| !s.is_empty()));
 
     let Some(url) = feed_url else {
         return Ok(Json(json!({
             "status": "up_to_date",
             "currentVersion": current,
             "updateApplied": false,
-            "message": "No launcher self-update feed URL is configured.",
+            "message": "No launcher self-update feed URL configured.",
         })));
     };
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "HTTP_CLIENT_ERROR",
-                e.to_string(),
-            )
-        })?;
-
-    let manifest: LatestManifest = client
-        .get(url)
-        .send()
+    let (check, _) = check_for_launcher_update(url, &current, true)
         .await
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "UPDATE_FEED_UNREACHABLE",
-                e.without_url().to_string(),
-            )
-        })?
-        .error_for_status()
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "UPDATE_FEED_ERROR",
-                e.without_url().to_string(),
-            )
-        })?
-        .json()
-        .await
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "INVALID_UPDATE_MANIFEST",
-                e.to_string(),
-            )
-        })?;
-
-    if !is_newer_semver(&manifest.version, &current) {
+        .map_err(map_self_update_err)?;
+    if !check.update_available {
         return Ok(Json(json!({
             "status": "up_to_date",
             "currentVersion": current,
@@ -533,128 +493,61 @@ pub async fn apply_launcher_update(
         })));
     }
 
-    let Some(dl_url) = manifest
-        .download_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "INVALID_UPDATE_MANIFEST",
-            "latest.json is missing downloadUrl",
-        ));
+    let current_exe_target = if req.stage_only {
+        None
+    } else if let Some(custom) = req.target_binary_path.as_ref() {
+        Some(custom.clone())
+    } else {
+        std::env::current_exe().ok()
     };
-    let expected_sha = manifest
-        .sha256
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "INVALID_UPDATE_MANIFEST",
-                "latest.json is missing sha256",
-            )
-        })?;
 
-    if let Some(ref sig_url) = manifest.signature_url {
-        let sig_resp = client.get(sig_url).send().await.map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "SIGNATURE_FETCH_FAILED",
-                e.without_url().to_string(),
-            )
-        })?;
-        if !sig_resp.status().is_success() {
-            return Err(ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "SIGNATURE_FETCH_FAILED",
-                format!(
-                    "signature fetch returned HTTP {}",
-                    sig_resp.status().as_u16()
-                ),
-            ));
-        }
-    }
-
-    let payload = client
-        .get(dl_url)
-        .send()
-        .await
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "UPDATE_DOWNLOAD_FAILED",
-                e.without_url().to_string(),
-            )
-        })?
-        .error_for_status()
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "UPDATE_DOWNLOAD_FAILED",
-                e.without_url().to_string(),
-            )
-        })?
-        .bytes()
-        .await
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "UPDATE_DOWNLOAD_FAILED",
-                e.to_string(),
-            )
-        })?;
-
-    let actual_sha = hex::encode(Sha256::digest(&payload));
-    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "UPDATE_SHA256_MISMATCH",
-            format!(
-                "downloaded launcher binary SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
-            ),
-        ));
-    }
-
-    let updates_dir = state.store.data_dir().join("updates");
-    tokio::fs::create_dir_all(&updates_dir)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "IO_ERROR", e.to_string()))?;
-    let staged_path = updates_dir.join(format!("neosco-launcher-{}", manifest.version));
-    tokio::fs::write(&staged_path, &payload)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "IO_ERROR", e.to_string()))?;
+    let applied = download_verify_and_install_update(
+        url,
+        state.store.data_dir(),
+        &current,
+        cfg.signing_public_key.as_deref(),
+        current_exe_target.as_deref(),
+        true,
+    )
+    .await
+    .map_err(map_self_update_err)?;
 
     record_audit(
         &state,
         &ctx.actor,
-        "launcher.update_staged",
+        if applied.installed {
+            "launcher.update_applied"
+        } else {
+            "launcher.update_staged"
+        },
         "neosco-launcher",
         json!({
-            "fromVersion": current,
-            "toVersion": manifest.version,
-            "sha256": actual_sha,
-            "notes": manifest.notes,
+            "fromVersion": applied.from_version,
+            "toVersion": applied.to_version,
+            "sha256": applied.sha256,
+            "signatureVerified": applied.signature_verified,
+            "selfCheckPassed": applied.self_check_passed,
+            "installed": applied.installed,
         }),
     )
     .await;
 
     Ok(Json(json!({
-        "status": "staged",
+        "status": if applied.installed { "applied" } else { "staged" },
         "currentVersion": current,
-        "targetVersion": manifest.version,
-        "stagedPath": staged_path.display().to_string(),
-        "sha256": actual_sha,
+        "targetVersion": applied.to_version,
+        "stagedPath": applied.staged_path.display().to_string(),
+        "prevBinaryPath": applied.prev_binary_path.map(|p| p.display().to_string()),
+        "sha256": applied.sha256,
+        "signatureVerified": applied.signature_verified,
+        "selfCheckPassed": applied.self_check_passed,
+        "installed": applied.installed,
+        "restartScheduled": applied.restart_scheduled,
         "updateApplied": true,
-        "message": format!("Launcher update {} verified and staged.", manifest.version),
+        "message": if applied.installed {
+            format!("Launcher update {} verified, self-checked, and installed (.prev backup created).", applied.to_version)
+        } else {
+            format!("Launcher update {} verified and staged.", applied.to_version)
+        },
     })))
-}
-
-fn is_newer_semver(candidate: &str, current: &str) -> bool {
-    let parse = |raw: &str| semver::Version::parse(raw.trim().trim_start_matches('v')).ok();
-    match (parse(candidate), parse(current)) {
-        (Some(c), Some(cur)) => c > cur,
-        _ => candidate.trim() != current.trim(),
-    }
 }

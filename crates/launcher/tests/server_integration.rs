@@ -155,19 +155,16 @@ fn cli_self_check_and_stub_commands() {
         .expect("run serve --self-check");
     assert!(serve_self_check.status.success());
 
-    for args in [
-        vec!["stop-all"],
-        vec!["service", "install"],
-        vec!["service", "uninstall"],
-    ] {
-        let out = Command::new(bin).args(&args).output().expect("run stub");
-        assert!(!out.status.success());
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("not implemented yet"),
-            "expected 'not implemented yet' for {args:?}, got: {stderr}"
-        );
-    }
+    let stop_all = Command::new(bin)
+        .arg("stop-all")
+        .env("NEOSCO_DATA_DIR", tmp.path())
+        .output()
+        .expect("run stop-all on empty data dir");
+    assert!(
+        stop_all.status.success(),
+        "expected stop-all on empty data dir to succeed, stderr: {}",
+        String::from_utf8_lossy(&stop_all.stderr)
+    );
 
     let reset_2fa = Command::new(bin)
         .args(["auth", "reset-2fa"])

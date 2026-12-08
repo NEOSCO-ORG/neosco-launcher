@@ -1,0 +1,322 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-parity:
+    name: Verify Version Parity & UI Zero-CDN
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Check Cargo / Tauri / UI version parity
+        id: version
+        run: |
+          node scripts/check-version-parity.mjs
+          VER=$(node -p "JSON.parse(require('fs').readFileSync('ui/package.json','utf8')).version")
+          echo "value=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build & verify embedded UI
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm lint
+          pnpm test
+          pnpm build
+          pnpm check:zero-cdn
+
+  headless-archives:
+    name: Headless Engine (${{ matrix.label }})
+    needs: verify-parity
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: neosco-launcher-linux-x86_64.tar.gz
+            platform_key: linux-x86_64
+          - label: linux-aarch64
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            archive: neosco-launcher-linux-aarch64.tar.gz
+            platform_key: linux-aarch64
+          - label: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: neosco-launcher-windows-x86_64.zip
+            platform_key: windows-x86_64
+          - label: macos-universal
+            os: macos-latest
+            target: universal-apple-darwin
+            archive: neosco-launcher-macos-universal.tar.gz
+            platform_key: darwin-universal
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Build UI bundle
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm check:zero-cdn
+
+      - name: Install cross compiler for Linux aarch64
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'x86_64-apple-darwin,aarch64-apple-darwin' || matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux/Windows headless binary
+        if: matrix.target != 'universal-apple-darwin'
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: cargo build --release -p neosco-launcher --target ${{ matrix.target }}
+
+      - name: Build macOS universal binary
+        if: matrix.target == 'universal-apple-darwin'
+        run: |
+          cargo build --release -p neosco-launcher --target x86_64-apple-darwin
+          cargo build --release -p neosco-launcher --target aarch64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create \
+            target/x86_64-apple-darwin/release/neosco-launcher \
+            target/aarch64-apple-darwin/release/neosco-launcher \
+            -output target/universal-apple-darwin/release/neosco-launcher
+
+      - name: Package headless archive (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          mkdir -p dist-release/bin-stage
+          cp target/${{ matrix.target }}/release/neosco-launcher dist-release/bin-stage/neosco-launcher
+          chmod 755 dist-release/bin-stage/neosco-launcher
+          tar -C dist-release/bin-stage -czf dist-release/${{ matrix.archive }} neosco-launcher
+
+      - name: Package headless archive (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Compress-Archive -Path target/${{ matrix.target }}/release/neosco-launcher.exe -DestinationPath dist-release/${{ matrix.archive }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: headless-${{ matrix.label }}
+          path: dist-release/${{ matrix.archive }}
+
+  desktop-bundles:
+    name: Desktop Installer (${{ matrix.label }})
+    needs: verify-parity
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            args: --target x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          - label: macos-universal
+            os: macos-latest
+            args: --target universal-apple-darwin
+            targets: x86_64-apple-darwin,aarch64-apple-darwin
+          - label: windows-x86_64
+            os: windows-latest
+            args: --target x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libssl-dev
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build UI bundle & headless sidecar
+        run: |
+          cd ui && pnpm install --frozen-lockfile && pnpm build && pnpm check:zero-cdn
+          cd ..
+          cargo build --release -p neosco-launcher
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build Tauri bundles
+        working-directory: desktop/src-tauri
+        run: cargo tauri build ${{ matrix.args }}
+
+      - name: Verify macOS universal DMG contents
+        if: matrix.os == 'macos-latest'
+        run: |
+          DMG=$(find desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n 1)
+          test -n "$DMG"
+          MOUNT_DIR=$(mktemp -d)
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
+          test -d "$MOUNT_DIR/Neosco Launcher.app"
+          COMMAND_FILES=$(find "$MOUNT_DIR" -name '*.command' | wc -l)
+          hdiutil detach "$MOUNT_DIR"
+          rmdir "$MOUNT_DIR"
+          test "$COMMAND_FILES" -eq 0
+
+      - name: Collect desktop installers
+        shell: bash
+        run: |
+          mkdir -p dist-desktop
+          find desktop/src-tauri/target -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} dist-desktop/ \;
+          ls -la dist-desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          path: dist-desktop/*
+
+  publish-release:
+    name: Sign, Verify & Publish Release
+    needs: [verify-parity, headless-archives, desktop-bundles]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten release assets & generate SHA256SUMS + latest.json
+        run: |
+          mkdir -p release-out
+          find artifacts -type f -exec mv -t release-out {} +
+          cd release-out
+          sha256sum * > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          VERSION="${{ needs.verify-parity.outputs.version }}"
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="v$VERSION"; fi
+          REPO="${GITHUB_REPOSITORY}"
+          BASE="https://github.com/${REPO}/releases/download/${TAG}"
+
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const ver = process.argv[1];
+            const base = process.argv[2];
+            const hashFile = (name) => fs.existsSync(name) ? crypto.createHash("sha256").update(fs.readFileSync(name)).digest("hex") : null;
+            const entry = (file) => fs.existsSync(file) ? { url: `${base}/${file}`, sha256: hashFile(file), signatureUrl: `${base}/${file}.sig` } : undefined;
+            const platforms = {};
+            const map = {
+              "linux-x86_64": "neosco-launcher-linux-x86_64.tar.gz",
+              "linux-aarch64": "neosco-launcher-linux-aarch64.tar.gz",
+              "windows-x86_64": "neosco-launcher-windows-x86_64.zip",
+              "darwin-x86_64": "neosco-launcher-macos-universal.tar.gz",
+              "darwin-aarch64": "neosco-launcher-macos-universal.tar.gz"
+            };
+            for (const [k, file] of Object.entries(map)) {
+              const e = entry(file);
+              if (e) platforms[k] = e;
+            }
+            const manifest = {
+              version: ver,
+              notes: `Neosco Launcher ${ver}`,
+              pubDate: new Date().toISOString(),
+              platforms
+            };
+            fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          ' "$VERSION" "$BASE"
+          cat latest.json
+
+      - name: Sign release assets with minisign (when configured)
+        if: env.MINISIGN_SECRET_KEY != ''
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign
+          echo "$MINISIGN_SECRET_KEY" > /tmp/minisign.key
+          chmod 600 /tmp/minisign.key
+          cd release-out
+          for f in neosco-launcher-* *.deb *.AppImage *.dmg *.exe *.msi SHA256SUMS.txt; do
+            [ -f "$f" ] || continue
+            minisign -S -s /tmp/minisign.key -m "$f" -x "${f}.sig" < /dev/null
+            if [ -n "$MINISIGN_PUBLIC_KEY" ]; then
+              minisign -V -P "$MINISIGN_PUBLIC_KEY" -m "$f" -x "${f}.sig"
+            fi
+          done
+          rm -f /tmp/minisign.key
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-out/*
+          generate_release_notes: true

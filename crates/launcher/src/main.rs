@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use neosco_launcher::config::LauncherConfig;
@@ -13,10 +14,18 @@ use neosco_launcher::observability::ObservabilityState;
 use neosco_launcher::observability::logging::LogController;
 use neosco_launcher::proxy::tls::{TlsMode, build_tls_acceptor};
 use neosco_launcher::security::totp::reset_totp;
-use neosco_launcher::server::{self, AppServerState};
+use neosco_launcher::self_update::{
+    DEFAULT_UPDATE_WATCHDOG_WINDOW_SECONDS, UPDATE_CHECK_INTERVAL_SECONDS,
+    check_for_launcher_update, evaluate_update_watchdog,
+};
+use neosco_launcher::server::{self, ADMIN_TOKEN_FILE_NAME, AppServerState};
+use neosco_launcher::service_mgr::{
+    ServiceError, ServiceOperationReport, install_host_service, uninstall_host_service,
+};
 use neosco_launcher::state::{
-    RuntimeInfo, StateStore, now_utc_rfc3339, remove_runtime_json, reset_all_settings_in_pool,
-    reset_setting_in_pool, restore_recovery_bundle, rotate_master_key, write_runtime_json,
+    RuntimeInfo, StateStore, now_utc_rfc3339, read_runtime_json, remove_runtime_json,
+    reset_all_settings_in_pool, reset_setting_in_pool, restore_recovery_bundle, rotate_master_key,
+    write_runtime_json,
 };
 use neosco_launcher::supervisor::SupervisorManager;
 
@@ -127,9 +136,20 @@ enum AuthAction {
     Reset2fa,
 }
 
-fn not_implemented(command: &str) -> ExitCode {
-    eprintln!("neosco-launcher {command}: not implemented yet");
-    ExitCode::from(2)
+fn report_service_exit(res: Result<ServiceOperationReport, ServiceError>) -> ExitCode {
+    match res {
+        Ok(report) => {
+            println!(
+                "{} ({}): {}",
+                report.service_name, report.platform, report.message
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("service operation failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[tokio::main]
@@ -168,13 +188,19 @@ async fn main() -> ExitCode {
         Some(Commands::System {
             action: SystemAction::Restore { bundle, passphrase },
         }) => run_system_restore(&bundle, passphrase).await,
-        Some(Commands::StopAll) => not_implemented("stop-all"),
+        Some(Commands::StopAll) => run_stop_all().await,
         Some(Commands::Service {
             action: ServiceAction::Install,
-        }) => not_implemented("service install"),
+        }) => {
+            let Ok(cfg) = LauncherConfig::from_env() else {
+                eprintln!("configuration error");
+                return ExitCode::FAILURE;
+            };
+            report_service_exit(install_host_service(&cfg.data_dir))
+        }
         Some(Commands::Service {
             action: ServiceAction::Uninstall,
-        }) => not_implemented("service uninstall"),
+        }) => report_service_exit(uninstall_host_service()),
         Some(Commands::Auth {
             action: AuthAction::Reset2fa,
         }) => run_auth_reset_2fa().await,
@@ -425,7 +451,76 @@ async fn run_serve(args: ServeArgs, log_controller: LogController) -> ExitCode {
     );
 
     let stop_apps_flag = Arc::clone(&server_state.stop_apps_on_shutdown);
-    let (bg_shutdown_tx, bg_handles) = server::spawn_background_tasks(&server_state);
+    let (bg_shutdown_tx, mut bg_handles) = server::spawn_background_tasks(&server_state);
+
+    // 20-second post-update stability watchdog: commits update once healthy after window elapses.
+    let watchdog_data_dir = store.data_dir().to_path_buf();
+    let watchdog_store = Arc::clone(&store);
+    let mut watchdog_rx = bg_shutdown_tx.subscribe();
+    bg_handles.push(tokio::spawn(async move {
+        let _ = evaluate_update_watchdog(&watchdog_data_dir, true, None);
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(DEFAULT_UPDATE_WATCHDOG_WINDOW_SECONDS)) => {
+                let healthy = watchdog_store.check_ready().await.is_ok();
+                match evaluate_update_watchdog(&watchdog_data_dir, healthy, None) {
+                    Ok(Some("rolled_back")) => {
+                        tracing::error!("post-update health failed; rolled back binary to .prev");
+                    }
+                    Ok(Some("committed")) => {
+                        tracing::info!("post-update 20s stability watchdog passed; upgrade committed");
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(error = %err, "post-update watchdog evaluation error");
+                    }
+                }
+            }
+            _ = watchdog_rx.changed() => {}
+        }
+    }));
+
+    // Hourly launcher update check (never auto-installs; logs availability only).
+    let update_store = Arc::clone(&store);
+    let mut update_rx = bg_shutdown_tx.subscribe();
+    bg_handles.push(tokio::spawn(async move {
+        let mut interval =
+            tokio::time::interval(Duration::from_secs(UPDATE_CHECK_INTERVAL_SECONDS));
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    if let Ok(Some(rec)) = update_store.get_setting("releaseConfig").await {
+                        let auto_check = rec.value.get("autoCheck").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let feed = rec
+                            .value
+                            .get("updateUrl")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned)
+                            .or_else(|| std::env::var("NEOSCO_UPDATE_URL").ok());
+                        if auto_check
+                            && let Some(url) = feed
+                            && !url.trim().is_empty()
+                        {
+                            match check_for_launcher_update(url.trim(), env!("CARGO_PKG_VERSION"), false).await {
+                                Ok((res, _)) if res.update_available => {
+                                    tracing::info!(
+                                        current = %res.current_version,
+                                        available = ?res.available_version,
+                                        "launcher self-update available (explicit operator apply required)"
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    tracing::debug!(error = %err, "hourly launcher self-update check skipped/failed");
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = update_rx.changed() => break,
+            }
+        }
+    }));
 
     let serve_result = server::serve_dual(
         admin_listener,
@@ -452,11 +547,81 @@ async fn run_serve(args: ServeArgs, log_controller: LogController) -> ExitCode {
     store.close().await;
 
     if let Err(err) = serve_result {
+        let _ = evaluate_update_watchdog(store.data_dir(), false, None);
         eprintln!("server error: {err}");
         return ExitCode::FAILURE;
     }
 
     ExitCode::SUCCESS
+}
+
+async fn run_stop_all() -> ExitCode {
+    let cfg = match LauncherConfig::from_env() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("configuration error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Ok(Some(runtime)) = read_runtime_json(&cfg.data_dir)
+        && let Ok(token_raw) = fs::read_to_string(cfg.data_dir.join(ADMIN_TOKEN_FILE_NAME))
+    {
+        let token = token_raw.trim().to_owned();
+        if !token.is_empty()
+            && let Ok(client) = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()
+        {
+            let url = format!(
+                "http://127.0.0.1:{}/neosco-launcher/api/v1/system/shutdown?stopApps=true",
+                runtime.admin_port
+            );
+            if let Ok(resp) = client.post(url).bearer_auth(&token).send().await
+                && resp.status().is_success()
+            {
+                println!("shutdown?stopApps=true sent to running launcher engine");
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
+
+    let pool = match StateStore::open_existing_db_only(&cfg.data_dir).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            println!("no state database found; nothing to stop");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("failed to open state database: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    pool.close().await;
+
+    let store = match StateStore::open(&cfg).await {
+        Ok(s) => Arc::new(s),
+        Err(err) => {
+            eprintln!("failed to open state store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let supervisor = SupervisorManager::new(Arc::clone(&store));
+    let stopped = supervisor.stop_all_apps().await;
+    remove_runtime_json(&cfg.data_dir);
+    store.close().await;
+
+    match stopped {
+        Ok(()) => {
+            println!("stopped all managed applications");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("stop-all failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 async fn run_config_reset(key: Option<String>, all: bool) -> ExitCode {

@@ -250,9 +250,17 @@ mod tests {
         let status = if healthy { 200 } else { 500 };
         format!(
             r#"#!/usr/bin/env python3
-import http.server, json, os, signal, sys
+import http.server, json, os, signal, socket, sys
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 PORT = int(os.environ['PORT'])
+class FastHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
+        self.server_name = '127.0.0.1'
+        self.server_port = self.server_address[1]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/health':
@@ -266,7 +274,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
     def log_message(self, *args):
         pass
-http.server.ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()
+FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
 "#,
             status = status,
             version = version,

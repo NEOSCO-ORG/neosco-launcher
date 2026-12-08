@@ -21,6 +21,7 @@ aes-gcm = "0.10"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+blake2 = "0.10"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -28,6 +29,7 @@ cron = "0.13"
 csv = "1"
 dashmap = "6"
 directories = "6"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
 flate2 = "1"
 futures-util = "0.3"
 globset = "0.4"
