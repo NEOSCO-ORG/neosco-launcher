@@ -24,15 +24,15 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.value }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
@@ -82,15 +82,15 @@ jobs:
             archive: neosco-launcher-macos-universal.tar.gz
             platform_key: darwin-universal
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
@@ -148,7 +148,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           Compress-Archive -Path target/${{ matrix.target }}/release/neosco-launcher.exe -DestinationPath dist-release/${{ matrix.archive }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: headless-${{ matrix.label }}
           path: dist-release/${{ matrix.archive }}
@@ -174,7 +174,7 @@ jobs:
             args: --target x86_64-pc-windows-msvc
             targets: x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux desktop dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -188,13 +188,13 @@ jobs:
             libgtk-3-dev \
             libssl-dev
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
@@ -269,7 +269,7 @@ jobs:
           ls -la dist-desktop
           test "$(ls -A dist-desktop | wc -l)" -gt 0
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.label }}
           path: dist-desktop/*
@@ -279,9 +279,9 @@ jobs:
     needs: [verify-parity, headless-archives, desktop-bundles]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -365,7 +365,8 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-out/*
+          overwrite_files: true
           generate_release_notes: true

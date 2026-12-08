@@ -507,27 +507,35 @@ describe('Neosco Launcher Web Workspace', () => {
       value: revokeObjectUrlSpy,
     });
 
-    render(<App />);
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
 
-    const appsPane = await screen.findByTestId('applications-pane');
-    await within(appsPane).findByText('Primary Database');
-    fireEvent.click(within(appsPane).getByText('Primary Database'));
+    try {
+      render(<App />);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Query' }));
-    expect(await screen.findByText('orders')).toBeInTheDocument();
+      const appsPane = await screen.findByTestId('applications-pane');
+      await within(appsPane).findByText('Primary Database');
+      fireEvent.click(within(appsPane).getByText('Primary Database'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Query' }));
+      expect(await screen.findByText('orders')).toBeInTheDocument();
 
-    expect(
-      await screen.findByText(/Truncated at 500-row limit/i),
-    ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
 
-    fireEvent.click(screen.getByTestId('export-csv-button'));
-    await waitFor(() => {
       expect(
-        calls.some((c) => c.url.endsWith('/query?format=csv') && c.method === 'POST'),
-      ).toBe(true);
-    });
+        await screen.findByText(/Truncated at 500-row limit/i),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('export-csv-button'));
+      await waitFor(() => {
+        expect(
+          calls.some((c) => c.url.endsWith('/query?format=csv') && c.method === 'POST'),
+        ).toBe(true);
+      });
+    } finally {
+      anchorClickSpy.mockRestore();
+    }
   });
 
   it('adapts layout on laptop viewport (collapsible rail)', async () => {

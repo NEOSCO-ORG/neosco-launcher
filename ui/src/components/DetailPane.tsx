@@ -490,6 +490,7 @@ export function DetailPane({
               }))
             : [
                 {
+                  id: 'app-rate-limit-override',
                   kind: 'rate_limit',
                   overrideInherited: true,
                   enabled: true,
@@ -598,6 +599,7 @@ export function DetailPane({
               }))
             : [
                 {
+                  id: 'env-rate-limit-override',
                   kind: 'rate_limit',
                   overrideInherited: true,
                   enabled: true,
@@ -1076,15 +1078,15 @@ export function DetailPane({
               readOnlyPreview={
                 <Stack gap={4}>
                   {appSecurity?.inheritedEnvironmentRules?.length ? (
-                    appSecurity.inheritedEnvironmentRules.map((r) => (
-                      <Text key={r.id} size="xs" className="ocean-mono">
+                    appSecurity.inheritedEnvironmentRules.map((r, idx) => (
+                      <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
                         [Env] {ruleSummaryText(r)}
                       </Text>
                     ))
                   ) : null}
                   {appSecurity?.inheritedGlobalRules?.length ? (
-                    appSecurity.inheritedGlobalRules.map((r) => (
-                      <Text key={r.id} size="xs" className="ocean-mono">
+                    appSecurity.inheritedGlobalRules.map((r, idx) => (
+                      <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
                         [Global] {ruleSummaryText(r)}
                       </Text>
                     ))
@@ -1097,9 +1099,9 @@ export function DetailPane({
               }
             >
               <Stack gap="sm">
-                {(appSecurity?.rules ?? []).map((r) => (
+                {(appSecurity?.rules ?? []).map((r, idx) => (
                   <Group
-                    key={r.id}
+                    key={r.id || `${r.kind}-${idx}`}
                     justify="space-between"
                     p="xs"
                     style={{
@@ -1162,8 +1164,8 @@ export function DetailPane({
               readOnlyPreview={
                 <Stack gap={4}>
                   {envSecurity?.inheritedGlobalRules?.length ? (
-                    envSecurity.inheritedGlobalRules.map((r) => (
-                      <Text key={r.id} size="xs" className="ocean-mono">
+                    envSecurity.inheritedGlobalRules.map((r, idx) => (
+                      <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
                         [Global] {ruleSummaryText(r)}
                       </Text>
                     ))
@@ -1176,8 +1178,8 @@ export function DetailPane({
               }
             >
               <Stack gap="xs">
-                {(envSecurity?.rules ?? []).map((r) => (
-                  <Text key={r.id} size="xs" className="ocean-mono">
+                {(envSecurity?.rules ?? []).map((r, idx) => (
+                  <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
                     {ruleSummaryText(r)}
                   </Text>
                 ))}
