@@ -222,10 +222,11 @@ jobs:
           elif [ "${{ matrix.label }}" = "macos-universal" ]; then
             cargo build --release -p neosco-launcher --target x86_64-apple-darwin
             cargo build --release -p neosco-launcher --target aarch64-apple-darwin
-            cp target/x86_64-apple-darwin/release/neosco-launcher desktop/src-tauri/binaries/neosco-launcher-x86_64-apple-darwin
-            cp target/aarch64-apple-darwin/release/neosco-launcher desktop/src-tauri/binaries/neosco-launcher-aarch64-apple-darwin
-            chmod 755 desktop/src-tauri/binaries/neosco-launcher-x86_64-apple-darwin
-            chmod 755 desktop/src-tauri/binaries/neosco-launcher-aarch64-apple-darwin
+            lipo -create \
+              target/x86_64-apple-darwin/release/neosco-launcher \
+              target/aarch64-apple-darwin/release/neosco-launcher \
+              -output desktop/src-tauri/binaries/neosco-launcher-universal-apple-darwin
+            chmod 755 desktop/src-tauri/binaries/neosco-launcher-universal-apple-darwin
           fi
 
       - name: Install prebuilt Tauri CLI
