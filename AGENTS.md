@@ -2,6 +2,8 @@
 
 ## Source of Truth
 - Read [docs/SPEC.md](docs/SPEC.md) before designing or implementing any feature; it is the complete product specification.
+- Read [docs/PROJECT_MEMORY.md](docs/PROJECT_MEMORY.md) at the start of every session to understand the current implementation state, verified releases, architectural lessons, and active backlog.
+- **Update [docs/PROJECT_MEMORY.md](docs/PROJECT_MEMORY.md) after every important step**, milestone, architectural decision, bug fix, or release so any fresh session or collaborator can continue immediately without losing context.
 - Follow **§14. Build order** step-by-step. Include tests covering each step's behavior before moving on.
 
 ## Non-Negotiable Invariants

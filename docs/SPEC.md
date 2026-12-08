@@ -919,8 +919,12 @@ Core groups:
   `confirmDowntime: true` exclusively for `supportsParallelInstances: false`
   apps (explicitly opted-in maintenance-wrapped replacement).
 - `/environments/{slug}/apps/{name}/reload` triggers a zero-downtime
-  config/secret reload for a running process app; `/schema` returns read-only DB
-  schemas/tables/columns; `/query/cancel` cancels an active query.
+  config/secret reload for a running process app; `/apps/reload-drifted`
+  serially blue/green reloads drifted `supportsParallelInstances: true` apps
+  across environments (skipping `supportsParallelInstances: false` apps with a
+  downtime-confirmation notice so silent downtime never occurs); `/schema`
+  returns read-only DB schemas/tables/columns; `/query/cancel` cancels an active
+  query.
 - `/environments/{slug}/clone`, `/environments/{slug}/export`,
   `/environments/import`, `/system/config/export`, and `/system/config/import`
   handle cloning and portable JSON config snapshots (emitting secret key
@@ -964,7 +968,13 @@ Core groups:
   `/logging/level` handles GET/PUT runtime log level.
 - `/neosco-launcher/metrics`, `/neosco-launcher/healthz`, and
   `/neosco-launcher/readyz` live outside the `/api/v1` base.
-- Public status and `healthz`/`readyz` probes are unauthenticated and minimal.
+- Public status and `healthz`/`readyz` probes are unauthenticated and minimal
+  (`/neosco-launcher/readyz` returns HTTP `200` with minimal JSON `{ "ok": true,
+  "version", "buildFingerprint", "serviceMode" }` so the Desktop shell and
+  update handoff watchdog can verify engine build identity).
+- Embedded UI `index.html` is served with `Cache-Control: no-store` so browsers
+  and Desktop WebViews never load stale HTML referencing removed hashed JS
+  chunks after an engine upgrade.
 - All other API routes require admin token/session (`/metrics` is admin-listener
   only and requires the admin token unless `NEOSCO_METRICS_PUBLIC=true`).
 - Release source list never returns tokens.
@@ -1410,6 +1420,37 @@ Desktop:
   `127.0.0.1:41000`) using the local mode-0600 token file (auto-logged-in).
 - If the host service is already running, the desktop connects to it rather
   than launching a second engine.
+- Both `<data>/runtime.json` and `GET /neosco-launcher/readyz` publish
+  `version`, compile-time `buildFingerprint`, and `serviceMode` (`"user"` |
+  `"service"`). When the Desktop shell connects to an already-running engine
+  whose `version` or `buildFingerprint` differs from the Desktop app's bundled
+  sidecar:
+  - If `serviceMode == "user"`: the Desktop shell automatically calls
+    `POST /neosco-launcher/api/v1/system/shutdown?stopApps=false` (leaving all
+    managed child apps alive), waits for the old engine to exit and free its
+    ports, spawns the updated sidecar engine (which re-adopts running apps), and
+    opens the UI once `/readyz` matches.
+  - If `serviceMode == "service"`: the Desktop shell does **not** terminate the
+    privileged host service; it connects and displays an explicit banner/tray
+    notice prompting the operator to update or restart the host service.
+- On `POST /neosco-launcher/api/v1/release/update/apply`, after SHA-256 + `.sig`
+  verification and `--self-check`:
+  - Binary replacement renames the running executable to `<binary>.prev` before
+    moving the staged binary into place (ensuring Windows locked-`.exe` upgrades
+    succeed cleanly alongside Unix).
+  - A detached internal handoff watchdog (`stopApps=false`) shuts down the old
+    engine leaving managed apps alive, launches the updated binary in user mode
+    (or exits cleanly in host-service mode so `systemd`/`launchd`/Windows
+    Service restarts it), monitors `/readyz` + `20s` stability, and
+    automatically restores and relaunches `<binary>.prev` if the updated binary
+    crashes or fails readiness within `20s`.
+- App `configFingerprint` includes a semantic `LAUNCH_CONTRACT_VERSION` so
+  unrelated UI/bugfix launcher upgrades leave adopted apps clean
+  (`pendingReload: false`), while launcher releases that change how apps are
+  launched automatically mark adopted apps `Pending reload` without interrupting
+  running traffic; operators trigger zero-downtime rollover per app or via the
+  one-click **"Zero-downtime reload all drifted"** action
+  (`POST /neosco-launcher/api/v1/apps/reload-drifted`).
 - If no host service is running, the desktop starts the same `neosco-launcher`
   engine as a user-level background process with the public listener defaulting
   to `:8080` (since `:80` requires privileges; the service uses
@@ -1706,3 +1747,9 @@ Each step must include tests for its behavior before moving on.
 - Added explicit `confirmDowntime: true` maintenance-wrapped update/reload opt-in (with auto-recovery on failed health) for `supportsParallelInstances: false` apps, two-level desired state (`env` master gate + per-app `desiredState`), passphrase-encrypted full recovery bundles + `neosco-launcher key rotate` CLI, `--self-check` + `<binary>.prev` + `20s` crash rollback watchdog for self-updates, bounded storage under attack (`2,000`-event security ring buffer, active-only blocklist pruning, `90d` audit retention + incremental vacuum), and `O_APPEND`/Windows `FILE_APPEND_DATA` log handles alongside hardened `.tar.gz`/`.zip` extraction.
 - Added periodic runtime health probes (`UNHEALTHY` + opt-in `restartOnUnhealthy`), exponential restart backoff (`CRASH_LOOP` state), optional `maxMemoryMb` RSS watchdog, canonical startup `{basePath}` + `canonicalDomainOnly` (`404`/`301`), `publicStatusVisible` opt-out on `/neosco-launcher/status`, `neosco-launcher system restore <bundle>`, and `key rotate` env-var override safety.
 - Added Hub-and-Spoke Fleet / Linked Launchers on the single binary: spoke `relayEnabled` toggle (independent of `publicAdminUi`), hashed/revocable Relay Token, optional Relay IP allowlist, HTTPS-by-default (optional `allowInsecureHttp`/CA), depth-1 anti-chaining, `actor: relay:<hub>` audit, relay/admin WAF bypass with invalid-token lockout, server-side API/SSE proxy hiding Relay Tokens from browsers, Top-Bar Launcher Switcher with remote context banner, live Fleet Overview, and explicit bulk launcher self-update (client apps remain strictly per-node).
+
+### Decisions (2026-12-08)
+
+- Upgraded safe launcher restart & upgrade handoff: `POST /release/update/apply` performs a Windows/Unix-safe `<binary>.prev` rename swap and spawns a detached external `20s` handoff watchdog (`stopApps=false`) that shuts down the old engine leaving apps running, launches/verifies the new binary, and automatically restores/relaunches `.prev` on early crash; host-service mode exits cleanly for OS service manager restart.
+- Added `version`, compile-time `buildFingerprint`, and `serviceMode` (`"user"` | `"service"`) to `runtime.json` and `/neosco-launcher/readyz`, plus `Cache-Control: no-store` on embedded UI `index.html`; Desktop startup auto-restarts stale `"user"` engines (`stopApps=false`) and prompts without killing `"service"` engines.
+- Added semantic `LAUNCH_CONTRACT_VERSION` to `compute_config_fingerprint` so launch-method changes flag adopted apps as `Pending reload` without automatic restarts on boot, paired with a manual bulk **"Zero-downtime reload all drifted"** API/UI action (`POST /neosco-launcher/api/v1/apps/reload-drifted`) that serially blue/green reloads `supportsParallelInstances: true` apps while leaving `supportsParallelInstances: false` apps for explicit downtime confirmation.
