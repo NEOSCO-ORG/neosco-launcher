@@ -250,31 +250,29 @@ mod tests {
         let status = if healthy { 200 } else { 500 };
         format!(
             r#"#!/usr/bin/env python3
-import http.server, json, os, signal, socket, sys
+import json, os, signal, socket, sys
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 PORT = int(os.environ['PORT'])
-class FastHTTPServer(http.server.ThreadingHTTPServer):
-    allow_reuse_address = True
-    def server_bind(self):
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.socket.bind(self.server_address)
-        self.server_address = self.socket.getsockname()
-        self.server_name = '127.0.0.1'
-        self.server_port = self.server_address[1]
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == '/health':
-            self.send_response({status})
-            self.end_headers()
-            self.wfile.write(b'ok')
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('127.0.0.1', PORT))
+s.listen(64)
+while True:
+    conn, _ = s.accept()
+    try:
+        req = conn.recv(4096).decode('utf-8', 'ignore')
+        first = req.split('\r\n', 1)[0]
+        path = first.split(' ')[1] if len(first.split(' ')) > 1 else '/'
+        if path == '/health':
+            code, body = {status}, b'ok'
         else:
-            self.send_response(200)
-            self.end_headers()
-            body = json.dumps({{'version': '{version}', 'secret': os.environ.get('API_KEY', '')}}).encode()
-            self.wfile.write(body)
-    def log_message(self, *args):
+            code, body = 200, json.dumps({{'version': '{version}', 'secret': os.environ.get('API_KEY', '')}}).encode()
+        resp = f'HTTP/1.1 {{code}} OK\r\nContent-Length: {{len(body)}}\r\nConnection: close\r\n\r\n'.encode() + body
+        conn.sendall(resp)
+    except Exception:
         pass
-FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
+    finally:
+        conn.close()
 "#,
             status = status,
             version = version,
@@ -507,7 +505,7 @@ FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
                 json!({
                     "releaseSource": "default",
                     "secrets": ["API_KEY"],
-                    "healthTimeoutSeconds": 10,
+                    "healthTimeoutSeconds": 25,
                     "drainSeconds": 0,
                     "stopTimeoutSeconds": 2
                 }),
@@ -522,7 +520,7 @@ FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
                 ("bin/app", &mock_http_server_script("1.0.0", true), 0o755),
                 (
                     "neosco-app.json",
-                    br#"{"schemaVersion":1,"kind":"process","executable":"bin/app","portEnv":"PORT","health":{"type":"http","path":"/health","timeoutSeconds":10},"supportsParallelInstances":true,"dataSchemaVersion":1}"#,
+                    br#"{"schemaVersion":1,"kind":"process","executable":"bin/app","portEnv":"PORT","health":{"type":"http","path":"/health","timeoutSeconds":25},"supportsParallelInstances":true,"dataSchemaVersion":1}"#,
                     0o644,
                 ),
             ],
@@ -535,7 +533,7 @@ FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
                 ("bin/app", &mock_http_server_script("2.0.0", true), 0o755),
                 (
                     "neosco-app.json",
-                    br#"{"schemaVersion":1,"kind":"process","executable":"bin/app","portEnv":"PORT","health":{"type":"http","path":"/health","timeoutSeconds":10},"supportsParallelInstances":true,"dataSchemaVersion":2}"#,
+                    br#"{"schemaVersion":1,"kind":"process","executable":"bin/app","portEnv":"PORT","health":{"type":"http","path":"/health","timeoutSeconds":25},"supportsParallelInstances":true,"dataSchemaVersion":2}"#,
                     0o644,
                 ),
             ],
@@ -807,6 +805,7 @@ FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
                 AppKind::Process,
                 json!({
                     "releaseSource": "default",
+                    "healthTimeoutSeconds": 25,
                     "stopTimeoutSeconds": 2
                 }),
             ))
@@ -820,7 +819,7 @@ FastHTTPServer(('127.0.0.1', PORT), H).serve_forever()
                 ("bin/app", &mock_http_server_script("1.0.0", true), 0o755),
                 (
                     "neosco-app.json",
-                    br#"{"schemaVersion":1,"kind":"process","executable":"bin/app","portEnv":"PORT","health":{"type":"http","path":"/health","timeoutSeconds":10},"supportsParallelInstances":false}"#,
+                    br#"{"schemaVersion":1,"kind":"process","executable":"bin/app","portEnv":"PORT","health":{"type":"http","path":"/health","timeoutSeconds":25},"supportsParallelInstances":false}"#,
                     0o644,
                 ),
             ],

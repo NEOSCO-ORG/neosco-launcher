@@ -119,6 +119,7 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: cargo build --release -p neosco-launcher --target ${{ matrix.target }}
 
       - name: Build macOS universal binary
@@ -203,27 +204,52 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build UI bundle & headless sidecar
+      - name: Build UI bundle & bundled engine sidecars
+        shell: bash
         run: |
+          set -euo pipefail
           cd ui && pnpm install --frozen-lockfile && pnpm build && pnpm check:zero-cdn
           cd ..
-          cargo build --release -p neosco-launcher
+          mkdir -p desktop/src-tauri/binaries
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+          if [ "${{ matrix.label }}" = "linux-x86_64" ]; then
+            cargo build --release -p neosco-launcher --target x86_64-unknown-linux-gnu
+            cp target/x86_64-unknown-linux-gnu/release/neosco-launcher desktop/src-tauri/binaries/neosco-launcher-x86_64-unknown-linux-gnu
+            chmod 755 desktop/src-tauri/binaries/neosco-launcher-x86_64-unknown-linux-gnu
+          elif [ "${{ matrix.label }}" = "windows-x86_64" ]; then
+            cargo build --release -p neosco-launcher --target x86_64-pc-windows-msvc
+            cp target/x86_64-pc-windows-msvc/release/neosco-launcher.exe desktop/src-tauri/binaries/neosco-launcher-x86_64-pc-windows-msvc.exe
+          elif [ "${{ matrix.label }}" = "macos-universal" ]; then
+            cargo build --release -p neosco-launcher --target x86_64-apple-darwin
+            cargo build --release -p neosco-launcher --target aarch64-apple-darwin
+            cp target/x86_64-apple-darwin/release/neosco-launcher desktop/src-tauri/binaries/neosco-launcher-x86_64-apple-darwin
+            cp target/aarch64-apple-darwin/release/neosco-launcher desktop/src-tauri/binaries/neosco-launcher-aarch64-apple-darwin
+            chmod 755 desktop/src-tauri/binaries/neosco-launcher-x86_64-apple-darwin
+            chmod 755 desktop/src-tauri/binaries/neosco-launcher-aarch64-apple-darwin
+          fi
+
+      - name: Install prebuilt Tauri CLI
+        shell: bash
+        run: npm install -g @tauri-apps/cli@2
 
       - name: Build Tauri bundles
+        shell: bash
         working-directory: desktop/src-tauri
-        run: cargo tauri build ${{ matrix.args }}
+        env:
+          NO_STRIP: ${{ matrix.os == 'ubuntu-latest' && 'true' || '' }}
+        run: tauri build --config tauri.release.conf.json ${{ matrix.args }}
 
       - name: Verify macOS universal DMG contents
         if: matrix.os == 'macos-latest'
+        shell: bash
         run: |
-          DMG=$(find desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n 1)
+          set -euo pipefail
+          DMG=$(find target desktop/src-tauri/target -path '*/universal-apple-darwin/release/bundle/dmg/*.dmg' 2>/dev/null | head -n 1 || true)
           test -n "$DMG"
           MOUNT_DIR=$(mktemp -d)
           hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
           test -d "$MOUNT_DIR/Neosco Launcher.app"
+          test -f "$MOUNT_DIR/Neosco Launcher.app/Contents/MacOS/neosco-launcher"
           COMMAND_FILES=$(find "$MOUNT_DIR" -name '*.command' | wc -l)
           hdiutil detach "$MOUNT_DIR"
           rmdir "$MOUNT_DIR"
@@ -232,9 +258,15 @@ jobs:
       - name: Collect desktop installers
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist-desktop
-          find desktop/src-tauri/target -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} dist-desktop/ \;
+          for dir in target desktop/src-tauri/target; do
+            if [ -d "$dir" ]; then
+              find "$dir" -path '*/release/bundle/*' -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} dist-desktop/ \;
+            fi
+          done
           ls -la dist-desktop
+          test "$(ls -A dist-desktop | wc -l)" -gt 0
 
       - uses: actions/upload-artifact@v4
         with:
@@ -252,16 +284,44 @@ jobs:
         with:
           path: artifacts
 
-      - name: Flatten release assets & generate SHA256SUMS + latest.json
+      - name: Flatten release assets & verify SHA256SUMS
         run: |
+          set -euo pipefail
           mkdir -p release-out
           find artifacts -type f -exec mv -t release-out {} +
           cd release-out
           sha256sum * > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
+      - name: Sign release assets with minisign (when configured)
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY is not configured; skipping .sig generation."
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y minisign
+          echo "$MINISIGN_SECRET_KEY" > /tmp/minisign.key
+          chmod 600 /tmp/minisign.key
+          cd release-out
+          for f in neosco-launcher-* *.deb *.rpm *.AppImage *.dmg *.exe *.msi SHA256SUMS.txt; do
+            [ -f "$f" ] || continue
+            minisign -S -s /tmp/minisign.key -m "$f" -x "${f}.sig" < /dev/null
+            if [ -n "${MINISIGN_PUBLIC_KEY:-}" ]; then
+              minisign -V -P "$MINISIGN_PUBLIC_KEY" -m "$f" -x "${f}.sig"
+            fi
+          done
+          rm -f /tmp/minisign.key
+
+      - name: Generate latest.json update manifest
+        run: |
+          set -euo pipefail
+          cd release-out
           VERSION="${{ needs.verify-parity.outputs.version }}"
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           if [[ "$TAG" != v* ]]; then TAG="v$VERSION"; fi
           REPO="${GITHUB_REPOSITORY}"
           BASE="https://github.com/${REPO}/releases/download/${TAG}"
@@ -272,7 +332,14 @@ jobs:
             const ver = process.argv[1];
             const base = process.argv[2];
             const hashFile = (name) => fs.existsSync(name) ? crypto.createHash("sha256").update(fs.readFileSync(name)).digest("hex") : null;
-            const entry = (file) => fs.existsSync(file) ? { url: `${base}/${file}`, sha256: hashFile(file), signatureUrl: `${base}/${file}.sig` } : undefined;
+            const entry = (file) => {
+              if (!fs.existsSync(file)) return undefined;
+              const obj = { url: `${base}/${file}`, sha256: hashFile(file) };
+              if (fs.existsSync(`${file}.sig`)) {
+                obj.signatureUrl = `${base}/${file}.sig`;
+              }
+              return obj;
+            };
             const platforms = {};
             const map = {
               "linux-x86_64": "neosco-launcher-linux-x86_64.tar.gz",
@@ -294,25 +361,6 @@ jobs:
             fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
           ' "$VERSION" "$BASE"
           cat latest.json
-
-      - name: Sign release assets with minisign (when configured)
-        if: env.MINISIGN_SECRET_KEY != ''
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
-        run: |
-          sudo apt-get update && sudo apt-get install -y minisign
-          echo "$MINISIGN_SECRET_KEY" > /tmp/minisign.key
-          chmod 600 /tmp/minisign.key
-          cd release-out
-          for f in neosco-launcher-* *.deb *.AppImage *.dmg *.exe *.msi SHA256SUMS.txt; do
-            [ -f "$f" ] || continue
-            minisign -S -s /tmp/minisign.key -m "$f" -x "${f}.sig" < /dev/null
-            if [ -n "$MINISIGN_PUBLIC_KEY" ]; then
-              minisign -V -P "$MINISIGN_PUBLIC_KEY" -m "$f" -x "${f}.sig"
-            fi
-          done
-          rm -f /tmp/minisign.key
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

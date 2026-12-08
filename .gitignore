@@ -2,6 +2,7 @@
 /ui/node_modules/
 /ui/dist/
 /desktop/src-tauri/gen/
+/desktop/src-tauri/binaries/
 .DS_Store
 *.db
 *.db-wal

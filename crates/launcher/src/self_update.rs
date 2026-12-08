@@ -670,7 +670,7 @@ pub async fn download_verify_and_install_update(
         manifest.version,
         if cfg!(windows) { ".exe" } else { "" }
     ));
-    fs::write(&staged_path, &payload)?;
+    extract_or_write_staged_binary(&dl_url, &payload, &staged_path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -720,6 +720,102 @@ pub async fn download_verify_and_install_update(
         installed,
         restart_scheduled: installed,
     })
+}
+
+fn entry_matches_launcher_binary(raw_path: &Path) -> Result<bool, SelfUpdateError> {
+    use std::path::Component;
+
+    for comp in raw_path.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(SelfUpdateError::InvalidManifest(format!(
+                "unsafe archive entry path: {}",
+                raw_path.display()
+            )));
+        }
+    }
+
+    let file_name = raw_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if cfg!(windows) {
+        Ok(file_name.eq_ignore_ascii_case("neosco-launcher.exe")
+            || file_name.eq_ignore_ascii_case("neosco-launcher"))
+    } else {
+        Ok(file_name == "neosco-launcher")
+    }
+}
+
+/// Writes `payload` directly or extracts `neosco-launcher` when `dl_url` points to a `.tar.gz`/`.tgz` or `.zip` release archive.
+pub fn extract_or_write_staged_binary(
+    dl_url: &str,
+    payload: &[u8],
+    staged_path: &Path,
+) -> Result<(), SelfUpdateError> {
+    use std::io::Read as _;
+
+    let path_only = dl_url
+        .split('?')
+        .next()
+        .unwrap_or(dl_url)
+        .split('#')
+        .next()
+        .unwrap_or(dl_url)
+        .to_ascii_lowercase();
+
+    if path_only.ends_with(".tar.gz") || path_only.ends_with(".tgz") {
+        let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(payload));
+        let mut archive = tar::Archive::new(gz);
+        let entries = archive.entries()?;
+        for entry_res in entries {
+            let mut entry = entry_res?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let entry_path = entry.path()?.into_owned();
+            if entry_matches_launcher_binary(&entry_path)? {
+                let mut bin_bytes = Vec::new();
+                entry.read_to_end(&mut bin_bytes)?;
+                fs::write(staged_path, &bin_bytes)?;
+                return Ok(());
+            }
+        }
+        return Err(SelfUpdateError::InvalidManifest(
+            "tar.gz release archive did not contain neosco-launcher binary".to_owned(),
+        ));
+    }
+
+    if path_only.ends_with(".zip") {
+        let cursor = std::io::Cursor::new(payload);
+        let mut archive = zip::ZipArchive::new(cursor)
+            .map_err(|e| SelfUpdateError::InvalidManifest(format!("invalid zip archive: {e}")))?;
+        for idx in 0..archive.len() {
+            let mut file = archive.by_index(idx).map_err(|e| {
+                SelfUpdateError::InvalidManifest(format!("failed to read zip entry: {e}"))
+            })?;
+            if file.is_dir() {
+                continue;
+            }
+            let Some(enclosed) = file.enclosed_name() else {
+                continue;
+            };
+            if entry_matches_launcher_binary(&enclosed)? {
+                let mut bin_bytes = Vec::new();
+                file.read_to_end(&mut bin_bytes)?;
+                fs::write(staged_path, &bin_bytes)?;
+                return Ok(());
+            }
+        }
+        return Err(SelfUpdateError::InvalidManifest(
+            "zip release archive did not contain neosco-launcher binary".to_owned(),
+        ));
+    }
+
+    fs::write(staged_path, payload)?;
+    Ok(())
 }
 
 fn current_unix_secs() -> u64 {
@@ -936,6 +1032,121 @@ mod tests {
         let committed = evaluate_update_watchdog(&data_dir, true, Some(future)).unwrap();
         assert_eq!(committed, Some("committed"));
         assert!(!watchdog_marker_path(&data_dir).exists());
+
+        srv.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn self_update_extracts_verified_tar_gz_and_zip_release_archives() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let target_bin = tmp.path().join("neosco-launcher");
+        fs::write(&target_bin, b"#!/bin/sh\necho old-binary\n").unwrap();
+
+        let inner_script =
+            b"#!/bin/sh\nif [ \"$1\" = \"--self-check\" ]; then exit 0; fi\nexit 0\n".to_vec();
+
+        // Build `.tar.gz` release archive containing `neosco-launcher`
+        let mut tgz_buf = Vec::new();
+        {
+            let enc = GzEncoder::new(&mut tgz_buf, Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(inner_script.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            builder
+                .append_data(&mut h, "neosco-launcher", inner_script.as_slice())
+                .unwrap();
+            let enc = builder.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+
+        // Also test `.zip` extraction directly via `extract_or_write_staged_binary`
+        let mut zip_buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("neosco-launcher", opts).unwrap();
+            zw.write_all(&inner_script).unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_staged = tmp.path().join("staged-from-zip");
+        extract_or_write_staged_binary(
+            "https://example.com/neosco-launcher.zip?dl=1",
+            &zip_buf,
+            &zip_staged,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&zip_staged).unwrap(), inner_script);
+
+        let mut rng = OsRng;
+        let signing = SigningKey::generate(&mut rng);
+        let key_id = [4u8, 4, 4, 4, 4, 4, 4, 4];
+        let pubkey_text = format_minisign_public_key(&signing.verifying_key(), key_id);
+
+        let tgz_sha = hex::encode(Sha256::digest(&tgz_buf));
+        let tgz_sig = sign_minisign_hashed(&signing, key_id, &tgz_buf, "release-archive");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let platform_key = current_host_platform_key();
+        let manifest = serde_json::json!({
+            "version": "1.2.3",
+            "platforms": {
+                platform_key: {
+                    "url": format!("{base_url}/neosco-launcher-test.tar.gz"),
+                    "sha256": tgz_sha,
+                    "signatureUrl": format!("{base_url}/neosco-launcher-test.tar.gz.sig")
+                }
+            }
+        });
+        let state_tgz = Arc::new(tgz_buf);
+
+        let app = Router::new()
+            .route(
+                "/latest.json",
+                get(move || async move { (StatusCode::OK, manifest.to_string()) }),
+            )
+            .route(
+                "/neosco-launcher-test.tar.gz",
+                get(move || {
+                    let b = Arc::clone(&state_tgz);
+                    async move { (StatusCode::OK, b.to_vec()) }
+                }),
+            )
+            .route(
+                "/neosco-launcher-test.tar.gz.sig",
+                get(move || async move { (StatusCode::OK, tgz_sig.clone()) }),
+            );
+
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let applied = download_verify_and_install_update(
+            &format!("{base_url}/latest.json"),
+            &data_dir,
+            "0.1.0",
+            Some(&pubkey_text),
+            Some(&target_bin),
+            true,
+        )
+        .await
+        .expect("tar.gz update should verify, extract, pass --self-check, and install");
+
+        assert!(applied.signature_verified);
+        assert!(applied.self_check_passed);
+        assert!(applied.installed);
+        assert_eq!(fs::read(&target_bin).unwrap(), inner_script);
 
         srv.abort();
     }
