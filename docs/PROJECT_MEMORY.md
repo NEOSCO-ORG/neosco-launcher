@@ -15,7 +15,7 @@
   - **Signing:** `MINISIGN_SECRET_KEY` is not configured, so `.sig` assets are skipped and `latest.json` has no `signatureUrl`.
   - **Checksum correction:** the workflow hashed space-containing Tauri names while GitHub stores dotted names. `SHA256SUMS.txt` was regenerated against the published names after release, and `.github/workflows/release.yml` now normalizes spaces to dots before hashing (post-tag fix on `main`).
 - **Previous Published Release:** `v0.1.0` (tag `v0.1.0` → `d5069e9`, run `47985374202`; all 9 jobs passed).
-- **Latest CI Status (`main`):** the `v0.1.1` release workflow passed all jobs. The regular CI Windows job failed on a POSIX-only test (`printf`/`touch`); it is now gated to Unix, with a follow-up CI run pending.
+- **Latest CI Status (`main`):** all 5 CI jobs passed on `8b3bc3c` after the POSIX-only Windows test was gated (run `48046607997`); the `v0.1.1` release workflow run `48041807366` also passed all 9 jobs.
 - **Verified Local Test Counts:**
   - Rust engine (`crates/launcher`): **160 passed** on Linux (`149` unit + `4` `api_integration` + `7` `server_integration`), Clippy `-D warnings` clean; the POSIX shell-metacharacter spawn test is Unix-only.
   - Embedded UI (`ui/`): **28 passed** (`theme.test.ts` 4, `App.test.tsx` 12, `Tools.test.tsx` 2, `ToolsSections.test.tsx` 6, `WorkspaceFlows.test.tsx` 4), `tsc`, `eslint`, Vite build, zero-CDN + circular-chunk + `jsdom` production bundle boot check all clean.
