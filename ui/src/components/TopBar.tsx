@@ -14,7 +14,6 @@ import {
 } from '@mantine/core';
 import {
   ArrowLeft,
-  Compass,
   LogOut,
   Monitor,
   Moon,
@@ -30,6 +29,7 @@ import type {
   FleetNodeSummary,
   SessionInfo,
 } from '../api/types';
+import logoUrl from '../assets/logo.png';
 
 interface TopBarProps {
   session: SessionInfo;
@@ -146,10 +146,12 @@ export function TopBar({
           )}
 
           <Group gap="xs" wrap="nowrap">
-            <Compass
-              size={20}
-              color="var(--ocean-accent)"
-              aria-hidden="true"
+            <img
+              src={logoUrl}
+              alt="Neosco Launcher logo"
+              width={24}
+              height={24}
+              style={{ borderRadius: 4, display: 'block', flexShrink: 0 }}
             />
             <Text fw={700} size="sm" style={{ whiteSpace: 'nowrap' }}>
               Neosco Launcher

@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Center,
+  Group,
   PasswordInput,
   Stack,
   Text,
@@ -14,6 +15,7 @@ import { Lock, ShieldCheck } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import type { LauncherApiClient } from '../api/client';
 import type { SessionInfo } from '../api/types';
+import logoUrl from '../assets/logo.png';
 
 interface AuthGateProps {
   api: LauncherApiClient;
@@ -71,12 +73,21 @@ export function AuthGate({ api, session, onAuthenticated }: AuthGateProps) {
       <Card withBorder w="100%" maw={420} p="xl" className="ocean-pane">
         <Stack gap="md">
           <Box>
-            <Title order={3}>
-              {session.setupRequired
-                ? 'Initial Admin Setup'
-                : 'Sign in to Neosco Launcher'}
-            </Title>
-            <Text size="sm" c="dimmed" mt={4}>
+            <Group gap="sm" align="center" wrap="nowrap">
+              <img
+                src={logoUrl}
+                alt="Neosco Launcher logo"
+                width={40}
+                height={40}
+                style={{ borderRadius: 8, display: 'block', flexShrink: 0 }}
+              />
+              <Title order={3}>
+                {session.setupRequired
+                  ? 'Initial Admin Setup'
+                  : 'Sign in to Neosco Launcher'}
+              </Title>
+            </Group>
+            <Text size="sm" c="dimmed" mt={6}>
               {session.setupRequired
                 ? 'Create the local operator password to secure admin endpoints.'
                 : 'Authenticate to manage environments, apps, backups, SecOps, and fleet nodes.'}

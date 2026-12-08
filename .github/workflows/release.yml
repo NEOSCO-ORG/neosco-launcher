@@ -268,7 +268,7 @@ jobs:
           mkdir -p dist-desktop
           for dir in target desktop/src-tauri/target; do
             if [ -d "$dir" ]; then
-              find "$dir" -path '*/release/bundle/*' -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} dist-desktop/ \;
+              find "$dir" -path '*/release/bundle/*' -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -not -name 'linuxdeploy*' -exec cp {} dist-desktop/ \;
             fi
           done
           ls -la dist-desktop
