@@ -418,20 +418,26 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let log_path = app_log_path(tmp.path(), "prod", "worker");
         fs::create_dir_all(log_path.parent().unwrap()).unwrap();
-        fs::write(&log_path, "a\nb\nc\n").unwrap();
+        fs::write(
+            &log_path,
+            "initial-line-1\ninitial-line-2\ninitial-line-3\n",
+        )
+        .unwrap();
 
         let (mut rx, _guard) =
             follow_log_file_with_interval(log_path.clone(), 2, Duration::from_millis(25));
 
-        assert_eq!(rx.recv().await.as_deref(), Some("b"));
-        assert_eq!(rx.recv().await.as_deref(), Some("c"));
+        assert_eq!(rx.recv().await.as_deref(), Some("initial-line-2"));
+        assert_eq!(rx.recv().await.as_deref(), Some("initial-line-3"));
 
         let mut f = OpenOptions::new().append(true).open(&log_path).unwrap();
-        f.write_all(b"d\n").unwrap();
+        f.write_all(b"initial-line-4\n").unwrap();
         drop(f);
-        assert_eq!(rx.recv().await.as_deref(), Some("d"));
+        assert_eq!(rx.recv().await.as_deref(), Some("initial-line-4"));
 
-        // Truncate and write after copy-truncate rotation.
+        // Truncate and write after copy-truncate rotation. Because pre-rotation offset
+        // (>50 bytes) strictly exceeds `"post-rotate\n"` (12 bytes), truncation reset
+        // triggers deterministically regardless of OS scheduler timing.
         truncate_live_log(&log_path).unwrap();
         tokio::time::sleep(Duration::from_millis(40)).await;
         let mut f2 = OpenOptions::new().append(true).open(&log_path).unwrap();
