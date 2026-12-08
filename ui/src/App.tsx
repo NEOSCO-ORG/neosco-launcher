@@ -1,618 +1,611 @@
 import {
-  ActionIcon,
-  AppShell,
-  Badge,
+  Alert,
   Box,
-  Breadcrumbs,
   Button,
   Drawer,
   Group,
-  Kbd,
+  Loader,
   MantineProvider,
-  SegmentedControl,
   Stack,
-  Tabs,
   Text,
-  Title,
-  Tooltip,
   useMantineColorScheme,
 } from '@mantine/core';
-import { useDisclosure, useMediaQuery } from '@mantine/hooks';
-import { Notifications } from '@mantine/notifications';
+import { useMediaQuery } from '@mantine/hooks';
+import { Notifications, notifications } from '@mantine/notifications';
+import { Spotlight, spotlight, type SpotlightActionData } from '@mantine/spotlight';
 import {
-  Spotlight,
-  type SpotlightActionData,
-  spotlight,
-} from '@mantine/spotlight';
-import {
-  AppWindow,
   ArrowLeft,
-  Compass,
+  ChevronRight,
+  Database,
   FolderTree,
-  Layers,
-  Monitor,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   Search,
   Server,
-  Sun,
+  Shield,
+  Terminal,
   Wrench,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { LauncherApiClient } from './api/client';
+import type {
+  AppMaintenance,
+  AppRecord,
+  AppStatusResponse,
+  ColorSchemeChoice,
+  EnvironmentRecord,
+  FleetNodeSummary,
+  SessionInfo,
+  ToolsSection,
+} from './api/types';
+import { ApplicationPane } from './components/ApplicationPane';
+import { AuthGate } from './components/AuthGate';
+import { DetailPane } from './components/DetailPane';
+import { EnvironmentPane } from './components/EnvironmentPane';
+import { ToolsView } from './components/ToolsView';
+import { TopBar } from './components/TopBar';
 import { oceanCssVariablesResolver, oceanTheme } from './theme';
 
-type ColorSchemeChoice = 'light' | 'dark' | 'auto';
-type CompactStackView = 'environments' | 'applications' | 'detail';
-type DetailTab =
-  | 'overview'
-  | 'settings'
-  | 'security'
-  | 'backups'
-  | 'query'
-  | 'maintenance'
-  | 'logs';
+type ViewportMode = 'wide' | 'laptop' | 'tablet' | 'mobile';
+type MobileStage = 'environments' | 'applications' | 'detail';
 
-const DETAIL_TABS: ReadonlyArray<{ value: DetailTab; label: string }> = [
-  { value: 'overview', label: 'Overview' },
-  { value: 'settings', label: 'Settings' },
-  { value: 'security', label: 'Security' },
-  { value: 'backups', label: 'Backups' },
-  { value: 'query', label: 'Query' },
-  { value: 'maintenance', label: 'Maintenance' },
-  { value: 'logs', label: 'Logs' },
-];
+function useViewportMode(): ViewportMode {
+  const isWide = useMediaQuery('(min-width: 1280px)');
+  const isLaptop = useMediaQuery('(min-width: 1024px) and (max-width: 1279px)');
+  const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023px)');
 
-function EnvironmentsPane({
-  onSelectEmptyNext,
-  showNextAction,
-}: {
-  onSelectEmptyNext?: () => void;
-  showNextAction?: boolean;
-}) {
-  return (
-    <Box
-      className="ocean-pane"
-      p="md"
-      h="100%"
-      data-testid="environments-pane"
-    >
-      <Stack gap="md" h="100%">
-        <Group justify="space-between" align="center" wrap="nowrap">
-          <Group gap="xs" wrap="nowrap">
-            <FolderTree size={16} aria-hidden="true" />
-            <Text fw={600} size="sm">
-              Environments
-            </Text>
-          </Group>
-          <Badge
-            variant="light"
-            size="sm"
-            className="tabular-nums"
-            data-tabular-nums="true"
-          >
-            0
-          </Badge>
-        </Group>
-
-        <Stack
-          justify="center"
-          align="center"
-          ta="center"
-          gap="xs"
-          p="md"
-          style={{ flex: 1 }}
-          className="ocean-pane-elevated"
-        >
-          <Layers size={24} aria-hidden="true" />
-          <Text size="sm" fw={500}>
-            No environments configured
-          </Text>
-          <Text size="xs" c="dimmed">
-            Production, stage, development, or custom environment groups will
-            appear here once created.
-          </Text>
-          {showNextAction && onSelectEmptyNext ? (
-            <Button
-              variant="light"
-              size="sm"
-              mt="xs"
-              mih={40}
-              onClick={onSelectEmptyNext}
-            >
-              View applications
-            </Button>
-          ) : null}
-        </Stack>
-      </Stack>
-    </Box>
-  );
+  if (isWide) {
+    return 'wide';
+  }
+  if (isLaptop) {
+    return 'laptop';
+  }
+  if (isTablet) {
+    return 'tablet';
+  }
+  return 'mobile';
 }
 
-function ApplicationsPane({
-  onSelectEmptyNext,
-  showNextAction,
-}: {
-  onSelectEmptyNext?: () => void;
-  showNextAction?: boolean;
-}) {
-  return (
-    <Box
-      className="ocean-pane"
-      p="md"
-      h="100%"
-      data-testid="applications-pane"
-    >
-      <Stack gap="md" h="100%">
-        <Group justify="space-between" align="center" wrap="nowrap">
-          <Group gap="xs" wrap="nowrap">
-            <AppWindow size={16} aria-hidden="true" />
-            <Text fw={600} size="sm">
-              Applications
-            </Text>
-          </Group>
-          <Badge
-            variant="light"
-            size="sm"
-            className="tabular-nums"
-            data-tabular-nums="true"
-          >
-            0
-          </Badge>
-        </Group>
-
-        <Stack
-          justify="center"
-          align="center"
-          ta="center"
-          gap="xs"
-          p="md"
-          style={{ flex: 1 }}
-          className="ocean-pane-elevated"
-        >
-          <Server size={24} aria-hidden="true" />
-          <Text size="sm" fw={500}>
-            No applications to display
-          </Text>
-          <Text size="xs" c="dimmed">
-            Select an environment to manage its database, process, and static
-            applications.
-          </Text>
-          {showNextAction && onSelectEmptyNext ? (
-            <Button
-              variant="light"
-              size="sm"
-              mt="xs"
-              mih={40}
-              onClick={onSelectEmptyNext}
-            >
-              Open detail workspace
-            </Button>
-          ) : null}
-        </Stack>
-      </Stack>
-    </Box>
-  );
+function envLabel(env: EnvironmentRecord): string {
+  return env.displayName?.trim() || env.slug;
 }
 
-function DetailPane({
-  activeTab,
-  onTabChange,
-}: {
-  activeTab: DetailTab;
-  onTabChange: (tab: DetailTab) => void;
-}) {
-  return (
-    <Box className="ocean-pane" p="md" h="100%" data-testid="detail-pane">
-      <Stack gap="md" h="100%">
-        <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-          <Stack gap={2}>
-            <Title order={4} size="h5">
-              Workspace Overview
-            </Title>
-            <Text size="xs" c="dimmed" className="ocean-mono">
-              /neosco-launcher/
-            </Text>
-          </Stack>
-          <Badge variant="outline" size="sm">
-            Idle
-          </Badge>
-        </Group>
-
-        <Tabs
-          value={activeTab}
-          onChange={(value) => {
-            if (value) {
-              onTabChange(value as DetailTab);
-            }
-          }}
-        >
-          <Tabs.List className="ocean-tab-scroll" style={{ flexWrap: 'nowrap' }}>
-            {DETAIL_TABS.map((tab) => (
-              <Tabs.Tab key={tab.value} value={tab.value} mih={40}>
-                {tab.label}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
-        </Tabs>
-
-        <Stack
-          justify="center"
-          align="center"
-          ta="center"
-          gap="xs"
-          p="lg"
-          style={{ flex: 1 }}
-          className="ocean-pane-elevated"
-        >
-          <Compass size={28} aria-hidden="true" />
-          <Text size="sm" fw={500}>
-            Select an application to inspect details
-          </Text>
-          <Text size="xs" c="dimmed" maw={420}>
-            Application health, settings, security policies, backups, read-only
-            query console, maintenance windows, and live logs appear here.
-          </Text>
-        </Stack>
-      </Stack>
-    </Box>
-  );
+function appLabel(app: AppRecord): string {
+  return app.displayName?.trim() || app.name;
 }
 
-export function LauncherShell() {
-  const { colorScheme, setColorScheme } = useMantineColorScheme();
-  const [railExpanded, setRailExpanded] = useState(true);
-  const [drawerOpened, { open: openDrawer, close: closeDrawer }] =
-    useDisclosure(false);
-  const [compactStack, setCompactStack] =
-    useState<CompactStackView>('environments');
-  const [activeTab, setActiveTab] = useState<DetailTab>('overview');
+function initialIsToolsRoute(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  return window.location.pathname.endsWith('/tools');
+}
 
-  const isWide = useMediaQuery('(min-width: 80em)', true);
-  const isLaptop = useMediaQuery(
-    '(min-width: 64em) and (max-width: 79.99em)',
-    false,
-  );
-  const isTablet = useMediaQuery(
-    '(min-width: 48em) and (max-width: 63.99em)',
-    false,
-  );
-  const isNarrow = !isWide && !isLaptop && !isTablet;
+function WorkspaceShell() {
+  const { setColorScheme } = useMantineColorScheme();
+  const viewportMode = useViewportMode();
 
-  const spotlightActions: SpotlightActionData[] = [
-    {
-      id: 'theme-light',
-      label: 'Theme: Light Ocean',
-      description: 'Switch interface to Light Ocean color scheme',
-      onClick: () => setColorScheme('light'),
-      leftSection: <Sun size={16} aria-hidden="true" />,
-    },
-    {
-      id: 'theme-dark',
-      label: 'Theme: Dark Ocean',
-      description: 'Switch interface to Dark Ocean color scheme',
-      onClick: () => setColorScheme('dark'),
-      leftSection: <Moon size={16} aria-hidden="true" />,
-    },
-    {
-      id: 'theme-auto',
-      label: 'Theme: System Auto',
-      description: 'Follow operating system appearance preference',
-      onClick: () => setColorScheme('auto'),
-      leftSection: <Monitor size={16} aria-hidden="true" />,
-    },
-    {
-      id: 'nav-environments',
-      label: 'View Environments',
-      description: 'Focus the environments workspace pane',
-      onClick: () => {
-        if (isNarrow) {
-          setCompactStack('environments');
-        } else if (isTablet) {
-          openDrawer();
+  const [colorChoice, setColorChoice] = useState<ColorSchemeChoice>('auto');
+  const [activeNodeId, setActiveNodeId] = useState<string>('local');
+  const [isToolsView, setIsToolsView] = useState<boolean>(initialIsToolsRoute);
+  const [toolsSection, setToolsSection] = useState<ToolsSection>('fleet');
+
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  const [fleetNodes, setFleetNodes] = useState<FleetNodeSummary[]>([]);
+  const [environments, setEnvironments] = useState<EnvironmentRecord[]>([]);
+  const [appsByEnv, setAppsByEnv] = useState<Record<string, AppRecord[]>>({});
+  const [statusesByAppId, setStatusesByAppId] = useState<
+    Record<string, AppStatusResponse>
+  >({});
+  const [maintenanceByAppId, setMaintenanceByAppId] = useState<
+    Record<string, AppMaintenance>
+  >({});
+
+  const [selectedEnvSlug, setSelectedEnvSlug] = useState<string | null>(null);
+  const [selectedAppName, setSelectedAppName] = useState<string | null>(null);
+
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileStage, setMobileStage] = useState<MobileStage>('environments');
+
+  const api = useMemo(() => new LauncherApiClient(activeNodeId), [activeNodeId]);
+  const hubApi = useMemo(() => new LauncherApiClient('local'), []);
+
+  const handleChangeColorChoice = (next: ColorSchemeChoice) => {
+    setColorChoice(next);
+    setColorScheme(next);
+  };
+
+  const navigateTools = useCallback((open: boolean, sec?: ToolsSection) => {
+    setIsToolsView(open);
+    if (sec) {
+      setToolsSection(sec);
+    }
+    if (typeof window !== 'undefined') {
+      const targetPath = open ? '/neosco-launcher/tools' : '/neosco-launcher/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+    }
+  }, []);
+
+  const bootstrapSession = useCallback(async () => {
+    setSessionLoading(true);
+    setSessionError(null);
+    try {
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        const ott = params.get('oneTimeToken');
+        if (ott) {
+          await hubApi.exchangeOneTimeToken(ott);
+          params.delete('oneTimeToken');
+          const cleanQs = params.toString();
+          const nextUrl = `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}`;
+          window.history.replaceState({}, '', nextUrl);
         }
-      },
-      leftSection: <FolderTree size={16} aria-hidden="true" />,
-    },
-    {
-      id: 'nav-tools',
-      label: 'Tools',
-      description: 'Tools route (/neosco-launcher/tools)',
-      onClick: () => {
-        setActiveTab('overview');
-      },
-      leftSection: <Wrench size={16} aria-hidden="true" />,
-    },
-  ];
+      }
+      const sess = await hubApi.getSession();
+      setSession(sess);
+    } catch (err) {
+      setSessionError(
+        err instanceof Error ? err.message : 'Unable to reach Neosco Launcher API.',
+      );
+    } finally {
+      setSessionLoading(false);
+    }
+  }, [hubApi]);
 
-  const handleSchemeChange = (value: string) => {
-    if (value === 'light' || value === 'dark' || value === 'auto') {
-      setColorScheme(value as ColorSchemeChoice);
+  useEffect(() => {
+    void bootstrapSession();
+  }, [bootstrapSession]);
+
+  const refreshFleetNodes = useCallback(async () => {
+    if (!session?.authenticated) {
+      return;
+    }
+    try {
+      const nodes = await hubApi.listFleetNodes();
+      setFleetNodes(nodes);
+    } catch {
+      // Fleet optional if unreachable
+    }
+  }, [hubApi, session?.authenticated]);
+
+  const refreshWorkspace = useCallback(async () => {
+    if (!session?.authenticated) {
+      return;
+    }
+    try {
+      const envs = await api.listEnvironments();
+      setEnvironments(envs);
+
+      let nextEnvSlug = selectedEnvSlug;
+      if (!nextEnvSlug || !envs.some((e) => e.slug === nextEnvSlug)) {
+        nextEnvSlug = envs[0]?.slug ?? null;
+        setSelectedEnvSlug(nextEnvSlug);
+      }
+
+      const appEntries = await Promise.all(
+        envs.map(async (env) => {
+          const list = await api.listApps(env.slug).catch(() => [] as AppRecord[]);
+          return [env.slug, list] as const;
+        }),
+      );
+      const nextAppsByEnv: Record<string, AppRecord[]> = {};
+      for (const [slug, list] of appEntries) {
+        nextAppsByEnv[slug] = list;
+      }
+      setAppsByEnv(nextAppsByEnv);
+
+      const selectedEnvApps = nextEnvSlug ? nextAppsByEnv[nextEnvSlug] ?? [] : [];
+      let nextAppName = selectedAppName;
+      if (!nextAppName || !selectedEnvApps.some((a) => a.name === nextAppName)) {
+        nextAppName = selectedEnvApps[0]?.name ?? null;
+        setSelectedAppName(nextAppName);
+      }
+
+      if (nextEnvSlug && selectedEnvApps.length > 0) {
+        const statusPairs = await Promise.all(
+          selectedEnvApps.map(async (app) => {
+            const [st, maint] = await Promise.all([
+              api.appStatus(nextEnvSlug, app.name).catch(() => null),
+              api.getAppMaintenance(nextEnvSlug, app.name).catch(() => null),
+            ]);
+            return { appId: app.id, st, maint };
+          }),
+        );
+        const nextStatuses: Record<string, AppStatusResponse> = {};
+        const nextMaint: Record<string, AppMaintenance> = {};
+        for (const item of statusPairs) {
+          if (item.st) {
+            nextStatuses[item.appId] = item.st;
+          }
+          if (item.maint) {
+            nextMaint[item.appId] = item.maint;
+          }
+        }
+        setStatusesByAppId(nextStatuses);
+        setMaintenanceByAppId(nextMaint);
+      } else {
+        setStatusesByAppId({});
+        setMaintenanceByAppId({});
+      }
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        title: 'Failed to load workspace state',
+        message: err instanceof Error ? err.message : 'Request failed',
+      });
+    }
+  }, [api, selectedAppName, selectedEnvSlug, session?.authenticated]);
+
+  useEffect(() => {
+    if (session?.authenticated) {
+      void refreshFleetNodes();
+      void refreshWorkspace();
+    }
+  }, [refreshFleetNodes, refreshWorkspace, session?.authenticated]);
+
+  const handleSwitchNode = (nodeId: string) => {
+    setActiveNodeId(nodeId);
+    setSelectedEnvSlug(null);
+    setSelectedAppName(null);
+    setMobileStage('environments');
+  };
+
+  const selectedEnv =
+    environments.find((e) => e.slug === selectedEnvSlug) ?? null;
+  const currentEnvApps = selectedEnv ? appsByEnv[selectedEnv.slug] ?? [] : [];
+  const selectedApp =
+    currentEnvApps.find((a) => a.name === selectedAppName) ?? null;
+  const selectedAppStatus = selectedApp
+    ? statusesByAppId[selectedApp.id] ?? null
+    : null;
+
+  const breadcrumbItems: Array<{ label: string; onClick?: () => void }> = [];
+  if (isToolsView) {
+    breadcrumbItems.push({
+      label: 'Workspace',
+      onClick: () => navigateTools(false),
+    });
+    breadcrumbItems.push({ label: 'Tools' });
+  } else {
+    if (selectedEnv) {
+      breadcrumbItems.push({
+        label: envLabel(selectedEnv),
+        onClick: () => setMobileStage('applications'),
+      });
+    }
+    if (selectedApp) {
+      breadcrumbItems.push({ label: appLabel(selectedApp) });
+    }
+  }
+
+  const spotlightActions: SpotlightActionData[] = useMemo(() => {
+    const actions: SpotlightActionData[] = [
+      {
+        id: 'cmd-tools-fleet',
+        label: 'Tools: Fleet & Remote Launchers',
+        description: 'View linked launchers, run bulk updates, or manage relay tokens',
+        leftSection: <Server size={16} />,
+        onClick: () => navigateTools(true, 'fleet'),
+      },
+      {
+        id: 'cmd-tools-security',
+        label: 'Tools: SecOps, WAF & Unified Blocklist',
+        description: 'Inspect blocked IPs, rules pipeline, and live security events',
+        leftSection: <Shield size={16} />,
+        onClick: () => navigateTools(true, 'security'),
+      },
+      {
+        id: 'cmd-tools-drivers',
+        label: 'Tools: Database Drivers & Oracle Instant Client',
+        description: 'Check or install Oracle Instant Client driver',
+        leftSection: <Database size={16} />,
+        onClick: () => navigateTools(true, 'drivers'),
+      },
+      {
+        id: 'cmd-tools-updates',
+        label: 'Tools: Launcher Updates',
+        description: 'Check for signed launcher updates',
+        leftSection: <Wrench size={16} />,
+        onClick: () => navigateTools(true, 'updates'),
+      },
+    ];
+
+    for (const env of environments) {
+      actions.push({
+        id: `env-${env.slug}`,
+        label: `Environment: ${envLabel(env)}`,
+        description: env.slug,
+        leftSection: <FolderTree size={16} />,
+        onClick: () => {
+          navigateTools(false);
+          setSelectedEnvSlug(env.slug);
+          setMobileStage('applications');
+        },
+      });
+      for (const app of appsByEnv[env.slug] ?? []) {
+        actions.push({
+          id: `app-${app.id}`,
+          label: `${appLabel(app)} (${envLabel(env)})`,
+          description: `${app.kind} · ${app.name}`,
+          leftSection: <Terminal size={16} />,
+          onClick: () => {
+            navigateTools(false);
+            setSelectedEnvSlug(env.slug);
+            setSelectedAppName(app.name);
+            setMobileStage('detail');
+          },
+        });
+      }
+    }
+
+    return actions;
+  }, [appsByEnv, environments, navigateTools]);
+
+  if (sessionLoading) {
+    return (
+      <Stack align="center" justify="center" h="100vh" gap="sm">
+        <Loader />
+        <Text size="sm" c="dimmed">
+          Connecting to Neosco Launcher…
+        </Text>
+      </Stack>
+    );
+  }
+
+  if (sessionError) {
+    return (
+      <Stack align="center" justify="center" h="100vh" p="md">
+        <Alert color="red" title="Launcher Unreachable" maw={440}>
+          <Stack gap="sm">
+            <Text size="sm">{sessionError}</Text>
+            <Button size="xs" onClick={() => bootstrapSession()}>
+              Retry Connection
+            </Button>
+          </Stack>
+        </Alert>
+      </Stack>
+    );
+  }
+
+  if (!session) {
+    return (
+      <Stack align="center" justify="center" h="100vh" p="md">
+        <Alert color="red" title="Session Unavailable" maw={440}>
+          <Button size="xs" onClick={() => bootstrapSession()}>
+            Retry Connection
+          </Button>
+        </Alert>
+      </Stack>
+    );
+  }
+
+  if (session.setupRequired || !session.authenticated) {
+    return (
+      <AuthGate
+        api={hubApi}
+        session={session}
+        onAuthenticated={() => {
+          void bootstrapSession();
+        }}
+      />
+    );
+  }
+
+  const compactBackLabel =
+    !isToolsView && viewportMode === 'mobile' && mobileStage !== 'environments'
+      ? 'Back'
+      : null;
+
+  const handleCompactBack = () => {
+    if (mobileStage === 'detail') {
+      setMobileStage('applications');
+    } else if (mobileStage === 'applications') {
+      setMobileStage('environments');
     }
   };
 
+  const environmentsPane = (
+    <EnvironmentPane
+      api={api}
+      environments={environments}
+      appsByEnv={appsByEnv}
+      selectedEnvSlug={selectedEnvSlug}
+      onSelectEnv={(slug) => {
+        setSelectedEnvSlug(slug);
+        setSelectedAppName(null);
+        setMobileStage('applications');
+      }}
+      onRefresh={refreshWorkspace}
+    />
+  );
+
+  const applicationsPane = (
+    <ApplicationPane
+      api={api}
+      envSlug={selectedEnvSlug}
+      apps={currentEnvApps}
+      statusesByAppId={statusesByAppId}
+      maintenanceByAppId={maintenanceByAppId}
+      selectedAppName={selectedAppName}
+      onSelectApp={(name) => {
+        setSelectedAppName(name);
+        setMobileStage('detail');
+        setDrawerOpen(false);
+      }}
+      onRefresh={refreshWorkspace}
+    />
+  );
+
+  const detailPane = (
+    <Box data-testid="detail-pane">
+      <DetailPane
+        api={api}
+        environment={selectedEnv}
+        app={selectedApp}
+        status={selectedAppStatus}
+        isNarrowViewport={viewportMode === 'mobile'}
+        onRefresh={refreshWorkspace}
+      />
+    </Box>
+  );
+
   return (
-    <>
+    <Box>
       <Spotlight
         actions={spotlightActions}
-        nothingFound="No matching commands"
+        nothingFound="No matching environments, applications, or commands"
         highlightQuery
         shortcut={['mod + K']}
         searchProps={{
-          leftSection: <Search size={16} aria-hidden="true" />,
+          leftSection: <Search size={16} />,
           placeholder: 'Search environments, apps, or commands...',
         }}
       />
 
-      <Drawer
-        opened={drawerOpened && isTablet}
-        onClose={closeDrawer}
-        title="Workspace Navigation"
-        size="lg"
-        padding="md"
-      >
-        <Stack gap="md">
-          <EnvironmentsPane />
-          <ApplicationsPane />
-        </Stack>
-      </Drawer>
+      <TopBar
+        session={session}
+        activeNodeId={activeNodeId}
+        fleetNodes={fleetNodes}
+        onSwitchNode={handleSwitchNode}
+        breadcrumbItems={breadcrumbItems}
+        isToolsView={isToolsView}
+        onToggleTools={() => navigateTools(!isToolsView)}
+        onOpenSpotlight={() => spotlight.open()}
+        colorChoice={colorChoice}
+        onChangeColorChoice={handleChangeColorChoice}
+        onLogout={() =>
+          hubApi.logout().then(() => {
+            void bootstrapSession();
+          })
+        }
+        showRailToggle={!isToolsView && viewportMode === 'laptop'}
+        railCollapsed={railCollapsed}
+        onToggleRail={() => setRailCollapsed((c) => !c)}
+        showDrawerTrigger={!isToolsView && viewportMode === 'tablet'}
+        onOpenNavDrawer={() => setDrawerOpen(true)}
+        compactBackLabel={compactBackLabel}
+        onCompactBack={handleCompactBack}
+      />
 
-      <AppShell
-        header={{ height: 56 }}
-        padding="md"
-        styles={{
-          main: {
-            display: 'flex',
-            flexDirection: 'column',
-            minHeight: '100dvh',
-          },
-        }}
-      >
-        <AppShell.Header className="ocean-header" px="md">
-          <Group h="100%" justify="space-between" align="center" wrap="nowrap">
-            <Group gap="sm" wrap="nowrap">
-              {isLaptop ? (
-                <Tooltip
-                  label={
-                    railExpanded
-                      ? 'Collapse environment rail'
-                      : 'Expand environment rail'
-                  }
-                >
-                  <ActionIcon
-                    variant="subtle"
-                    size="lg"
-                    miw={40}
-                    mih={40}
-                    aria-label={
-                      railExpanded
-                        ? 'Collapse environment rail'
-                        : 'Expand environment rail'
-                    }
-                    onClick={() => setRailExpanded((prev) => !prev)}
-                  >
-                    {railExpanded ? (
-                      <PanelLeftClose size={18} aria-hidden="true" />
-                    ) : (
-                      <PanelLeftOpen size={18} aria-hidden="true" />
-                    )}
-                  </ActionIcon>
-                </Tooltip>
-              ) : null}
-
-              {isTablet ? (
-                <ActionIcon
-                  variant="subtle"
-                  size="lg"
-                  miw={40}
-                  mih={40}
-                  aria-label="Open navigation drawer"
-                  onClick={openDrawer}
-                >
-                  <PanelLeftOpen size={18} aria-hidden="true" />
-                </ActionIcon>
-              ) : null}
-
-              <Group gap="xs" wrap="nowrap">
-                <Layers size={20} aria-hidden="true" />
-                <Text fw={600} size="sm" style={{ whiteSpace: 'nowrap' }}>
-                  Neosco Launcher
-                </Text>
-              </Group>
-
-              <Badge
-                variant="light"
-                size="sm"
-                visibleFrom="sm"
-                className="ocean-mono"
-              >
-                Local
-              </Badge>
-            </Group>
-
-            <Group gap="xs" wrap="nowrap">
-              <Button
-                variant="default"
-                size="xs"
-                mih={36}
-                leftSection={<Search size={14} aria-hidden="true" />}
-                rightSection={
-                  <Kbd size="xs" visibleFrom="sm">
-                    ⌘K
-                  </Kbd>
-                }
-                aria-label="Open command palette"
-                onClick={() => spotlight.open()}
-              >
-                <Text size="xs" visibleFrom="xs">
-                  Search
-                </Text>
-              </Button>
-
-              <SegmentedControl
-                size="xs"
-                aria-label="Color scheme"
-                value={colorScheme}
-                onChange={handleSchemeChange}
-                data={[
-                  {
-                    value: 'light',
-                    label: (
-                      <Group gap={4} wrap="nowrap">
-                        <Sun size={13} aria-hidden="true" />
-                        <Text size="xs" visibleFrom="md">
-                          Light
-                        </Text>
-                      </Group>
-                    ),
-                  },
-                  {
-                    value: 'dark',
-                    label: (
-                      <Group gap={4} wrap="nowrap">
-                        <Moon size={13} aria-hidden="true" />
-                        <Text size="xs" visibleFrom="md">
-                          Dark
-                        </Text>
-                      </Group>
-                    ),
-                  },
-                  {
-                    value: 'auto',
-                    label: (
-                      <Group gap={4} wrap="nowrap">
-                        <Monitor size={13} aria-hidden="true" />
-                        <Text size="xs" visibleFrom="md">
-                          System
-                        </Text>
-                      </Group>
-                    ),
-                  },
-                ]}
-              />
-            </Group>
-          </Group>
-        </AppShell.Header>
-
-        <AppShell.Main>
-          {isWide ? (
-            <Box
-              data-layout-tier="wide"
-              style={{
-                flex: 1,
-                display: 'grid',
-                gridTemplateColumns:
-                  'minmax(220px, 260px) minmax(260px, 320px) minmax(0, 1fr)',
-                gap: 'var(--mantine-spacing-md)',
-              }}
-            >
-              <EnvironmentsPane />
-              <ApplicationsPane />
-              <DetailPane activeTab={activeTab} onTabChange={setActiveTab} />
+      <Box p="md" className="ocean-shell-body">
+        {isToolsView ? (
+          <ToolsView
+            api={api}
+            section={toolsSection}
+            onSelectSection={setToolsSection}
+            environments={environments}
+            activeNodeId={activeNodeId}
+            onSwitchNode={handleSwitchNode}
+            isNarrowViewport={viewportMode === 'mobile'}
+            onRefreshWorkspace={refreshWorkspace}
+          />
+        ) : viewportMode === 'wide' ? (
+          <Box
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '280px 310px minmax(0, 1fr)',
+              gap: '1rem',
+              alignItems: 'start',
+            }}
+          >
+            <Box className="ocean-pane" p="sm">
+              {environmentsPane}
             </Box>
-          ) : null}
-
-          {isLaptop ? (
-            <Box
-              data-layout-tier="laptop"
-              style={{
-                flex: 1,
-                display: 'grid',
-                gridTemplateColumns: railExpanded
-                  ? 'minmax(200px, 240px) minmax(240px, 300px) minmax(0, 1fr)'
-                  : 'minmax(260px, 320px) minmax(0, 1fr)',
-                gap: 'var(--mantine-spacing-md)',
-              }}
-            >
-              {railExpanded ? <EnvironmentsPane /> : null}
-              <ApplicationsPane />
-              <DetailPane activeTab={activeTab} onTabChange={setActiveTab} />
+            <Box className="ocean-pane" p="sm">
+              {applicationsPane}
             </Box>
-          ) : null}
-
-          {isTablet ? (
-            <Box
-              data-layout-tier="tablet"
-              style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
-            >
-              <DetailPane activeTab={activeTab} onTabChange={setActiveTab} />
+            <Box>{detailPane}</Box>
+          </Box>
+        ) : viewportMode === 'laptop' ? (
+          <Box
+            style={{
+              display: 'grid',
+              gridTemplateColumns: railCollapsed
+                ? '300px minmax(0, 1fr)'
+                : '260px 280px minmax(0, 1fr)',
+              gap: '1rem',
+              alignItems: 'start',
+            }}
+          >
+            {!railCollapsed ? (
+              <Box className="ocean-pane" p="sm">
+                {environmentsPane}
+              </Box>
+            ) : null}
+            <Box className="ocean-pane" p="sm">
+              {applicationsPane}
             </Box>
-          ) : null}
-
-          {isNarrow ? (
-            <Stack
-              data-layout-tier="compact"
-              gap="sm"
-              style={{ flex: 1 }}
+            <Box>{detailPane}</Box>
+          </Box>
+        ) : viewportMode === 'tablet' ? (
+          <>
+            <Drawer
+              opened={drawerOpen}
+              onClose={() => setDrawerOpen(false)}
+              title="Environments & Applications"
+              size="lg"
             >
-              <Group justify="space-between" align="center" wrap="nowrap">
-                <Breadcrumbs>
+              <Stack gap="md">
+                {environmentsPane}
+                {applicationsPane}
+              </Stack>
+            </Drawer>
+            {detailPane}
+          </>
+        ) : (
+          <Stack gap="sm">
+            {mobileStage === 'environments' ? (
+              <>
+                <Group justify="space-between">
+                  <Text size="xs" c="dimmed">
+                    Step 1 of 3: Select Environment
+                  </Text>
                   <Button
-                    variant="subtle"
                     size="xs"
-                    mih={40}
-                    onClick={() => setCompactStack('environments')}
+                    variant="light"
+                    rightSection={<ChevronRight size={14} />}
+                    onClick={() => setMobileStage('applications')}
+                  >
+                    View applications
+                  </Button>
+                </Group>
+                {environmentsPane}
+              </>
+            ) : null}
+
+            {mobileStage === 'applications' ? (
+              <>
+                <Group justify="space-between">
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    leftSection={<ArrowLeft size={14} />}
+                    onClick={() => setMobileStage('environments')}
                   >
                     Environments
                   </Button>
-                  {compactStack !== 'environments' ? (
-                    <Button
-                      variant="subtle"
-                      size="xs"
-                      mih={40}
-                      onClick={() => setCompactStack('applications')}
-                    >
-                      Apps
-                    </Button>
-                  ) : null}
-                  {compactStack === 'detail' ? (
-                    <Text size="xs" fw={600}>
-                      Detail
-                    </Text>
-                  ) : null}
-                </Breadcrumbs>
-
-                {compactStack !== 'environments' ? (
                   <Button
-                    variant="default"
                     size="xs"
-                    mih={40}
-                    leftSection={<ArrowLeft size={14} aria-hidden="true" />}
-                    onClick={() =>
-                      setCompactStack(
-                        compactStack === 'detail'
-                          ? 'applications'
-                          : 'environments',
-                      )
-                    }
+                    variant="light"
+                    rightSection={<ChevronRight size={14} />}
+                    onClick={() => setMobileStage('detail')}
                   >
-                    Back
+                    Open detail workspace
                   </Button>
-                ) : null}
-              </Group>
+                </Group>
+                {applicationsPane}
+              </>
+            ) : null}
 
-              <Box style={{ flex: 1 }}>
-                {compactStack === 'environments' ? (
-                  <EnvironmentsPane
-                    showNextAction
-                    onSelectEmptyNext={() => setCompactStack('applications')}
-                  />
-                ) : null}
-                {compactStack === 'applications' ? (
-                  <ApplicationsPane
-                    showNextAction
-                    onSelectEmptyNext={() => setCompactStack('detail')}
-                  />
-                ) : null}
-                {compactStack === 'detail' ? (
-                  <DetailPane activeTab={activeTab} onTabChange={setActiveTab} />
-                ) : null}
-              </Box>
-            </Stack>
-          ) : null}
-        </AppShell.Main>
-      </AppShell>
-    </>
+            {mobileStage === 'detail' ? detailPane : null}
+          </Stack>
+        )}
+      </Box>
+    </Box>
   );
 }
 
@@ -623,10 +616,8 @@ export function App() {
       cssVariablesResolver={oceanCssVariablesResolver}
       defaultColorScheme="auto"
     >
-      <Notifications />
-      <LauncherShell />
+      <Notifications position="top-right" />
+      <WorkspaceShell />
     </MantineProvider>
   );
 }
-
-export default App;

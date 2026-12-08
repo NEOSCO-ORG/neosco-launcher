@@ -45,3 +45,15 @@ body,
   overflow-x: auto;
   scrollbar-width: thin;
 }
+
+.ocean-shell-body {
+  min-height: calc(100vh - 64px);
+}
+
+@media (max-width: 767px) {
+  button,
+  [role='button'],
+  [role='tab'] {
+    min-height: 40px;
+  }
+}
