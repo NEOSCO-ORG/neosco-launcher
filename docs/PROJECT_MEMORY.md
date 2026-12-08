@@ -9,20 +9,15 @@
 
 ## 1. Current State Snapshot
 
-- **Latest Release:** `v0.1.1` (tag `v0.1.1`, cut from the functional-fix commit `6905d3c`; release workflow verification was in progress when this file was committed). It ships the Tools/Workspace/desktop fix waves and **no P0 security item** (P0 moves to `v0.1.2`).
-- **Previous Published Release:** `v0.1.0` (GitHub Release at tag `v0.1.0` → commit `d5069e9`, workflow run `47985374202`).
-  - **All 9 Release Jobs Passed (0 warnings / 0 Node 20 deprecations):**
-    - `Verify Version Parity & UI Zero-CDN`
-    - `Headless Engine` (`linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-universal`)
-    - `Desktop Installer` (`linux-x86_64`, `windows-x86_64`, `macos-universal` with DMG + bundled sidecar verification)
-    - `Sign, Verify & Publish Release`
-  - **Published Assets (12 clean files):**
-    - Headless: `neosco-launcher-linux-x86_64.tar.gz`, `neosco-launcher-linux-aarch64.tar.gz`, `neosco-launcher-windows-x86_64.zip`, `neosco-launcher-macos-universal.tar.gz`
-    - Desktop: `Neosco.Launcher_0.1.0_amd64.deb`, `Neosco.Launcher-0.1.0-1.x86_64.rpm`, `Neosco.Launcher_0.1.0_amd64.AppImage`, `Neosco.Launcher_0.1.0_universal.dmg`, `Neosco.Launcher_0.1.0_x64-setup.exe`, `Neosco.Launcher_0.1.0_x64_en-US.msi`
-    - Metadata: `SHA256SUMS.txt`, `latest.json` *(Note: `MINISIGN_SECRET_KEY` is not yet configured in GitHub Secrets, so `.sig` generation is cleanly skipped and `latest.json` omits `signatureUrl` until signing keys are added.)*
-- **Latest CI Status (`main`):** Re-verify after the `v0.1.1` push; the release workflow is the authoritative gate for the tag.
+- **Latest Release:** `v0.1.1` (tag `v0.1.1` → `f4f2a63`; release workflow run `48041807366`). All 9 release jobs passed. It ships the Tools/Workspace/desktop fix waves and **no P0 security item** (P0 moves to `v0.1.2`).
+  - **Published Assets (12 clean files):** headless `neosco-launcher-{linux-x86_64,linux-aarch64,macos-universal}.tar.gz` and `neosco-launcher-windows-x86_64.zip`; desktop `Neosco.Launcher_{0.1.1_amd64.deb,0.1.1_amd64.AppImage,0.1.1_universal.dmg,0.1.1_x64-setup.exe,0.1.1_x64_en-US.msi}` and `Neosco.Launcher-0.1.1-1.x86_64.rpm`; metadata `SHA256SUMS.txt`, `latest.json`.
+  - **Verification:** downloaded Linux archive reports `neosco-launcher 0.1.1`; the DMG contains `x86_64` + `arm64` universal binaries for both the desktop app and bundled engine, with no `.command` file.
+  - **Signing:** `MINISIGN_SECRET_KEY` is not configured, so `.sig` assets are skipped and `latest.json` has no `signatureUrl`.
+  - **Checksum correction:** the workflow hashed space-containing Tauri names while GitHub stores dotted names. `SHA256SUMS.txt` was regenerated against the published names after release, and `.github/workflows/release.yml` now normalizes spaces to dots before hashing (post-tag fix on `main`).
+- **Previous Published Release:** `v0.1.0` (tag `v0.1.0` → `d5069e9`, run `47985374202`; all 9 jobs passed).
+- **Latest CI Status (`main`):** the `v0.1.1` release workflow passed all jobs. The regular CI Windows job failed on a POSIX-only test (`printf`/`touch`); it is now gated to Unix, with a follow-up CI run pending.
 - **Verified Local Test Counts:**
-  - Rust engine (`crates/launcher`): **160 passed** (`149` unit + `4` `api_integration` + `7` `server_integration`), Linux Clippy `-D warnings` clean.
+  - Rust engine (`crates/launcher`): **160 passed** on Linux (`149` unit + `4` `api_integration` + `7` `server_integration`), Clippy `-D warnings` clean; the POSIX shell-metacharacter spawn test is Unix-only.
   - Embedded UI (`ui/`): **28 passed** (`theme.test.ts` 4, `App.test.tsx` 12, `Tools.test.tsx` 2, `ToolsSections.test.tsx` 6, `WorkspaceFlows.test.tsx` 4), `tsc`, `eslint`, Vite build, zero-CDN + circular-chunk + `jsdom` production bundle boot check all clean.
   - Desktop shell (`desktop/src-tauri`): **2 passed**, `cargo check` + `cargo clippy --all-targets -- -D warnings` clean.
   - Version parity (`scripts/check-version-parity.mjs`): `Cargo.toml` = `desktop/src-tauri/tauri.conf.json` = `ui/package.json` = `0.1.1`.
@@ -153,13 +148,16 @@ All design decisions for `v0.1.1` are finalized in [docs/SPEC.md](SPEC.md) (§7,
   anything local uses it (environmental, not a code defect).
   Remaining: env-level error pages and release-config PUT still have no UI; `PUT /environments/{slug}` and
   `PUT /apps/{name}` replace the whole record (partial bodies reset fields) — UI sends full records.
-- **2026-12-08 — Desktop close-to-tray reopen (uncommitted):** Closing the window hides it, but only the tray *menu*
+- **2026-12-08 — Desktop close-to-tray reopen (`6905d3c`):** Closing the window hides it, but only the tray *menu*
   could restore it; on macOS a Dock-icon click did nothing and tray left-click opened the menu. Now:
   macOS `RunEvent::Reopen` restores the window (`app.show()` + unminimize/show/focus), tray left-click restores it
   while right-click keeps the menu, and `TRAY_AVAILABLE` gates hide-on-close on non-macOS so a failed tray setup
   cannot leave an invisible app running. Restores also clear Cmd+H.
-- **2026-12-08 — v0.1.1 functional release candidate (uncommitted):** Consolidates the Tools and Workspace fix
-  waves above plus the desktop shell fixes. Also fixes the release check itself: `ui/scripts/check-zero-cdn.mjs`
-  now closes jsdom and exits after success (the new workspace auto-refresh interval kept the Node process alive),
-  and the narrow viewport mode was renamed to `compact` to satisfy the public-repository check.
-  Version parity is bumped in a separate release commit.
+- **2026-12-08 — v0.1.1 functional release (`6905d3c`, tag `v0.1.1`/`f4f2a63`, run `48041807366`):** Consolidates
+  the Tools and Workspace fix waves plus the desktop shell fixes. Also fixes the release check itself:
+  `ui/scripts/check-zero-cdn.mjs` now closes jsdom and exits after success (the new workspace auto-refresh interval
+  kept the Node process alive), and the narrow viewport mode was renamed to `compact` to satisfy the
+  public-repository check. All 9 release jobs passed.
+- **2026-12-08 — v0.1.1 post-release fixes:** Regenerated `SHA256SUMS.txt` against the published dotted asset names
+  and taught `release.yml` to normalize spaces before hashing. Gated the POSIX `printf`/`touch` direct-spawn test to
+  Unix after the regular CI Windows job failed on it; no release binary changed.

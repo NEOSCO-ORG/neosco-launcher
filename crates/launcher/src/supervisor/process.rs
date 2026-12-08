@@ -1053,8 +1053,11 @@ mod tests {
         assert_eq!(launch.args, vec!["--port", "41020"]);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn direct_execution_passes_raw_shell_metacharacters_without_shell() {
+        // POSIX utilities (`printf`, `touch`) are unavailable on Windows; the
+        // direct-spawn path is covered there by the resolver tests.
         let tmp = tempfile::tempdir().expect("tempdir");
         let store = StateStore::open(&LauncherConfig {
             data_dir: tmp.path().to_path_buf(),
