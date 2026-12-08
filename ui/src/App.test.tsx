@@ -15,6 +15,18 @@ interface MockFetchState {
 function createFetchMock(state: MockFetchState = {}) {
   const calls: Array<{ url: string; method: string; body?: string }> = [];
   let appSecRules = state.appSecurityRules ?? [];
+  let securityRules: Array<Record<string, unknown>> = [
+    {
+      id: 'global-rl',
+      kind: 'rate_limit',
+      target: { scope: 'global' },
+      overrideInherited: false,
+      enabled: true,
+      config: { requestsPerWindow: 200, windowSeconds: 60 },
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ];
 
   const mockFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl = typeof input === 'string' ? input : input.toString();
@@ -189,6 +201,21 @@ function createFetchMock(state: MockFetchState = {}) {
     if (url.endsWith('/reload') && method === 'POST') {
       state.pendingReload = false;
       return jsonResp({ mode: 'blue_green_reload', pendingReload: false });
+    }
+
+    if (url.includes('/security/rules')) {
+      if (method === 'PUT' && bodyText) {
+        const rule = JSON.parse(bodyText) as Record<string, unknown>;
+        const rec = { ...rule, id: rule.id ?? `rule-${securityRules.length + 1}` };
+        securityRules = [...securityRules.filter((r) => r.id !== rec.id), rec];
+        return jsonResp(rec);
+      }
+      if (method === 'DELETE') {
+        const id = new URL(url, 'http://x').searchParams.get('id');
+        securityRules = securityRules.filter((r) => r.id !== id);
+        return jsonResp({ deleted: true });
+      }
+      return jsonResp(securityRules);
     }
 
     if (url.endsWith('/apps/api/security') || url.endsWith('/apps/main-db/security')) {
@@ -451,7 +478,7 @@ describe('Neosco Launcher Web Workspace', () => {
     });
   });
 
-  it('enables and reverts app Security "Override inherited settings" toggle cleanly', async () => {
+  it('app Security tab adds an app-scoped rule and lists inherited ones', async () => {
     setMockViewportWidth(1440);
     const { calls } = createFetchMock();
     render(<App />);
@@ -460,37 +487,25 @@ describe('Neosco Launcher Web Workspace', () => {
     await within(detailPane).findByText('Gateway API');
     fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
 
-    const switches = await screen.findAllByRole('switch', {
-      name: /Override inherited settings/i,
-    });
-    const appOverrideSwitch = switches[0]!;
-    expect(appOverrideSwitch).not.toBeChecked();
+    // The global rate limit is shown as inherited.
+    expect(await screen.findByText('Inherited rules')).toBeInTheDocument();
+    expect(await screen.findByText(/200 requests \/ 60s per IP/)).toBeInTheDocument();
 
-    // Enable override
-    fireEvent.click(appOverrideSwitch);
-    await waitFor(() => {
-      expect(
-        calls.some(
-          (c) =>
-            c.url.endsWith('/apps/api/security') &&
-            c.method === 'PUT' &&
-            c.body?.includes('"overrideInherited":true'),
-        ),
-      ).toBe(true);
-    });
+    fireEvent.click(screen.getByRole('button', { name: /New rule/i }));
+    expect(await screen.findByText(/Applies to: Apps: prod\/api/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Create rule/i }));
 
-    // Revert back to inherited
-    fireEvent.click(appOverrideSwitch);
     await waitFor(() => {
-      expect(
-        calls.some(
-          (c) =>
-            c.url.endsWith('/apps/api/security') &&
-            c.method === 'PUT' &&
-            c.body === '{"rules":[]}',
-        ),
-      ).toBe(true);
+      const put = calls.find((c) => c.url.includes('/security/rules') && c.method === 'PUT');
+      expect(put).toBeDefined();
+      const body = JSON.parse(put!.body ?? '{}') as Record<string, unknown>;
+      expect(body.target).toEqual({
+        scope: 'apps',
+        targets: [{ envSlug: 'prod', appName: 'api' }],
+      });
+      expect(body.overrideInherited).toBe(true);
     });
+    expect(await screen.findByText('replaced by app rule')).toBeInTheDocument();
   });
 
   it('supports Query tab schema tree, truncated results, CSV export, and query cancellation', async () => {
@@ -559,7 +574,7 @@ describe('Neosco Launcher Web Workspace', () => {
     expect(await screen.findByTestId('environments-pane')).toBeInTheDocument();
   });
 
-  it('adapts layout on mobile (<768px) with single-pane drill-down stack', async () => {
+  it('adapts layout on compact (<768px) with single-pane drill-down stack', async () => {
     setMockViewportWidth(390);
     createFetchMock({ emptyWorkspace: true });
     render(<App />);

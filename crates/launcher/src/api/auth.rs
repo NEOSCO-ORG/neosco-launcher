@@ -21,7 +21,8 @@ use crate::fleet::{
     RelayAuthError, RelayPrincipal, authenticate_relay_request, enforce_relay_depth_one_for_path,
 };
 use crate::security::totp::{
-    TotpStatus, enroll_totp, get_totp_status, reset_totp, verify_totp_or_recovery,
+    TotpStatus, confirm_totp_enrollment, enroll_totp, get_totp_status, reset_totp,
+    verify_totp_or_recovery,
 };
 use crate::security::{ResolvedClientContext, SecurityService};
 use crate::server::{AppServerState, verify_admin_token};
@@ -840,14 +841,35 @@ pub async fn post_2fa(
     let master_key = state.observability.master_key_snapshot();
 
     if let Some(code) = req.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let valid = verify_totp_or_recovery(state.store.pool(), &master_key, code)
+        let before = get_totp_status(state.store.pool())
             .await
             .map_err(map_security_err)?;
+        let (valid, action) = if before.pending_enrollment && !before.enabled {
+            (
+                confirm_totp_enrollment(state.store.pool(), &master_key, code)
+                    .await
+                    .map_err(map_security_err)?,
+                "auth.2fa_enabled",
+            )
+        } else if before.enabled {
+            (
+                verify_totp_or_recovery(state.store.pool(), &master_key, code)
+                    .await
+                    .map_err(map_security_err)?,
+                "auth.2fa_verified",
+            )
+        } else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "TOTP_NOT_ENROLLED",
+                "Two-factor authentication is not enrolled. Start enrollment first.",
+            ));
+        };
         if !valid {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "INVALID_TOTP_CODE",
-                "Invalid TOTP verification code.",
+                "Invalid code. Check the time on your device and enter the current 6-digit code.",
             ));
         }
         let status = get_totp_status(state.store.pool())
@@ -856,7 +878,7 @@ pub async fn post_2fa(
         record_audit(
             &state,
             &ctx.actor,
-            "auth.2fa_verified",
+            action,
             "admin_auth",
             serde_json::json!({}),
         )
@@ -864,6 +886,7 @@ pub async fn post_2fa(
         return Ok(Json(serde_json::json!({
             "verified": true,
             "enabled": status.enabled,
+            "pendingEnrollment": status.pending_enrollment,
             "remainingRecoveryCodes": status.remaining_recovery_codes,
             "updatedAt": status.updated_at,
         })));
@@ -889,7 +912,7 @@ pub async fn post_2fa(
     record_audit(
         &state,
         &ctx.actor,
-        "auth.2fa_enabled",
+        "auth.2fa_enrollment_started",
         "admin_auth",
         serde_json::json!({ "recoveryCodeCount": enrollment.recovery_codes.len() }),
     )
@@ -904,10 +927,47 @@ pub async fn post_2fa(
     })?))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Delete2faRequest {
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+/// Disables 2FA (or cancels a pending enrollment). Disabling an *active* 2FA requires a current
+/// TOTP code or an unused recovery code; operators who lost both use `auth reset-2fa` locally.
 pub async fn delete_2fa(
     State(state): State<AppServerState>,
     Extension(ctx): Extension<RequestAuthContext>,
+    body: Option<Json<Delete2faRequest>>,
 ) -> ApiResult<Json<TotpStatus>> {
+    let current = get_totp_status(state.store.pool())
+        .await
+        .map_err(map_security_err)?;
+    if current.enabled {
+        let code = body
+            .and_then(|b| b.0.code)
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "TOTP_CODE_REQUIRED",
+                    "Enter a current 6-digit code or a recovery code to disable 2FA.",
+                )
+            })?;
+        let master_key = state.observability.master_key_snapshot();
+        let valid = verify_totp_or_recovery(state.store.pool(), &master_key, &code)
+            .await
+            .map_err(map_security_err)?;
+        if !valid {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "INVALID_TOTP_CODE",
+                "Invalid code; 2FA was not disabled.",
+            ));
+        }
+    }
     reset_totp(state.store.pool())
         .await
         .map_err(map_security_err)?;

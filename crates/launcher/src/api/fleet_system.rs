@@ -588,6 +588,9 @@ pub struct SystemConfigImportRequest {
     pub security: Option<GlobalSecOpsConfig>,
     #[serde(default)]
     pub environments: Vec<EnvironmentSnapshot>,
+    /// Exported release sources (tokens are never exported; stored tokens are kept).
+    #[serde(default)]
+    pub release_sources: Vec<crate::releases::sources::ReleaseSourceSummary>,
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -624,6 +627,30 @@ pub async fn import_system_config(
             .map_err(map_security_err)?;
     }
 
+    let master_key = state.observability.master_key_snapshot();
+    let mut imported_sources = Vec::new();
+    let mut sources_needing_token = Vec::new();
+    for src in &req.release_sources {
+        let saved = crate::releases::sources::upsert_release_source(
+            state.store.pool(),
+            &master_key,
+            &crate::releases::sources::UpsertReleaseSource {
+                name: src.name.clone(),
+                url: src.url.clone(),
+                repository: src.repository.clone(),
+                read_token: None,
+                clear_token: false,
+                is_default: src.is_default,
+            },
+        )
+        .await
+        .map_err(super::map_release_err)?;
+        if src.has_token && !saved.has_token {
+            sources_needing_token.push(saved.name.clone());
+        }
+        imported_sources.push(saved.name);
+    }
+
     let mut imported_envs = Vec::new();
     let mut missing_secrets = Vec::new();
     for env_snap in req.environments {
@@ -648,12 +675,14 @@ pub async fn import_system_config(
         &ctx.actor,
         "system.config_import",
         "system",
-        json!({ "environments": imported_envs }),
+        json!({ "environments": imported_envs, "releaseSources": imported_sources }),
     )
     .await;
 
     Ok(Json(json!({
         "importedEnvironments": imported_envs,
+        "importedReleaseSources": imported_sources,
+        "releaseSourcesNeedingToken": sources_needing_token,
         "missingSecrets": missing_secrets,
     })))
 }
@@ -780,9 +809,14 @@ pub async fn check_port(
         .map(|r| format!("{}/{}", r.env_slug, r.app_name));
 
     let bindable = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).is_ok();
-    let available = bindable && assigned_to.is_none();
+    let available = bindable && assigned_to.is_none() && !in_block_zero;
 
-    let reason = if !bindable {
+    let reason = if in_block_zero {
+        format!(
+            "port is in block 0 ({}-{}), which is reserved for the launcher itself (admin listener and internal use); apps are never assigned these ports",
+            range.start, block0_end
+        )
+    } else if !bindable {
         "port is currently in use on 127.0.0.1".to_owned()
     } else if let Some(ref owner) = assigned_to {
         format!("port is assigned to running app '{owner}'")

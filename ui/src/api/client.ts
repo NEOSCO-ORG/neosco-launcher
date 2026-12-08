@@ -17,6 +17,9 @@ import type {
   LauncherUpdateCheck,
   MaintenanceWindow,
   ObservabilityLiveResponse,
+  PortCheckResult,
+  PortMapResponse,
+  ErrorPageDefaults,
   OracleDriverStatus,
   QueryResult,
   RelayConfig,
@@ -121,6 +124,52 @@ export class LauncherApiClient {
     return (await response.json()) as T;
   }
 
+  /**
+   * Downloads a binary API response and saves it via a temporary object URL.
+   * Errors surface as `ApiClientError` (a plain `<a href>` silently fails on 4xx/5xx, cannot send
+   * a body, and does nothing for `target=_blank` inside the desktop webview).
+   */
+  async download(path: string, fallbackName: string, init?: RequestInit): Promise<string> {
+    const headers = new Headers(init?.headers ?? {});
+    if (init?.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const response = await fetch(this.url(path), {
+      ...init,
+      credentials: 'same-origin',
+      headers,
+    });
+    if (!response.ok) {
+      let body: ApiErrorBody = {
+        code: `HTTP_${response.status}`,
+        message: response.statusText || `Download failed (${response.status})`,
+      };
+      try {
+        const parsed = (await response.json()) as Partial<ApiErrorBody>;
+        body = { ...body, ...parsed } as ApiErrorBody;
+      } catch {
+        // non-JSON error body
+      }
+      throw new ApiClientError(response.status, body);
+    }
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+    const filename = match?.[1] ? decodeURIComponent(match[1]) : fallbackName;
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    // Revoking synchronously can cancel the download in some engines.
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    return filename;
+  }
+
   openEventSource(path: string): EventSource {
     return new EventSource(this.url(path), { withCredentials: true });
   }
@@ -170,6 +219,24 @@ export class LauncherApiClient {
     return this.request('/auth/2fa', { forceLocal: true });
   }
 
+  /** Starts a new (pending) TOTP enrollment; 2FA stays disabled until confirmed. */
+  start2faEnrollment(): Promise<TwoFactorEnrollment> {
+    return this.request('/auth/2fa', {
+      method: 'POST',
+      body: '{}',
+      forceLocal: true,
+    });
+  }
+
+  /** Confirms a pending enrollment (or verifies a code when 2FA is already enabled). */
+  confirm2fa(code: string): Promise<TwoFactorStatus & { verified: boolean }> {
+    return this.request('/auth/2fa', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+      forceLocal: true,
+    });
+  }
+
   enroll2fa(payload: {
     action?: 'enroll' | 'confirm';
     code?: string;
@@ -181,8 +248,13 @@ export class LauncherApiClient {
     });
   }
 
-  disable2fa(): Promise<void> {
-    return this.request('/auth/2fa', { method: 'DELETE', forceLocal: true });
+  /** Disables 2FA (requires a current or recovery code) or cancels a pending enrollment. */
+  disable2fa(code?: string): Promise<TwoFactorStatus> {
+    return this.request('/auth/2fa', {
+      method: 'DELETE',
+      body: JSON.stringify(code ? { code } : {}),
+      forceLocal: true,
+    });
   }
 
   // ---- Environments ----
@@ -284,7 +356,7 @@ export class LauncherApiClient {
     payload: {
       startsAt: string;
       endsAt: string;
-      reason?: string;
+      message?: string;
       allowedIps?: string[];
     },
   ): Promise<MaintenanceWindow> {
@@ -357,6 +429,7 @@ export class LauncherApiClient {
       kind: string;
       provider?: string;
       settings?: Record<string, unknown>;
+      desiredState?: 'RUNNING' | 'STOPPED';
     },
   ): Promise<AppRecord> {
     return this.request(`/environments/${encodeURIComponent(slug)}/apps`, {
@@ -563,10 +636,12 @@ export class LauncherApiClient {
     );
   }
 
-  listBackups(slug: string, name: string): Promise<BackupRecord[]> {
-    return this.request(
+  async listBackups(slug: string, name: string): Promise<BackupRecord[]> {
+    // The engine wraps the list: `{ backups, policy, keyStatus }`.
+    const res = await this.request<{ backups?: BackupRecord[] } | BackupRecord[]>(
       `/environments/${encodeURIComponent(slug)}/apps/${encodeURIComponent(name)}/backups`,
     );
+    return Array.isArray(res) ? res : (res.backups ?? []);
   }
 
   triggerBackup(
@@ -640,7 +715,9 @@ export class LauncherApiClient {
     payload: {
       url: string;
       repository?: string;
-      token?: string;
+      /** Blank keeps the stored token. */
+      readToken?: string;
+      clearToken?: boolean;
       isDefault?: boolean;
     },
   ): Promise<ReleaseSourceSummary> {
@@ -656,7 +733,14 @@ export class LauncherApiClient {
     });
   }
 
-  testReleaseSource(name: string): Promise<Record<string, unknown>> {
+  testReleaseSource(name: string): Promise<{
+    name: string;
+    reachable: boolean;
+    authenticated: boolean;
+    statusCode: number;
+    latencyMs: number;
+    message: string;
+  }> {
     return this.request(`/release/sources/${encodeURIComponent(name)}/test`, {
       method: 'POST',
       body: '{}',
@@ -683,11 +767,12 @@ export class LauncherApiClient {
     return this.request('/drivers');
   }
 
-  downloadOracleDriver(downloadUrl?: string): Promise<OracleDriverStatus> {
-    return this.request('/drivers', {
+  async downloadOracleDriver(mirrorBaseUrl?: string): Promise<OracleDriverStatus> {
+    const res = await this.request<{ oracle: OracleDriverStatus }>('/drivers', {
       method: 'POST',
-      body: JSON.stringify(downloadUrl ? { downloadUrl } : {}),
+      body: JSON.stringify(mirrorBaseUrl ? { baseUrlOverride: mirrorBaseUrl } : {}),
     });
+    return res.oracle;
   }
 
   // ---- Security & SecOps ----
@@ -745,6 +830,10 @@ export class LauncherApiClient {
     return this.request(`/security/events?limit=${limit}`);
   }
 
+  getErrorPageDefaults(): Promise<ErrorPageDefaults> {
+    return this.request('/security/error-pages/defaults');
+  }
+
   listGlobalErrorPages(): Promise<ErrorPageRecord[]> {
     return this.request('/security/error-pages');
   }
@@ -800,7 +889,8 @@ export class LauncherApiClient {
     name: string,
     payload: {
       kind: 'slack' | 'discord' | 'teams' | 'generic_json';
-      url: string;
+      /** Omit to keep the stored URL when updating. */
+      url?: string;
       signingSecret?: string;
       events: string[];
       cooldownSeconds?: number;
@@ -922,11 +1012,11 @@ export class LauncherApiClient {
     });
   }
 
-  listPorts(): Promise<{ blockSize: number; blocks: Array<Record<string, unknown>> }> {
+  listPorts(): Promise<PortMapResponse> {
     return this.request('/ports');
   }
 
-  checkPort(port: number): Promise<{ port: number; available: boolean }> {
+  checkPort(port: number): Promise<PortCheckResult> {
     return this.request(`/ports/check?port=${port}`);
   }
 

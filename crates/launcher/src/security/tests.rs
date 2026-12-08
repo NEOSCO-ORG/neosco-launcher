@@ -44,8 +44,8 @@ use super::pipeline::{
 };
 use super::rate_limit::{RateLimitRuleConfig, RouteRateLimitOverride};
 use super::totp::{
-    base32_encode, build_otpauth_uri, enroll_totp, get_totp_status, reset_totp, totp_code_at,
-    verify_totp_at, verify_totp_or_recovery,
+    base32_encode, build_otpauth_uri, confirm_totp_enrollment, enroll_totp, get_totp_status,
+    reset_totp, totp_code_at, verify_totp_at, verify_totp_or_recovery,
 };
 use super::waf::{CustomWafRule, WafRuleConfig, WafTargetField};
 use super::{RequestTargetContext, SecurityService};
@@ -1763,9 +1763,61 @@ async fn totp_rfc6238_recovery_codes_csrf_and_admin_ip_allowlist() {
         .await
         .unwrap();
     assert_eq!(enrollment.recovery_codes.len(), 8);
+    assert!(enrollment.qr_svg.starts_with("<?xml") || enrollment.qr_svg.contains("<svg"));
+
+    // Enrollment alone must NOT enable 2FA: it stays pending until a valid code confirms it.
+    let pending = get_totp_status(store.pool()).await.unwrap();
+    assert!(!pending.enabled);
+    assert!(pending.pending_enrollment);
+    assert_eq!(pending.remaining_recovery_codes, 0);
+    // A wrong code (and an unconfirmed recovery code) never enables 2FA.
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut wrong = String::from("000000");
+    for candidate in ["000000", "111111", "222222", "333333"] {
+        let mut collides = false;
+        for step in [-1i64, 0, 1] {
+            let t = (now_secs as i64 + step * 30) as u64;
+            if totp_code_at(&enrollment.secret_base32, t).unwrap() == candidate {
+                collides = true;
+            }
+        }
+        if !collides {
+            wrong = candidate.to_owned();
+            break;
+        }
+    }
+    assert!(
+        !confirm_totp_enrollment(store.pool(), &master_key, &wrong)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !confirm_totp_enrollment(store.pool(), &master_key, &enrollment.recovery_codes[0])
+            .await
+            .unwrap()
+    );
+    assert!(!get_totp_status(store.pool()).await.unwrap().enabled);
+
+    let code = totp_code_at(&enrollment.secret_base32, now_secs).unwrap();
+    assert!(
+        confirm_totp_enrollment(store.pool(), &master_key, &code)
+            .await
+            .unwrap()
+    );
     let status1 = get_totp_status(store.pool()).await.unwrap();
     assert!(status1.enabled);
+    assert!(!status1.pending_enrollment);
     assert_eq!(status1.remaining_recovery_codes, 8);
+
+    // Re-enrolling while enabled is refused (must disable first).
+    assert!(
+        enroll_totp(store.pool(), &master_key, "Neosco", "admin")
+            .await
+            .is_err()
+    );
 
     let first_recovery = &enrollment.recovery_codes[0];
     assert!(
@@ -1867,4 +1919,104 @@ async fn slow_body_timeout_and_autoban_auth_failure_integration() {
     assert_eq!(err.status(), StatusCode::FORBIDDEN);
 
     store.close().await;
+}
+
+fn rule_record(kind: &str, target: RuleTarget, config: serde_json::Value) -> SecurityRuleRecord {
+    SecurityRuleRecord {
+        id: String::new(),
+        kind: kind.to_owned(),
+        target,
+        override_inherited: true,
+        config,
+        enabled: true,
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn invalid_security_rules_are_rejected_before_persisting() {
+    let (_tmp, store, _obs, sec) = setup_service().await;
+
+    let cases = [
+        rule_record(
+            "ip_rules",
+            RuleTarget::Global,
+            json!({ "denyCidrs": ["not-an-ip"] }),
+        ),
+        rule_record("path_deny", RuleTarget::Global, json!({})),
+        rule_record(
+            "path_rules",
+            RuleTarget::Global,
+            json!({ "rules": [{ "id": "r", "action": "deny_403", "matchType": "regex", "pattern": "(" }] }),
+        ),
+        rule_record(
+            "rate_limit",
+            RuleTarget::Global,
+            json!({ "requestsPerWindow": 0, "windowSeconds": 60 }),
+        ),
+        rule_record(
+            "geoip",
+            RuleTarget::Global,
+            json!({ "denyCountries": ["Germany"] }),
+        ),
+        rule_record("rate_limit", RuleTarget::Environments(vec![]), json!({})),
+    ];
+    for (i, rule) in cases.iter().enumerate() {
+        let mut r = rule.clone();
+        r.id = format!("bad-{i}");
+        let err = sec
+            .upsert_rule(&r)
+            .await
+            .expect_err("invalid rule must be rejected");
+        assert!(
+            matches!(err, super::SecurityError::InvalidConfig(_)),
+            "case {i}: expected InvalidConfig, got {err:?}"
+        );
+    }
+    assert!(
+        sec.list_rules().await.unwrap().is_empty(),
+        "nothing may be persisted"
+    );
+
+    let mut ok = rule_record(
+        "rate_limit",
+        RuleTarget::Environments(vec!["prod".to_owned()]),
+        json!({ "requestsPerWindow": 50, "windowSeconds": 10 }),
+    );
+    ok.id = "good".to_owned();
+    sec.upsert_rule(&ok).await.expect("valid rule saves");
+    assert_eq!(sec.list_rules().await.unwrap().len(), 1);
+
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_corrupt_stored_rule_does_not_prevent_startup() {
+    let (tmp, store, obs, sec) = setup_service().await;
+    let mut good = rule_record(
+        "ip_rules",
+        RuleTarget::Global,
+        json!({ "denyCidrs": ["203.0.113.0/24"] }),
+    );
+    good.id = "good".to_owned();
+    sec.upsert_rule(&good).await.unwrap();
+    // Simulate a row written by an older version without validation.
+    sqlx::query(
+        "INSERT INTO security_rules (id, kind, target_scope, target_json, config_json, enabled, created_at, updated_at) \
+         VALUES ('bad', 'ip_rules', 'global', '[]', '{\"denyCidrs\":[\"nonsense\"]}', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    drop(sec);
+
+    let reloaded = SecurityService::load(Arc::clone(&store), Arc::clone(&obs))
+        .await
+        .expect("startup must survive a corrupt rule row");
+    let rules = reloaded.rules.read().await;
+    assert_eq!(rules.ip_rules.len(), 1, "valid rule still active");
+    assert_eq!(rules.ip_rules[0].id, "good");
+    drop(rules);
+    drop(tmp);
 }

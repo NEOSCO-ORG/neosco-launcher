@@ -21,11 +21,13 @@ import {
   Play,
   Plus,
   RotateCw,
+  Settings,
   Square,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { LauncherApiClient } from '../api/client';
 import type { AppRecord, EnvironmentRecord } from '../api/types';
+import { EnvironmentSettingsModal } from './EnvironmentSettingsModal';
 
 interface EnvironmentPaneProps {
   api: LauncherApiClient;
@@ -48,6 +50,7 @@ export function EnvironmentPane({
 }: EnvironmentPaneProps) {
   const [addOpen, setAddOpen] = useState(false);
   const [cloneSource, setCloneSource] = useState<EnvironmentRecord | null>(null);
+  const [settingsEnv, setSettingsEnv] = useState<EnvironmentRecord | null>(null);
   const [slug, setSlug] = useState('');
   const [alias, setAlias] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -131,12 +134,27 @@ export function EnvironmentPane({
     action: 'start' | 'stop' | 'restart',
   ) => {
     try {
-      await api.envAction(envSlug, action);
+      const res = await api.envAction(envSlug, action);
       await onRefresh();
+      const list = (v: unknown): string[] =>
+        Array.isArray(v) ? v.map((x) => String(x)) : [];
+      const started = list(res.startedApps ?? res.restartedApps);
+      const stopped = list(res.stoppedApps);
+      const errors = Array.isArray(res.errors)
+        ? (res.errors as Array<{ app?: string; error?: string }>)
+        : [];
+      const parts: string[] = [];
+      if (action === 'stop') parts.push(`Stopped ${stopped.length} app(s).`);
+      else parts.push(started.length ? `Started: ${started.join(', ')}.` : 'No apps needed starting.');
+      if (action !== 'stop' && started.length === 0 && errors.length === 0) {
+        parts.push('Disabled apps are skipped — starting an app once enables it.');
+      }
+      errors.forEach((e) => parts.push(`${e.app ?? 'app'}: ${e.error ?? 'failed'}`));
       notifications.show({
-        color: 'ocean',
-        title: `Environment ${action}`,
-        message: `${envSlug} updated.`,
+        color: errors.length ? 'orange' : 'teal',
+        title: `Environment ${envSlug}: ${action}${errors.length ? ' finished with errors' : ''}`,
+        message: parts.join(' '),
+        autoClose: errors.length ? 15_000 : 5_000,
       });
     } catch (err) {
       notifications.show({
@@ -313,6 +331,17 @@ export function EnvironmentPane({
                                 <Copy size={12} />
                               </ActionIcon>
                             </Tooltip>
+                            <Tooltip label="Environment settings">
+                              <ActionIcon
+                                size="xs"
+                                variant="subtle"
+                                color="gray"
+                                aria-label={`Settings for ${env.slug}`}
+                                onClick={() => setSettingsEnv(env)}
+                              >
+                                <Settings size={12} />
+                              </ActionIcon>
+                            </Tooltip>
                           </Group>
                         </Group>
                       </Stack>
@@ -369,7 +398,7 @@ export function EnvironmentPane({
             onChange={(e) => setDomainsCsv(e.currentTarget.value)}
           />
           <Switch
-            label="Desired state: RUNNING"
+            label="Enabled (start its apps now and whenever the launcher starts)"
             checked={desiredRunning}
             onChange={(e) => setDesiredRunning(e.currentTarget.checked)}
           />
@@ -423,6 +452,13 @@ export function EnvironmentPane({
           </Group>
         </Stack>
       </Modal>
+      <EnvironmentSettingsModal
+        api={api}
+        environment={settingsEnv}
+        apps={settingsEnv ? (appsByEnv[settingsEnv.slug] ?? []) : []}
+        onClose={() => setSettingsEnv(null)}
+        onChanged={onRefresh}
+      />
     </Box>
   );
 }

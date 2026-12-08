@@ -44,8 +44,8 @@ import { ToolsView } from './components/ToolsView';
 import { TopBar } from './components/TopBar';
 import { oceanCssVariablesResolver, oceanTheme } from './theme';
 
-type ViewportMode = 'wide' | 'laptop' | 'tablet' | 'mobile';
-type MobileStage = 'environments' | 'applications' | 'detail';
+type ViewportMode = 'wide' | 'laptop' | 'tablet' | 'compact';
+type CompactStage = 'environments' | 'applications' | 'detail';
 
 function useViewportMode(): ViewportMode {
   const isWide = useMediaQuery('(min-width: 1280px)');
@@ -61,7 +61,7 @@ function useViewportMode(): ViewportMode {
   if (isTablet) {
     return 'tablet';
   }
-  return 'mobile';
+  return 'compact';
 }
 
 function envLabel(env: EnvironmentRecord): string {
@@ -107,7 +107,7 @@ function WorkspaceShell() {
 
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [mobileStage, setMobileStage] = useState<MobileStage>('environments');
+  const [compactStage, setCompactStage] = useState<CompactStage>('environments');
 
   const api = useMemo(() => new LauncherApiClient(activeNodeId), [activeNodeId]);
   const hubApi = useMemo(() => new LauncherApiClient('local'), []);
@@ -178,7 +178,7 @@ function WorkspaceShell() {
     }
     try {
       const envs = await api.listEnvironments();
-      setEnvironments(envs);
+      setEnvironments((prev) => keepIfSame(prev, envs));
 
       let nextEnvSlug = selectedEnvSlug;
       if (!nextEnvSlug || !envs.some((e) => e.slug === nextEnvSlug)) {
@@ -196,7 +196,7 @@ function WorkspaceShell() {
       for (const [slug, list] of appEntries) {
         nextAppsByEnv[slug] = list;
       }
-      setAppsByEnv(nextAppsByEnv);
+      setAppsByEnv((prev) => keepIfSame(prev, nextAppsByEnv));
 
       const selectedEnvApps = nextEnvSlug ? nextAppsByEnv[nextEnvSlug] ?? [] : [];
       let nextAppName = selectedAppName;
@@ -225,8 +225,8 @@ function WorkspaceShell() {
             nextMaint[item.appId] = item.maint;
           }
         }
-        setStatusesByAppId(nextStatuses);
-        setMaintenanceByAppId(nextMaint);
+        setStatusesByAppId((prev) => keepIfSame(prev, nextStatuses));
+        setMaintenanceByAppId((prev) => keepIfSame(prev, nextMaint));
       } else {
         setStatusesByAppId({});
         setMaintenanceByAppId({});
@@ -247,11 +247,23 @@ function WorkspaceShell() {
     }
   }, [refreshFleetNodes, refreshWorkspace, session?.authenticated]);
 
+  // Keep runtime state (starting → running, crashes, health) current without user action.
+  // Unchanged records keep their identity (keepIfSame), so open forms are not reset.
+  useEffect(() => {
+    if (!session?.authenticated) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshWorkspace();
+      }
+    }, WORKSPACE_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [refreshWorkspace, session?.authenticated]);
+
   const handleSwitchNode = (nodeId: string) => {
     setActiveNodeId(nodeId);
     setSelectedEnvSlug(null);
     setSelectedAppName(null);
-    setMobileStage('environments');
+    setCompactStage('environments');
   };
 
   const selectedEnv =
@@ -274,7 +286,7 @@ function WorkspaceShell() {
     if (selectedEnv) {
       breadcrumbItems.push({
         label: envLabel(selectedEnv),
-        onClick: () => setMobileStage('applications'),
+        onClick: () => setCompactStage('applications'),
       });
     }
     if (selectedApp) {
@@ -323,7 +335,7 @@ function WorkspaceShell() {
         onClick: () => {
           navigateTools(false);
           setSelectedEnvSlug(env.slug);
-          setMobileStage('applications');
+          setCompactStage('applications');
         },
       });
       for (const app of appsByEnv[env.slug] ?? []) {
@@ -336,7 +348,7 @@ function WorkspaceShell() {
             navigateTools(false);
             setSelectedEnvSlug(env.slug);
             setSelectedAppName(app.name);
-            setMobileStage('detail');
+            setCompactStage('detail');
           },
         });
       }
@@ -396,15 +408,15 @@ function WorkspaceShell() {
   }
 
   const compactBackLabel =
-    !isToolsView && viewportMode === 'mobile' && mobileStage !== 'environments'
+    !isToolsView && viewportMode === 'compact' && compactStage !== 'environments'
       ? 'Back'
       : null;
 
   const handleCompactBack = () => {
-    if (mobileStage === 'detail') {
-      setMobileStage('applications');
-    } else if (mobileStage === 'applications') {
-      setMobileStage('environments');
+    if (compactStage === 'detail') {
+      setCompactStage('applications');
+    } else if (compactStage === 'applications') {
+      setCompactStage('environments');
     }
   };
 
@@ -417,7 +429,7 @@ function WorkspaceShell() {
       onSelectEnv={(slug) => {
         setSelectedEnvSlug(slug);
         setSelectedAppName(null);
-        setMobileStage('applications');
+        setCompactStage('applications');
       }}
       onRefresh={refreshWorkspace}
     />
@@ -433,7 +445,7 @@ function WorkspaceShell() {
       selectedAppName={selectedAppName}
       onSelectApp={(name) => {
         setSelectedAppName(name);
-        setMobileStage('detail');
+        setCompactStage('detail');
         setDrawerOpen(false);
       }}
       onRefresh={refreshWorkspace}
@@ -447,7 +459,7 @@ function WorkspaceShell() {
         environment={selectedEnv}
         app={selectedApp}
         status={selectedAppStatus}
-        isNarrowViewport={viewportMode === 'mobile'}
+        isNarrowViewport={viewportMode === 'compact'}
         onRefresh={refreshWorkspace}
       />
     </Box>
@@ -498,9 +510,10 @@ function WorkspaceShell() {
             section={toolsSection}
             onSelectSection={setToolsSection}
             environments={environments}
+            appsByEnv={appsByEnv}
             activeNodeId={activeNodeId}
             onSwitchNode={handleSwitchNode}
-            isNarrowViewport={viewportMode === 'mobile'}
+            isNarrowViewport={viewportMode === 'compact'}
             onRefreshWorkspace={refreshWorkspace}
           />
         ) : viewportMode === 'wide' ? (
@@ -558,7 +571,7 @@ function WorkspaceShell() {
           </>
         ) : (
           <Stack gap="sm">
-            {mobileStage === 'environments' ? (
+            {compactStage === 'environments' ? (
               <>
                 <Group justify="space-between">
                   <Text size="xs" c="dimmed">
@@ -568,7 +581,7 @@ function WorkspaceShell() {
                     size="xs"
                     variant="light"
                     rightSection={<ChevronRight size={14} />}
-                    onClick={() => setMobileStage('applications')}
+                    onClick={() => setCompactStage('applications')}
                   >
                     View applications
                   </Button>
@@ -577,14 +590,14 @@ function WorkspaceShell() {
               </>
             ) : null}
 
-            {mobileStage === 'applications' ? (
+            {compactStage === 'applications' ? (
               <>
                 <Group justify="space-between">
                   <Button
                     size="xs"
                     variant="subtle"
                     leftSection={<ArrowLeft size={14} />}
-                    onClick={() => setMobileStage('environments')}
+                    onClick={() => setCompactStage('environments')}
                   >
                     Environments
                   </Button>
@@ -592,7 +605,7 @@ function WorkspaceShell() {
                     size="xs"
                     variant="light"
                     rightSection={<ChevronRight size={14} />}
-                    onClick={() => setMobileStage('detail')}
+                    onClick={() => setCompactStage('detail')}
                   >
                     Open detail workspace
                   </Button>
@@ -601,12 +614,19 @@ function WorkspaceShell() {
               </>
             ) : null}
 
-            {mobileStage === 'detail' ? detailPane : null}
+            {compactStage === 'detail' ? detailPane : null}
           </Stack>
         )}
       </Box>
     </Box>
   );
+}
+
+const WORKSPACE_POLL_MS = 5_000;
+
+/** Returns `prev` when `next` has identical content, so React state keeps its identity. */
+function keepIfSame<T>(prev: T, next: T): T {
+  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
 }
 
 export function App() {

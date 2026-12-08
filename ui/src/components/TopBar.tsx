@@ -115,7 +115,7 @@ export function TopBar({
               mih={40}
               leftSection={<ArrowLeft size={14} />}
               onClick={onCompactBack}
-              data-testid="mobile-back-button"
+              data-testid="compact-back-button"
             >
               {compactBackLabel}
             </Button>

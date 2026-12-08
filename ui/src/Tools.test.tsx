@@ -166,27 +166,25 @@ function setupToolsFetchMock() {
       return jsonResp({ events: [] });
     }
     if (url.endsWith('/drivers')) {
-      return jsonResp(
-        method === 'POST'
-          ? {
-              installed: true,
-              driverDir: '/var/lib/neosco/drivers/oracle',
-              platform: 'linux-x64',
-              libraryFound: true,
-              downloadAvailable: true,
-              message: 'Oracle Instant Client installed cleanly.',
-            }
-          : {
-              oracle: {
-                installed: false,
-                driverDir: '/var/lib/neosco/drivers/oracle',
-                platform: 'linux-x64',
-                libraryFound: false,
-                downloadAvailable: true,
-                message: 'Oracle Instant Client not yet installed.',
-              },
-            },
-      );
+      // Shape captured from a running engine (GET and POST both wrap the status in `oracle`).
+      const oracle = {
+        driver: 'oracle',
+        platform: 'linux-x86_64',
+        installDir: '/var/lib/neosco/drivers/oracle',
+        installed: method === 'POST',
+        compiledWithOdpi: false,
+        catalogEntry: {
+          platform: 'linux-x86_64',
+          version: '23.6.0.24.10',
+          filename: 'instantclient-basiclite-linux.x64-23.6.0.24.10.zip',
+          downloadUrl: 'https://download.oracle.com/x.zip',
+          sha256: 'e45d1d5bce76262ec3220c45ab465c16757ec508d7f9c9a6da94ba329c1d4d68',
+        },
+        ...(method === 'POST'
+          ? { detectedLibraryPath: '/var/lib/neosco/drivers/oracle/libclntsh.so' }
+          : {}),
+      };
+      return jsonResp({ oracle, backupTools: [] });
     }
 
     return jsonResp({});
@@ -265,12 +263,15 @@ describe('Neosco Launcher Tools Workspace', () => {
       await screen.findByText(/Oracle Instant Client Driver Status/i),
     ).toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole('button', { name: /Install \/ Verify Oracle Driver/i }),
+      screen.getByRole('button', { name: /Download and install/i }),
     );
     await waitFor(() => {
       expect(
         calls.some((c) => c.url.endsWith('/drivers') && c.method === 'POST'),
       ).toBe(true);
     });
+    // The wrapped POST response is unwrapped: status flips to Installed.
+    expect(await screen.findByText('Installed')).toBeInTheDocument();
+    expect(screen.getByText(/Oracle queries are not available in this build/)).toBeInTheDocument();
   });
 });

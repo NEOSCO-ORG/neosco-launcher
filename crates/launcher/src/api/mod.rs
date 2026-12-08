@@ -270,6 +270,10 @@ pub fn build_api_v1_router(
         )
         .route("/security/events", get(security_obs::security_events))
         .route(
+            "/security/error-pages/defaults",
+            get(security_obs::error_page_defaults),
+        )
+        .route(
             "/security/error-pages",
             get(security_obs::list_global_error_pages)
                 .put(security_obs::put_global_error_page)

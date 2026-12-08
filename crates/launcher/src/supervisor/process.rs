@@ -517,6 +517,9 @@ pub async fn resolve_process_launch(
         .port_arg
         .clone()
         .or_else(|| manifest.as_ref().and_then(|m| m.port_arg.clone()));
+    // Without an explicit port hand-off the app could never learn which port the proxy routes to,
+    // so fall back to the conventional `PORT` variable.
+    let port_env = port_env.or_else(|| port_arg.is_none().then(|| "PORT".to_owned()));
 
     let raw_args = settings
         .args
@@ -1006,6 +1009,50 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn unmanaged_app_without_port_config_receives_port_env() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(&LauncherConfig {
+            data_dir: tmp.path().to_path_buf(),
+            port_range: PortRange::parse("41000-41999").unwrap(),
+            port_block_size: 16,
+            admin_port_override: None,
+        })
+        .await
+        .expect("open store");
+        let env = make_env("plain", None, vec![], None);
+        store.create_environment(&env).await.unwrap();
+
+        // No portEnv/portArg anywhere: the app still needs to learn its port.
+        let app = make_process_app(
+            "plain",
+            "web",
+            None,
+            vec![],
+            json!({ "releaseSource": "none", "executable": "/bin/true" }),
+        );
+        let launch =
+            resolve_process_launch(tmp.path(), &env, &app, &store, None, None, Some(41020))
+                .await
+                .expect("resolve");
+        assert_eq!(launch.env.get("PORT").map(String::as_str), Some("41020"));
+
+        // An explicit portArg means the app takes the port on its command line instead.
+        let app = make_process_app(
+            "plain",
+            "web",
+            None,
+            vec![],
+            json!({ "releaseSource": "none", "executable": "/bin/true", "portArg": "--port" }),
+        );
+        let launch =
+            resolve_process_launch(tmp.path(), &env, &app, &store, None, None, Some(41020))
+                .await
+                .expect("resolve");
+        assert!(!launch.env.contains_key("PORT"));
+        assert_eq!(launch.args, vec!["--port", "41020"]);
+    }
+
     #[tokio::test]
     async fn direct_execution_passes_raw_shell_metacharacters_without_shell() {
         let tmp = tempfile::tempdir().expect("tempdir");

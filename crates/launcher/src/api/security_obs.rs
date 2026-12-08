@@ -419,6 +419,24 @@ pub async fn security_events(
     Json(json!({ "events": events })).into_response()
 }
 
+/// Returns the built-in HTML template, supported placeholders and status codes so the UI can
+/// offer a starting point, a live preview and accurate guidance.
+pub async fn error_page_defaults() -> Json<Value> {
+    use crate::security::error_pages::{
+        DEFAULT_ERROR_HTML_TEMPLATE, ERROR_TEMPLATE_PLACEHOLDERS, TEMPLATABLE_STATUS_CODES,
+    };
+    Json(json!({
+        "templateHtml": DEFAULT_ERROR_HTML_TEMPLATE,
+        "placeholders": ERROR_TEMPLATE_PLACEHOLDERS,
+        "statusCodes": TEMPLATABLE_STATUS_CODES,
+        "formats": {
+            "html": "custom template (this page)",
+            "json": "fixed schema: code, status, title, message, requestId, environment, app, retryAfter",
+            "xml": "fixed schema with the same fields as JSON"
+        }
+    }))
+}
+
 pub async fn list_global_error_pages(
     State(state): State<AppServerState>,
 ) -> ApiResult<Json<Vec<ErrorPageTemplate>>> {
@@ -537,11 +555,18 @@ pub async fn put_observability(
     let mut settings = req.settings;
     let master_key = state.observability.master_key_snapshot();
 
-    if settings.headers.is_empty() && !req.clear_headers {
+    // Write-only fields (headers, TLS CA) are never sent back to the UI, so an omitted value means
+    // "keep what is stored", not "clear it".
+    if (settings.headers.is_empty() && !req.clear_headers) || settings.tls_ca_pem.is_none() {
         let existing = load_otel_settings(state.store.pool(), &master_key)
             .await
             .unwrap_or_else(|_| state.observability.otel.current_settings());
-        settings.headers = existing.headers;
+        if settings.headers.is_empty() && !req.clear_headers {
+            settings.headers = existing.headers;
+        }
+        if settings.tls_ca_pem.is_none() {
+            settings.tls_ca_pem = existing.tls_ca_pem;
+        }
     }
 
     let public = save_otel_settings(state.store.pool(), &master_key, &settings)

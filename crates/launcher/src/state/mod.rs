@@ -871,6 +871,17 @@ mod tests {
         let enrollment = enroll_totp(store.pool(), &old_key, "neosco-launcher", "admin")
             .await
             .unwrap();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let code =
+            crate::security::totp::totp_code_at(&enrollment.secret_base32, now_secs).unwrap();
+        assert!(
+            crate::security::totp::confirm_totp_enrollment(store.pool(), &old_key, &code)
+                .await
+                .unwrap()
+        );
 
         // Encrypted settings (OTEL headers & CrowdSec API key)
         let mut headers = BTreeMap::new();

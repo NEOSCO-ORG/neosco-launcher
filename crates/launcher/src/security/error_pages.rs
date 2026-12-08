@@ -662,6 +662,21 @@ fn escape_xml_html(input: &str) -> String {
     out
 }
 
+/// Placeholders substituted (HTML-escaped) into custom error page templates.
+pub const ERROR_TEMPLATE_PLACEHOLDERS: &[&str] = &[
+    "{{status}}",
+    "{{title}}",
+    "{{message}}",
+    "{{requestId}}",
+    "{{environment}}",
+    "{{app}}",
+    "{{retryAfter}}",
+];
+
+/// Status codes the launcher itself can generate (and therefore render with a template).
+pub const TEMPLATABLE_STATUS_CODES: &[u16] =
+    &[400, 403, 404, 405, 413, 414, 429, 431, 500, 502, 503, 504];
+
 fn status_code_slug(status: u16) -> &'static str {
     match status {
         400 => "bad_request",
@@ -687,7 +702,7 @@ fn default_true() -> bool {
     true
 }
 
-const DEFAULT_ERROR_HTML_TEMPLATE: &str = r#"<!doctype html>
+pub const DEFAULT_ERROR_HTML_TEMPLATE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">

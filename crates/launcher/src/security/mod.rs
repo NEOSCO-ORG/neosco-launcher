@@ -993,6 +993,7 @@ impl SecurityService {
         &self,
         rule: &SecurityRuleRecord,
     ) -> Result<SecurityRuleRecord, SecurityError> {
+        pipeline::validate_rule(rule)?;
         let saved = config::upsert_security_rule(&self.store, rule).await?;
         self.reload_rules().await?;
         Ok(saved)

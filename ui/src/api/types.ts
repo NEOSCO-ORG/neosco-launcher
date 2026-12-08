@@ -29,13 +29,18 @@ export interface SessionInfo {
 
 export interface TwoFactorStatus {
   enabled: boolean;
-  recoveryCodesRemaining: number;
+  /** An enrollment was started but not yet confirmed with a code. */
+  pendingEnrollment?: boolean;
+  remainingRecoveryCodes: number;
+  updatedAt?: string | null;
 }
 
 export interface TwoFactorEnrollment {
   secretBase32: string;
   otpauthUri: string;
   recoveryCodes: string[];
+  /** Self-contained SVG QR code for the otpauth URI. */
+  qrSvg: string;
 }
 
 export interface EnvironmentRecord {
@@ -111,7 +116,8 @@ export interface MaintenanceWindow {
   environment: string;
   startsAt: string;
   endsAt: string;
-  reason?: string | null;
+  /** Shown on the 503 page while the window is active. */
+  message?: string | null;
   allowedIps: string[];
 }
 
@@ -125,7 +131,7 @@ export interface ColumnInfo {
   name: string;
   dataType: string;
   nullable: boolean;
-  isPrimaryKey?: boolean;
+  primaryKey?: boolean;
 }
 
 export interface TableInfo {
@@ -177,13 +183,21 @@ export interface BackupRecord {
   createdAt: string;
 }
 
+export interface AppTargetRef {
+  envSlug: string;
+  appName: string;
+}
+
+/** Matches the engine's serde shape: `{ scope, targets }`. */
+export type SecurityRuleTarget =
+  | { scope: 'global' }
+  | { scope: 'environments'; targets: string[] }
+  | { scope: 'apps'; targets: AppTargetRef[] };
+
 export interface SecurityRuleRecord {
   id: string;
   kind: string;
-  target:
-    | { scope: 'global' }
-    | { scope: 'environments'; environments: string[] }
-    | { scope: 'apps'; apps: Array<{ envSlug: string; appName: string }> };
+  target: SecurityRuleTarget;
   overrideInherited: boolean;
   enabled: boolean;
   config: Record<string, unknown>;
@@ -245,14 +259,18 @@ export interface ReleaseSourceSummary {
   updatedAt: string;
 }
 
+/** Shape of `oracle` in `GET /drivers` and `POST /drivers`. */
 export interface OracleDriverStatus {
-  installed: boolean;
-  driverDir: string;
+  driver: string;
   platform: string;
-  libraryFound: boolean;
-  downloadAvailable: boolean;
-  expectedSha256?: string | null;
-  message: string;
+  installDir: string;
+  installed: boolean;
+  /** False when this build cannot run Oracle queries at all (no ODPI-C support compiled in). */
+  compiledWithOdpi: boolean;
+  detectedLibraryPath?: string | null;
+  version?: string | null;
+  sha256?: string | null;
+  catalogEntry?: { version: string; filename: string; downloadUrl: string; sha256: string } | null;
 }
 
 export interface WebhookSummary {
@@ -313,40 +331,103 @@ export interface RelayTokenMeta {
   createdAt?: string | null;
 }
 
-export interface ObservabilityLiveResponse {
-  snapshot: {
-    activeInFlight: number;
-    requestsTotal: number;
-    errorsTotal: number;
-    diskAvailableBytes: number;
-    diskTotalBytes: number;
-    diskFreePercent: number;
-    uptimeSeconds: number;
-    apps: Array<{
-      environment: string;
-      app: string;
-      requestsTotal: number;
-      errorsTotal: number;
-      latencyP95Ms: number;
-    }>;
-  };
-  prometheusUrl: string;
+export interface PerAppLiveStats {
+  env: string;
+  app: string;
+  state: string;
+  requestRateRps: number;
+  errorRateRps: number;
+  avgLatencyMs: number;
+  cpuPercent: number;
+  rssBytes: number;
+  restarts: number;
+  uptimeSeconds: number;
+  healthLatencyMs: number;
 }
 
-export interface DoctorReport {
-  status: string;
-  dataDir: string;
-  version: string;
+/** Flat live snapshot returned by `GET /observability/live`. */
+export interface ObservabilityLiveResponse {
+  requestRateRps: number;
+  errorRateRps: number;
+  avgLatencyMs: number;
+  inFlightOperations: number;
+  perAppLive: PerAppLiveStats[];
+  launcherCpuPercent: number;
+  launcherRssBytes: number;
+  launcherOpenFds: number;
+  launcherThreads: number;
+  tokioWorkers: number;
+  tokioAliveTasks: number;
+  tokioGlobalQueueDepth: number;
+  diskFreeBytes: number;
+  diskTotalBytes: number;
+  diskFreePercent: number;
+  exporterStatus?: { state: string; updatedAt?: string; lastError?: string | null };
+  logLevel?: string;
+}
+
+export interface PortBlockRecord {
+  environment: string;
+  blockIndex: number;
+  basePort: number;
+  blockSize: number;
+  updatedAt?: string;
+}
+
+export interface PortMapResponse {
   portRange: string;
-  disk: Record<string, unknown>;
-  oracleDriver: OracleDriverStatus;
+  blockSize: number;
+  block0: { basePort: number; endPort: number; reservedFor: string };
+  blocks: PortBlockRecord[];
+  activeProcessPorts: Array<{
+    port: number;
+    environment: string;
+    app: string;
+    pid?: number | null;
+    state: string;
+  }>;
+}
+
+export interface PortCheckResult {
+  port: number;
+  available: boolean;
+  bindable: boolean;
+  inRange: boolean;
+  inBlockZero: boolean;
+  assignedTo?: string | null;
+  reason: string;
+}
+
+export interface ErrorPageDefaults {
+  templateHtml: string;
+  placeholders: string[];
+  statusCodes: number[];
+  formats: Record<string, string>;
+}
+
+export interface DoctorCheck {
+  name: string;
+  ok: boolean;
+  message?: string;
+  [key: string]: unknown;
+}
+
+/** Shape of `GET /doctor`. */
+export interface DoctorReport {
+  ok: boolean;
+  version: string;
+  authMode: string;
+  dataDir: string;
+  tlsActive: boolean;
+  checks: DoctorCheck[];
   backupTools: Array<{
     tool: string;
+    provider?: string;
+    envVar?: string;
     configuredCommand: string;
     resolvedPath?: string | null;
     available: boolean;
   }>;
-  tlsActive: boolean;
 }
 
 export interface ActivityEntry {

@@ -30,6 +30,9 @@ const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 #[serde(rename_all = "camelCase")]
 pub struct TotpStatus {
     pub enabled: bool,
+    /// True while an enrollment was started but not yet confirmed with a valid code.
+    #[serde(default)]
+    pub pending_enrollment: bool,
     pub remaining_recovery_codes: usize,
     pub updated_at: Option<String>,
 }
@@ -41,6 +44,21 @@ pub struct TotpEnrollment {
     pub secret_base32: String,
     pub otpauth_uri: String,
     pub recovery_codes: Vec<String>,
+    /// Self-contained SVG QR code encoding `otpauth_uri` (no external service involved).
+    pub qr_svg: String,
+}
+
+/// Renders `data` as a standalone SVG QR code.
+pub fn render_qr_svg(data: &str) -> Result<String, SecurityError> {
+    let code = qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|e| SecurityError::InvalidConfig(format!("unable to encode QR code: {e}")))?;
+    Ok(code
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(200, 200)
+        .quiet_zone(true)
+        .dark_color(qrcode::render::svg::Color("#000000"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build())
 }
 
 /// Checks whether `client_ip` is permitted to access admin UI/API on the public listener.
@@ -258,20 +276,29 @@ pub async fn enroll_totp(
     issuer: &str,
     account: &str,
 ) -> Result<TotpEnrollment, SecurityError> {
+    let status = get_totp_status(pool).await?;
+    if status.enabled {
+        return Err(SecurityError::InvalidConfig(
+            "two-factor authentication is already enabled; disable it before enrolling a new authenticator".to_owned(),
+        ));
+    }
+
     let secret_base32 = generate_totp_secret();
     let recovery_codes = generate_recovery_codes(8);
     let recovery_hashes = hash_recovery_codes(&recovery_codes)?;
     let encrypted_secret = seal_str(master_key, &secret_base32)?;
     let recovery_json = serde_json::to_string(&recovery_hashes)?;
     let now = now_utc_rfc3339();
+    let otpauth_uri = build_otpauth_uri(issuer, account, &secret_base32);
+    let qr_svg = render_qr_svg(&otpauth_uri)?;
 
+    // The new secret is stored as *pending*; 2FA stays disabled until a valid code confirms it.
     sqlx::query(
-        "INSERT INTO admin_auth (id, totp_secret_encrypted, totp_enabled, recovery_codes_json, updated_at) \
-         VALUES (1, ?, 1, ?, ?) \
+        "INSERT INTO admin_auth (id, totp_enabled, totp_pending_secret_encrypted, totp_pending_recovery_json, updated_at) \
+         VALUES (1, 0, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
-           totp_secret_encrypted = excluded.totp_secret_encrypted, \
-           totp_enabled = 1, \
-           recovery_codes_json = excluded.recovery_codes_json, \
+           totp_pending_secret_encrypted = excluded.totp_pending_secret_encrypted, \
+           totp_pending_recovery_json = excluded.totp_pending_recovery_json, \
            updated_at = excluded.updated_at",
     )
     .bind(&encrypted_secret)
@@ -281,10 +308,57 @@ pub async fn enroll_totp(
     .await?;
 
     Ok(TotpEnrollment {
-        otpauth_uri: build_otpauth_uri(issuer, account, &secret_base32),
+        otpauth_uri,
         secret_base32,
         recovery_codes,
+        qr_svg,
     })
+}
+
+/// Confirms a pending enrollment: verifies `code` against the pending secret and, if valid,
+/// promotes it to the active secret and enables 2FA. Returns `Ok(false)` for a wrong code.
+pub async fn confirm_totp_enrollment(
+    pool: &SqlitePool,
+    master_key: &MasterKey,
+    code: &str,
+) -> Result<bool, SecurityError> {
+    let row = sqlx::query(
+        "SELECT totp_pending_secret_encrypted, totp_pending_recovery_json FROM admin_auth WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Err(SecurityError::InvalidConfig(
+            "no pending 2FA enrollment; start enrollment first".to_owned(),
+        ));
+    };
+    let pending_secret: Option<String> = row.try_get("totp_pending_secret_encrypted")?;
+    let pending_recovery: Option<String> = row.try_get("totp_pending_recovery_json")?;
+    let (Some(enc), Some(recovery_json)) = (pending_secret, pending_recovery) else {
+        return Err(SecurityError::InvalidConfig(
+            "no pending 2FA enrollment; start enrollment first".to_owned(),
+        ));
+    };
+    let secret = open_str(master_key, &enc)?;
+    if !verify_totp_now(&secret, code.trim())? {
+        return Ok(false);
+    }
+    let now = now_utc_rfc3339();
+    sqlx::query(
+        "UPDATE admin_auth SET \
+           totp_secret_encrypted = totp_pending_secret_encrypted, \
+           recovery_codes_json = ?, \
+           totp_enabled = 1, \
+           totp_pending_secret_encrypted = NULL, \
+           totp_pending_recovery_json = NULL, \
+           updated_at = ? \
+         WHERE id = 1",
+    )
+    .bind(&recovery_json)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(true)
 }
 
 /// Verifies either a 6-digit TOTP code or a single-use recovery code against `admin_auth`.
@@ -342,6 +416,8 @@ pub async fn reset_totp(pool: &SqlitePool) -> Result<(), SecurityError> {
            totp_secret_encrypted = NULL, \
            totp_enabled = 0, \
            recovery_codes_json = '[]', \
+           totp_pending_secret_encrypted = NULL, \
+           totp_pending_recovery_json = NULL, \
            updated_at = excluded.updated_at",
     )
     .bind(&now)
@@ -353,13 +429,15 @@ pub async fn reset_totp(pool: &SqlitePool) -> Result<(), SecurityError> {
 /// Returns public TOTP status from `admin_auth` without exposing secret material.
 pub async fn get_totp_status(pool: &SqlitePool) -> Result<TotpStatus, SecurityError> {
     let row = sqlx::query(
-        "SELECT totp_enabled, recovery_codes_json, updated_at FROM admin_auth WHERE id = 1",
+        "SELECT totp_enabled, recovery_codes_json, totp_pending_secret_encrypted, updated_at \
+         FROM admin_auth WHERE id = 1",
     )
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
         return Ok(TotpStatus {
             enabled: false,
+            pending_enrollment: false,
             remaining_recovery_codes: 0,
             updated_at: None,
         });
@@ -367,9 +445,11 @@ pub async fn get_totp_status(pool: &SqlitePool) -> Result<TotpStatus, SecurityEr
     let enabled: i64 = row.try_get("totp_enabled")?;
     let recovery_raw: String = row.try_get("recovery_codes_json")?;
     let hashes: Vec<String> = serde_json::from_str(&recovery_raw)?;
+    let pending: Option<String> = row.try_get("totp_pending_secret_encrypted")?;
     Ok(TotpStatus {
         enabled: enabled != 0,
-        remaining_recovery_codes: hashes.len(),
+        pending_enrollment: pending.is_some(),
+        remaining_recovery_codes: if enabled != 0 { hashes.len() } else { 0 },
         updated_at: row.try_get("updated_at")?,
     })
 }

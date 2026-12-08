@@ -48,6 +48,7 @@ opentelemetry_sdk = { version = "0.27", features = ["rt-tokio", "trace", "metric
 oracle = { version = "0.6", optional = true }
 prometheus-client = "0.23"
 rand = "0.8"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
 rpassword = "7"

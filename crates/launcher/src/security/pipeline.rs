@@ -131,99 +131,182 @@ pub struct SecurityRuleStore {
     pub error_interceptions: Vec<ScopedEntry<UpstreamErrorInterceptConfig>>,
 }
 
+/// Every rule kind understood by the SecOps pipeline.
+pub const KNOWN_RULE_KINDS: &[&str] = &[
+    RULE_KIND_IP,
+    RULE_KIND_GEOIP,
+    RULE_KIND_RATE_LIMIT,
+    RULE_KIND_PATH,
+    RULE_KIND_HARDENING,
+    RULE_KIND_WAF,
+    RULE_KIND_HEADERS_CORS,
+    RULE_KIND_ERROR_INTERCEPT,
+];
+
+fn parse_rule_config<T: serde::de::DeserializeOwned>(
+    kind: &str,
+    config: &serde_json::Value,
+) -> Result<T, SecurityError> {
+    serde_json::from_value(config.clone()).map_err(|err| {
+        SecurityError::InvalidConfig(format!("invalid '{kind}' rule configuration: {err}"))
+    })
+}
+
+/// Validates a rule kind, its typed configuration, and its target before it is persisted.
+///
+/// Unknown kinds, malformed CIDRs, invalid regex/glob patterns, and empty targets are rejected
+/// so a single bad rule can never be stored (and later break rule loading).
+pub fn validate_rule(rule: &SecurityRuleRecord) -> Result<(), SecurityError> {
+    match &rule.target {
+        RuleTarget::Global => {}
+        RuleTarget::Environments(envs) => {
+            if envs.iter().all(|e| e.trim().is_empty()) {
+                return Err(SecurityError::InvalidConfig(
+                    "environment-scoped rules need at least one environment".to_owned(),
+                ));
+            }
+        }
+        RuleTarget::Apps(apps) => {
+            if apps.is_empty()
+                || apps
+                    .iter()
+                    .any(|a| a.env_slug.trim().is_empty() || a.app_name.trim().is_empty())
+            {
+                return Err(SecurityError::InvalidConfig(
+                    "app-scoped rules need at least one 'environment/app' target".to_owned(),
+                ));
+            }
+        }
+    }
+    let kind = rule.kind.as_str();
+    let cfg = &rule.config;
+    match kind {
+        RULE_KIND_IP => {
+            parse_rule_config::<IpRuleConfig>(kind, cfg)?;
+        }
+        RULE_KIND_GEOIP => {
+            let g: GeoIpRuleConfig = parse_rule_config(kind, cfg)?;
+            for code in g.allow_countries.iter().chain(g.deny_countries.iter()) {
+                let c = code.trim();
+                if c.len() != 2 || !c.chars().all(|ch| ch.is_ascii_alphabetic()) {
+                    return Err(SecurityError::InvalidConfig(format!(
+                        "invalid country code '{code}' (use ISO 3166-1 alpha-2, e.g. DE)"
+                    )));
+                }
+            }
+        }
+        RULE_KIND_RATE_LIMIT => {
+            let r: super::rate_limit::RateLimitRuleConfig = parse_rule_config(kind, cfg)?;
+            if r.requests_per_window == 0 || r.window_seconds == 0 {
+                return Err(SecurityError::InvalidConfig(
+                    "rate limit needs requestsPerWindow > 0 and windowSeconds > 0".to_owned(),
+                ));
+            }
+        }
+        RULE_KIND_PATH => {
+            let p: PathRuleSetConfig = parse_rule_config(kind, cfg)?;
+            for r in &p.rules {
+                let pattern = r.pattern.trim();
+                if pattern.is_empty() {
+                    return Err(SecurityError::InvalidConfig(format!(
+                        "path rule '{}' has an empty pattern",
+                        r.id
+                    )));
+                }
+                match r.match_type {
+                    PathMatchType::Prefix => {}
+                    PathMatchType::Glob => {
+                        Glob::new(pattern).map_err(|e| {
+                            SecurityError::InvalidConfig(format!(
+                                "path rule '{}' has an invalid glob: {e}",
+                                r.id
+                            ))
+                        })?;
+                    }
+                    PathMatchType::Regex => {
+                        Regex::new(pattern).map_err(|e| {
+                            SecurityError::InvalidConfig(format!(
+                                "path rule '{}' has an invalid regex: {e}",
+                                r.id
+                            ))
+                        })?;
+                    }
+                }
+            }
+        }
+        RULE_KIND_HARDENING => {
+            parse_rule_config::<HardeningRuleConfig>(kind, cfg)?;
+        }
+        RULE_KIND_WAF => {
+            let w: WafRuleConfig = parse_rule_config(kind, cfg)?;
+            for c in &w.custom_rules {
+                Regex::new(&c.pattern).map_err(|e| {
+                    SecurityError::InvalidConfig(format!(
+                        "custom WAF rule '{}' has an invalid regex: {e}",
+                        c.id
+                    ))
+                })?;
+            }
+        }
+        RULE_KIND_HEADERS_CORS => {
+            parse_rule_config::<HeadersAndCorsConfig>(kind, cfg)?;
+        }
+        RULE_KIND_ERROR_INTERCEPT => {
+            parse_rule_config::<UpstreamErrorInterceptConfig>(kind, cfg)?;
+        }
+        other => {
+            return Err(SecurityError::InvalidConfig(format!(
+                "unknown rule kind '{other}' (expected one of: {})",
+                KNOWN_RULE_KINDS.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn push_entry<T: serde::de::DeserializeOwned>(
+    list: &mut Vec<ScopedEntry<T>>,
+    rec: &SecurityRuleRecord,
+) -> Result<(), SecurityError> {
+    let config: T = parse_rule_config(&rec.kind, &rec.config)?;
+    list.push(ScopedEntry {
+        id: rec.id.clone(),
+        target: rec.target.clone(),
+        override_inherited: rec.override_inherited,
+        enabled: rec.enabled,
+        config,
+    });
+    Ok(())
+}
+
 impl SecurityRuleStore {
+    /// Compiles persisted rule records into the in-memory rule store.
+    ///
+    /// Invalid or unknown records are skipped (and logged) instead of failing the whole load, so a
+    /// single bad row can never prevent the launcher from starting.
     pub fn from_records(records: &[SecurityRuleRecord]) -> Result<Self, SecurityError> {
         let mut store = Self::default();
         for rec in records {
-            let entry_base = (
-                rec.id.clone(),
-                rec.target.clone(),
-                rec.override_inherited,
-                rec.enabled,
-            );
-            match rec.kind.as_str() {
-                RULE_KIND_IP => {
-                    let cfg: IpRuleConfig = serde_json::from_value(rec.config.clone())?;
-                    store.ip_rules.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_GEOIP => {
-                    let cfg: GeoIpRuleConfig = serde_json::from_value(rec.config.clone())?;
-                    store.geoip_rules.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_RATE_LIMIT => {
-                    let cfg: RateLimitRuleConfig = serde_json::from_value(rec.config.clone())?;
-                    store.rate_limits.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_PATH => {
-                    let cfg: PathRuleSetConfig = serde_json::from_value(rec.config.clone())?;
-                    store.path_rules.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_HARDENING => {
-                    let cfg: HardeningRuleConfig = serde_json::from_value(rec.config.clone())?;
-                    store.hardening_rules.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_WAF => {
-                    let cfg: WafRuleConfig = serde_json::from_value(rec.config.clone())?;
-                    store.waf_rules.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_HEADERS_CORS => {
-                    let cfg: HeadersAndCorsConfig = serde_json::from_value(rec.config.clone())?;
-                    store.headers_cors.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                RULE_KIND_ERROR_INTERCEPT => {
-                    let cfg: UpstreamErrorInterceptConfig =
-                        serde_json::from_value(rec.config.clone())?;
-                    store.error_interceptions.push(ScopedEntry {
-                        id: entry_base.0,
-                        target: entry_base.1,
-                        override_inherited: entry_base.2,
-                        enabled: entry_base.3,
-                        config: cfg,
-                    });
-                }
-                _ => {}
+            let res = match rec.kind.as_str() {
+                RULE_KIND_IP => push_entry(&mut store.ip_rules, rec),
+                RULE_KIND_GEOIP => push_entry(&mut store.geoip_rules, rec),
+                RULE_KIND_RATE_LIMIT => push_entry(&mut store.rate_limits, rec),
+                RULE_KIND_PATH => push_entry(&mut store.path_rules, rec),
+                RULE_KIND_HARDENING => push_entry(&mut store.hardening_rules, rec),
+                RULE_KIND_WAF => push_entry(&mut store.waf_rules, rec),
+                RULE_KIND_HEADERS_CORS => push_entry(&mut store.headers_cors, rec),
+                RULE_KIND_ERROR_INTERCEPT => push_entry(&mut store.error_interceptions, rec),
+                other => Err(SecurityError::InvalidConfig(format!(
+                    "unknown rule kind '{other}'"
+                ))),
+            };
+            if let Err(err) = res {
+                tracing::warn!(
+                    rule_id = %rec.id,
+                    kind = %rec.kind,
+                    error = %err,
+                    "skipping invalid security rule"
+                );
             }
         }
         Ok(store)

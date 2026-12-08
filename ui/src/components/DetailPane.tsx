@@ -48,12 +48,11 @@ import type {
   EnvironmentRecord,
   ErrorPageRecord,
   MaintenanceWindow,
-  ScopedSecurityResponse,
   SecretMetadata,
   SecurityRuleRecord,
 } from '../api/types';
 import { BackupsTab } from './BackupsTab';
-import { InheritedOverrideSection } from './InheritedOverrideSection';
+import { describeRuleConfig, ruleKindLabel, SecurityRulesPanel } from './SecurityRuleEditor';
 import { QueryTab } from './QueryTab';
 
 interface DetailPaneProps {
@@ -88,12 +87,6 @@ function statusBadgeColor(state?: string | null): string {
   }
 }
 
-function ruleSummaryText(rule: SecurityRuleRecord): string {
-  const status = rule.enabled ? 'enabled' : 'disabled';
-  const cfg = JSON.stringify(rule.config);
-  return `${rule.kind} (${status}): ${cfg.length > 90 ? `${cfg.slice(0, 90)}…` : cfg}`;
-}
-
 export function DetailPane({
   api,
   environment,
@@ -118,6 +111,7 @@ export function DetailPane({
   const [rollbackConfirmDowntime, setRollbackConfirmDowntime] = useState(false);
 
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+  const [deleteAppOpen, setDeleteAppOpen] = useState(false);
 
   // Settings tab state
   const [editDisplayName, setEditDisplayName] = useState('');
@@ -134,16 +128,12 @@ export function DetailPane({
   const [newSecretValue, setNewSecretValue] = useState('');
 
   // Scoped SecOps + Error pages state
-  const [appSecurity, setAppSecurity] = useState<ScopedSecurityResponse | null>(null);
-  const [envSecurity, setEnvSecurity] = useState<ScopedSecurityResponse | null>(null);
-  const [appRuleKind, setAppRuleKind] = useState('rate_limit');
-  const [appRuleConfigJson, setAppRuleConfigJson] = useState(
-    '{"requestsPerWindow":120,"windowSeconds":60,"burst":20}',
-  );
+  const [allRules, setAllRules] = useState<SecurityRuleRecord[]>([]);
+  const [geoipLoaded, setGeoipLoaded] = useState(false);
   const [appErrorPages, setAppErrorPages] = useState<ErrorPageRecord[]>([]);
   const [errStatusCode, setErrStatusCode] = useState('503');
   const [errTemplateHtml, setErrTemplateHtml] = useState(
-    '<html><body><h1>503 Service Temporarily Unavailable</h1></body></html>',
+    '<html><body><h1>{{status}} {{title}}</h1><p>{{message}}</p></body></html>',
   );
 
   // Maintenance tab state
@@ -190,15 +180,15 @@ export function DetailPane({
     try {
       const [
         secList,
-        aSec,
-        eSec,
+        rules,
+        secCfg,
         aErrs,
         aMaint,
         eWins,
       ] = await Promise.all([
         api.listSecrets(environment.slug).catch(() => []),
-        api.getAppSecurity(environment.slug, app.name).catch(() => null),
-        api.getEnvSecurity(environment.slug).catch(() => null),
+        api.listSecurityRules().catch(() => [] as SecurityRuleRecord[]),
+        api.getSecurityConfig().catch(() => null),
         api.getAppErrorPages(environment.slug, app.name).catch(() => []),
         api.getAppMaintenance(environment.slug, app.name).catch(() => ({
           enabled: false,
@@ -208,8 +198,8 @@ export function DetailPane({
         api.listEnvMaintenance(environment.slug).catch(() => []),
       ]);
       setSecrets(secList);
-      setAppSecurity(aSec);
-      setEnvSecurity(eSec);
+      setAllRules(Array.isArray(rules) ? rules : []);
+      setGeoipLoaded(Boolean((secCfg?.geoipStatus as { loaded?: boolean } | undefined)?.loaded));
       setAppErrorPages(aErrs);
       setAppMaint(aMaint);
       setAppMaintAllowedText((aMaint.allowedIps ?? []).join(', '));
@@ -255,8 +245,12 @@ export function DetailPane({
       return;
     }
     const es = api.openEventSource(
-      `/environments/${encodeURIComponent(environment.slug)}/apps/${encodeURIComponent(app.name)}/logs?stream=true&tail=${Number(logLimit) || 100}`,
+      `/environments/${encodeURIComponent(environment.slug)}/apps/${encodeURIComponent(app.name)}/logs?follow=true&lines=${Number(logLimit) || 100}`,
     );
+    // Every (re)connect replays the last N lines first; start from a clean buffer so they are not
+    // appended twice.
+    const onOpen = () => setLogLines([]);
+    es.addEventListener('open', onOpen);
     const onLog = (ev: MessageEvent) => {
       if (typeof ev.data === 'string' && ev.data.length > 0) {
         setLogLines((prev) => [...prev.slice(-999), ev.data]);
@@ -265,6 +259,7 @@ export function DetailPane({
     es.addEventListener('log', onLog as EventListener);
     return () => {
       es.removeEventListener('log', onLog as EventListener);
+      es.removeEventListener('open', onOpen);
       es.close();
     };
   }, [api, activeTab, logFollow, environment, app, logLimit]);
@@ -288,6 +283,19 @@ export function DetailPane({
   const runtime = status?.runtime ?? null;
   const activeArtifact = status?.activeArtifact ?? null;
   const pendingReload = status?.pendingReload ?? false;
+
+  const appRules = allRules.filter(
+    (r) =>
+      r.target.scope === 'apps' &&
+      r.target.targets.some((t) => t.envSlug === environment.slug && t.appName === app.name),
+  );
+  const inheritedRules = allRules.filter(
+    (r) =>
+      r.target.scope === 'global' ||
+      (r.target.scope === 'environments' &&
+        r.overrideInherited &&
+        r.target.targets.includes(environment.slug)),
+  );
 
   const runLifecycleAction = async (action: 'start' | 'stop' | 'restart') => {
     setBusyAction(action);
@@ -465,156 +473,59 @@ export function DetailPane({
     }
   };
 
-  const appOverrideEnabled =
-    (appSecurity?.rules?.some((r) => r.overrideInherited) ?? false) ||
-    (appSecurity?.rules?.length ?? 0) > 0;
+  const appSecretNames: string[] = Array.isArray(app.settings?.secrets)
+    ? (app.settings.secrets as unknown[]).filter((v): v is string => typeof v === 'string')
+    : [];
 
-  const handleToggleAppSecurityOverride = async (enabled: boolean) => {
+  const toggleSecretForApp = async (secretName: string, give: boolean) => {
+    const next = give
+      ? Array.from(new Set([...appSecretNames, secretName]))
+      : appSecretNames.filter((n) => n !== secretName);
     try {
-      if (!enabled) {
-        await api.putAppSecurity(environment.slug, app.name, []);
-        notifications.show({
-          color: 'teal',
-          title: 'Reverted to inherited security',
-          message: 'App-specific rules removed; inheriting Environment & Global defaults.',
-        });
-      } else {
-        const seedRules =
-          appSecurity?.rules && appSecurity.rules.length > 0
-            ? appSecurity.rules.map((r) => ({
-                id: r.id,
-                kind: r.kind,
-                overrideInherited: true,
-                enabled: r.enabled,
-                config: r.config,
-              }))
-            : [
-                {
-                  id: 'app-rate-limit-override',
-                  kind: 'rate_limit',
-                  overrideInherited: true,
-                  enabled: true,
-                  config: { requestsPerWindow: 120, windowSeconds: 60, burst: 20 },
-                },
-              ];
-        await api.putAppSecurity(environment.slug, app.name, seedRules);
-        notifications.show({
-          color: 'teal',
-          title: 'App override enabled',
-          message: `${appDisplayTitle(app)} now uses custom app-level security rules.`,
-        });
-      }
-      await loadScopedDetails();
-    } catch (err) {
-      notifications.show({
-        color: 'red',
-        title: 'Security update failed',
-        message: err instanceof Error ? err.message : 'Unable to update app security',
+      await api.updateApp(environment.slug, app.name, {
+        displayName: app.displayName ?? null,
+        alias: app.alias ?? null,
+        domains: app.domains ?? [],
+        publicStatusVisible: app.publicStatusVisible ?? true,
+        canonicalDomainOnly: app.canonicalDomainOnly ?? false,
+        kind: app.kind,
+        provider: app.provider ?? null,
+        settings: { ...(app.settings ?? {}), secrets: next },
       });
-    }
-  };
-
-  const handleAddAppSecurityRule = async () => {
-    let cfg: Record<string, unknown>;
-    try {
-      cfg = JSON.parse(appRuleConfigJson) as Record<string, unknown>;
-    } catch {
-      notifications.show({
-        color: 'red',
-        title: 'Invalid rule JSON',
-        message: 'Rule config must be valid JSON.',
-      });
-      return;
-    }
-    const existing = (appSecurity?.rules ?? []).map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      overrideInherited: true,
-      enabled: r.enabled,
-      config: r.config,
-    }));
-    existing.push({
-      id: `app-rule-${Date.now()}`,
-      kind: appRuleKind,
-      overrideInherited: true,
-      enabled: true,
-      config: cfg,
-    });
-    try {
-      await api.putAppSecurity(environment.slug, app.name, existing);
       notifications.show({
         color: 'teal',
-        title: 'App rule saved',
-        message: `Added ${appRuleKind} override for ${appDisplayTitle(app)}.`,
+        title: give ? 'Secret passed to app' : 'Secret removed from app',
+        message: `${secretName} — restart or reload ${appDisplayTitle(app)} to apply.`,
       });
-      await loadScopedDetails();
+      await onRefresh();
     } catch (err) {
       notifications.show({
         color: 'red',
-        title: 'Failed to save rule',
-        message: err instanceof Error ? err.message : 'Unable to save rule',
+        title: 'Update failed',
+        message: err instanceof Error ? err.message : 'Request failed',
       });
     }
   };
 
-  const handleDeleteAppSecurityRule = async (id: string) => {
-    const remaining = (appSecurity?.rules ?? [])
-      .filter((r) => r.id !== id)
-      .map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        overrideInherited: true,
-        enabled: r.enabled,
-        config: r.config,
-      }));
+  const handleDeleteApp = async () => {
+    setBusyAction('delete-app');
     try {
-      await api.putAppSecurity(environment.slug, app.name, remaining);
-      await loadScopedDetails();
+      await api.deleteApp(environment.slug, app.name);
+      setDeleteAppOpen(false);
+      notifications.show({
+        color: 'teal',
+        title: 'Application deleted',
+        message: `${appDisplayTitle(app)} was removed from ${envDisplayTitle(environment)}.`,
+      });
+      await onRefresh();
     } catch (err) {
       notifications.show({
         color: 'red',
-        title: 'Delete rule failed',
-        message: err instanceof Error ? err.message : 'Unable to remove rule',
+        title: 'Delete failed',
+        message: err instanceof Error ? err.message : 'Request failed',
       });
-    }
-  };
-
-  const envOverrideEnabled =
-    (envSecurity?.rules?.some((r) => r.overrideInherited) ?? false) ||
-    (envSecurity?.rules?.length ?? 0) > 0;
-
-  const handleToggleEnvSecurityOverride = async (enabled: boolean) => {
-    try {
-      if (!enabled) {
-        await api.putEnvSecurity(environment.slug, []);
-      } else {
-        const seedRules =
-          envSecurity?.rules && envSecurity.rules.length > 0
-            ? envSecurity.rules.map((r) => ({
-                id: r.id,
-                kind: r.kind,
-                overrideInherited: true,
-                enabled: r.enabled,
-                config: r.config,
-              }))
-            : [
-                {
-                  id: 'env-rate-limit-override',
-                  kind: 'rate_limit',
-                  overrideInherited: true,
-                  enabled: true,
-                  config: { requestsPerWindow: 300, windowSeconds: 60, burst: 60 },
-                },
-              ];
-        await api.putEnvSecurity(environment.slug, seedRules);
-      }
-      await loadScopedDetails();
-    } catch (err) {
-      notifications.show({
-        color: 'red',
-        title: 'Environment security update failed',
-        message: err instanceof Error ? err.message : 'Unable to update security',
-      });
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -670,14 +581,30 @@ export function DetailPane({
   };
 
   const handleCreateEnvWindow = async () => {
-    if (!winStartsAt.trim() || !winEndsAt.trim()) {
+    // <input type="datetime-local"> yields local wall-clock time without a zone; convert to UTC.
+    const startsAt = winStartsAt ? new Date(winStartsAt) : null;
+    const endsAt = winEndsAt ? new Date(winEndsAt) : null;
+    if (!startsAt || !endsAt || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime())) {
+      notifications.show({
+        color: 'red',
+        title: 'Start and end required',
+        message: 'Pick both a start and an end time for the window.',
+      });
+      return;
+    }
+    if (endsAt <= startsAt) {
+      notifications.show({
+        color: 'red',
+        title: 'Invalid window',
+        message: 'The end time must be after the start time.',
+      });
       return;
     }
     try {
       await api.createEnvMaintenance(environment.slug, {
-        startsAt: winStartsAt.trim(),
-        endsAt: winEndsAt.trim(),
-        reason: winReason.trim() || undefined,
+        startsAt: startsAt.toISOString(),
+        endsAt: endsAt.toISOString(),
+        message: winReason.trim() || undefined,
         allowedIps: winAllowedIps
           .split(',')
           .map((s) => s.trim())
@@ -742,7 +669,7 @@ export function DetailPane({
                   variant="light"
                   size="sm"
                 >
-                  {app.desiredState}
+                  {app.desiredState === 'RUNNING' ? 'Enabled' : 'Disabled'}
                 </Badge>
               )}
               {activeArtifact ? (
@@ -979,7 +906,15 @@ export function DetailPane({
                   value={editSettingsJson}
                   onChange={(e) => setEditSettingsJson(e.currentTarget.value)}
                 />
-                <Group justify="flex-end">
+                <Group justify="space-between">
+                  <Button
+                    color="red"
+                    variant="subtle"
+                    leftSection={<Trash2 size={14} />}
+                    onClick={() => setDeleteAppOpen(true)}
+                  >
+                    Delete application
+                  </Button>
                   <Button
                     leftSection={<Save size={14} />}
                     loading={busyAction === 'save-settings'}
@@ -1001,7 +936,9 @@ export function DetailPane({
                 </Group>
                 <Text size="xs" c="dimmed">
                   Secrets are encrypted at rest and write-only; plaintext values are never
-                  returned by any API.
+                  returned by any API. A process app only receives the secrets switched on under
+                  “Given to this app”, as environment variables with the same name.
+                  {app.kind === 'process' ? ' Restart or reload the app after changing them.' : ''}
                 </Text>
                 <Group align="flex-end" wrap="wrap">
                   <TextInput
@@ -1029,6 +966,7 @@ export function DetailPane({
                         <Table.Th>Key</Table.Th>
                         <Table.Th>Value</Table.Th>
                         <Table.Th>Updated</Table.Th>
+                        {app.kind === 'process' ? <Table.Th>Given to this app</Table.Th> : null}
                         <Table.Th>Action</Table.Th>
                       </Table.Tr>
                     </Table.Thead>
@@ -1037,7 +975,21 @@ export function DetailPane({
                         <Table.Tr key={sec.name}>
                           <Table.Td className="ocean-mono">{sec.name}</Table.Td>
                           <Table.Td className="ocean-mono">••••••••</Table.Td>
-                          <Table.Td className="ocean-mono">{sec.updatedAt}</Table.Td>
+                          <Table.Td className="ocean-mono">
+                            {new Date(sec.updatedAt).toLocaleString()}
+                          </Table.Td>
+                          {app.kind === 'process' ? (
+                            <Table.Td>
+                              <Switch
+                                size="xs"
+                                aria-label={`Give ${sec.name} to ${app.name}`}
+                                checked={appSecretNames.includes(sec.name)}
+                                onChange={(e) =>
+                                  void toggleSecretForApp(sec.name, e.currentTarget.checked)
+                                }
+                              />
+                            </Table.Td>
+                          ) : null}
                           <Table.Td>
                             <Button
                               size="xs"
@@ -1069,138 +1021,97 @@ export function DetailPane({
 
         <Tabs.Panel value="security" pt="md">
           <Stack gap="md">
-            <InheritedOverrideSection
-              title={`Application SecOps Rules (${appDisplayTitle(app)})`}
-              description="Narrowest scope wins: Application > Environment > Global."
-              inheritedFromLabel="Environment"
-              overrideEnabled={appOverrideEnabled}
-              onToggleOverride={handleToggleAppSecurityOverride}
-              readOnlyPreview={
-                <Stack gap={4}>
-                  {appSecurity?.inheritedEnvironmentRules?.length ? (
-                    appSecurity.inheritedEnvironmentRules.map((r, idx) => (
-                      <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
-                        [Env] {ruleSummaryText(r)}
-                      </Text>
-                    ))
-                  ) : null}
-                  {appSecurity?.inheritedGlobalRules?.length ? (
-                    appSecurity.inheritedGlobalRules.map((r, idx) => (
-                      <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
-                        [Global] {ruleSummaryText(r)}
-                      </Text>
-                    ))
-                  ) : (
-                    <Text size="xs" c="dimmed">
-                      Using default Global & Environment pipeline settings.
-                    </Text>
-                  )}
-                </Stack>
-              }
-            >
-              <Stack gap="sm">
-                {(appSecurity?.rules ?? []).map((r, idx) => (
-                  <Group
-                    key={r.id || `${r.kind}-${idx}`}
-                    justify="space-between"
-                    p="xs"
-                    style={{
-                      border: '1px solid var(--mantine-color-default-border)',
-                      borderRadius: 8,
-                    }}
-                  >
-                    <Text size="xs" className="ocean-mono">
-                      {ruleSummaryText(r)}
-                    </Text>
-                    <Button
-                      size="xs"
-                      variant="subtle"
-                      color="red"
-                      onClick={() => handleDeleteAppSecurityRule(r.id)}
-                    >
-                      Remove
-                    </Button>
-                  </Group>
-                ))}
-                <Group align="flex-end" wrap="wrap">
-                  <Select
-                    label="Rule Kind"
-                    data={[
-                      { value: 'ip_rules', label: 'IP Allow/Blocklist' },
-                      { value: 'rate_limit', label: 'Rate Limit' },
-                      { value: 'path_deny', label: 'Path Allow/Deny' },
-                      { value: 'waf', label: 'WAF Mode / Custom Rules' },
-                      { value: 'headers_cors', label: 'Security Headers & CORS' },
-                      { value: 'geoip', label: 'GeoIP Country Rules' },
-                    ]}
-                    value={appRuleKind}
-                    onChange={(v) => setAppRuleKind(v ?? 'rate_limit')}
-                    w={200}
-                  />
-                  <Textarea
-                    label="Rule Config JSON"
-                    value={appRuleConfigJson}
-                    onChange={(e) => setAppRuleConfigJson(e.currentTarget.value)}
-                    minRows={2}
-                    autosize
-                    style={{ flex: 1, minWidth: 240 }}
-                    styles={{
-                      input: { fontFamily: 'var(--mantine-font-family-monospace)' },
-                    }}
-                  />
-                  <Button leftSection={<Plus size={14} />} onClick={handleAddAppSecurityRule}>
-                    Add App Rule
-                  </Button>
-                </Group>
-              </Stack>
-            </InheritedOverrideSection>
+            <Card withBorder p="md" className="ocean-pane-elevated">
+              <SecurityRulesPanel
+                api={api}
+                rules={appRules}
+                environments={[]}
+                appsByEnv={{}}
+                geoipLoaded={geoipLoaded}
+                onChanged={loadScopedDetails}
+                fixedTarget={{
+                  scope: 'apps',
+                  targets: [{ envSlug: environment.slug, appName: app.name }],
+                }}
+                title={`Rules for ${appDisplayTitle(app)}`}
+                description="A rule here replaces the inherited rule of the same type for this app only. Types you don't set here keep using the inherited rules below."
+              />
+            </Card>
 
-            <InheritedOverrideSection
-              title={`Environment SecOps Override (${envDisplayTitle(environment)})`}
-              description="Applies to all apps in this environment unless overridden at the app level."
-              inheritedFromLabel="Global"
-              overrideEnabled={envOverrideEnabled}
-              onToggleOverride={handleToggleEnvSecurityOverride}
-              readOnlyPreview={
-                <Stack gap={4}>
-                  {envSecurity?.inheritedGlobalRules?.length ? (
-                    envSecurity.inheritedGlobalRules.map((r, idx) => (
-                      <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
-                        [Global] {ruleSummaryText(r)}
-                      </Text>
-                    ))
-                  ) : (
-                    <Text size="xs" c="dimmed">
-                      Inheriting Global SecOps defaults cleanly.
-                    </Text>
-                  )}
-                </Stack>
-              }
-            >
+            <Card withBorder p="md" className="ocean-pane-elevated">
               <Stack gap="xs">
-                {(envSecurity?.rules ?? []).map((r, idx) => (
-                  <Text key={r.id || `${r.kind}-${idx}`} size="xs" className="ocean-mono">
-                    {ruleSummaryText(r)}
-                  </Text>
-                ))}
-                <Text size="xs" c="dimmed">
-                  Manage multi-target environment rules in Tools → SecOps & Security.
+                <Text fw={600} size="sm">
+                  Inherited rules
                 </Text>
+                <Text size="xs" c="dimmed">
+                  Environment and global rules that also apply to this app. Manage them in Tools →
+                  SecOps &amp; Security.
+                </Text>
+                {inheritedRules.length === 0 ? (
+                  <Text size="xs" c="dimmed">
+                    None. Only the global SecOps settings (WAF, hardening, auto-ban) apply.
+                  </Text>
+                ) : (
+                  inheritedRules.map((r) => {
+                    const overridden = appRules.some((ar) => ar.enabled && ar.kind === r.kind);
+                    return (
+                      <Group key={r.id} gap={6} wrap="nowrap" align="flex-start">
+                        <Badge size="xs" variant="light">
+                          {r.target.scope === 'global' ? 'Global' : 'Environment'}
+                        </Badge>
+                        <Text size="xs" fw={600}>
+                          {ruleKindLabel(r.kind)}
+                        </Text>
+                        <Text
+                          size="xs"
+                          c="dimmed"
+                          className="ocean-mono"
+                          style={{ wordBreak: 'break-word' }}
+                        >
+                          {describeRuleConfig(r.kind, r.config)}
+                        </Text>
+                        {!r.enabled ? (
+                          <Badge size="xs" color="gray">
+                            disabled
+                          </Badge>
+                        ) : overridden ? (
+                          <Badge size="xs" color="gray">
+                            replaced by app rule
+                          </Badge>
+                        ) : null}
+                      </Group>
+                    );
+                  })
+                )}
               </Stack>
-            </InheritedOverrideSection>
+            </Card>
 
             <Card withBorder p="md" className="ocean-pane-elevated">
               <Stack gap="sm">
                 <Text fw={600} size="sm">
                   Application Custom Error Pages
                 </Text>
+                <Text size="xs" c="dimmed">
+                  HTML shown to browsers when the launcher answers with this status for this app
+                  (API clients get JSON/XML). Placeholders: {'{{status}} {{title}} {{message}} {{requestId}} {{environment}} {{app}} {{retryAfter}}'}.
+                  Without a page here the environment, then global, then built-in page is used.
+                </Text>
                 <Group align="flex-end" wrap="wrap">
                   <Select
                     label="HTTP Status Code"
-                    data={['403', '404', '429', '502', '503']}
+                    data={['400', '403', '404', '405', '413', '429', '500', '502', '503', '504']}
                     value={errStatusCode}
-                    onChange={(v) => setErrStatusCode(v ?? '503')}
+                    onChange={(v) => {
+                      const code = v ?? '503';
+                      setErrStatusCode(code);
+                      const existing = appErrorPages.find((p) => String(p.statusCode) === code);
+                      setErrTemplateHtml(
+                        existing?.templateHtml ??
+                          '<html><body><h1>{{status}} {{title}}</h1><p>{{message}}</p></body></html>',
+                      );
+                    }}
                     w={140}
+                    allowDeselect={false}
                   />
                   <Textarea
                     label="HTML Template"
@@ -1311,24 +1222,28 @@ export function DetailPane({
                 <Text fw={600} size="sm">
                   Environment Scheduled Maintenance Windows ({envDisplayTitle(environment)})
                 </Text>
+                <Text size="xs" c="dimmed">
+                  While a window is active every app in this environment answers 503 (except the
+                  allowed IPs).
+                </Text>
                 <Group grow={!isNarrowViewport}>
                   <TextInput
-                    label="Starts At (RFC3339)"
-                    placeholder="2026-12-09T01:00:00Z"
+                    type="datetime-local"
+                    label="Starts at (your local time)"
                     value={winStartsAt}
                     onChange={(e) => setWinStartsAt(e.currentTarget.value)}
                   />
                   <TextInput
-                    label="Ends At (RFC3339)"
-                    placeholder="2026-12-09T02:00:00Z"
+                    type="datetime-local"
+                    label="Ends at (your local time)"
                     value={winEndsAt}
                     onChange={(e) => setWinEndsAt(e.currentTarget.value)}
                   />
                 </Group>
                 <Group grow={!isNarrowViewport}>
                   <TextInput
-                    label="Reason"
-                    placeholder="Release rollout"
+                    label="Message shown to visitors"
+                    placeholder="Scheduled upgrade, back soon"
                     value={winReason}
                     onChange={(e) => setWinReason(e.currentTarget.value)}
                   />
@@ -1358,10 +1273,17 @@ export function DetailPane({
                       >
                         <Box>
                           <Text size="xs" fw={600} className="ocean-mono">
-                            {w.startsAt} → {w.endsAt}
+                            {new Date(w.startsAt).toLocaleString()} →{' '}
+                            {new Date(w.endsAt).toLocaleString()}
+                            {Date.parse(w.startsAt) <= Date.now() &&
+                            Date.now() < Date.parse(w.endsAt) ? (
+                              <Badge size="xs" color="orange" ml={6}>
+                                active now
+                              </Badge>
+                            ) : null}
                           </Text>
                           <Text size="xs" c="dimmed">
-                            {w.reason || 'Maintenance window'}
+                            {w.message || 'Maintenance window'}
                             {w.allowedIps?.length ? ` · Bypass: ${w.allowedIps.join(', ')}` : ''}
                           </Text>
                         </Box>
@@ -1544,6 +1466,32 @@ export function DetailPane({
       </Modal>
 
       {/* Reload Downtime Confirmation Modal */}
+      <Modal
+        opened={deleteAppOpen}
+        onClose={() => setDeleteAppOpen(false)}
+        title={`Delete ${appDisplayTitle(app)}?`}
+      >
+        <Stack gap="sm">
+          <Text size="sm">
+            The app is stopped and removed from {envDisplayTitle(environment)} with its settings.
+            Files on disk (data directory, logs, backups) are kept, and so are security rules and
+            error pages that name this app.
+          </Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setDeleteAppOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              color="red"
+              loading={busyAction === 'delete-app'}
+              onClick={() => void handleDeleteApp()}
+            >
+              Delete
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
       <Modal
         opened={reloadConfirmOpen}
         onClose={() => setReloadConfirmOpen(false)}

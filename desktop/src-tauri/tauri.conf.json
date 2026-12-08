@@ -7,17 +7,7 @@
     "frontendDist": "./static"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Neosco Launcher",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 360,
-        "minHeight": 540,
-        "resizable": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

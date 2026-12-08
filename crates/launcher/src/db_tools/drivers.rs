@@ -109,6 +109,8 @@ pub fn oracle_driver_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// Returns the pinned official Oracle Instant Client Basic Light catalog per OS/architecture.
+///
+/// SHA-256 values were computed from the files downloaded from the listed URLs on 2026-12-08.
 pub fn oracle_driver_catalog() -> Vec<OracleDriverCatalogEntry> {
     vec![
         OracleDriverCatalogEntry {
@@ -116,35 +118,23 @@ pub fn oracle_driver_catalog() -> Vec<OracleDriverCatalogEntry> {
             version: "23.6.0.24.10".to_owned(),
             filename: "instantclient-basiclite-linux.x64-23.6.0.24.10.zip".to_owned(),
             download_url: "https://download.oracle.com/otn_software/linux/instantclient/2360000/instantclient-basiclite-linux.x64-23.6.0.24.10.zip".to_owned(),
-            sha256: "7f4f4b2c43a2417b09d1f4cb4c9c3d41c24e4c733a3d53e0a88b55d0a1a29b4d".to_owned(),
+            sha256: "e45d1d5bce76262ec3220c45ab465c16757ec508d7f9c9a6da94ba329c1d4d68".to_owned(),
         },
         OracleDriverCatalogEntry {
             platform: HostPlatform::LinuxAarch64,
             version: "23.6.0.24.10".to_owned(),
             filename: "instantclient-basiclite-linux.arm64-23.6.0.24.10.zip".to_owned(),
             download_url: "https://download.oracle.com/otn_software/linux/instantclient/2360000/instantclient-basiclite-linux.arm64-23.6.0.24.10.zip".to_owned(),
-            sha256: "2a7c0e83a14e2e078f03d34d01e0f4c4cb62eb8f561a7e7b319c97b329a5e6b1".to_owned(),
+            sha256: "d68d9c604c44489fcb38622ae9a190e25850e4659b23aeabaecdecce7cfb4104".to_owned(),
         },
-        OracleDriverCatalogEntry {
-            platform: HostPlatform::MacosX86_64,
-            version: "19.16.0.0.0".to_owned(),
-            filename: "instantclient-basiclite-macos.x64-19.16.0.0.0dbru.zip".to_owned(),
-            download_url: "https://download.oracle.com/otn_software/mac/instantclient/1916000/instantclient-basiclite-macos.x64-19.16.0.0.0dbru.zip".to_owned(),
-            sha256: "8d2b4e5a04a1f88f3921a73b8d9c7d6d7c4128f2518c2e56b9d1305c72e81b4f".to_owned(),
-        },
-        OracleDriverCatalogEntry {
-            platform: HostPlatform::MacosAarch64,
-            version: "23.3.0.23.09".to_owned(),
-            filename: "instantclient-basiclite-macos.arm64-23.3.0.23.09-1.dmg".to_owned(),
-            download_url: "https://download.oracle.com/otn_software/mac/instantclient/2330000/instantclient-basiclite-macos.arm64-23.3.0.23.09-1.zip".to_owned(),
-            sha256: "3e4c9f8b71c68a51d2a794c48b2f3f0932f7a0b6c5f83e49c94e879c0e8c456a".to_owned(),
-        },
+        // No macOS entries: Oracle publishes macOS Instant Client only as .dmg images (the former
+        // .zip URLs return 404), which this zip installer cannot unpack. Install it manually.
         OracleDriverCatalogEntry {
             platform: HostPlatform::WindowsX86_64,
             version: "23.6.0.24.10".to_owned(),
             filename: "instantclient-basiclite-windows.x64-23.6.0.24.10.zip".to_owned(),
             download_url: "https://download.oracle.com/otn_software/nt/instantclient/2360000/instantclient-basiclite-windows.x64-23.6.0.24.10.zip".to_owned(),
-            sha256: "9b1e7c6d5a3b2e4f8c0d1a9f7e6b5c4d3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d".to_owned(),
+            sha256: "25f224c327f921cc027b99706a5bb5bc06304b29518f3fa4d45474244400e69d".to_owned(),
         },
     ]
 }
@@ -326,6 +316,10 @@ fn extract_zip_hardened(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), DbError
     }
 
     let mut total_bytes: u64 = 0;
+    // Instant Client archives ship version aliases as symlinks (`libclntsh.so -> libclntsh.so.23.1`).
+    // Only same-directory links to a plain file name are accepted; they are created after all
+    // regular files exist.
+    let mut links: Vec<(PathBuf, String)> = Vec::new();
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
@@ -336,11 +330,7 @@ fn extract_zip_hardened(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), DbError
                 "zip entry name contains NUL byte".to_owned(),
             ));
         }
-        if is_zip_symlink(&entry) {
-            return Err(DbError::InvalidConfig(format!(
-                "refusing symlink entry '{raw_name}' inside driver archive"
-            )));
-        }
+        let is_link = is_zip_symlink(&entry);
 
         let enclosed = entry.enclosed_name().ok_or_else(|| {
             DbError::InvalidConfig(format!(
@@ -359,6 +349,23 @@ fn extract_zip_hardened(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), DbError
         }
 
         let target_path = dest_dir.join(enclosed);
+        if is_link {
+            let mut link_target = String::new();
+            entry
+                .by_ref()
+                .take(256)
+                .read_to_string(&mut link_target)
+                .map_err(|_| {
+                    DbError::InvalidConfig(format!("unreadable symlink entry '{raw_name}'"))
+                })?;
+            if !is_safe_sibling_name(&link_target) {
+                return Err(DbError::InvalidConfig(format!(
+                    "refusing symlink entry '{raw_name}' pointing outside its directory"
+                )));
+            }
+            links.push((target_path, link_target));
+            continue;
+        }
         if entry.is_dir() {
             fs::create_dir_all(&target_path)?;
             continue;
@@ -396,7 +403,40 @@ fn extract_zip_hardened(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), DbError
         }
     }
 
+    // Links may point at other links, so resolve in passes until nothing more can be created.
+    // Dangling aliases are skipped rather than created.
+    let mut pending = links;
+    loop {
+        let before = pending.len();
+        let mut still_pending = Vec::new();
+        for (link_path, target_name) in pending {
+            let parent = link_path.parent().unwrap_or(dest_dir);
+            if !parent.join(&target_name).is_file() {
+                still_pending.push((link_path, target_name));
+                continue;
+            }
+            let _ = fs::remove_file(&link_path);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target_name, &link_path)?;
+            #[cfg(not(unix))]
+            fs::copy(parent.join(&target_name), &link_path).map(|_| ())?;
+        }
+        if still_pending.is_empty() || still_pending.len() == before {
+            break;
+        }
+        pending = still_pending;
+    }
+
     Ok(())
+}
+
+/// A symlink target is safe when it names a sibling file: no separators, no `..`, not empty.
+fn is_safe_sibling_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < 256
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
 }
 
 fn is_zip_symlink<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> bool {
@@ -554,6 +594,43 @@ mod tests {
             .expect("library path detected");
         assert!(detected.ends_with(lib_name));
         assert!(Path::new(detected).exists());
+    }
+
+    fn zip_with_link(link_target: &str) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().unix_permissions(0o755);
+            writer
+                .start_file("instantclient_23_6/libclntsh.so.23.1", opts)
+                .unwrap();
+            writer.write_all(b"real-lib").unwrap();
+            writer
+                .add_symlink("instantclient_23_6/libclntsh.so", link_target, opts)
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn extracts_same_directory_library_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        extract_zip_hardened(&zip_with_link("libclntsh.so.23.1"), tmp.path()).unwrap();
+        let alias = tmp.path().join("instantclient_23_6/libclntsh.so");
+        assert_eq!(fs::read(&alias).unwrap(), b"real-lib");
+    }
+
+    #[test]
+    fn refuses_symlinks_that_leave_their_directory() {
+        for bad in ["../../etc/passwd", "/etc/passwd", "sub/x", ".."] {
+            let tmp = tempfile::tempdir().unwrap();
+            let err = extract_zip_hardened(&zip_with_link(bad), tmp.path()).unwrap_err();
+            assert!(
+                err.to_string().contains("outside its directory"),
+                "{bad}: {err}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -353,6 +353,30 @@ pub async fn rotate_master_key(data_dir: &Path) -> Result<(), StateError> {
                 .await?;
         }
 
+        // 3b. admin_auth.totp_pending_secret_encrypted (unconfirmed enrollment)
+        let pending_rows = sqlx::query(
+            "SELECT id, totp_pending_secret_encrypted FROM admin_auth \
+             WHERE totp_pending_secret_encrypted IS NOT NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in pending_rows {
+            let id: i64 = row.try_get("id")?;
+            let encrypted_pending: String = row.try_get("totp_pending_secret_encrypted")?;
+            if encrypted_pending.is_empty() {
+                continue;
+            }
+            let re_encrypted = reencrypt_str(&old_key, &new_key, &encrypted_pending)?;
+            sqlx::query(
+                "UPDATE admin_auth SET totp_pending_secret_encrypted = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&re_encrypted)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
         // 4. release_sources.encrypted_token
         let source_rows = sqlx::query(
             "SELECT name, encrypted_token FROM release_sources WHERE encrypted_token IS NOT NULL",

@@ -203,3 +203,8 @@ if (!renderedText.includes('Neosco Launcher')) {
 console.log(
   `Zero-CDN & bundle boot check passed: ${files.length} files scanned, ${woff2Files.length} self-hosted .woff2 assets bundled, 0 external CDN/font references, 0 chunk cycles, production bundle mounted cleanly.`,
 );
+
+// The mounted app keeps polling (workspace refresh) and jsdom keeps the event
+// loop alive; this is a one-shot validation, so terminate explicitly.
+dom.window.close();
+process.exit(0);

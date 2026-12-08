@@ -316,6 +316,66 @@ async fn auth_lifecycle_password_2fa_csrf_one_time_and_cli_reset() {
         .collect();
     assert!(!secret_base32.is_empty());
     assert_eq!(recovery_codes.len(), 8);
+    assert!(
+        enroll_json["qrSvg"]
+            .as_str()
+            .is_some_and(|svg| svg.contains("<svg"))
+    );
+
+    // Enrollment alone must not enable 2FA.
+    let pending_status: Value = client
+        .get(srv.admin_api("/auth/2fa"))
+        .header("Cookie", format!("neosco_session={cookie}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pending_status["enabled"], false);
+    assert_eq!(pending_status["pendingEnrollment"], true);
+
+    // A wrong confirmation code is rejected and leaves 2FA disabled.
+    let confirm_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let good_code = totp_code_at(&secret_base32, confirm_secs).unwrap();
+    let bad_code = if good_code == "123456" {
+        "654321"
+    } else {
+        "123456"
+    };
+    let bad_confirm = client
+        .post(srv.admin_api("/auth/2fa"))
+        .header("Cookie", format!("neosco_session={cookie}"))
+        .header("Sec-Fetch-Site", "same-origin")
+        .json(&json!({ "code": bad_code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_confirm.status(), 400);
+
+    let confirm = client
+        .post(srv.admin_api("/auth/2fa"))
+        .header("Cookie", format!("neosco_session={cookie}"))
+        .header("Sec-Fetch-Site", "same-origin")
+        .json(&json!({ "code": good_code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(confirm.status(), 200);
+
+    // Disabling active 2FA without a code is refused.
+    let disable_without_code = client
+        .delete(srv.admin_api("/auth/2fa"))
+        .header("Cookie", format!("neosco_session={cookie}"))
+        .header("Sec-Fetch-Site", "same-origin")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disable_without_code.status(), 400);
 
     let twofa_status: Value = client
         .get(srv.admin_api("/auth/2fa"))

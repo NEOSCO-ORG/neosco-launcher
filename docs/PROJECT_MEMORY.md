@@ -53,7 +53,7 @@
 - **`api/`**: Full `/neosco-launcher/api/v1` REST/SSE router (`auth.rs`, `environments.rs`, `apps.rs`, `db_backup.rs`, `releases_ops.rs`, `security_obs.rs`, `fleet_system.rs`).
 
 ### Desktop Shell (`desktop/src-tauri/`)
-- **`src/main.rs`**, **`src/engine.rs`**, **`src/tray.rs`**: Tauri 2 shell discovering `<data>/runtime.json`, connecting to running engine or spawning bundled `neosco-launcher` sidecar (`--public-addr 0.0.0.0:8080`), one-time-token login, close-to-tray, tray actions.
+- **`src/main.rs`**, **`src/engine.rs`**, **`src/tray.rs`**: Tauri 2 shell discovering `<data>/runtime.json`, connecting to running engine or spawning bundled `neosco-launcher` sidecar (`--public-addr 0.0.0.0:8080`), one-time-token login, close-to-tray (hide; Dock icon/tray click or "Show Window" restores), tray actions.
 - **`tauri.conf.json`** & **`tauri.release.conf.json`**: Base config (keeps dev/CI `cargo check` working without prebuilt sidecars) + release overlay (`externalBin: ["binaries/neosco-launcher"]`).
 - **`icons/*`** & **`static/`**: Custom brand logo icons (32, 128, 256, 512 PNG, multi-size ICO, valid macOS ICNS) and splash page (`static/index.html` + `static/logo.png`).
 
@@ -78,6 +78,8 @@
 ---
 
 ## 4. Active Next Backlog (`v0.1.1` — Approved in `/grill-me` on 2026-12-08)
+
+> **Superseding priority (2026-12-08 audit):** Implement [docs/plans/gap-remediation.md](plans/gap-remediation.md) in phase order. Its P0 security fixes (public-listener routing, signed self-update, admin Host/Origin checks) remain required; by product-owner direction they are deferred to `v0.1.2` and do **not** ship in `v0.1.1` (functional fix waves only). Accepted risk AR-1 (default `auth=none` + public admin UI allows first-run takeover) is recorded there.
 
 All design decisions for `v0.1.1` are finalized in [docs/SPEC.md](SPEC.md) (§7, §13, §16) and ready for implementation:
 
@@ -118,3 +120,43 @@ All design decisions for `v0.1.1` are finalized in [docs/SPEC.md](SPEC.md) (§7,
 - **2026-12-08 — Release Hardening & Node 24 (`02e1f17`, `258b498`, `cf2fa4f`, `7e396eb`, `378eea2`):** Added `.tar.gz`/`.zip` extraction to `self_update.rs`, `tauri.release.conf.json` sidecars (including macOS universal trio), upgraded all CI/Release actions to Node 24 (zero deprecation warnings), stabilized `deploy::tests` and `supervisor::logs::tests`.
 - **2026-12-08 — Branding, Bundle Fix & `v0.1.0` Release (`d5069e9`):** Fixed Rollup circular `manualChunks` bug (`useLayoutEffect`), added cycle detector + live `jsdom` bundle boot check to `ui/scripts/check-zero-cdn.mjs`, replaced all desktop/web logos & icons with uploaded brand logo, excluded `linuxdeploy*` from desktop release collection, and published clean 12-asset `v0.1.0` on GitHub Releases (run `47985374202`).
 - **2026-12-08 — `v0.1.1` Upgrade Handoff & Drift Rollover Spec:** Completed `/grill-me` design review, updated [docs/SPEC.md](SPEC.md), updated [AGENTS.md](../AGENTS.md), and initialized this `docs/PROJECT_MEMORY.md`.
+- **2026-12-08 — Gap audit & remediation plan:** Runtime audit of engine, desktop, UI and release pipeline; findings and product-owner decisions recorded in [docs/plans/gap-remediation.md](plans/gap-remediation.md).
+- **2026-12-08 — Tools functional fix wave (uncommitted):** Fixed defects found in runtime review of the Tools views:
+  - Observability page crashed (UI expected `snapshot.activeInFlight`; engine returns a flat `LiveSnapshot`). UI types now mirror the engine; new `ui/src/ToolsSections.test.tsx` uses response bodies captured from a running engine.
+  - Security rules: UI sent `{scope, environments|apps}` but engine expects `{scope, targets}` (env/app rules could never be saved); unknown kinds (`path_deny`) were silently stored and ignored; invalid configs were persisted **before** failing, and one bad row made `SecurityService::load` fail so the engine **refused to start**. Now `pipeline::validate_rule` rejects bad kinds/configs/targets with 400 before persisting, and `SecurityRuleStore::from_records` skips (and logs) invalid rows. Raw-JSON editor replaced by typed forms (`ui/src/components/SecurityRuleEditor.tsx`). Note: env/app rules only apply with `overrideInherited: true` (`resolve_narrowest_rule`); the editor always sends it.
+  - 2FA: enrolling enabled 2FA immediately (no code), could silently rotate an active secret, disable needed no code, no QR. Now two-step: enroll stores a *pending* secret (migration `0004`), `POST /auth/2fa {code}` confirms, re-enroll while enabled is refused, `DELETE /auth/2fa` needs a TOTP/recovery code, enrollment returns a server-rendered `qrSvg` (`qrcode` crate). Master-key rotation re-encrypts the pending secret too. Installs enrolled by the old flow keep 2FA enabled; recover with `neosco-launcher auth reset-2fa` if the secret was never scanned.
+  - Security events live stream duplicated rows (server replays the tail on every (re)connect); UI merges by event id.
+  - Ports: block 0 is the launcher's own (admin listener) — check now says so; page shows real block/app tables and lets a stopped environment move block (`PUT /environments/{slug}/ports`).
+  - Backups: `<a href target=_blank>` did nothing in the desktop webview and hid HTTP errors; downloads now go through `LauncherApiClient.download` (fetch + blob). Desktop window is built in code with `on_download` (saves to Downloads) and `on_new_window` (opens external links in the system browser).
+  - Error pages: added `GET /security/error-pages/defaults` (built-in template, placeholders, status codes); UI loads the existing template per code, starts from the built-in one, previews in a sandboxed iframe, explains HTML-only customization vs fixed JSON/XML.
+  - App/environment "desired state RUNNING/STOPPED" shown as Enabled/Disabled; CrowdSec explained as optional external LAPI; global `unhandledrejection` notification so failed actions are never silent.
+  - Known remaining gaps: TOTP codes are not single-use within their 90 s window (no last-used step); path-rule regex/glob compiled per request; many other UI calls still lack explicit error handling (covered by the global handler only); see [docs/plans/gap-remediation.md](plans/gap-remediation.md).
+- **2026-12-08 — Workspace functional fix wave (uncommitted):** Live end-to-end run of the main flows found and fixed:
+  Add Application form sent fields the engine ignores (static `staticDir` instead of `localPath` with `releaseSource` `none`,
+  so local sites never served; DB sqlite path), and new apps were created disabled so "Start environment" started nothing —
+  form rewritten (local vs release source, args, working dir, port variable, health path; apps created `RUNNING`).
+  Process apps with no `portEnv`/`portArg` now get `PORT` (engine `supervisor/process.rs`, test added).
+  App Security tab used `PUT /apps/{app}/security`, which is upsert-only, so Remove/“override off” never deleted anything and
+  turning env override on silently created a rate-limit rule — replaced with `SecurityRulesPanel` (`fixedTarget`) over
+  `/security/rules` plus a read-only inherited list (`InheritedOverrideSection` is now unused).
+  Backups tab got `{backups,…}` where it expected an array (crash) — client unwraps. Env maintenance windows sent `reason`
+  (engine field is `message`) and took raw RFC3339 text — now datetime pickers, UTC conversion, validation, "active now".
+  Log follow re-appended the replayed tail on every reconnect — buffer resets on open; params fixed to `follow`/`lines`.
+  Missing UI features added: environment settings modal (display name, alias, group, domains, default app, export JSON,
+  delete with slug confirmation), delete application, per-secret "Given to this app" switch (secrets reach a process only
+  when listed in `settings.secrets`), Tools → Environments import (optional rename clears domains) and clone error handling,
+  env Start/Stop result notification, readable Doctor table, app error page editor loads existing template per code.
+  Note: `supervisor::tests::port_allocation_skips_bound_ports_and_stays_in_env_block` binds fixed port 41016 and fails if
+  anything local uses it (environmental, not a code defect).
+  Remaining: env-level error pages and release-config PUT still have no UI; `PUT /environments/{slug}` and
+  `PUT /apps/{name}` replace the whole record (partial bodies reset fields) — UI sends full records.
+- **2026-12-08 — Desktop close-to-tray reopen (uncommitted):** Closing the window hides it, but only the tray *menu*
+  could restore it; on macOS a Dock-icon click did nothing and tray left-click opened the menu. Now:
+  macOS `RunEvent::Reopen` restores the window (`app.show()` + unminimize/show/focus), tray left-click restores it
+  while right-click keeps the menu, and `TRAY_AVAILABLE` gates hide-on-close on non-macOS so a failed tray setup
+  cannot leave an invisible app running. Restores also clear Cmd+H.
+- **2026-12-08 — v0.1.1 functional release candidate (uncommitted):** Consolidates the Tools and Workspace fix
+  waves above plus the desktop shell fixes. Also fixes the release check itself: `ui/scripts/check-zero-cdn.mjs`
+  now closes jsdom and exits after success (the new workspace auto-refresh interval kept the Node process alive),
+  and the narrow viewport mode was renamed to `compact` to satisfy the public-repository check.
+  Version parity is bumped in a separate release commit.
