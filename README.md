@@ -113,7 +113,9 @@ token persists. Use a different source key for a new URL.
 
 **Browse releases** lists readable catalogs. Choose a channel to inspect versions,
 platforms and checksums. Browsing leaves running applications unchanged.
-Repositories need a [channel catalog](docs/DEPLOYMENTS.md#release-index-contract).
+Enable **Stable releases only** in environment settings to require stable
+releases from the main branch for future deploys and rollbacks. Other channels
+remain visible for inspection. Repositories need a [channel catalog](docs/DEPLOYMENTS.md#release-index-contract).
 
 For a trusted standalone site, choose **Review deployment**, check the exact
 commit and SHA-256, then select a new or existing static site. **Deploy site**

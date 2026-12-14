@@ -145,9 +145,13 @@ func (s *Store) ConfigureUser(actor string, u Identity, credentials *Account, cr
 	})
 }
 
-func (s *Store) RenameEnvironment(actor, key, name string) error {
-	return s.change(actor, "environment.rename", key, func(tx *sql.Tx) error {
-		result, err := tx.Exec("UPDATE environments SET name=? WHERE key=?", name, key)
+func (s *Store) EditEnvironment(actor, key, name string, stable *bool) error {
+	action := "environment.rename"
+	if stable != nil {
+		action = "environment.configure"
+	}
+	return s.change(actor, action, key, func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE environments SET name=?,stable_only=COALESCE(?,stable_only) WHERE key=?", name, stable, key)
 		if err != nil {
 			return err
 		}

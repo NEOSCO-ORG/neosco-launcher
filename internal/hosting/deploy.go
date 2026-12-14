@@ -38,6 +38,9 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if h.Address == "" || !actor.Global || actor.Disabled {
 		return ErrAction
 	}
+	if err := h.db.CheckChannel(env, req.Channel); err != nil {
+		return err
+	}
 	apps, err := h.db.Applications(env)
 	if err != nil {
 		return err

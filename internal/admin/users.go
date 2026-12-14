@@ -86,7 +86,10 @@ func (s *Server) renameEnvironment(w http.ResponseWriter, r *http.Request, v ses
 		denied(w)
 		return
 	}
-	var req struct{ Name string }
+	var req struct {
+		Name       string
+		StableOnly *bool
+	}
 	if !decode(w, r, &req) {
 		return
 	}
@@ -95,7 +98,11 @@ func (s *Server) renameEnvironment(w http.ResponseWriter, r *http.Request, v ses
 		fail(w, 400, "name", "Enter a name of up to 80 characters.")
 		return
 	}
-	err := s.db.RenameEnvironment(v.user, key, name)
+	if req.StableOnly != nil && !v.identity.Global {
+		denied(w)
+		return
+	}
+	err := s.db.EditEnvironment(v.user, key, name, req.StableOnly)
 	if errors.Is(err, state.ErrMissing) {
 		fail(w, 404, "environment", "Environment not found.")
 		return

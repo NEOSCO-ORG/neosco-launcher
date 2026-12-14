@@ -26,13 +26,16 @@ import {
 import { Brand, Local, Feedback } from "./shared";
 import { Access, Audit } from "./Access";
 function NewEnvironment({
+  global,
   csrf,
   env,
 }: {
+  global: boolean;
   csrf: string;
   env?: Overview["environments"][number];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [stableOnly, restrict] = useState(false);
   const [name, setName] = useState("");
   const [custom, setCustom] = useState<string>();
   const key =
@@ -46,8 +49,12 @@ function NewEnvironment({
   const create = useMutation({
     mutationFn: () =>
       env
-        ? api("environments/" + env.key + "/rename", { name }, csrf)
-        : api("environments", { key, name }, csrf),
+        ? api(
+            "environments/" + env.key + "/rename",
+            { name, stableOnly: global ? stableOnly : undefined },
+            csrf,
+          )
+        : api("environments", { key, name, stableOnly }, csrf),
     onSuccess: async () => {
       await queries.invalidateQueries({ queryKey: ["overview"] });
       dialog.current?.close();
@@ -60,6 +67,7 @@ function NewEnvironment({
         onClick={() => {
           create.reset();
           setName(env?.name ?? "");
+          restrict(env?.stableOnly ?? false);
           setCustom(undefined);
           dialog.current?.showModal();
         }}
@@ -67,7 +75,7 @@ function NewEnvironment({
         {env ? (
           <>
             <Pencil size={15} />
-            Rename
+            {global ? "Settings" : "Rename"}
           </>
         ) : (
           <>
@@ -78,7 +86,7 @@ function NewEnvironment({
       </button>
       <dialog
         ref={dialog}
-        aria-label={env ? "Rename environment" : "New environment"}
+        aria-label={env ? "Environment settings" : "New environment"}
         onCancel={(e) => {
           if (create.isPending) e.preventDefault();
         }}
@@ -90,7 +98,7 @@ function NewEnvironment({
           }}
         >
           <div className="flex items-center justify-between">
-            <h2>{env ? "Rename environment" : "New environment"}</h2>
+            <h2>{env ? "Environment settings" : "New environment"}</h2>
             <button
               type="button"
               aria-label="Close"
@@ -130,9 +138,25 @@ function NewEnvironment({
               </p>
             </>
           )}
+          {global && (
+            <>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={stableOnly}
+                  onChange={(e) => restrict(e.target.checked)}
+                />
+                Stable releases only
+              </label>
+              <p className="hint">
+                Applies to new deployments and rollbacks. Existing sites and
+                release browsing stay available.
+              </p>
+            </>
+          )}
           <Feedback error={create.error} />
           <button className="primary" disabled={create.isPending}>
-            {env ? "Save name" : "Create environment"}
+            {env ? "Save changes" : "Create environment"}
           </button>
         </form>
       </dialog>
@@ -241,7 +265,12 @@ export function Workspace({ session }: { session: Session }) {
               <>
                 <div className="titlebar">
                   <h1>Environments</h1>
-                  {session.global && <NewEnvironment csrf={session.csrf} />}
+                  {session.global && (
+                    <NewEnvironment
+                      global={session.global}
+                      csrf={session.csrf}
+                    />
+                  )}
                 </div>
                 <p>Local workspaces and their reserved port ranges.</p>
                 {data.environments.length === 0 ? (
@@ -264,6 +293,7 @@ export function Workspace({ session }: { session: Session }) {
                         <div>
                           <h3>{e.name}</h3>
                           <code>{e.key}</code>
+                          {e.stableOnly && <small> · Stable only</small>}
                         </div>
                         <span>
                           Ports {e.port}–{e.port + data.blockSize - 1}
@@ -273,7 +303,11 @@ export function Workspace({ session }: { session: Session }) {
                         </button>
                         {(session.global ||
                           session.roles?.[e.key] === "admin") && (
-                          <NewEnvironment env={e} csrf={session.csrf} />
+                          <NewEnvironment
+                            global={session.global}
+                            env={e}
+                            csrf={session.csrf}
+                          />
                         )}
                       </div>
                     ))}

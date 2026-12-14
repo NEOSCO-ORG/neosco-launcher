@@ -506,6 +506,10 @@
                   },
                   "name": {
                     "type": "string"
+                  },
+                  "stableOnly": {
+                    "type": "boolean",
+                    "description": "Global administrators only. Restrict deployment and rollback to stable releases."
                   }
                 },
                 "additionalProperties": false,
@@ -575,6 +579,10 @@
                 "properties": {
                   "name": {
                     "type": "string"
+                  },
+                  "stableOnly": {
+                    "type": "boolean",
+                    "description": "Global administrators only. Restrict deployment and rollback to stable releases."
                   }
                 },
                 "additionalProperties": false,
@@ -1373,6 +1381,9 @@
           },
           "port": {
             "type": "integer"
+          },
+          "stableOnly": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

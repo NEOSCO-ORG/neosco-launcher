@@ -178,7 +178,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 	if err != nil {
 		s.db.Record(v.user, "deployment.failed", env+"/"+req.App)
 		switch err {
-		case hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
+		case state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
 			fail(w, 422, "package", err.Error())
 		case hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
 			appError(w, err)

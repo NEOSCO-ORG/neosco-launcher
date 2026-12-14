@@ -208,3 +208,10 @@ compatibility, size and digest in every repository before staging and again
 before cutover. The repository list stays fixed on subsequent versions and
 rollback. Tests reject a dropped requirement, a missing grant and a divergent
 digest with the original site still available.
+
+Schema 10 adds an optional stable-only policy per environment. A global
+administrator can enable it at creation or change it in settings. The server
+checks channel eligibility before network access and again in the publication
+transaction. The policy applies to release deploys and rollbacks. It does not
+hide catalogs, interrupt an existing site or control unmanaged local programs.
+Existing environments keep unrestricted channel selection.

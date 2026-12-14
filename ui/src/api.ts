@@ -8,7 +8,12 @@ export type Session = {
   setupRequired: boolean;
   version: string;
 };
-export type Environment = { name: string; key: string; port: number };
+export type Environment = {
+  stableOnly: boolean;
+  name: string;
+  key: string;
+  port: number;
+};
 export type Overview = {
   address: string;
   schema: number;

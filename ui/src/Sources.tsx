@@ -234,6 +234,8 @@ function Browser({
                           </code>
                           <code>SHA-256 {item.sha256}</code>
                           {session.global &&
+                          (!env.stableOnly ||
+                            release.data!.channel === "stable") &&
                           item.kind === "static" &&
                           item.compatibility?.standalone &&
                           item.source?.commit ? (

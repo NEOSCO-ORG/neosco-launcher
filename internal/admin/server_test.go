@@ -264,3 +264,29 @@ func TestApplicationPermissions(t *testing.T) {
 		request(t, s, path+"/site/stop", "{}", c, csrf, status)
 	}
 }
+
+func TestStableOnlyCannotBeBypassed(t *testing.T) {
+	s, code := newServer(t)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	owner, token := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"name":"Example","key":"lab","stableOnly":true}`, owner, token, 201)
+	pass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"dev","password":%q,"create":true,"roles":{"lab":"admin"}}`, pass), owner, token, 204)
+	c, csrf := signIn(t, s, "dev", pass, "")
+	request(t, s, "environments/lab/rename", `{"name":"Other","stableOnly":false}`, c, csrf, 403)
+	request(t, s, "environments/lab/rename", `{"name":"Other"}`, c, csrf, 204)
+	for _, body := range []string{`{"app":"site","channel":"preview-123"}`, `{"app":"site","channel":"staging","rollback":1}`} {
+		w := request(t, s, "environments/lab/deploy", body, owner, token, 422)
+		if !strings.Contains(w.Body.String(), "stable releases only") {
+			t.Fatal("policy missing")
+		}
+	}
+	request(t, s, "environments/lab/rename", `{"name":"Other","stableOnly":false}`, owner, token, 204)
+	if err = s.db.CheckChannel("lab", "staging"); err != nil {
+		t.Fatal(err)
+	}
+}

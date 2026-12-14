@@ -104,10 +104,14 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("dialog")
         .getByLabel("Display name")
         .fill("Integration Lab");
+      await page.getByLabel("Stable releases only").check();
       await expect(page.getByLabel("Environment key")).toHaveValue(
         "integration-lab",
       );
       await page.getByRole("button", { name: "Create environment" }).click();
+      await expect(
+        page.getByText("Stable only", { exact: false }),
+      ).toBeVisible();
       await expect(page.getByText("Ports 20016–20031")).toBeVisible();
       await page.getByRole("button", { name: "New environment" }).click();
       await page

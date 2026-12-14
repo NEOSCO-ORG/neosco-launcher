@@ -340,7 +340,10 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, v session) {
 var envPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
 func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request, v session) {
-	var req struct{ Key, Name string }
+	var req struct {
+		Key, Name  string
+		StableOnly bool
+	}
 	if !decode(w, r, &req) {
 		return
 	}
@@ -349,7 +352,7 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request, v ses
 		fail(w, 400, "environment", "Enter a name and a lowercase key starting with a letter.")
 		return
 	}
-	e, err := s.db.CreateEnvironment(v.user, req.Key, req.Name)
+	e, err := s.db.AddEnvironment(v.user, state.Environment{Key: req.Key, Name: req.Name, StableOnly: req.StableOnly})
 	switch {
 	case errors.Is(err, state.ErrDuplicate):
 		fail(w, 409, "duplicate", "This key is already in use. Choose another.")

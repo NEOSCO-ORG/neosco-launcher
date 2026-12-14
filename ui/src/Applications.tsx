@@ -501,7 +501,8 @@ export function Applications({
         </div>
       </div>
       <p>
-        Applications · {data?.address || "Application listener unavailable"}
+        Applications {env.stableOnly ? "· Stable only" : ""} ·{" "}
+        {data?.address || "Application listener unavailable"}
       </p>
       {data?.tls && (
         <p

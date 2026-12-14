@@ -72,6 +72,13 @@ func (s *Store) Publish(actor Identity, a Application, src Source, action string
 		if !current {
 			return ErrStale
 		}
+		var stable bool
+		if err := tx.QueryRow("SELECT stable_only FROM environments WHERE key=?", a.Environment).Scan(&stable); err != nil {
+			return err
+		}
+		if stable && a.Desired.Release.Channel != "stable" {
+			return ErrChannel
+		}
 		if create {
 			if err := insertApp(tx, a.Environment, a.Key, string(payload)); err != nil {
 				return err
@@ -106,4 +113,17 @@ func (s *Store) Publish(actor Identity, a Application, src Source, action string
 		}
 		return nil
 	})
+}
+
+var ErrChannel = errors.New("this environment accepts stable releases only")
+
+func (s *Store) CheckChannel(env, channel string) error {
+	var stable bool
+	if err := s.db.QueryRow("SELECT stable_only FROM environments WHERE key=?", env).Scan(&stable); err != nil {
+		return err
+	}
+	if stable && channel != "stable" {
+		return ErrChannel
+	}
+	return nil
 }
