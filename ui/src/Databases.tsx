@@ -8,6 +8,8 @@ import { Feedback } from "./shared";
 const engines = {
   sqlite: "SQLite",
   postgres: "PostgreSQL",
+  sqlserver: "SQL Server",
+  oracle: "Oracle",
   mysql: "MySQL",
   mariadb: "MariaDB",
 };
@@ -143,13 +145,20 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
                   min={1}
                   max={65535}
                   defaultValue={
-                    profile?.port ?? (engine === "postgres" ? 5432 : 3306)
+                    profile?.port ??
+                    (engine === "postgres"
+                      ? 5432
+                      : engine === "sqlserver"
+                        ? 1433
+                        : engine === "oracle"
+                          ? 1521
+                          : 3306)
                   }
                   required
                 />
               </label>
               <label>
-                Database name
+                {engine === "oracle" ? "Service name" : "Database name"}
                 <input
                   name="database"
                   defaultValue={profile?.database}
@@ -188,6 +197,10 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
               <p className="hint">
                 Use an account limited to this database. Outside loopback, the
                 server must present a trusted TLS certificate.
+                {engine === "oracle" &&
+                  " Oracle backups and restores use compatible exp and imp client tools."}
+                {engine === "sqlserver" &&
+                  " SQL Server backups use mssql-scripter and restores use sqlcmd."}
               </p>
             </fieldset>
           )}

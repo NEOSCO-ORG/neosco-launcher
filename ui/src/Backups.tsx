@@ -108,7 +108,7 @@ function Action({
                 {new Date(entry.created).toLocaleString()}. Pause external
                 writers and take a current backup first.{" "}
                 {network &&
-                  "MySQL and MariaDB may leave partial data if an import fails."}
+                  "Network imports may leave partial data if an import fails."}
               </p>
               <label>
                 Type {target} to confirm

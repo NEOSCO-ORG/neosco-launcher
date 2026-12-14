@@ -19,6 +19,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/microsoft/go-mssqldb"
+	go_ora "github.com/sijms/go-ora/v2"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -28,6 +30,8 @@ var ErrQuery = errors.New("query failed, check the statement and database permis
 var ErrLimit = errors.New("result size limit reached, select fewer columns or shorter values")
 var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 var hostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+var oracleService = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$-]{0,127}$`)
+var oracleUser = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$#-]{0,127}$`)
 
 type Target struct {
 	Profile  state.Database
@@ -43,9 +47,56 @@ func (t Target) valid() bool {
 	if d.Engine == "sqlite" {
 		return t.Path != "" && d.Host == "" && d.Database == "" && d.Port == 0 && d.User == "" && t.Password == "" && !d.LocalPlaintext
 	}
+	switch d.Engine {
+	case "postgres", "mysql", "mariadb", "sqlserver", "oracle":
+	default:
+		return false
+	}
 	ip := net.ParseIP(d.Host)
-	return (d.Engine == "postgres" || d.Engine == "mysql" || d.Engine == "mariadb") && (ip != nil || hostname.MatchString(d.Host)) && (!d.LocalPlaintext || ip.IsLoopback()) && d.Port > 0 && d.Port <= 65535 && d.User != "" && d.Database != "" && len(d.User) <= 128 && len(d.Database) <= 128 && t.Password != "" && !strings.ContainsAny(d.User+d.Database+t.Password, "\x00\n\r")
+	if !((ip != nil || hostname.MatchString(d.Host)) && (!d.LocalPlaintext || ip.IsLoopback()) && d.Port > 0 && d.Port <= 65535 && d.User != "" && d.Database != "" && len(d.User) <= 128 && len(d.Database) <= 128 && t.Password != "" && !strings.ContainsAny(d.User+d.Database+t.Password, "\x00\n\r")) {
+		return false
+	}
+	if d.Engine == "oracle" && (!oracleService.MatchString(d.Database) || !oracleUser.MatchString(d.User)) {
+		return false
+	}
+	return true
 }
+
+func (t Target) networkDSN() (string, string, error) {
+	if !t.valid() {
+		return "", "", state.ErrInvalid
+	}
+	d := t.Profile
+	switch d.Engine {
+	case "sqlserver":
+		u := url.URL{Scheme: "sqlserver", User: url.UserPassword(d.User, t.Password), Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port))}
+		q := u.Query()
+		q.Set("database", d.Database)
+		q.Set("app name", "neosco-launcher")
+		q.Set("connection timeout", "5")
+		q.Set("dial timeout", "5")
+		q.Set("disableretry", "true")
+		if d.LocalPlaintext {
+			q.Set("encrypt", "disable")
+		} else {
+			q.Set("encrypt", "true")
+			q.Set("TrustServerCertificate", "false")
+			q.Set("tlsmin", "1.2")
+		}
+		u.RawQuery = q.Encode()
+		return "sqlserver", u.String(), nil
+	case "oracle":
+		options := map[string]string{"CONNECT TIMEOUT": "5"}
+		if !d.LocalPlaintext {
+			options["SSL"] = "true"
+			options["SSL VERIFY"] = "true"
+		}
+		return "oracle", go_ora.BuildUrl(d.Host, d.Port, d.Database, d.User, t.Password, options), nil
+	default:
+		return "", "", state.ErrInvalid
+	}
+}
+
 func (t Target) open(readOnly bool) (*sql.DB, error) {
 	if !t.valid() {
 		return nil, state.ErrInvalid
@@ -71,6 +122,12 @@ func (t Target) open(readOnly bool) (*sql.DB, error) {
 		}
 		uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode + "&_pragma=trusted_schema(0)&_pragma=busy_timeout(2000)&_pragma=foreign_keys(1)"}
 		return sql.Open("sqlite", uri.String())
+	case "sqlserver", "oracle":
+		driver, dsn, err := t.networkDSN()
+		if err != nil {
+			return nil, err
+		}
+		return sql.Open(driver, dsn)
 	case "postgres":
 		cfg, err := pgx.ParseConfig("host=127.0.0.1 sslmode=disable")
 		if err != nil {
@@ -127,13 +184,16 @@ func (t Target) Check(ctx context.Context, create bool) error {
 	defer db.Close()
 	var n int
 	query := "SELECT 1"
-	if t.Profile.Engine == "sqlite" {
+	switch t.Profile.Engine {
+	case "sqlite":
 		query = "PRAGMA schema_version"
 		if create {
 			if _, err = db.ExecContext(ctx, "PRAGMA user_version=0"); err != nil {
 				return ErrConnect
 			}
 		}
+	case "oracle":
+		query = "SELECT 1 FROM DUAL"
 	}
 	if err = db.QueryRowContext(ctx, query).Scan(&n); err != nil {
 		return ErrConnect

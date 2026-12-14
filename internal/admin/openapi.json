@@ -7068,6 +7068,8 @@
             "enum": [
               "sqlite",
               "postgres",
+              "sqlserver",
+              "oracle",
               "mysql",
               "mariadb"
             ]

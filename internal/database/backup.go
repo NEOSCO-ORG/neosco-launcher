@@ -82,17 +82,11 @@ func (t Target) backup(ctx context.Context, recipient age.Recipient) (state.Snap
 		}
 
 	} else {
-		f, err := os.OpenFile(raw, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return item, ErrStorage
-		}
-		err = t.native(ctx, stage, nil, f)
-		closeErr := f.Close()
-		if err != nil {
+		if err = t.nativeBackup(ctx, stage, raw); err != nil {
 			return item, err
 		}
 		info, err := os.Stat(raw)
-		if err != nil || closeErr != nil || info.Size() == 0 || space(stage, info.Size()) != nil {
+		if err != nil || info.Size() == 0 || space(stage, info.Size()) != nil {
 			return item, ErrStorage
 		}
 	}
@@ -208,12 +202,7 @@ func (t Target) Restore(ctx context.Context, item state.Snapshot, password strin
 		if err = t.empty(ctx); err != nil {
 			return err
 		}
-		f, err := os.Open(raw)
-		if err != nil {
-			return ErrStorage
-		}
-		defer f.Close()
-		return t.native(ctx, stage, f, nil)
+		return t.nativeRestore(ctx, stage, raw)
 	}
 	if err = t.integrity(ctx, raw); err != nil {
 		return ErrVerify

@@ -360,6 +360,15 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByRole("option", { name: /disposable-db/ }),
       ).toHaveCount(0);
       await expect(page.getByRole("heading", { name: "store" })).toBeVisible();
+      await page.getByRole("button", { name: "Add database" }).click();
+      const network = page.getByRole("dialog", { name: "Database settings" });
+      await network.getByLabel("Engine").selectOption("sqlserver");
+      await expect(network.getByLabel("Port")).toHaveValue("1433");
+      await expect(network.getByLabel("Database name")).toBeVisible();
+      await network.getByLabel("Engine").selectOption("oracle");
+      await expect(network.getByLabel("Port")).toHaveValue("1521");
+      await expect(network.getByLabel("Service name")).toBeVisible();
+      await network.getByRole("button", { name: "Close" }).click();
       await page
         .getByRole("button", { name: "Applications", exact: true })
         .click();

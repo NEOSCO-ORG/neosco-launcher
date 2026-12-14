@@ -1168,3 +1168,62 @@ successfully started the bundled engine, wrote `runtime.json` with `owner:
 and real elevated service installation still require platform-specific manual
 acceptance in a graphical desktop session; the no-tray fallback was exercised
 because this container lacks an appindicator library.
+
+## SQL Server and Oracle database support
+
+Engine keys `sqlserver` and `oracle` extend database profiles, connection
+checks, schema browsing, query execution and backup workflows. SQL Server uses
+the pure-Go `go-mssqldb` driver and Oracle uses `go-ora`. Both verify server
+certificates against system roots with TLS 1.2 or newer unless the profile
+enables the explicit loopback plaintext option. Oracle profiles validate the
+service name and user, and the UI selects ports 1433 and 1521 by default.
+
+Both drivers reject database read-only transaction options. Read-only console
+queries on these engines therefore reject write-capable SQL tokens outside
+comments, strings and quoted identifiers and run inside a transaction that is
+never committed and is always rolled back. Explicit write mode still requires
+the console toggle. Schema queries use `INFORMATION_SCHEMA.COLUMNS` on SQL
+Server and `USER_TAB_COLUMNS` on Oracle. Existing row, column, cell, timeout
+and cancellation limits apply unchanged. SQL Server and Oracle backup
+preflight estimates use `sys.database_files` and `user_segments`; restore
+requires an empty database based on user objects in `sys.objects` and
+`USER_OBJECTS` (excluding Oracle recycle-bin objects).
+
+SQL Server backups invoke `mssql-scripter` to emit a schema-and-data script and
+restores invoke `sqlcmd` with the script on standard input. Credentials stay in
+child-only environments (`MSSQL_SCRIPTER_CONNECTION_STRING`, `SQLCMDPASSWORD`)
+and never in command arguments. TLS uses `Encrypt=true` with certificate
+validation and `sqlcmd -N m`; the loopback exception selects `Encrypt=false`
+and `-N o`. Overrides are `NEOSCO_MSSQL_SCRIPTER` and `NEOSCO_SQLCMD`.
+Compatible client versions supporting the mode form are required.
+
+Oracle backups invoke the client-side `exp` utility and restores use `imp`.
+Each invocation gets a private temporary TNS configuration, `TNS_ADMIN`,
+`sqlnet.ora` and parameter file containing `userid`, dump path, log path and
+schema selection (`owner`, `fromuser`, `touser`). Outside loopback the TNS
+descriptor uses TCPS with `SSL_SERVER_DN_MATCH=TRUE`; the loopback exception
+uses TCP. Overrides are `NEOSCO_EXP` and `NEOSCO_IMP`. Data Pump (`expdp` and
+`impdp`) writes server-side files only and is not used for launcher-local
+snapshots. Operators need compatible Oracle client tools with the configured
+trust store or wallet; recent Oracle releases that omit legacy `exp`/`imp`
+need an explicit compatible wrapper.
+
+Manual and scheduled backups reuse staging, disk preflight, SHA-256 sidecars,
+optional age encryption, restore destination checks and retention. Missing
+tools appear in local diagnostics and the schedule response with install and
+override instructions. No live SQL Server or Oracle server, native tool or
+TLS connection was available in this container. Automated tests cover profile
+and TLS/plaintext validation, driver DSN construction, read-only statement
+screening, schema/empty/estimate queries by code inspection only, and
+synthetic POSIX executables verifying isolated environments, secret-free
+arguments, SQL Server TLS/plaintext flags, Oracle private TNS/parfile layout
+and missing-tool diagnostics. Real vendor clients, remote TLS, restoration and
+cancellation remain manual acceptance checks. To repeat connection/query
+tests, provide a fresh disposable target and set
+`NEOSCO_TEST_DATABASE_ENGINE=sqlserver` or `oracle`,
+`NEOSCO_TEST_DATABASE_PORT`, `NEOSCO_TEST_DATABASE_PASSWORD` and optionally
+`NEOSCO_TEST_DATABASE_NAME` (service name for Oracle) and
+`NEOSCO_TEST_DATABASE_USER`, then run
+`go test -count=1 -run TestDisposableDatabase ./internal/database`. Set
+`NEOSCO_TEST_NATIVE_BACKUP=1` only for a fresh empty database when the
+corresponding native tools are installed.

@@ -5,8 +5,8 @@ The first development build supports local administrator setup, sign-in, creatin
 environments, assigning roles to users and reviewing the audit log. You can also serve
 static applications and HTTP processes, inspect health and enable maintenance.
 Verified sites and HTTP processes support explicit deployment and rollback.
-Linked launchers can be managed through an explicit fleet relay. Desktop
-shells, installers and additional database engines remain on the roadmap.
+Linked launchers can be managed through an explicit fleet relay. Installers
+and platform distribution packages remain on the roadmap.
 
 ## Run locally
 
@@ -210,11 +210,12 @@ Use the hostname to connect. Direct IP access is unavailable in ACME mode.
 ## Inspect a database
 
 Open **Applications → Databases**. A global administrator can create a
-private SQLite database or connect an existing PostgreSQL, MySQL or MariaDB
-database. Use a dedicated, least-privileged account. Network connections use
-certificate verification by default. Only an explicit loopback IP permits
-the plaintext option. A connection test runs before saving. Reenter the
-password when changing the destination.
+private SQLite database or connect an existing PostgreSQL, SQL Server, Oracle,
+MySQL or MariaDB database. Use a dedicated, least-privileged account. For
+Oracle, enter the service name. Network connections use certificate
+verification by default. Only an explicit loopback IP permits the plaintext
+option. A connection test runs before saving. Reenter the password when
+changing the destination.
 
 SQLite data lives under `databases/<environment>/<key>/data.db` inside the
 data directory. Database profiles have no public route. A launcher state
@@ -441,6 +442,8 @@ tools. An absolute executable path in the engine environment overrides PATH.
 | PostgreSQL | `NEOSCO_PG_DUMP` | `NEOSCO_PG_RESTORE` |
 | MySQL | `NEOSCO_MYSQLDUMP` | `NEOSCO_MYSQL` |
 | MariaDB | `NEOSCO_MARIADB_DUMP` | `NEOSCO_MARIADB` |
+| SQL Server | `NEOSCO_MSSQL_SCRIPTER` | `NEOSCO_SQLCMD` |
+| Oracle | `NEOSCO_EXP` | `NEOSCO_IMP` |
 
 These are logical copies of one application database. Use compatible client
 and server versions, a dedicated account, and trusted server certificates.
@@ -448,12 +451,38 @@ PostgreSQL uses system roots with a compatible libpq. For MySQL and MariaDB,
 use transactional tables and pause schema changes. Back up accounts, grants,
 events, stored routines and server configuration separately.
 
+SQL Server backups stream a schema-and-data T-SQL script from
+`mssql-scripter`; restores replay it into the selected database with
+`sqlcmd`. Put both tools on `PATH` or set the override variables to absolute
+paths. Credentials are passed through child-only environments
+(`MSSQL_SCRIPTER_CONNECTION_STRING` and `SQLCMDPASSWORD`), not command
+arguments. TLS uses `Encrypt=true` and `-N m` with certificate validation;
+the loopback plaintext option selects `Encrypt=false` and `-N o`. `sqlcmd`
+must support the `-N m`/`-N o` mode form, such as ODBC `sqlcmd` 18 or
+`go-sqlcmd`. Scripted objects and data are limited by the account permissions
+and by supported object types; review the generated backup with a restore
+drill.
+
+Oracle backups use the client-side `exp` utility with a private parameter
+file and `imp` for restore. The connected account's schema is exported
+(`owner`, `fromuser` and `touser`). The launcher writes a temporary
+`tnsnames.ora` selecting TCPS with server DN matching outside loopback and
+TCP for the explicit loopback plaintext option, plus a private `sqlnet.ora`.
+Configure the Oracle Net trust store or wallet for the server CA on the
+launcher host. `exp` and `imp` must come from a compatible Oracle client
+release and be on `PATH` or pointed to by the override variables. Oracle Data
+Pump (`expdp`/`impdp`) writes only server-side directory files and is not used
+for launcher-local snapshots. Recent Oracle releases may omit legacy
+`exp`/`imp`; in that case supply compatible client tools or an operator
+wrapper through the overrides.
+
 Restore requires the original engine, host, port and database name. Stop
 writers and have the database administrator provide a clean, empty target at
-that address. The launcher checks for existing tables before starting the
-import. PostgreSQL restores in a transaction. MySQL and MariaDB DDL may
-leave partial results on failure. Inspect and prepare a fresh empty target
-before retrying. Test a recovery plan before relying on any backup.
+that address. The launcher checks for existing user objects before starting
+the import. PostgreSQL restores in a transaction. MySQL, MariaDB, SQL Server
+and Oracle imports may leave partial results on failure. Inspect and prepare
+a fresh empty target before retrying. Test a recovery plan before relying on
+any backup.
 
 ### Route incidents to email, a Telegram bot or a webhook
 

@@ -191,7 +191,7 @@ func (s *Server) profileChecks() []diagnostic {
 			}
 			seen[d.Engine] = true
 			switch d.Engine {
-			case "postgres", "mysql", "mariadb", "sqlite":
+			case "postgres", "mysql", "mariadb", "sqlserver", "oracle", "sqlite":
 				missing := database.MissingTools(d.Engine)
 				detail := "Native backup and restore tools found."
 				if d.Engine == "sqlite" {

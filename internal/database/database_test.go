@@ -42,7 +42,14 @@ func TestDisposableDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal("missing port")
 	}
-	exercise(t, Target{Path: filepath.Join(t.TempDir(), "data.db"), Profile: state.Database{Engine: engine, Key: "test", Host: "127.0.0.1", LocalPlaintext: true, Port: port, Database: "testdb", User: "tester"}, Password: os.Getenv("NEOSCO_TEST_DATABASE_PASSWORD")})
+	name, user := os.Getenv("NEOSCO_TEST_DATABASE_NAME"), os.Getenv("NEOSCO_TEST_DATABASE_USER")
+	if name == "" {
+		name = "testdb"
+	}
+	if user == "" {
+		user = "tester"
+	}
+	exercise(t, Target{Path: filepath.Join(t.TempDir(), "data.db"), Profile: state.Database{Engine: engine, Key: "test", Host: "127.0.0.1", LocalPlaintext: true, Port: port, Database: name, User: user}, Password: os.Getenv("NEOSCO_TEST_DATABASE_PASSWORD")})
 }
 
 func exercise(t *testing.T, target Target) {
@@ -62,7 +69,8 @@ func exercise(t *testing.T, target Target) {
 	run("CREATE TABLE example (id INTEGER, label VARCHAR(64))", true)
 	defer run("DROP TABLE example", true)
 	label := rand.Text()
-	run("INSERT INTO example VALUES (1,'"+label+"'),(2,NULL)", true)
+	run("INSERT INTO example VALUES (1,'"+label+"')", true)
+	run("INSERT INTO example VALUES (2,NULL)", true)
 	if _, err := target.Run(ctx, Query{SQL: "DELETE FROM example"}); err != state.ErrInvalid {
 		t.Fatal("write without explicit mode")
 	}

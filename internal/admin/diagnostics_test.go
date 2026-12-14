@@ -99,3 +99,47 @@ func TestDiagnostics(t *testing.T) {
 		t.Fatal("driver check")
 	}
 }
+
+func TestNetworkEngineToolDiagnostics(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	host, err := hosting.New(s.db, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(host)
+	for _, name := range []string{"NEOSCO_MSSQL_SCRIPTER", "NEOSCO_SQLCMD", "NEOSCO_EXP", "NEOSCO_IMP"} {
+		t.Setenv(name, "relative")
+	}
+	secret := rand.Text()
+	for _, profile := range []state.Database{
+		{Key: "sqlserver", Engine: "sqlserver", Host: "db.example.test", Port: 1433, Database: "app", User: "tester"},
+		{Key: "oracle", Engine: "oracle", Host: "db.example.test", Port: 1521, Database: "freepdb1", User: "APP_OWNER"},
+	} {
+		if err := s.db.SaveDatabase("owner", "lab", profile, secret, true); err != nil {
+			t.Fatal(err)
+		}
+		info := request(t, s, "environments/lab/databases/"+profile.Key+"/schedule", "", owner, csrf, 200).Body.String()
+		if strings.Contains(info, secret) {
+			t.Fatal("tool diagnostics leaked password")
+		}
+		checks := map[string]diagnostic{}
+		var result []diagnostic
+		if err := json.Unmarshal(request(t, s, "diagnostics", `{"kind":"local"}`, owner, csrf, 200).Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range result {
+			checks[item.Name] = item
+		}
+		want := "Backup tools · " + profile.Engine
+		detail := checks[want].Detail
+		if profile.Engine == "sqlserver" {
+			if !strings.Contains(info, "NEOSCO_MSSQL_SCRIPTER") || !strings.Contains(info, "NEOSCO_SQLCMD") || !strings.Contains(detail, "NEOSCO_MSSQL_SCRIPTER") {
+				t.Fatal("missing SQL Server tool diagnostics", info, detail)
+			}
+		} else if !strings.Contains(info, "NEOSCO_EXP") || !strings.Contains(info, "NEOSCO_IMP") || !strings.Contains(detail, "NEOSCO_EXP") {
+			t.Fatal("missing Oracle tool diagnostics", info, detail)
+		}
+	}
+}

@@ -33,8 +33,99 @@ func (t Target) Schema(ctx context.Context) (Result, error) {
 		query = `SELECT s.name AS table_name,c.name AS column_name,c.type AS data_type FROM sqlite_schema s JOIN pragma_table_info(s.name) c WHERE s.type IN ('table','view') AND s.name NOT LIKE 'sqlite_%' ORDER BY s.name,c.cid`
 	case "mysql", "mariadb":
 		query = "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position"
+	case "sqlserver":
+		query = "SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA NOT IN ('sys','INFORMATION_SCHEMA','guest') ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION"
+	case "oracle":
+		query = "SELECT USER AS table_schema,TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM USER_TAB_COLUMNS ORDER BY TABLE_NAME,COLUMN_ID"
 	}
 	return t.Run(ctx, Query{SQL: query, Limit: 5000})
+}
+
+// SQL Server and Oracle drivers reject read-only transaction options. Before
+// running a read-only statement on those engines, reject write-capable tokens
+// outside comments, strings and quoted identifiers. The transaction is also
+// never committed for a read-only request, so any missed effect is rolled back.
+func readOnlySafe(text string) bool {
+	var tokens []string
+	for i := 0; i < len(text); {
+		c := text[i]
+		switch {
+		case c == '-' && i+1 < len(text) && text[i+1] == '-':
+			i += 2
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(text) && text[i+1] == '*':
+			i += 2
+			depth := 1
+			for i < len(text) && depth > 0 {
+				if i+1 < len(text) && text[i] == '/' && text[i+1] == '*' {
+					depth++
+					i += 2
+				} else if i+1 < len(text) && text[i] == '*' && text[i+1] == '/' {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote := c
+			i++
+			for i < len(text) {
+				if text[i] == quote {
+					if i+1 < len(text) && text[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+		case c == '[':
+			i++
+			for i < len(text) {
+				if text[i] == ']' {
+					if i+1 < len(text) && text[i+1] == ']' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_':
+			start := i
+			for i < len(text) {
+				ch := text[i]
+				if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '$' || ch == '#' {
+					i++
+				} else {
+					break
+				}
+			}
+			tokens = append(tokens, strings.ToUpper(text[start:i]))
+		default:
+			i++
+		}
+	}
+	forbidden := map[string]bool{
+		"INSERT": true, "UPDATE": true, "DELETE": true, "MERGE": true, "INTO": true,
+		"CREATE": true, "ALTER": true, "DROP": true, "TRUNCATE": true, "RENAME": true,
+		"GRANT": true, "REVOKE": true, "DENY": true, "EXEC": true, "EXECUTE": true,
+		"BACKUP": true, "RESTORE": true, "DBCC": true, "CALL": true, "COMMIT": true,
+		"ROLLBACK": true, "SAVEPOINT": true, "BEGIN": true, "SET": true, "USE": true,
+		"SHUTDOWN": true, "OPENROWSET": true, "OPENQUERY": true, "WRITETEXT": true,
+		"UPDATETEXT": true,
+	}
+	for _, token := range tokens {
+		if forbidden[token] {
+			return false
+		}
+	}
+	return true
 }
 
 func (t Target) Run(ctx context.Context, q Query) (Result, error) {
@@ -60,6 +151,10 @@ func (t Target) Run(ctx context.Context, q Query) (Result, error) {
 	default:
 		return result, state.ErrInvalid
 	}
+	noReadOnlyTx := t.Profile.Engine == "sqlserver" || t.Profile.Engine == "oracle"
+	if !q.Write && noReadOnlyTx && !readOnlySafe(text) {
+		return result, state.ErrInvalid
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(q.Timeout)*time.Second)
 	defer cancel()
 	db, err := t.open(!q.Write)
@@ -82,7 +177,8 @@ func (t Target) Run(ctx context.Context, q Query) (Result, error) {
 			}
 		}
 	}
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: !q.Write})
+	readOnlyTx := !q.Write && !noReadOnlyTx
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: readOnlyTx})
 	if err != nil {
 		return result, ErrConnect
 	}

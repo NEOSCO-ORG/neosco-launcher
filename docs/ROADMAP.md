@@ -34,9 +34,9 @@ Sites and process packages support verified deployment and rollback. The suite
 covers shared grants, conflicting digests, interrupted process reloads and
 traffic through cutover. Environment templates support stopped clones and
 JSON transfer with credential placeholders. Maintenance windows preserve independent holds and reopen healthy apps.
-Java and Node.js support discovery and explicit verified installation. Dependency ordering remains pending. Managed SQLite and the three network engines
+Java and Node.js support discovery and explicit verified installation. Dependency ordering remains pending. Managed SQLite and the five network engines
 support manual and scheduled backups, optional encryption, retention and restore. The query console supports
-SQLite, PostgreSQL, MySQL and MariaDB. SQL Server and Oracle remain pending. Use a disposable test database for restore tests.
+SQLite, PostgreSQL, SQL Server, Oracle, MySQL and MariaDB. Use a disposable test database for restore tests.
 
 **Exit tests**
 
@@ -79,9 +79,10 @@ proxy, live overview, remote-context UI, spoke auditing and explicit bulk
 launcher updates. Desktop shell and tray lifecycle are delivered with bundled
 engine discovery/startup, version mismatch handling, close/restore/quit
 choices, downloads, service installation offer, persisted logs and explicit
-one-time browser sign-in. Release packaging/automation, SQL Server/Oracle
-support and platform signing remain in progress. Maintain a single version
-identity across packages.
+one-time browser sign-in. SQL Server and Oracle database support is delivered
+with native connection queries, schema browsing, backups, restores, retention
+and tool diagnostics. Release packaging/automation and platform signing remain
+in progress. Maintain a single version identity across packages.
 
 | Target | Deliverables |
 |---|---|
