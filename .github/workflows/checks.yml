@@ -30,7 +30,11 @@ jobs:
       - name: Check public source and formatting
         shell: bash
         run: |
-          test -z "$(gofmt -l cmd internal ui/embed.go)"
+          unformatted="$(gofmt -l cmd internal ui/embed.go)"
+          if test -n "$unformatted"; then
+            echo "$unformatted"
+            exit 1
+          fi
           test -z "$(git ls-files '*.key' '*.pem' '*.db' '.env' '*/.env' 'runtime.json')"
           if git grep -IlE '(/root/|/Users/|BEGIN [A-Z ]*PRIVATE KEY-----)' -- . ':!.github/workflows/checks.yml'; then
             echo "Remove machine paths or private keys from public files."
