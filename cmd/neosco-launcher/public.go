@@ -58,6 +58,13 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	switch os.Getenv("NEOSCO_PUBLIC_TLS") {
 	case "", "off":
+	case "acme":
+		cert, err := hosting.AutomaticCertificate(filepath.Join(dir, "acme"), os.Getenv("NEOSCO_ACME_HOSTS"), os.Getenv("NEOSCO_ACME_DIRECTORY"), os.Getenv("NEOSCO_ACME_EMAIL"), os.Getenv("NEOSCO_ACME_ACCEPT_TERMS"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return cancel
+		}
+		h.TLS = cert
 	case "on":
 		cert, err := hosting.LoadCertificate(filepath.Join(dir, "tls"))
 		if err != nil {
@@ -67,7 +74,7 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 		h.TLS = cert
 		go cert.Watch(ctx)
 	default:
-		fmt.Fprintln(os.Stderr, "Set NEOSCO_PUBLIC_TLS to on or off.")
+		fmt.Fprintln(os.Stderr, "Set NEOSCO_PUBLIC_TLS to on, acme or off.")
 		return cancel
 	}
 	publicPort := os.Getenv("NEOSCO_PUBLIC_PORT")
@@ -87,7 +94,7 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Redirect unavailable. Check NEOSCO_REDIRECT_PORT.")
 		} else {
-			redirect = runListener(plain, hosting.Redirect(plain.Addr().String(), h.Address), nil)
+			redirect = runListener(plain, h.TLS.Redirect(plain.Addr().String(), h.Address), nil)
 		}
 	}
 	return func() {

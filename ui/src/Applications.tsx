@@ -27,6 +27,7 @@ type Route = {
 };
 type App = {
   portReady: boolean;
+  tlsDomain?: string;
   route: Route;
   parallel: boolean;
   version?: string;
@@ -509,7 +510,18 @@ function Item({
   session,
   address,
   secure,
-}: Props & { app: App; address: string; secure: boolean }) {
+  automatic,
+}: Props & { app: App; address: string; secure: boolean; automatic: boolean }) {
+  const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
+  const publicURL = automatic
+    ? app.tlsDomain
+      ? "https://" +
+        app.tlsDomain +
+        ":" +
+        address.split(":")[1] +
+        (appDomain ? "/" : "/" + app.route.alias + "/")
+      : ""
+    : (secure ? "https://" : "http://") + address + app.prefix;
   const actions = useMutation({
     mutationFn: (action: string) =>
       api(endpoint(env) + "/" + app.key + "/" + action, {}, session.csrf),
@@ -548,11 +560,11 @@ function Item({
         {app.route.default && <small>Default</small>}
         {app.route.port > 0 &&
           (app.portReady ? (
-            app.running ? (
+            app.running && (!automatic || appDomain) ? (
               <a
                 href={
                   (secure ? "https://" : "http://") +
-                  "127.0.0.1:" +
+                  (automatic ? app.tlsDomain + ":" : "127.0.0.1:") +
                   app.route.port +
                   "/"
                 }
@@ -570,12 +582,18 @@ function Item({
               Port {app.route.port} unavailable. Save the route to retry.
             </span>
           ))}
-        {app.running && address && (
-          <a
-            href={(secure ? "https://" : "http://") + address + app.prefix}
-            target="_blank"
-            rel="noreferrer"
-          >
+        {automatic && !publicURL && (
+          <span role="alert">
+            Assign an approved TLS hostname to this application or environment.
+          </span>
+        )}
+        {automatic && app.route.port > 0 && !appDomain && (
+          <span role="alert">
+            The dedicated port needs an approved application hostname.
+          </span>
+        )}
+        {app.running && address && publicURL && (
+          <a href={publicURL} target="_blank" rel="noreferrer">
             {app.kind === "static" ? "Open site" : "Open application"}{" "}
             <ExternalLink size={14} />
           </a>
@@ -686,7 +704,9 @@ export function Applications({
         apps: App[];
         address: string;
         tls: {
-          expires: string;
+          expires?: string;
+          automatic: boolean;
+          pending: number;
           expiring: boolean;
           reloadFailed: boolean;
         } | null;
@@ -728,9 +748,23 @@ export function Applications({
         <p
           role={data.tls.expiring || data.tls.reloadFailed ? "alert" : "status"}
         >
-          TLS certificate expires {new Date(data.tls.expires).toLocaleString()}.{" "}
+          {data.tls.automatic && "ACME · "}
+          {data.tls.expires && (
+            <>
+              Earliest observed certificate expiry ·{" "}
+              {new Date(data.tls.expires).toLocaleString()}.{" "}
+            </>
+          )}
+          {data.tls.pending > 0 && (
+            <>
+              Awaiting first TLS connection for {data.tls.pending}{" "}
+              hostnames.{" "}
+            </>
+          )}
           {data.tls.reloadFailed
-            ? "Reload failed. Check the certificate and key."
+            ? data.tls.automatic
+              ? "Certificate request failed. Check domain routing and the configured authority."
+              : "Reload failed. Check the certificate and key."
             : data.tls.expiring
               ? "Renew the certificate soon."
               : ""}
@@ -755,6 +789,7 @@ export function Applications({
           session={session}
           address={data.address}
           secure={!!data.tls}
+          automatic={!!data.tls?.automatic}
         />
       ))}
     </>

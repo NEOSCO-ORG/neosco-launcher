@@ -649,6 +649,13 @@
                         },
                         "reloadFailed": {
                           "type": "boolean"
+                        },
+                        "automatic": {
+                          "type": "boolean"
+                        },
+                        "pending": {
+                          "type": "integer",
+                          "description": "Configured automatic certificate hosts without an observed handshake."
                         }
                       }
                     },
@@ -1845,6 +1852,10 @@
           },
           "portReady": {
             "type": "boolean"
+          },
+          "tlsDomain": {
+            "type": "string",
+            "description": "Approved TLS hostname selected for this route."
           }
         },
         "additionalProperties": false

@@ -13,13 +13,14 @@ manual start, stop, maintenance, runtime configuration and pending reload.
 Local HTTP processes support readiness, proxying, log inspection, adoption
 and delegated secret grants with optional file delivery.
 Optional application ports serve individual apps at the root.
+HTTPS supports a local key pair or opt-in ACME with an explicit hostname list.
 Artifact Keeper discovery supports per-environment credentials and browsing.
 Tests cover a fresh start, a restart, occupied port fallback, rejected setup
 attempts and access boundaries for synthetic repositories.
 
 **Remaining work**
 
-1. Add ACME.
+1. Verify ACME issuance and renewal against a staging authority.
 2. Verify catalog discovery against a live read-only installation.
 
 **Exit test.** In an offline browser, complete setup, start a local app, reach

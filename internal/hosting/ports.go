@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -59,6 +61,13 @@ func (h *Host) servePort(r state.Route, l net.Listener) {
 	id := "/" + r.Environment + "/" + r.App + "/"
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Host != addr {
+			domain := h.Route(r.Environment, r.App).Domain
+			if !h.TLS.Allows(domain) || req.Host != net.JoinHostPort(domain, strconv.Itoa(r.Port)) {
+				http.NotFound(w, req)
+				return
+			}
+		}
+		if req.TLS != nil && h.TLS.automatic != nil && !strings.EqualFold(req.TLS.ServerName, h.Route(r.Environment, r.App).Domain) {
 			http.NotFound(w, req)
 			return
 		}

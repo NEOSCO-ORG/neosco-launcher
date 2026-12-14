@@ -89,6 +89,9 @@ func (h *Host) resolve(r *http.Request) match {
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
 	}
+	if h.TLS != nil && h.TLS.automatic != nil && (r.TLS == nil || !strings.EqualFold(host, r.TLS.ServerName) || !h.TLS.Allows(host)) {
+		return match{}
+	}
 	domain := h.mapping.domains[strings.ToLower(strings.TrimSuffix(host, "."))]
 	env, app := domain.Environment, domain.App
 	if env == "" && r.Host != h.Address {

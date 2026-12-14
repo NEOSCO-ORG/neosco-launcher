@@ -97,7 +97,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with certificate management. Schema 2 migrates the original account and adds scoped roles.
+Continue [Milestone 1](ROADMAP.md) with integration checks. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 Database tooling remains pending.
@@ -129,7 +129,7 @@ Tests exercise the embedded UI and actual loopback HTTP, directory containment,
 SPA fallback, maintenance, revocation, permission checks and pending reload.
 The application listener supports an operator-provided certificate, hot
 reload, expiry status, optional redirects and port fallback. Tests perform TLS
-handshakes before and after a failed and a successful reload. Dedicated ports, ACME and scheduled maintenance remain pending.
+handshakes before and after a failed and a successful reload. Scheduled maintenance remains pending.
 
 ## Local process hosting
 
@@ -290,3 +290,14 @@ A preconnected browser socket without an HTTP request reproduced a five-second
 shutdown timeout in the restart test. The admin server now closes those sockets
 on shutdown while active requests drain. The revised restart test passed 15
 consecutive runs with the race detector on Linux.
+
+## Automatic certificates
+
+[ACME configuration](../README.md#automatic-certificates) uses an exact list
+of authorized hostnames and TLS-ALPN-01. The shared TLS listener checks that
+the requested hostname matches SNI. In ACME mode a dedicated listener also
+checks the application hostname. The status API reports observations since
+startup, without exposing cache files, keys or the full list of names.
+A local test completes a TLS handshake using a cached certificate, checks
+redirects and unapproved names, and simulates an unavailable authority.
+Actual issuance and renewal against a staging authority remain unverified.

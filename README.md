@@ -94,6 +94,28 @@ both files to renew. The launcher checks every 30 seconds and keeps the last
 valid pair if reload fails. Check expiry and reload status under **Applications**.
 The management listener stays on its separate local address.
 
+### Automatic certificates
+
+Use `NEOSCO_PUBLIC_TLS=acme` for automatic certificates. Configure a public
+route hostname, then list approved DNS names in `NEOSCO_ACME_HOSTS`, separated
+by commas. Wildcards and IP addresses are rejected. Use a separate application
+hostname for each dedicated port. Route the authority's TLS traffic on port
+443 through to the shared listener without terminating TLS. The listener
+still binds only to loopback.
+
+The default authority is Let's Encrypt. Set `NEOSCO_ACME_DIRECTORY` to an
+HTTPS ACME directory to choose another authority. Supply an optional contact
+in `NEOSCO_ACME_EMAIL`. Review the chosen authority's terms and set
+`NEOSCO_ACME_ACCEPT_TERMS=yes` only if you accept them.
+
+The first connection for each listed hostname requests a certificate using
+TLS-ALPN-01. Expect a delay or retry during issuance. The manager renews
+certificates in use and stores account and certificate keys under the private
+`acme` directory, separately for each authority. Protect it like the master
+key. A failed request never enables plaintext. **Applications** shows the
+earliest observed expiry and the number of names awaiting a handshake.
+Use the hostname to connect. Direct IP access is unavailable in ACME mode.
+
 ## Run a local HTTP process
 
 Select **HTTP process** when adding an application. Use an absolute executable

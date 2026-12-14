@@ -15,15 +15,18 @@ import (
 )
 
 type Certificate struct {
-	dir     string
-	mu      sync.RWMutex
-	current *tls.Certificate
-	failed  bool
+	automatic *automatic
+	dir       string
+	mu        sync.RWMutex
+	current   *tls.Certificate
+	failed    bool
 }
 type TLSStatus struct {
-	Expires      time.Time `json:"expires"`
-	ReloadFailed bool      `json:"reloadFailed"`
-	Expiring     bool      `json:"expiring"`
+	Expires      *time.Time `json:"expires,omitempty"`
+	Automatic    bool       `json:"automatic"`
+	Pending      int        `json:"pending"`
+	ReloadFailed bool       `json:"reloadFailed"`
+	Expiring     bool       `json:"expiring"`
 }
 
 var errCertificate = errors.New("check the application TLS certificate, private key, file permissions and validity period")
@@ -79,6 +82,9 @@ func (c *Certificate) Watch(ctx context.Context) {
 	}
 }
 func (c *Certificate) Config() *tls.Config {
+	if c.automatic != nil {
+		return c.automaticConfig()
+	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		c.mu.RLock()
 		defer c.mu.RUnlock()
@@ -94,7 +100,22 @@ func (c *Certificate) Status() *TLSStatus {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return &TLSStatus{Expires: c.current.Leaf.NotAfter, ReloadFailed: c.failed, Expiring: time.Until(c.current.Leaf.NotAfter) < 30*24*time.Hour}
+	status := &TLSStatus{ReloadFailed: c.failed}
+	if a := c.automatic; a != nil {
+		status.Automatic = true
+		status.Pending = len(a.hosts) - len(a.expiry)
+		status.ReloadFailed = len(a.failures) > 0
+		for _, expiry := range a.expiry {
+			if status.Expires == nil || expiry.Before(*status.Expires) {
+				status.Expires = &expiry
+			}
+		}
+	} else {
+		expiry := c.current.Leaf.NotAfter
+		status.Expires = &expiry
+	}
+	status.Expiring = status.Expires != nil && time.Until(*status.Expires) < 30*24*time.Hour
+	return status
 }
 
 func Redirect(from, to string) http.Handler {
