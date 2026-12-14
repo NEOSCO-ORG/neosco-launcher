@@ -80,13 +80,18 @@ func (s *Server) RunSchedules(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		s.runDue(ctx, time.Now())
+		s.runSchedulesOnce(ctx, time.Now())
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
+}
+func (s *Server) runSchedulesOnce(ctx context.Context, now time.Time) {
+	_, err := s.db.PruneAudit(now)
+	s.db.Report(state.Incident{Reason: "Audit retention failed", Critical: true}, err != nil, now)
+	s.runDue(ctx, now)
 }
 func (s *Server) runDue(ctx context.Context, now time.Time) {
 	due, err := s.db.Due(now)

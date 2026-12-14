@@ -113,3 +113,35 @@ func (s *Server) renameEnvironment(w http.ResponseWriter, r *http.Request, v ses
 	}
 	w.WriteHeader(204)
 }
+
+func (s *Server) auditRetention(w http.ResponseWriter, r *http.Request, v session) {
+	if r.Method == "GET" {
+		policy, err := s.db.AuditPolicy()
+		if err != nil {
+			fail(w, 500, "state", "Cannot read audit retention.")
+			return
+		}
+		respond(w, 200, policy)
+		return
+	}
+	var req struct {
+		state.AuditPolicy
+		Confirm bool
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !req.Valid() || req.Mode != "keep" && !req.Confirm {
+		fail(w, 400, "policy", "Choose 1–3650 days and confirm removal of expired events.")
+		return
+	}
+	if err := s.db.SetAuditPolicy(v.user, req.AuditPolicy); err != nil {
+		if errors.Is(err, state.ErrInvalid) {
+			fail(w, 400, "policy", "Choose 1–3650 days and a supported retention mode.")
+			return
+		}
+		fail(w, 500, "state", "Cannot update audit retention.")
+		return
+	}
+	w.WriteHeader(204)
+}

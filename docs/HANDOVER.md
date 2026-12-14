@@ -58,8 +58,8 @@ All authenticated changes require the session's `X-CSRF-Token`. Global admins
 create environments and manage accounts with GET and POST `users`. Assign
 viewer, operator or admin roles by environment. Account edits revoke sessions.
 Environment admins may POST `environments/{key}/rename`. Only global admins
-can read GET `audit` across the installation. This returns the latest 200 events
-from the last 50,000 entries, pruned on insert after 90 days.
+can read GET `audit` across the installation. This returns the latest 200 events.
+Schema 32 replaces the old per-insert trigger with configurable retention.
 All POST requests require a matching browser origin and JSON content type.
 
 ## Encryption
@@ -771,3 +771,22 @@ starts, failed initial starts and probe streaks are transient. Scheduled
 probes alone count toward the unhealthy threshold. An unverifiable process
 is reported as failed immediately. Tests cover all observed states, repeated
 reads during a transient failure and desired state across an environment stop.
+
+## Audit retention
+
+Schema 32 drops the old destructive insert trigger and adds a configurable
+window, 90 days by default, with keep, archive and prune modes. Global
+administrators read and update the policy at GET and POST `audit/retention`.
+Archive and prune changes require explicit confirmation. The scheduler runs at
+startup and every minute, removes only events older than the configured window
+in batches of 1,000 and records `audit.prune`. Archive mode first writes a
+private JSONL file under `audit-archives` and verifies the directory and file
+permissions. Failed work leaves the original events intact and opens a
+critical incident until a later run succeeds.
+
+The user interface shows the effective policy and current mode. Recovery
+bundle import resets automatic removal to keep while preserving the configured
+window. Archives are separate from state backups. Tests cover schema 31
+upgrade, boundary timestamps, keep mode, batched backlog clearing, archive
+contents and permissions, failure rollback, incident recovery, authorization
+and the browser form.

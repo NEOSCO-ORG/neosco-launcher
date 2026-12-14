@@ -125,6 +125,8 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("GET "+api+"users", s.global(s.users))
 	s.handleAPI("POST "+api+"users", s.global(s.configureUser))
 	s.handleAPI("GET "+api+"audit", s.global(s.audit))
+	s.handleAPI("GET "+api+"audit/retention", s.global(s.auditRetention))
+	s.handleAPI("POST "+api+"audit/retention", s.global(s.auditRetention))
 	return s, nil
 }
 

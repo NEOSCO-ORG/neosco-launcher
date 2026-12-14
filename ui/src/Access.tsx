@@ -199,17 +199,109 @@ export function Access(props: Props) {
 }
 
 type Event = { time: string; actor: string; action: string; target: string };
-export function Audit() {
+type AuditPolicy = { days: number; mode: "keep" | "archive" | "prune" };
+function AuditRetention({
+  session,
+  policy,
+}: {
+  session: Session;
+  policy: AuditPolicy;
+}) {
+  const [mode, setMode] = useState<AuditPolicy["mode"]>(policy.mode);
+  const save = useMutation({
+    mutationFn: (body: AuditPolicy & { confirm: boolean }) =>
+      api("audit/retention", body, session.csrf),
+    onSuccess: async () => {
+      await Promise.all([
+        queries.invalidateQueries({ queryKey: ["audit-retention"] }),
+        queries.invalidateQueries({ queryKey: ["audit"] }),
+      ]);
+    },
+  });
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Audit retention</h2>
+        <strong>
+          {policy.days} days · {policy.mode}
+        </strong>
+      </div>
+      <p>
+        Expired events are processed at startup and every minute. Removal never
+        runs before the configured window has elapsed.
+      </p>
+      <form
+        onChange={() => save.reset()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          save.mutate({
+            days: Number(data.get("days")),
+            mode,
+            confirm: mode !== "keep" && data.has("confirm"),
+          });
+        }}
+      >
+        <label>
+          Retention days
+          <input
+            type="number"
+            name="days"
+            min={1}
+            max={3650}
+            required
+            defaultValue={policy.days}
+          />
+        </label>
+        <label>
+          Expired-event handling
+          <select
+            name="mode"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as AuditPolicy["mode"])}
+          >
+            <option value="keep">Keep all events (no automatic removal)</option>
+            <option value="archive">
+              Export to a private JSONL archive, then remove
+            </option>
+            <option value="prune">Remove expired events</option>
+          </select>
+        </label>
+        {mode !== "keep" && (
+          <label className="toggle">
+            <input type="checkbox" name="confirm" required />I understand that
+            expired events will be archived or removed
+          </label>
+        )}
+        <p className="hint">
+          Archives stay in the launcher data directory outside state backups.
+          Copy them separately if you need to retain them.
+        </p>
+        <Feedback error={save.error} />
+        <button disabled={save.isPending}>Save audit retention</button>
+        {save.isSuccess && <small role="status">Retention policy saved</small>}
+      </form>
+    </section>
+  );
+}
+export function Audit({ session }: { session: Session }) {
   const { data, error } = useQuery({
     queryKey: ["audit"],
     queryFn: () => api<Event[]>("audit"),
     refetchInterval: 15000,
   });
+  const retention = useQuery({
+    queryKey: ["audit-retention"],
+    queryFn: () => api<AuditPolicy>("audit/retention"),
+  });
   return (
     <>
       <h1>Audit log</h1>
       <p>Last 200 events in UTC.</p>
-      <Feedback error={error} />
+      <Feedback error={error ?? retention.error} />
+      {retention.data && (
+        <AuditRetention session={session} policy={retention.data} />
+      )}
       {data && (
         <div className="rows">
           {data.map((e, i) => (

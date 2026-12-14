@@ -271,7 +271,7 @@ export function Workspace({ session }: { session: Session }) {
             ) : tab === "Users" && session.global ? (
               <Access session={session} environments={data.environments} />
             ) : tab === "Audit log" && session.global ? (
-              <Audit />
+              <Audit session={session} />
             ) : tab === "Security" ? (
               <Security session={session} />
             ) : tab === "Installation" ? (

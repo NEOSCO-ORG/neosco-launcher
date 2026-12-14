@@ -1,0 +1,175 @@
+package state
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+)
+
+type AuditPolicy struct {
+	Days int    `json:"days"`
+	Mode string `json:"mode"`
+}
+
+func (p AuditPolicy) Valid() bool {
+	return p.Days >= 1 && p.Days <= 3650 && (p.Mode == "keep" || p.Mode == "archive" || p.Mode == "prune")
+}
+
+func (s *Store) AuditPolicy() (AuditPolicy, error) {
+	var p AuditPolicy
+	err := s.db.QueryRow("SELECT audit_days,audit_mode FROM settings WHERE id=1").Scan(&p.Days, &p.Mode)
+	return p, err
+}
+
+func (s *Store) SetAuditPolicy(actor string, p AuditPolicy) error {
+	if !p.Valid() {
+		return ErrInvalid
+	}
+	return s.change(actor, "audit.retention", fmt.Sprintf("%s/%d", p.Mode, p.Days), func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE settings SET audit_days=?,audit_mode=? WHERE id=1", p.Days, p.Mode)
+		return err
+	})
+}
+
+type archiveRow struct {
+	ID int64 `json:"id"`
+	Event
+}
+
+// PruneAudit processes expired events in bounded batches until the backlog is
+// cleared. Each batch commits its archive and removal together.
+func (s *Store) PruneAudit(now time.Time) (int, error) {
+	total := 0
+	for {
+		n, err := s.pruneAuditBatch(now)
+		if err != nil {
+			return total, err
+		}
+		if n == 0 {
+			return total, nil
+		}
+		total += n
+	}
+}
+
+// A failure before commit leaves the original events available, even if a
+// complete archive already exists.
+func (s *Store) pruneAuditBatch(now time.Time) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var p AuditPolicy
+	if err = tx.QueryRow("SELECT audit_days,audit_mode FROM settings WHERE id=1").Scan(&p.Days, &p.Mode); err != nil {
+		return 0, err
+	}
+	if !p.Valid() {
+		return 0, ErrInvalid
+	}
+	if p.Mode == "keep" {
+		return 0, nil
+	}
+	cutoff := now.UTC().AddDate(0, 0, -p.Days).Format(time.DateTime)
+	rows, err := tx.Query("SELECT id,occurred_at,actor,action,target FROM audit WHERE occurred_at<? ORDER BY occurred_at,id LIMIT 1000", cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var events []archiveRow
+	for rows.Next() {
+		var row archiveRow
+		if err = rows.Scan(&row.ID, &row.Time, &row.Actor, &row.Action, &row.Target); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if _, err = time.Parse(time.DateTime, row.Time); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		events = append(events, row)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	if len(events) == 0 {
+		return 0, nil
+	}
+	destination := "no-archive"
+	if p.Mode == "archive" {
+		destination, err = s.archiveAudit(events, now)
+		if err != nil {
+			return 0, err
+		}
+	}
+	target := fmt.Sprintf("%s/%d/%d-days", destination, len(events), p.Days)
+	if _, err = tx.Exec("INSERT INTO audit(occurred_at,actor,action,target) VALUES(?,?,?,?)", now.UTC().Format(time.DateTime), "scheduler", "audit.prune", target); err != nil {
+		return 0, err
+	}
+	last := events[len(events)-1]
+	res, err := tx.Exec("DELETE FROM audit WHERE occurred_at<? AND (occurred_at,id)<=(?,?)", cutoff, last.Time, last.ID)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != int64(len(events)) {
+		if err != nil {
+			return 0, err
+		}
+		return 0, ErrStale
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(events), nil
+}
+
+func (s *Store) archiveAudit(events []archiveRow, now time.Time) (string, error) {
+	dir := filepath.Join(s.DataDir(), "audit-archives")
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return "", ErrInvalid
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	name := "audit-" + now.UTC().Format("20060102T150405Z") + "-" + rand.Text() + ".jsonl"
+	tmp := name + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer root.Remove(tmp)
+	enc := json.NewEncoder(f)
+	for _, event := range events {
+		if err = enc.Encode(event); err != nil {
+			f.Close()
+			return "", err
+		}
+	}
+	if err = errors.Join(f.Sync(), f.Close()); err != nil {
+		return "", err
+	}
+	if err = root.Rename(tmp, name); err != nil {
+		return "", err
+	}
+	if runtime.GOOS != "windows" {
+		d, err := root.Open(".")
+		if err != nil {
+			return "", err
+		}
+		if err = errors.Join(d.Sync(), d.Close()); err != nil {
+			return "", err
+		}
+	}
+	return name, nil
+}

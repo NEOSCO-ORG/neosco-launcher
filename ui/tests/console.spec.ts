@@ -635,6 +635,20 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("integration-lab · viewer")).toBeVisible();
       await page.getByRole("button", { name: "Audit log" }).click();
       await expect(page.getByText("user.create")).toBeVisible();
+      await expect(page.getByLabel("Retention days")).toHaveValue("90");
+      await page.getByLabel("Retention days").fill("30");
+      await page.getByLabel("Expired-event handling").selectOption("archive");
+      await page
+        .getByLabel(
+          "I understand that expired events will be archived or removed",
+        )
+        .check();
+      await page.getByRole("button", { name: "Save audit retention" }).click();
+      await expect(page.getByRole("status")).toContainText(
+        "Retention policy saved",
+      );
+      await expect(page.getByText("30 days · archive")).toBeVisible();
+      await expect(page.getByText("audit.retention")).toBeVisible();
       await page.getByRole("button", { name: "Metrics", exact: true }).click();
       await page.getByLabel("Collector base URL").fill(source.url);
       await page.getByLabel("Collector bearer token").fill(randomUUID());

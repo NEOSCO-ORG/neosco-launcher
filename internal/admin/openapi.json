@@ -470,6 +470,93 @@
         "operationId": "listAudit"
       }
     },
+    "/audit/retention": {
+      "get": {
+        "summary": "Read the audit retention policy as a global administrator",
+        "responses": {
+          "200": {
+            "description": "Current retention window and mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPolicy"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "getAuditRetention"
+      },
+      "post": {
+        "summary": "Update audit retention and confirm removal when archiving or pruning",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "days",
+                  "mode"
+                ],
+                "properties": {
+                  "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3650
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "archive",
+                      "prune"
+                    ]
+                  },
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "Required when the mode archives or removes expired events"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Retention policy updated"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "setAuditRetention"
+      }
+    },
     "/environments": {
       "post": {
         "summary": "Reserve an environment as a global administrator",
@@ -4192,6 +4279,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "AuditPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "days",
+          "mode"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "keep",
+              "archive",
+              "prune"
+            ]
+          }
+        }
       },
       "Config": {
         "type": "object",

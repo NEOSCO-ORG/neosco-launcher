@@ -796,3 +796,22 @@ A live process with a failed probe shows **Checking readiness** until it
 reaches the configured number of consecutive scheduled failures. Refreshing
 the console does not increase that count. Startup, switching traffic and
 leaving maintenance still require an immediate successful check.
+
+### Control audit retention
+
+As a global administrator, open **Audit log → Audit retention**. Set the
+window from 1 to 3,650 days. The default removes events older than 90 days.
+Choose **Keep all events** to disable automatic removal. **Export to a
+private JSONL archive, then remove** writes expired events before deleting
+them. **Remove expired events** deletes them directly. Saving archive or prune
+mode requires confirmation.
+
+The launcher checks at startup and once per minute. It processes expired
+events in batches of 1,000 and records each `audit.prune` result with the
+batch count, window and archive name. Records are never removed before the
+configured window. Archived JSONL files stay in the private
+`audit-archives` directory inside the data directory and are not included in
+a state recovery bundle. Copy them separately if needed. Failures keep the
+original events and open a critical incident until a later run succeeds.
+Restoring a state bundle resets automatic removal to **Keep all events** while
+keeping the saved window.
