@@ -2,6 +2,7 @@ package hosting
 
 import (
 	"errors"
+	"golang.org/x/net/netutil"
 	"net"
 	"net/http"
 	"strconv"
@@ -59,6 +60,7 @@ func (h *Host) bindPort(r state.Route) (net.Listener, error) {
 func (h *Host) servePort(r state.Route, l net.Listener) {
 	addr := l.Addr().String()
 	id := "/" + r.Environment + "/" + r.App + "/"
+	l = netutil.LimitListener(l, 512)
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Host != addr {
 			domain := h.Route(r.Environment, r.App).Domain

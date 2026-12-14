@@ -429,3 +429,19 @@ Bans start at five minutes by default. Each repeat within 24 hours of expiry
 doubles the duration up to level seven or one day, whichever comes first.
 Bans persist across engine restarts. Changing the policy leaves active bans
 in place. Use **SecOps → Blocklist** to remove one early and reset its level.
+
+### Limit requests and configure browser access
+
+Each public listener accepts up to 512 connections and gives clients five
+seconds to send headers. **SecOps** can lower the header limit, bound active
+requests per application and set a body read deadline. The default body
+deadline is two minutes. Increase it for applications with large uploads.
+These limits do not set a deadline for sending a streaming response.
+
+Enable **Browser protection headers** to prevent framing and omit referrers.
+Enable **Manage CORS** to take over browser access decisions from the app.
+Enter exact origins such as `https://portal.example.test` without a path.
+The launcher handles preflight checks locally. The method list defaults to
+GET, HEAD and POST for preflight. Supported request headers are Accept,
+Content-Type and Authorization. Credentialed browser requests are not
+enabled. Keep application authentication and CSRF checks in place.

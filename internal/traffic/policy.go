@@ -20,21 +20,27 @@ import (
 )
 
 type Settings struct {
-	BanAfter     int      `json:"banAfter"`
-	BanMinutes   int      `json:"banMinutes"`
-	WAF          string   `json:"waf"`
-	Threshold    int      `json:"threshold"`
-	Rules        []string `json:"rules"`
-	Exclude      []string `json:"exclude"`
-	Trusted      []string `json:"trusted"`
-	RequireProxy bool     `json:"requireProxy"`
-	Allow        []string `json:"allow"`
-	Deny         []string `json:"deny"`
-	Methods      []string `json:"methods"`
-	Paths        []string `json:"paths"`
-	URLBytes     int      `json:"urlBytes"`
-	BodyBytes    int64    `json:"bodyBytes"`
-	PerMinute    int      `json:"perMinute"`
+	InFlight       int      `json:"inFlight"`
+	HeaderBytes    int      `json:"headerBytes"`
+	ReadSeconds    int      `json:"readSeconds"`
+	BrowserHeaders bool     `json:"browserHeaders"`
+	ManageCORS     bool     `json:"manageCors"`
+	Origins        []string `json:"origins"`
+	BanAfter       int      `json:"banAfter"`
+	BanMinutes     int      `json:"banMinutes"`
+	WAF            string   `json:"waf"`
+	Threshold      int      `json:"threshold"`
+	Rules          []string `json:"rules"`
+	Exclude        []string `json:"exclude"`
+	Trusted        []string `json:"trusted"`
+	RequireProxy   bool     `json:"requireProxy"`
+	Allow          []string `json:"allow"`
+	Deny           []string `json:"deny"`
+	Methods        []string `json:"methods"`
+	Paths          []string `json:"paths"`
+	URLBytes       int      `json:"urlBytes"`
+	BodyBytes      int64    `json:"bodyBytes"`
+	PerMinute      int      `json:"perMinute"`
 }
 type Patch map[string]json.RawMessage
 type Input struct {
@@ -63,14 +69,15 @@ type View struct {
 }
 
 type Engine struct {
-	bans    bans
-	history history
-	edit    sync.Mutex
-	mu      sync.RWMutex
-	db      *state.Store
-	layers  map[string]string
-	cache   map[string]*policy
-	rates   limiter
+	concurrent concurrency
+	bans       bans
+	history    history
+	edit       sync.Mutex
+	mu         sync.RWMutex
+	db         *state.Store
+	layers     map[string]string
+	cache      map[string]*policy
+	rates      limiter
 }
 type policy struct {
 	rules []rule
@@ -86,7 +93,7 @@ var ErrPolicy = errors.New("check the address ranges, methods, path rules and li
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -125,6 +132,9 @@ func prefixes(values []string) ([]netip.Prefix, error) {
 }
 func compile(s Settings) (*policy, error) {
 	p := &policy{Settings: s}
+	if err := validateBrowser(s); err != nil {
+		return nil, err
+	}
 	if err := p.compileWAF(); err != nil {
 		return nil, err
 	}
@@ -241,6 +251,9 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return p, v
 }
 func weaker(old, next Settings) bool {
+	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
+		return true
+	}
 	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) {
 		return true
 	}

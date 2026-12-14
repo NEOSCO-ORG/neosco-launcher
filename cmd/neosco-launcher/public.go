@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/net/netutil"
 	"net"
 	"net/http"
 	"os"
@@ -30,6 +31,7 @@ func publicListener(value string, fallback bool) (net.Listener, error) {
 }
 
 func runListener(l net.Listener, handler http.Handler, cert *hosting.Certificate) func() {
+	l = netutil.LimitListener(l, 512)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
 	if cert != nil {
 		server.TLSConfig = cert.Config()

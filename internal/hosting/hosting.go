@@ -297,9 +297,11 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		http.NotFound(w, r)
 		return
 	}
-	if !h.Traffic.Allow(w, r, a.Environment, a.Key, route.rest) {
+	admission := h.Traffic.Admit(w, r, a.Environment, a.Key, route.rest)
+	if admission == nil {
 		return
 	}
+	defer admission.Close()
 	if a.Maintenance {
 		maintenance(w, r)
 		return
@@ -313,7 +315,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	if a.Active.Kind == "process" {
-		proxy(w, r, a, route.prefix, route.rest)
+		proxy(w, r, a, route.prefix, route.rest, admission.ModifyResponse)
 		return
 	}
 	if r.Method != "GET" && r.Method != "HEAD" {
@@ -389,7 +391,7 @@ func maintenance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Retry-After", "60")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Neosco-Maintenance", "true")
-	w.Header().Set("Vary", "Accept")
+	w.Header().Add("Vary", "Accept")
 	accept := r.Header.Get("Accept")
 	kind, body := "text/html; charset=utf-8", "<!doctype html><title>Maintenance</title><h1>Maintenance in progress</h1><p>Please try again shortly.</p>"
 	if strings.Contains(accept, "json") {

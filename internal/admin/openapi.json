@@ -3339,6 +3339,36 @@
             "minimum": 1,
             "maximum": 1440,
             "default": 5
+          },
+          "manageCors": {
+            "type": "boolean"
+          },
+          "browserHeaders": {
+            "type": "boolean"
+          },
+          "origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "inFlight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65536
+          },
+          "readSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 120
+          },
+          "headerBytes": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 32768,
+            "default": 32768
           }
         }
       }

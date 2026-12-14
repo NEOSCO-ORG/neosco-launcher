@@ -470,3 +470,13 @@ Every minute the alert worker checks for active bans and for ten or more
 threshold matches per application in the past minute of the 2,000-event
 buffer. Bans are critical incidents and bursts are warnings. These summaries
 can miss events evicted before the check. Neither sends client addresses.
+
+## Browser and request bounds
+
+Shared and dedicated listeners use a connection cap. In-flight slots are
+per application across route variants and held through proxy completion.
+Header and read limits are inherited. Opt-in browser headers and managed
+CORS apply before dispatch. Managed CORS strips upstream access-control
+headers, varies by Origin, and only echoes exact allowed origins. Tests
+cover accepted and rejected preflights, conflicting upstream headers,
+request concurrency, release of capacity and sibling isolation.

@@ -319,13 +319,13 @@ func terminate(p state.Process) error {
 	}
 	return ErrAction
 }
-func proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string) {
+func proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string, modify func(*http.Response) error) {
 	if !alive(a.Process) {
 		http.Error(w, "Application unavailable", 503)
 		return
 	}
 	upstream := &url.URL{Scheme: "http", Host: target(a.Process.Port)}
-	forward := &httputil.ReverseProxy{Transport: transport, Rewrite: func(pr *httputil.ProxyRequest) {
+	forward := &httputil.ReverseProxy{Transport: transport, ModifyResponse: modify, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.Out.URL.Path = "/" + rest
 		pr.Out.URL.RawPath = ""
 		pr.SetURL(upstream)

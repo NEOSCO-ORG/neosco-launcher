@@ -56,6 +56,30 @@ const fields = {
     "Denied paths",
     "One rule per line, relative to the app root. Use prefix:/private, glob:/*.tmp or regex:^/draft$.",
   ],
+  manageCors: [
+    "Manage CORS",
+    "Use the launcher origin list and remove upstream CORS permissions. Leave disabled to use the application policy.",
+  ],
+  origins: [
+    "Allowed browser origins",
+    "One exact HTTP or HTTPS origin per line. Include a nonstandard port if needed. Wildcards and paths are rejected.",
+  ],
+  browserHeaders: [
+    "Browser protection headers",
+    "Prevent framing and suppress referrer information.",
+  ],
+  headerBytes: [
+    "Maximum header bytes",
+    "256 to 32,768 bytes including the host.",
+  ],
+  readSeconds: [
+    "Body read timeout",
+    "From 1 to 3,600 seconds. This limit applies to reading request bodies.",
+  ],
+  inFlight: [
+    "Concurrent requests per application",
+    "Zero disables the limit. Each application counts its own active requests.",
+  ],
   perMinute: [
     "Requests per minute",
     "Per client address across this scope. Zero disables the limit.",
@@ -90,8 +114,8 @@ function display(v: Value) {
     ? v.join(", ") || "No entries"
     : typeof v === "boolean"
       ? v
-        ? "Required"
-        : "Optional"
+        ? "Enabled"
+        : "Disabled"
       : v.toLocaleString();
 }
 
@@ -239,7 +263,7 @@ function Editor({
                           type="checkbox"
                           defaultChecked={value}
                         />
-                        Required
+                        Enabled
                       </label>
                     ) : (
                       <input

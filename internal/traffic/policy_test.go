@@ -114,7 +114,7 @@ func TestPublicAdmission(t *testing.T) {
 		r.RemoteAddr = tc.peer + ":123"
 		r.Header.Set("X-Forwarded-For", tc.forward)
 		r.ContentLength = tc.size
-		ok := e.Allow(w, r, "lab", "site", tc.path)
+		ok := allowedRequest(e, w, r, "lab", "site", tc.path)
 		if ok != (tc.want == 200) || w.Code != tc.want {
 			t.Fatal(tc, w.Code)
 		}

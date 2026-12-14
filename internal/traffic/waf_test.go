@@ -32,7 +32,7 @@ func TestInspectionAndReplay(t *testing.T) {
 		r.Header.Set("Cookie", "private-cookie")
 		r.Header.Set("Authorization", "private-auth")
 		w := httptest.NewRecorder()
-		allowed := e.Allow(w, r, "lab", "site", tc.route)
+		allowed := allowedRequest(e, w, r, "lab", "site", tc.route)
 		if allowed != (tc.want != "blocked") {
 			t.Fatal("unexpected decision", tc.mode, tc.media)
 		}

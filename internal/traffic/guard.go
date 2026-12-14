@@ -111,10 +111,18 @@ func (l *limiter) take(w http.ResponseWriter, p *policy, ip netip.Addr, now time
 	}
 	return accept
 }
-func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest string) bool {
+func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest string) *Admission {
 	p := e.lookup(env, app)
+	p.prepare(w, r)
+	verb := r.Method
+	if p.preflight(r) {
+		verb = r.Header.Get("Access-Control-Request-Method")
+	}
 	peer, port, _ := net.SplitHostPort(r.RemoteAddr)
-	ip, decision := p.admit(peer, strings.Join(r.Header.Values("X-Forwarded-For"), ","), r.Method, "/"+rest, len(r.URL.RequestURI()), r.ContentLength)
+	ip, decision := p.admit(peer, strings.Join(r.Header.Values("X-Forwarded-For"), ","), verb, "/"+rest, len(r.URL.RequestURI()), r.ContentLength)
+	if headerSize(r) > p.HeaderBytes {
+		decision = "header limit"
+	}
 	if ip.IsValid() && decision != "untrusted proxy" && decision != "invalid policy" {
 		if remaining := e.blocked(banKey{env, app, ip.String()}, time.Now()); remaining > 0 {
 			decision = "temporary ban"
@@ -123,48 +131,80 @@ func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest st
 	}
 	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
 	defer func() { e.history.record(event, ip, time.Now()) }()
-	code := http.StatusForbidden
+	reject := func(code int, reason string) *Admission {
+		event.Reason = reason
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, http.StatusText(code), code)
+		return nil
+	}
+	if decision != "allowed" {
+		return reject(refusalCode(w, p, decision), decision)
+	}
+	if !e.rates.take(w, p, ip, time.Now()) {
+		return reject(429, "rate limit")
+	}
+	key := scope(env, app)
+	if !e.concurrent.reserve(key, p.InFlight) {
+		w.Header().Set("Retry-After", "1")
+		return reject(503, "in-flight limit")
+	}
+	admission := &Admission{e, key, p}
+	keep := false
+	defer func() {
+		if !keep {
+			admission.Close()
+		}
+	}()
+	if p.WAF != "off" && !slices.Contains(p.Exclude, "/"+rest) {
+		event.Matches, event.Score = p.inspect("/"+rest, r.URL.RawQuery, bodyPrefix(r))
+		if event.Score > 0 {
+			event.Threshold = p.Threshold
+			event.Reason = "WAF match"
+			if event.Score >= p.Threshold && p.WAF == "block" {
+				if outcome := e.strike(env, app, ip, p, time.Now()); outcome != "" {
+					event.Reason = outcome
+				}
+				return reject(403, event.Reason)
+			}
+		}
+	}
+	if p.preflight(r) {
+		if !p.permitPreflight(w, r) {
+			return reject(403, "CORS restriction")
+		}
+		event.Action = "allowed"
+		event.Reason = "CORS preflight"
+		w.WriteHeader(204)
+		return nil
+	}
+	event.Action = "allowed"
+	if event.Score >= p.Threshold {
+		event.Action = "detected"
+	}
+	r.RemoteAddr = net.JoinHostPort(ip.String(), port)
+	for _, name := range []string{"Forwarded", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"} {
+		r.Header.Del(name)
+	}
+	keep = true
+	return admission
+}
+
+func refusalCode(w http.ResponseWriter, p *policy, decision string) int {
 	switch decision {
 	case "invalid policy":
-		code = 503
+		return 503
+	case "header limit":
+		return 431
 	case "URL limit":
-		code = 414
+		return 414
 	case "body limit":
-		code = 413
+		return 413
 	case "length required":
-		code = 411
+		return 411
 	case "method restriction":
-		code = 405
 		w.Header().Set("Allow", strings.Join(p.Methods, ", "))
-	case "allowed":
-		if e.rates.take(w, p, ip, time.Now()) {
-			if p.WAF != "off" && !slices.Contains(p.Exclude, "/"+rest) {
-				event.Matches, event.Score = p.inspect("/"+rest, r.URL.RawQuery, bodyPrefix(r))
-				if event.Score > 0 {
-					event.Threshold = p.Threshold
-					event.Reason = "WAF match"
-					if event.Score >= p.Threshold && p.WAF == "block" {
-						if outcome := e.strike(env, app, ip, p, time.Now()); outcome != "" {
-							event.Reason = outcome
-						}
-						break
-					}
-				}
-			}
-			event.Action = "allowed"
-			if event.Score >= p.Threshold {
-				event.Action = "detected"
-			}
-			r.RemoteAddr = net.JoinHostPort(ip.String(), port)
-			for _, name := range []string{"Forwarded", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"} {
-				r.Header.Del(name)
-			}
-			return true
-		}
-		code = 429
-		event.Reason = "rate limit"
+		return 405
+	default:
+		return 403
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	http.Error(w, http.StatusText(code), code)
-	return false
 }

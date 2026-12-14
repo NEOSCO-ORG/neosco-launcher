@@ -40,7 +40,7 @@ func TestBanScopeExpiryAndRecovery(t *testing.T) {
 		r := httptest.NewRequest("GET", path, nil)
 		r.RemoteAddr = "192.0.2.1:100"
 		w := httptest.NewRecorder()
-		if e.Allow(w, r, "lab", app, "") != want {
+		if allowedRequest(e, w, r, "lab", app, "") != want {
 			t.Fatal("unexpected admission decision", w.Code)
 		}
 	}
