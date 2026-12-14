@@ -1,3 +1,4 @@
+import { EnvironmentControls } from "./EnvironmentControls";
 import { Supervision, type Policy, type Recovery } from "./Supervision";
 import { Executable, RuntimeEditor } from "./Runtimes";
 import { Maintenance, type WindowEntry } from "./Maintenance";
@@ -53,6 +54,7 @@ type App = {
   kind: string;
   running: boolean;
   stopping?: boolean;
+  resumeRequested?: boolean;
   maintenance: boolean;
   scheduled: boolean;
   waiting: boolean;
@@ -723,7 +725,14 @@ function Item({
   address,
   secure,
   automatic,
-}: Props & { app: App; address: string; secure: boolean; automatic: boolean }) {
+  paused,
+}: Props & {
+  app: App;
+  address: string;
+  secure: boolean;
+  automatic: boolean;
+  paused: boolean;
+}) {
   const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
   const publicURL = automatic
     ? app.tlsDomain
@@ -761,22 +770,30 @@ function Item({
             app.healthy && !app.maintenance && !app.scheduled ? "healthy" : ""
           }
         >
-          {app.stopping
-            ? "Stop pending"
-            : app.waiting
-              ? "Waiting for readiness"
-              : app.scheduled
-                ? "Scheduled maintenance"
-                : !app.running
-                  ? "Stopped"
-                  : app.maintenance
-                    ? "Maintenance"
-                    : app.healthy
-                      ? "Healthy"
-                      : "Unavailable"}
+          {paused && !app.stopping
+            ? app.running
+              ? "Stop incomplete"
+              : app.resumeRequested
+                ? "Awaiting environment start"
+                : "Stopped"
+            : app.stopping
+              ? "Stop pending"
+              : app.waiting
+                ? "Waiting for readiness"
+                : app.scheduled
+                  ? "Scheduled maintenance"
+                  : !app.running
+                    ? "Stopped"
+                    : app.maintenance
+                      ? "Maintenance"
+                      : app.healthy
+                        ? "Healthy"
+                        : "Unavailable"}
         </strong>
       </div>
-      {app.stopping ? (
+      {paused ? (
+        <small>Environment traffic is paused</small>
+      ) : app.stopping ? (
         <p>
           Traffic and recovery are paused. If the previous stop was interrupted,
           inspect the process and retry the stop.
@@ -868,11 +885,17 @@ function Item({
       )}
       <div className="flex gap-2 flex-wrap">
         {canControl &&
+          app.resumeRequested &&
+          !app.running &&
+          change("keep-stopped", "Keep stopped")}
+        {canControl &&
+          !paused &&
           !app.running &&
           (app.maintenance
             ? change("resume", "Remove hold")
             : change("hold", "Hold while stopped"))}
         {canControl &&
+          !paused &&
           (app.stopping ? (
             change("stop", "Retry stop")
           ) : app.running ? (
@@ -995,6 +1018,7 @@ export function Applications({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
       api<{
+        paused: boolean;
         route: Route;
         apps: App[];
         windows: WindowEntry[];
@@ -1047,6 +1071,19 @@ export function Applications({
         <p className="hint">
           /{data.route.alias}/ {data.route.domain}{" "}
           {data.route.default ? "· Default environment" : ""}
+        </p>
+      )}
+      {data && canInspect && (
+        <EnvironmentControls
+          session={session}
+          env={env}
+          paused={data.paused}
+          retry={data.apps.some((app) => app.resumeRequested && !app.running)}
+        />
+      )}
+      {data?.paused && (
+        <p role="status">
+          Environment stopped · Traffic, deployments and recovery paused
         </p>
       )}
       {data?.tls && (
@@ -1118,6 +1155,7 @@ export function Applications({
           address={data.address}
           secure={!!data.tls}
           automatic={!!data.tls?.automatic}
+          paused={data.paused}
         />
       ))}
     </>

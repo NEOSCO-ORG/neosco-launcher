@@ -351,6 +351,19 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByText("Entire environment · Active now"),
       ).toHaveCount(0);
       expect((await page.request.get(target)).status()).toBe(200);
+      await page
+        .getByRole("button", { name: "Stop environment", exact: true })
+        .click();
+      await page.getByLabel("I accept the environment interruption").check();
+      await page.getByRole("button", { name: "Confirm stop" }).click();
+      await expect(page.getByText("Awaiting environment start")).toBeVisible();
+      expect((await page.request.get(target)).status()).toBe(503);
+      await page
+        .getByRole("button", { name: "Start environment", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Confirm start" }).click();
+      await expect(page.getByText("Awaiting environment start")).toHaveCount(0);
+      expect((await page.request.get(target)).status()).toBe(200);
       await page.getByRole("button", { name: "Maintenance" }).click();
       await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
       expect((await page.request.get(target)).status()).toBe(503);

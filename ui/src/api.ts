@@ -9,6 +9,7 @@ export type Session = {
   version: string;
 };
 export type Environment = {
+  paused?: boolean;
   stableOnly: boolean;
   name: string;
   key: string;

@@ -21,6 +21,7 @@ import (
 )
 
 type Host struct {
+	paused      map[string]bool
 	samples     map[string]healthSample
 	Telemetry   telemetry.Exporter
 	metrics     counters
@@ -51,6 +52,14 @@ func New(db *state.Store, addr string) (*Host, error) {
 	}
 	h.Traffic = policy
 	h.Telemetry.Load(db)
+	environments, err := db.Environments()
+	if err != nil {
+		return nil, err
+	}
+	h.paused = map[string]bool{}
+	for _, e := range environments {
+		h.paused[e.Key] = e.Paused
+	}
 	apps, err := db.Applications("")
 	if err != nil {
 		return nil, err
@@ -113,6 +122,16 @@ func (h *Host) Change(actor, env, key, action string) error {
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
+	if action == "keep-stopped" {
+		return h.db.KeepStopped(actor, env, key)
+	}
+	if h.Paused(env) {
+		return ErrAction
+	}
+	return h.changeLocked(actor, env, key, action)
+}
+
+func (h *Host) changeLocked(actor, env, key, action string) error {
 	apps, err := h.db.Applications(env)
 	if err != nil {
 		return err
@@ -359,6 +378,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		a.Environment, a.Key, _ = strings.Cut(strings.Trim(prefix, "/"), "/")
 	}
 	scheduled, _ := h.scheduled(a.Environment, a.Key, time.Now().Unix())
+	paused := h.paused[a.Environment]
 	if group := h.requests[prefix]; group != nil && ok {
 		group.Add(1)
 		defer group.Done()
@@ -379,7 +399,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		}
 		w = measured
 	}
-	if !ok && (!scheduled || a.Key == "") {
+	if !ok && (!scheduled && !paused || a.Key == "") {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return
 	}
@@ -388,7 +408,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	defer admission.Close()
-	if a.Stopping || a.Maintenance || scheduled && !admission.BypassesWindow(r) {
+	if paused || a.Stopping || a.Maintenance || scheduled && !admission.BypassesWindow(r) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
 		return
 	}

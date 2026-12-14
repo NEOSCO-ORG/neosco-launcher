@@ -131,7 +131,7 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 				}
 				s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Process restart limit reached", Critical: true}, app.Recovery.Blocked && app.Active != nil, now)
 			}
-			if app.Stopping || app.Maintenance || scheduled || app.Active == nil {
+			if s.host.Paused(app.Environment) || app.Stopping || app.Maintenance || scheduled || app.Active == nil {
 				continue
 			}
 			span := s.observe("application.health", app.Environment, app.Key)

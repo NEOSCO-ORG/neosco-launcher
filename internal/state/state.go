@@ -19,7 +19,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 30
+	SchemaVersion = 31
 )
 
 type Store struct {
@@ -228,6 +228,7 @@ func (s *Store) Claim(a Account) error {
 }
 
 type Environment struct {
+	Paused     bool   `json:"paused"`
 	StableOnly bool   `json:"stableOnly"`
 	Key        string `json:"key"`
 	Name       string `json:"name"`
@@ -235,7 +236,7 @@ type Environment struct {
 }
 
 func (s *Store) Environments() ([]Environment, error) {
-	rows, err := s.db.Query("SELECT key,name,port,stable_only FROM environments ORDER BY name COLLATE NOCASE,key")
+	rows, err := s.db.Query("SELECT key,name,port,stable_only,paused FROM environments ORDER BY name COLLATE NOCASE,key")
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +244,7 @@ func (s *Store) Environments() ([]Environment, error) {
 	items := []Environment{}
 	for rows.Next() {
 		var e Environment
-		if err = rows.Scan(&e.Key, &e.Name, &e.Port, &e.StableOnly); err != nil {
+		if err = rows.Scan(&e.Key, &e.Name, &e.Port, &e.StableOnly, &e.Paused); err != nil {
 			return nil, err
 		}
 		items = append(items, e)

@@ -1,0 +1,126 @@
+package hosting
+
+import (
+	"context"
+	"errors"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+type EnvironmentResult struct {
+	App    string `json:"app"`
+	Status string `json:"status"`
+}
+
+func (h *Host) Paused(env string) bool {
+	h.routesMu.RLock()
+	defer h.routesMu.RUnlock()
+	return h.paused[env]
+}
+
+func (h *Host) setPaused(actor, env string, paused bool) error {
+	if err := h.db.SetPaused(actor, env, paused); err != nil {
+		return err
+	}
+	h.routesMu.Lock()
+	h.paused[env] = paused
+	h.routesMu.Unlock()
+	return nil
+}
+
+// Environment changes are explicit. Close admission before the first stop
+// and reopen only after all selected applications have had a chance to start.
+func (h *Host) ControlEnvironment(ctx context.Context, actor, env, action string, confirmed bool) ([]EnvironmentResult, error) {
+	if !h.mu.TryLock() {
+		return nil, ErrBusy
+	}
+	defer h.mu.Unlock()
+	if env == "" || (action != "start" && action != "stop" && action != "restart") {
+		return nil, ErrAction
+	}
+	if action != "start" && !confirmed {
+		return nil, ErrDowntime
+	}
+	if action != "stop" && h.Address == "" || action == "restart" && h.Paused(env) {
+		return nil, ErrAction
+	}
+	if action != "start" {
+		if err := h.setPaused(actor, env, true); err != nil {
+			return nil, err
+		}
+	}
+	apps, err := h.db.Applications(env)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]EnvironmentResult, len(apps))
+	for i, a := range apps {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		results[i] = EnvironmentResult{App: a.Key, Status: "kept stopped"}
+		if a.Active != nil {
+			results[i].Status = "running"
+			if action != "start" || a.Stopping {
+				if err = h.changeLocked(actor, env, a.Key, "stop"); err != nil {
+					results[i].Status = "stop failed"
+				} else {
+					results[i].Status = "stopped"
+				}
+			}
+		}
+	}
+	if action == "stop" {
+		return results, nil
+	}
+	apps, err = h.db.Applications(env)
+	if err != nil {
+		return nil, err
+	}
+	for i, a := range apps {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if a.Active != nil || a.Resume == nil {
+			continue
+		}
+		if err = h.resumeApp(actor, a); err != nil {
+			results[i].Status = "start failed"
+			if errors.Is(err, state.ErrStale) {
+				results[i].Status = "review credentials"
+			}
+		} else {
+			results[i].Status = "started"
+		}
+	}
+	if err = h.setPaused(actor, env, false); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func (h *Host) resumeApp(actor string, a state.Application) error {
+	// Keep edits pending. Never silently substitute fresh grants when
+	// resuming formerly active code.
+	if a.Resume.Kind != a.Desired.Kind {
+		return ErrConfiguration
+	}
+	a.Desired = *a.Resume
+	if a.Desired.Kind == "process" {
+		if a.AppliedRevision != a.SecretRevision {
+			return state.ErrStale
+		}
+		if err := h.start(actor, &a, nil, nil); err != nil {
+			return err
+		}
+	} else {
+		if err := h.ready(a.Desired); err != nil {
+			return err
+		}
+		a.Active = &a.Desired
+		if err := h.db.Transition(actor, a, "start"); err != nil {
+			return err
+		}
+	}
+	return h.activate(actor, a, "start")
+}

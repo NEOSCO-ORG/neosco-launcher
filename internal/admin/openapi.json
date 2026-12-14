@@ -701,6 +701,9 @@
                           }
                         }
                       }
+                    },
+                    "paused": {
+                      "type": "boolean"
                     }
                   },
                   "additionalProperties": false
@@ -814,7 +817,8 @@
                 "reload",
                 "hold",
                 "resume",
-                "restart"
+                "restart",
+                "keep-stopped"
               ]
             }
           },
@@ -3949,6 +3953,94 @@
         },
         "operationId": "setLogging"
       }
+    },
+    "/environments/{key}/lifecycle": {
+      "post": {
+        "summary": "Start, stop or restart an environment as an assigned operator or administrator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart"
+                    ]
+                  },
+                  "downtime": {
+                    "type": "boolean",
+                    "description": "Must be true for stop and restart."
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-application results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "app": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "controlEnvironment"
+      }
     }
   },
   "components": {
@@ -4075,6 +4167,10 @@
           },
           "stableOnly": {
             "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean",
+            "readOnly": true
           }
         },
         "additionalProperties": false
@@ -4287,6 +4383,9 @@
           "stopping": {
             "type": "boolean",
             "description": "An explicit stop is pending. Automatic recovery and traffic are suspended."
+          },
+          "resumeRequested": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

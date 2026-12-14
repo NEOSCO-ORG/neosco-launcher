@@ -66,7 +66,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 			continue
 		}
 		scheduled, _ := h.Scheduled(a.Environment, a.Key)
-		if scheduled || a.Maintenance || a.SecretRevision != a.AppliedRevision || !reflect.DeepEqual(a.Desired, *a.Active) {
+		if h.Paused(a.Environment) || scheduled || a.Maintenance || a.SecretRevision != a.AppliedRevision || !reflect.DeepEqual(a.Desired, *a.Active) {
 			if h.mu.TryLock() {
 				delete(h.samples, a.Prefix())
 				h.mu.Unlock()
@@ -103,7 +103,7 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		}
 	}
 	scheduled, _ := h.Scheduled(a.Environment, a.Key)
-	if !found || scheduled || ctx.Err() != nil {
+	if !found || h.Paused(a.Environment) || scheduled || ctx.Err() != nil {
 		return nil
 	}
 	pending, err := h.db.Pending(a.Environment, a.Key)

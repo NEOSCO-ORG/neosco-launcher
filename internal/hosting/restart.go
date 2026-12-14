@@ -21,7 +21,7 @@ func (h *Host) Restart(actor, env, key string, downtime bool) error {
 		if a.Key != key {
 			continue
 		}
-		if h.Address == "" || a.Stopping || a.Active == nil || a.Active.Kind != "process" ||
+		if h.Paused(env) || h.Address == "" || a.Stopping || a.Active == nil || a.Active.Kind != "process" ||
 			a.SecretRevision != a.AppliedRevision || !reflect.DeepEqual(a.Desired, *a.Active) {
 			return ErrAction
 		}

@@ -56,7 +56,7 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Pub
 			}
 		}
 		p := a.Process
-		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=? AND stopping=0", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
+		res, err := tx.Exec("UPDATE applications SET resume_config=NULL,active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=? AND stopping=0", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
 		if err != nil {
 			return err
 		}

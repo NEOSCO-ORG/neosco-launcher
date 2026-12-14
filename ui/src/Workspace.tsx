@@ -333,6 +333,7 @@ export function Workspace({ session }: { session: Session }) {
                         <div>
                           <h3>{e.name}</h3>
                           <code>{e.key}</code>
+                          {e.paused && <small> · Stopped</small>}
                           {e.stableOnly && <small> · Stable only</small>}
                         </div>
                         <span>

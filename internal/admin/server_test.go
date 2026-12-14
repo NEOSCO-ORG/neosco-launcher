@@ -270,6 +270,12 @@ func TestApplicationPermissions(t *testing.T) {
 		}
 		request(t, s, path+"/site/restart", "{}", c, csrf, deniedRestart)
 		request(t, s, "environments/hidden/apps/site/restart", "{}", c, csrf, 403)
+		request(t, s, "environments/hidden/lifecycle", `{"action":"start"}`, c, csrf, 403)
+		expected := 200
+		if role == "viewer" {
+			expected = 403
+		}
+		request(t, s, "environments/lab/lifecycle", `{"action":"restart","downtime":true}`, c, csrf, expected)
 		request(t, s, path+"/site/stop", "{}", c, csrf, status)
 	}
 }

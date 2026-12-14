@@ -176,4 +176,20 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 		t.Fatal("serial restart", err)
 	}
 	check("serial")
+	for _, action := range []string{"stop", "start", "restart", "stop"} {
+		results, err := h.ControlEnvironment(t.Context(), "owner", "lab", action, true)
+		if err != nil || len(results) != 1 || (action != "stop" && results[0].Status != "started") {
+			t.Fatal("group process transition", results, err)
+		}
+		if action != "stop" {
+			check("serial")
+		}
+	}
+	if err = h.SetSecret("owner", "lab", "server", "APP_DB", rand.Text(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	results, err := h.ControlEnvironment(t.Context(), "owner", "lab", "start", false)
+	if err != nil || results[0].Status != "review credentials" {
+		t.Fatal("unexpected new grant applied", results, err)
+	}
 }

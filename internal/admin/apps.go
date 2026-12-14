@@ -40,6 +40,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/shared-secrets", s.protect(s.grantShared))
 	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
+	s.handleAPI("POST "+api+"environments/{key}/lifecycle", s.protect(s.controlEnvironment))
 	path := api + "environments/{key}/apps"
 	s.handleAPI("POST "+path+"/{app}/logging", s.global(s.logging))
 	s.handleAPI("POST "+path+"/{app}/supervision", s.global(s.supervision))
@@ -91,6 +92,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 				}
 			}
 		}
+		row["resumeRequested"] = a.Resume != nil
 		row["portReady"] = s.host.PortReady(appRoute.Port)
 		row["parallel"] = a.Active != nil && a.Active.CanOverlap() && a.Desired.CanOverlap()
 		if a.Desired.Release != nil {
@@ -123,7 +125,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		result = append(result, row)
 	}
-	payload := map[string]any{"windows": s.host.Windows(env), "apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
+	payload := map[string]any{"paused": s.host.Paused(env), "windows": s.host.Windows(env), "apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
 	if v.identity.Global {
 		missing, err := s.db.Missing(env)
 		if err != nil {
@@ -347,4 +349,34 @@ func (s *Server) logging(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (s *Server) controlEnvironment(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	role := v.identity.Role(env)
+	if role != "admin" && role != "operator" {
+		denied(w)
+		return
+	}
+	var req struct {
+		Action   string
+		Downtime bool
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Action != "start" && !req.Downtime {
+		fail(w, 409, "downtime", "Confirm the environment interruption first.")
+		return
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Hour)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, 500, "deadline", "Could not begin the environment action.")
+		return
+	}
+	list, err := s.host.ControlEnvironment(r.Context(), v.user, env, req.Action, req.Downtime)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	respond(w, 200, list)
 }

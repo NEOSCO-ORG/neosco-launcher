@@ -115,7 +115,7 @@ func publish(tx *sql.Tx, actor Identity, a Application, src Source, payload stri
 	if err := insert(string(payload)); err != nil {
 		return err
 	}
-	result, err := tx.Exec("UPDATE applications SET desired=?,active=? WHERE environment=? AND key=?", string(payload), string(payload), a.Environment, a.Key)
+	result, err := tx.Exec("UPDATE applications SET resume_config=NULL,desired=?,active=? WHERE environment=? AND key=?", string(payload), string(payload), a.Environment, a.Key)
 	if err != nil {
 		return err
 	}

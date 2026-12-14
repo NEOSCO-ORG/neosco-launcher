@@ -41,7 +41,7 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
-	if h.Address == "" || !actor.Global || actor.Disabled {
+	if h.Paused(env) || h.Address == "" || !actor.Global || actor.Disabled {
 		return ErrAction
 	}
 	if err := h.db.CheckChannel(env, req.Channel); err != nil {

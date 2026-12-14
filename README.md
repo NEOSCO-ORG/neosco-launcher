@@ -769,3 +769,19 @@ maintenance. An existing hold stays in effect after a successful restart.
 Restart is unavailable with pending settings or credential changes. Review
 and apply those changes separately. Restart never fetches a package or
 changes the release history.
+
+### Stop and restore an environment
+
+Operators can use **Stop environment** to close public routes before
+stopping applications. Confirm the interruption first. The launcher
+remembers each running configuration across restarts. Individually
+stopped applications stay stopped. Use **Keep stopped** to remove another
+application from the list to resume.
+
+**Start environment** restores those saved configurations using installed
+files. It preserves manual maintenance holds and leaves pending edits
+unapplied. The launcher reports the outcome for each application. If a
+credential changed, review and start or deploy that application separately.
+**Retry environment start** retries outstanding starts without replacing
+healthy processes. **Restart environment** combines stop and start and
+requires confirmation. None of these actions download a release.

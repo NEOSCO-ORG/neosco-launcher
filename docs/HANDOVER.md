@@ -747,3 +747,18 @@ checks current grants and settings, verified process identity and overlap
 approval. A serial restart requires explicit downtime confirmation. Tests
 exercise real parallel and serial package restarts, rejected pending edits,
 role checks and a browser restart that changes the responding PID.
+
+## Environment lifecycle
+
+Schema 31 persists an environment stop and the last active settings of
+applications selected for resumption. The gate closes before the first
+stop, survives interruption and blocks deployments, automatic restarts
+and public traffic. Recovery bundle import clears resume requests. A
+configuration edit remains pending when the prior version resumes. A
+changed credential revision requires individual review. A running process
+that survives interruption is never started a second time.
+
+Tests cover per-environment authorization, downtime confirmation, individual
+stops, partial failure, idempotent retry, interruption, retained holds, an
+installed process package, a credential change and public HTTP responses
+through a stop and start in the browser.
