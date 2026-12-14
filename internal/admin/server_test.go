@@ -66,11 +66,11 @@ func TestSetupSessionAndEnvironment(t *testing.T) {
 	sessionCookie := cookie.Name + "=" + cookie.Value
 	request(t, s, "setup", setup, "", "", 409)
 	w = request(t, s, "session", "", sessionCookie, "", 200)
-	var session struct {
+	var info struct {
 		Username, CSRF string
 		SetupRequired  bool
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil || session.CSRF == "" || session.Username != "alice" || session.SetupRequired {
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || info.CSRF == "" || info.Username != "alice" || info.SetupRequired {
 		t.Fatal("invalid session")
 	}
 	for _, secret := range []string{password, code, cookie.Value} {
@@ -81,24 +81,22 @@ func TestSetupSessionAndEnvironment(t *testing.T) {
 	add := func(body, token string, want int) { request(t, s, "environments", body, sessionCookie, token, want) }
 	env := `{"name":"Local testing","key":"test"}`
 	add(env, "", 403)
-	add(`{"name":"Test","key":"../bad"}`, session.CSRF, 400)
-	add(env+"{}", session.CSRF, 400)
-	add(env, session.CSRF, 201)
-	add(env, session.CSRF, 409)
+	add(`{"name":"Test","key":"../bad"}`, info.CSRF, 400)
+	add(env+"{}", info.CSRF, 400)
+	add(env, info.CSRF, 201)
+	add(env, info.CSRF, 409)
 	w = request(t, s, "overview", "", sessionCookie, "", 200)
 	if !strings.Contains(w.Body.String(), "Local testing") {
 		t.Fatal("environment missing")
 	}
-	request(t, s, "logout", "{}", sessionCookie, session.CSRF, 204)
+	request(t, s, "logout", "{}", sessionCookie, info.CSRF, 204)
 	request(t, s, "overview", "", sessionCookie, "", 401)
 	request(t, s, "login", strings.Replace(credentials, password, "bogus", 1), "", "", 401)
 	w = request(t, s, "login", credentials, "", "", 204)
 	cookie = w.Result().Cookies()[0]
-	s.sessions[cookie.Value] = sessionExpired()
+	s.sessions[cookie.Value] = session{user: "alice", until: time.Now().Add(-time.Minute)}
 	request(t, s, "overview", "", cookie.Name+"="+cookie.Value, "", 401)
 }
-
-func sessionExpired() session { return session{user: "alice", until: time.Now().Add(-time.Minute)} }
 
 func TestRejectForeignRequests(t *testing.T) {
 	s, _ := newServer(t)
@@ -121,4 +119,18 @@ func TestLimitAttempts(t *testing.T) {
 		request(t, s, "setup", "{}", "", "", 401)
 	}
 	request(t, s, "setup", "{}", "", "", 429)
+}
+
+func TestReadinessAndCachePolicy(t *testing.T) {
+	s, code := newServer(t)
+	for _, path := range []string{Base, Base + "readyz"} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "http://"+host+path, nil))
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), code) {
+			t.Fatal("unsafe response for", path)
+		}
+		if path == Base+"readyz" && !strings.Contains(w.Body.String(), `"version":"test"`) {
+			t.Fatal("missing version")
+		}
+	}
 }

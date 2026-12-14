@@ -1,0 +1,47 @@
+import { QueryClient } from "@tanstack/react-query";
+export type Session = {
+  username: string;
+  csrf: string;
+  setupRequired: boolean;
+  version: string;
+};
+type Environment = { name: string; key: string; port: number };
+export type Overview = {
+  address: string;
+  schema: number;
+  blockSize: number;
+  environments: Environment[];
+};
+export const queries = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+});
+export async function api<T>(
+  route: string,
+  body?: unknown,
+  csrf = "",
+): Promise<T> {
+  const r = await fetch(
+    "/neosco-launcher/api/v1/" + route,
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify(body),
+        },
+  );
+  if (!r.ok) {
+    if (r.status === 401 && route !== "login" && route !== "setup")
+      void queries.invalidateQueries({ queryKey: ["session"] });
+    const error = await r.json().catch(() => null);
+    throw new Error(
+      error?.message || "Request failed. Check the local launcher.",
+    );
+  }
+  return r.status === 204 ? (undefined as T) : r.json();
+}
+export async function refreshSession() {
+  await queries.cancelQueries({ queryKey: ["overview"] });
+  queries.removeQueries({ queryKey: ["overview"] });
+  await queries.invalidateQueries({ queryKey: ["session"] });
+}

@@ -1,0 +1,193 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/ui"
+)
+
+var version = "dev"
+
+func identity() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, v := range info.Settings {
+			if v.Key == "vcs.revision" && len(v.Value) >= 12 {
+				return version + "+" + v.Value[:12]
+			}
+		}
+	}
+	return version
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "neosco-launcher:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, out io.Writer) error {
+	command := "serve"
+	if len(args) > 0 {
+		command = args[0]
+		args = args[1:]
+	}
+	switch command {
+	case "--version", "version":
+		fmt.Fprintln(out, "neosco-launcher", identity())
+		return nil
+	case "help", "--help", "-h":
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code] [--data-dir DIRECTORY] | version")
+		return nil
+	case "serve", "setup-code":
+	default:
+		return errors.New("unknown command, see --help")
+	}
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	dir := flags.String("data-dir", os.Getenv("NEOSCO_DATA_DIR"), "private launcher data directory")
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected arguments, see --help")
+	}
+	if *dir == "" {
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return err
+		}
+		*dir = filepath.Join(config, "neosco-launcher", "v1")
+	}
+	path := filepath.Join(*dir, "runtime.json")
+	if command == "setup-code" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("start the launcher with this data directory first: %w", err)
+		}
+		var rt discovery
+		if err = json.Unmarshal(data, &rt); err != nil {
+			return errors.New("invalid runtime file")
+		}
+		if rt.SetupCode == "" {
+			return errors.New("administrator setup is already complete")
+		}
+		fmt.Fprintln(out, rt.SetupCode)
+		return nil
+	}
+	return serve(ctx, *dir, path, out)
+}
+
+type discovery struct {
+	URL       string `json:"url"`
+	SetupCode string `json:"setupCode,omitempty"`
+}
+
+func (rt discovery) publish(path string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".runtime-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(rt)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func listen(preferred int, bind func(string, string) (net.Listener, error)) (net.Listener, error) {
+	for i := 0; i < state.BlockSize; i++ {
+		port := state.FirstPort + (preferred-state.FirstPort+i)%state.BlockSize
+		l, err := bind("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err == nil {
+			return l, nil
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return nil, err
+		}
+	}
+	return nil, errors.New("no free loopback management ports in block zero")
+}
+
+func serve(ctx context.Context, dir, path string, out io.Writer) error {
+	db, err := state.Open(dir, os.Getenv("NEOSCO_ADMIN_PORT"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	preferred, err := db.Port()
+	if err != nil {
+		return err
+	}
+	l, err := listen(preferred, net.Listen)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	addr := l.Addr().String()
+	rt := discovery{URL: "http://" + addr + admin.Base}
+	account, err := db.Admin()
+	if err != nil {
+		return err
+	}
+	if account == nil {
+		rt.SetupCode = rand.Text()
+	}
+	onClaim := func() {
+		rt.SetupCode = ""
+		if err := rt.publish(path); err != nil {
+			os.Remove(path)
+			fmt.Fprintln(os.Stderr, "Cannot refresh runtime discovery after setup.")
+		}
+	}
+	handler, err := admin.New(db, addr, identity(), rt.SetupCode, onClaim, ui.Assets())
+	if err != nil {
+		return err
+	}
+	if err = rt.publish(path); err != nil {
+		return err
+	}
+	defer os.Remove(path)
+	fmt.Fprintln(out, "Neosco Launcher", identity(), rt.URL)
+	srv := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(l) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(deadline); err != nil {
+			srv.Close()
+			return err
+		}
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+}

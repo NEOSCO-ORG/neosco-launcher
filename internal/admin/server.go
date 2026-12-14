@@ -51,8 +51,13 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	if err != nil || len(index) == 0 {
 		return nil, errors.New("embedded UI missing, build the frontend first")
 	}
-	s := &Server{db: db, addr: addr, version: version, setupCode: code, onClaim: onClaim,
-		cookie: "neosco_" + strings.ReplaceAll(addr, ":", "_"), sessions: make(map[string]session), routes: http.NewServeMux()}
+	s := &Server{
+		db: db, addr: addr, version: version,
+		setupCode: code, onClaim: onClaim,
+		cookie:   "neosco_" + strings.ReplaceAll(addr, ":", "_"),
+		sessions: make(map[string]session),
+		routes:   http.NewServeMux(),
+	}
 	s.routes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, Base, http.StatusFound) })
 	s.routes.HandleFunc("GET "+Base+"{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -69,8 +74,17 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if path != "assets/licenses.txt" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(data))
+	})
+	s.routes.HandleFunc("GET "+Base+"readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := s.db.Port(); err != nil {
+			fail(w, 503, "state", "State unavailable.")
+			return
+		}
+		respond(w, 200, map[string]string{"status": "ready", "version": s.version})
 	})
 	s.routes.HandleFunc("GET "+api+"session", s.sessionInfo)
 	s.routes.HandleFunc("POST "+api+"setup", s.authenticate)
@@ -112,9 +126,11 @@ func respond(w http.ResponseWriter, status int, data any) {
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(data)
 }
+
 func fail(w http.ResponseWriter, status int, code, msg string) {
 	respond(w, status, map[string]string{"code": code, "message": msg})
 }
+
 func decode(w http.ResponseWriter, r *http.Request, body any) bool {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()

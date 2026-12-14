@@ -1,0 +1,117 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestBlockZeroOnly(t *testing.T) {
+	var tried []string
+	_, err := listen(20015, func(network, addr string) (net.Listener, error) {
+		tried = append(tried, addr)
+		return nil, syscall.EADDRINUSE
+	})
+	if err == nil || len(tried) != 16 || tried[0] != "127.0.0.1:20015" || tried[1] != "127.0.0.1:20000" {
+		t.Fatal("unexpected fallback", tried)
+	}
+}
+
+func TestServeRestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	t.Setenv("NEOSCO_DATA_DIR", dir)
+	t.Setenv("NEOSCO_ADMIN_PORT", "20010")
+	occupied, err := net.Listen("tcp4", "127.0.0.1:20010")
+	if err != nil && !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatal(err)
+	}
+	if occupied != nil {
+		defer occupied.Close()
+	}
+	path := filepath.Join(dir, "runtime.json")
+	for i := 0; i < 2; i++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		var output bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- run(ctx, []string{"serve"}, &output) }()
+		t.Cleanup(cancel)
+		var rt discovery
+		for start := time.Now(); ; {
+			select {
+			case err := <-done:
+				t.Fatal(err)
+			default:
+			}
+			if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &rt) == nil {
+				break
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Fatal("missing runtime file")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if strings.Contains(rt.URL, ":20010/") || !strings.HasPrefix(rt.URL, "http://127.0.0.1:") {
+			t.Fatal("unsafe listener or no fallback")
+		}
+		if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+			t.Fatal("discovery file permissions")
+		}
+		res, err := http.Get(rt.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatal("missing production UI")
+		}
+		var code bytes.Buffer
+		err = run(ctx, []string{"setup-code"}, &code)
+		if i == 0 {
+			if err != nil || rt.SetupCode == "" || strings.TrimSpace(code.String()) != rt.SetupCode {
+				t.Fatal("missing setup code")
+			}
+			body := fmt.Sprintf(`{"username":"user","password":"local-test-password","setupCode":%q}`, rt.SetupCode)
+			req, err := http.NewRequest("POST", rt.URL+"api/v1/setup", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Origin", "http://"+req.URL.Host)
+			req.Header.Set("Content-Type", "application/json")
+			res, err = http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != 204 {
+				t.Fatal("setup failed", res.StatusCode)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || bytes.Contains(data, []byte(rt.SetupCode)) {
+				t.Fatal("setup code remained on disk")
+			}
+		} else if err == nil || rt.SetupCode != "" {
+			t.Fatal("setup repeated after restart")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if rt.SetupCode != "" && strings.Contains(output.String(), rt.SetupCode) {
+			t.Fatal("setup code exposed")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("runtime file not removed")
+		}
+	}
+}

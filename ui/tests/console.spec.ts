@@ -1,0 +1,109 @@
+import { test, expect } from "@playwright/test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
+
+test("embedded console runs offline, protects setup and persists the environment", async ({
+  page,
+}) => {
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-test-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: dir,
+    NEOSCO_ADMIN_PORT: "20004",
+  };
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (e) => {
+    if (e.type() === "error" && !e.text().includes("status of 409"))
+      errors.push(e.text());
+  });
+  const password = randomUUID();
+  let origin = "";
+  await page.route("**/*", (route) => {
+    const dest = new URL(route.request().url());
+    if (dest.origin === origin) return route.continue();
+    errors.push("external request");
+    return route.abort();
+  });
+  async function run(check: (url: string) => Promise<void>) {
+    const engine = spawn(binary, ["serve"], {
+      env,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const closed = once(engine, "close");
+    try {
+      const line = await Promise.race([
+        once(engine.stdout, "data").then(([data]) => String(data)),
+        closed.then(() => {
+          throw Error("Launcher stopped before startup");
+        }),
+      ]);
+      const url = line.trim().split(" ").at(-1)!;
+      origin = new URL(url).origin;
+      await page.goto(url);
+      await check(url);
+    } finally {
+      engine.kill("SIGTERM");
+      await closed;
+    }
+  }
+  try {
+    await run(async (url) => {
+      await expect(
+        page.getByRole("heading", { name: "Set up your launcher" }),
+      ).toBeVisible();
+      const code = execFileSync(binary, ["setup-code"], {
+        env,
+        encoding: "utf8",
+      }).trim();
+      await page.getByLabel("Setup code").fill(code);
+      await page.getByLabel("Username").fill("alex");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Create administrator" }).click();
+      await expect(page.getByText("No environments yet")).toBeVisible();
+      await page.getByRole("button", { name: "New environment" }).click();
+      await page.getByLabel("Display name").fill("Integration Lab");
+      await expect(page.getByLabel("Environment key")).toHaveValue(
+        "integration-lab",
+      );
+      await page.getByRole("button", { name: "Create environment" }).click();
+      await expect(page.getByText("Ports 20016–20031")).toBeVisible();
+      await page.getByRole("button", { name: "New environment" }).click();
+      await page.getByLabel("Display name").fill("Integration Lab");
+      await page.getByRole("button", { name: "Create environment" }).click();
+      await expect(page.getByRole("alert")).toContainText("already in use");
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Installation" }).click();
+      await expect(page.getByText("SQLite · schema 1")).toBeVisible();
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Welcome back" }),
+      ).toBeVisible();
+      expect((await page.request.get(url + "api/v1/overview")).status()).toBe(
+        401,
+      );
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await run(async () => {
+      await page.getByLabel("Username").fill("alex");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Integration Lab" }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+    });
+    expect(errors).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
