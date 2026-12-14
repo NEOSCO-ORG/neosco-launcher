@@ -177,3 +177,11 @@ on a private pipe before the application starts. It redacts literal matches
 on each line. It cannot recognize transformed values. Tests cover isolation,
 an empty replacement, revocation, pending restart and captured output.
 Shared grants and protected-file injection are pending.
+
+## Package staging
+
+The release client checks declared size and SHA-256 before extracting ZIP
+or compressed tar files into a fresh private directory. The default limits
+are 512 MiB downloaded, 2 GiB expanded and 20,000 entries. Tests use HTTPS
+and both formats to check path traversal, links, duplicate paths, corruption
+and limits. Staging alone does not authorize installation or switch a route.

@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
+
 	"net/http"
 	"net/url"
 	"regexp"
@@ -231,7 +231,7 @@ func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) 
 		return Index{}, ErrMetadata
 	}
 	for _, a := range idx.Artifacts {
-		if !name.MatchString(a.Component) || a.Variant != "" && !name.MatchString(a.Variant) || !semver.IsValid("v"+a.Version) || !digest.MatchString(a.SHA) || a.Size < 1 || !fs.ValidPath(a.Path) || a.Path == "." || strings.ContainsAny(a.Path, "\\%:?#\x00\r\n") || a.OS == "" || a.Arch == "" {
+		if !name.MatchString(a.Component) || a.Variant != "" && !name.MatchString(a.Variant) || !semver.IsValid("v"+a.Version) || !digest.MatchString(a.SHA) || a.Size < 1 || !validPath(a.Path) || a.OS == "" || a.Arch == "" {
 			return Index{}, ErrMetadata
 		}
 	}
