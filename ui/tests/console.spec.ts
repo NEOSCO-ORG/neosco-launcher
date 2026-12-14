@@ -40,7 +40,7 @@ test("embedded console runs offline, protects setup and persists the environment
     fixture,
     `
     const http=require("node:http");
-    console.log("fixture is ready");
+    console.log("fixture is ready",process.env.APP_SECRET);
     http.createServer((_req,res)=>res.end(String(process.pid))).listen(Number(process.env.PORT),process.env.HOST);
     setTimeout(()=>process.exit(),90000).unref();
     setInterval(()=>{if(!require("node:fs").existsSync(__filename))process.exit()},200).unref();
@@ -142,13 +142,29 @@ test("embedded console runs offline, protects setup and persists the environment
       const service = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
+      await service.getByRole("button", { name: "Secrets (0)" }).click();
+      const secret = randomUUID();
+      await page.getByLabel("Variable name").fill("APP_SECRET");
+      await page.getByLabel("Secret value").fill(secret);
+      await page.getByRole("button", { name: "Assign secret" }).click();
+      await expect(
+        service.getByRole("button", { name: "Secrets (1)" }),
+      ).toBeVisible();
       await service.getByRole("button", { name: "Start", exact: true }).click();
       await expect(service.getByText("Healthy")).toBeVisible();
       const processURL = await service.getByRole("link").getAttribute("href");
       pid = await (await page.request.get(processURL!)).text();
       expect(pid).toMatch(/^\d+$/);
       await service.getByRole("button", { name: "View logs" }).click();
-      await expect(service.getByText("fixture is ready")).toBeVisible();
+      await expect(
+        service.getByText("fixture is ready [redacted]"),
+      ).toBeVisible();
+      await expect(page.locator("body")).not.toContainText(secret);
+      await service.getByRole("button", { name: "Secrets (1)" }).click();
+      await page.getByRole("button", { name: "APP_SECRET" }).click();
+      await expect(page.getByLabel("Secret value")).toHaveValue("");
+      await page.getByRole("button", { name: "Revoke secret" }).click();
+      await expect(service.getByText("Pending restart")).toBeVisible();
       await page.getByRole("button", { name: "Release sources" }).click();
       await expect(page.getByText("No sources connected")).toBeVisible();
       await page.getByRole("button", { name: "Add release source" }).click();

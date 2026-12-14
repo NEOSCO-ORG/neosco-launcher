@@ -12,6 +12,7 @@ import (
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
 	path := api + "environments/{key}/apps"
+	s.routes.HandleFunc("POST "+path+"/{app}/secrets", s.global(s.secret))
 	s.routes.HandleFunc("GET "+path+"/{app}/logs", s.protect(s.logs))
 	s.routes.HandleFunc("GET "+path, s.protect(s.applications))
 	s.routes.HandleFunc("POST "+path, s.global(s.saveApp))
@@ -31,9 +32,17 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	}
 	result := []map[string]any{}
 	for _, a := range apps {
-		row := map[string]any{"key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && !reflect.DeepEqual(*a.Active, a.Desired), "prefix": a.Prefix()}
+		row := map[string]any{"key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": a.Prefix()}
 		if v.identity.Global {
 			row["desired"] = a.Desired
+			if a.Desired.Kind == "process" {
+				names, err := s.db.SecretNames(env, a.Key)
+				if err != nil {
+					appError(w, err)
+					return
+				}
+				row["secrets"] = names
+			}
 		}
 		result = append(result, row)
 	}
@@ -110,4 +119,24 @@ func appError(w http.ResponseWriter, err error) {
 	default:
 		fail(w, 500, "state", "Could not save application state.")
 	}
+}
+
+func (s *Server) secret(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct {
+		Name, Value string
+		Clear       bool
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	err := s.host.SetSecret(v.user, r.PathValue("key"), r.PathValue("app"), req.Name, req.Value, req.Clear)
+	if errors.Is(err, state.ErrInvalid) {
+		fail(w, 400, "secret", "Choose an uppercase, non-reserved variable and a single-line value. A process can receive up to 64 secrets.")
+		return
+	}
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
 }

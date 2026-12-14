@@ -80,6 +80,15 @@ The launcher checks process identity before proxying or stopping. Apply edited
 settings with **Stop** followed by **Start**, which interrupts traffic.
 On Windows use single-process applications until process-tree control is available.
 
+### Assign a process secret
+
+Use **Secrets** on a process to grant a single-line environment variable.
+Only global administrators can change these values. An empty replacement
+keeps the existing value. Choose **Revoke secret** to remove the grant.
+Stop and start the process to apply changes. A running process retains its
+previous environment until it exits. Literal values are redacted from captured
+output. Avoid logging credentials, including encoded or transformed values.
+
 ## Browse releases
 
 In an environment, open **Applications → Release sources**. Administrators can

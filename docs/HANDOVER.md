@@ -94,7 +94,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with TLS, secret assignment and API
+Continue [Milestone 1](ROADMAP.md) with TLS and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
@@ -160,3 +160,15 @@ direct access checks, a replaced token, stale and conflicting indexes and a
 redirect to a separate server. A live reader and publisher were not exercised.
 This browser only inspects metadata. Verification of downloaded files,
 provenance and compatibility is required before deployment.
+
+## Process secrets
+
+Schema 8 tracks assigned and applied secret revisions. Global administrators
+can POST `environments/{key}/apps/{app}/secrets` with a variable name and a
+value or explicit clear flag. Lists expose names only. Process-specific grants
+are encrypted. The launcher prevents assignment to static sites and reserves
+host and runtime controls. The separate log reader receives the exact values
+on a private pipe before the application starts. It redacts literal matches
+on each line. It cannot recognize transformed values. Tests cover isolation,
+an empty replacement, revocation, pending restart and captured output.
+Shared grants and protected-file injection are pending.

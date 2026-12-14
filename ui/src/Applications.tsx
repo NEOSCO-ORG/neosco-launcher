@@ -14,6 +14,7 @@ type Config = {
   spa?: boolean;
 };
 type App = {
+  secrets?: string[];
   key: string;
   prefix: string;
   kind: string;
@@ -205,6 +206,117 @@ function Editor({ session, env, app }: Props & { app?: App }) {
   );
 }
 
+function Secrets({ env, app, session }: Props & { app: App }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState("");
+  const exists = app.secrets?.includes(name);
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (data: FormData) =>
+      api(
+        endpoint(env) + "/" + app.key + "/secrets",
+        {
+          name,
+          value: data.get("value"),
+          clear: data.get("operation") === "clear",
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await refresh(env);
+    },
+  });
+  return (
+    <>
+      <button
+        onClick={() => {
+          save.reset();
+          setName("");
+          dialog.current?.showModal();
+        }}
+      >
+        Secrets ({app.secrets?.length ?? 0})
+      </button>
+      <dialog
+        aria-label="Process secrets"
+        ref={dialog}
+        onClose={() => {
+          dialog.current?.querySelector("form")?.reset();
+          save.reset();
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(new FormData(e.currentTarget, e.nativeEvent.submitter));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Process secrets</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <p className="hint">
+            Only {env.key}/{app.key} receives these variables.{" "}
+            {app.running
+              ? "The running process keeps its current values until you stop and start it."
+              : "Changes apply at the next start."}
+          </p>
+          {app.secrets?.length ? (
+            <div className="flex flex-wrap gap-2">
+              {app.secrets.map((item) => (
+                <button key={item} type="button" onClick={() => setName(item)}>
+                  {item}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <label>
+            Variable name
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              pattern="[A-Z][A-Z0-9_]*"
+              maxLength={64}
+              placeholder="APP_SECRET"
+            />
+          </label>
+          <label>
+            Secret value
+            <input
+              key={name}
+              name="value"
+              type="password"
+              required={!exists}
+              autoComplete="new-password"
+              placeholder={
+                exists
+                  ? "Leave blank to keep the current value"
+                  : "Enter a single-line value"
+              }
+            />
+          </label>
+          <Feedback error={save.error} />
+          <button className="primary" disabled={save.isPending}>
+            {exists ? "Replace secret" : "Assign secret"}
+          </button>
+          {exists && (
+            <button name="operation" value="clear" disabled={save.isPending}>
+              Revoke secret
+            </button>
+          )}
+        </form>
+      </dialog>
+    </>
+  );
+}
 function Logs({ env, app }: { env: Environment; app: App }) {
   const [open, toggle] = useState(false);
   const { data, error } = useQuery({
@@ -297,6 +409,9 @@ function Item({
           ) : (
             change("start", "Start")
           ))}
+        {session.global && app.kind === "process" && (
+          <Secrets env={env} app={app} session={session} />
+        )}
         {session.global && <Editor session={session} env={env} app={app} />}
       </div>
       <Feedback error={actions.error} />

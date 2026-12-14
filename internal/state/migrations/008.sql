@@ -1,0 +1,2 @@
+ALTER TABLE applications ADD COLUMN secret_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE applications ADD COLUMN applied_revision INTEGER NOT NULL DEFAULT 0;

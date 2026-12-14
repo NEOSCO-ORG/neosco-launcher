@@ -119,7 +119,15 @@ func (h *Host) start(actor string, a *state.Application) error {
 	if err = os.MkdirAll(filepath.Dir(log), 0700); err != nil {
 		return err
 	}
-	f, err := logPipe(log, nil)
+	secrets, err := h.db.ProcessSecrets(*a)
+	if err != nil {
+		return err
+	}
+	values := make([]string, 0, len(secrets))
+	for _, value := range secrets {
+		values = append(values, value)
+	}
+	f, err := logPipe(log, values)
 	if err != nil {
 		return err
 	}
@@ -138,6 +146,10 @@ func (h *Host) start(actor string, a *state.Application) error {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
 	}
+	for name, value := range secrets {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	a.AppliedRevision = a.SecretRevision
 	detach(cmd)
 	// Record intent before spawning. An interrupted start remains unavailable
 	// until inspected, never retried automatically.
@@ -237,4 +249,10 @@ func proxy(w http.ResponseWriter, r *http.Request, a state.Application, rest str
 		http.Error(w, "Upstream unavailable", 502)
 	}}
 	forward.ServeHTTP(w, r)
+}
+
+func (h *Host) SetSecret(actor, env, app, name, value string, clear bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.db.SetSecret(actor, env, app, name, value, clear)
 }
