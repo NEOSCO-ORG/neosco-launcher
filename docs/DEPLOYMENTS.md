@@ -29,6 +29,13 @@ separately. Recheck permissions at deployment, including after credential change
 
 ### Release index contract
 
+At the repository root, publish a `catalog.json` directory with the following
+shape. Each channel must have its own `<channel>/index.json`.
+
+```json
+{"schemaVersion":1,"channels":["stable","staging","preview-abc"]}
+```
+
 Use a versioned channel index with a sequence, generation time and artifact
 entries. Entries identify component, version, OS, architecture, relative path,
 byte size, SHA-256, provenance and compatibility. A branch channel uses a stable

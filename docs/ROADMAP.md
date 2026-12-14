@@ -10,17 +10,17 @@ they run in the target environment.
 password sign-in, TOTP, encrypted storage, environment roles, audit, an authenticated management API, persistent SQLite state
 and environment creation with port allocation. Local static sites support
 manual start, stop, maintenance, runtime configuration and pending reload.
-Local HTTP processes support readiness, proxying, log inspection and adoption. Tests cover a fresh
-start, a restart, occupied port fallback and rejected setup attempts.
+Local HTTP processes support readiness, proxying, log inspection and adoption.
+Artifact Keeper discovery supports per-environment credentials and browsing.
+Tests cover a fresh start, a restart, occupied port fallback, rejected setup
+attempts and access boundaries for synthetic repositories.
 
 **Remaining work**
 
 1. Add secret assignment and versioned API contracts.
 2. Extend process supervision with log rotation and Windows process-tree control.
 3. Add TLS, host aliases and dedicated ports.
-4. Exercise release discovery with synthetic private-source fixtures and
-   distinct read permissions. Confirm a denied repository cannot be discovered
-   or accessed by a direct reference. Present a release without installing it.
+4. Verify catalog discovery against a live read-only installation.
 
 **Exit test.** In an offline browser, complete setup, start a local app, reach
 it through the proxy, inspect a log, restart the engine and stop the app.

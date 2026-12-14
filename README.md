@@ -79,6 +79,17 @@ The launcher checks process identity before proxying or stopping. Apply edited
 settings with **Stop** followed by **Start**, which interrupts traffic.
 On Windows use single-process applications until process-tree control is available.
 
+## Browse releases
+
+In an environment, open **Applications → Release sources**. Administrators can
+add an Artifact Keeper base URL and read token, or exchange a username and
+password for an access token. Reconnect when a token expires. Only the encrypted
+token persists. Use a different source key for a new URL.
+
+**Browse releases** lists readable catalogs. Choose a channel to inspect versions,
+platforms and checksums. This workflow never deploys software. Repositories
+need a [channel catalog](docs/DEPLOYMENTS.md#release-index-contract).
+
 ## Development checks
 
 ```sh

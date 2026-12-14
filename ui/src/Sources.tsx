@@ -1,0 +1,293 @@
+import { useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ArrowLeft, X } from "lucide-react";
+import { api, queries, type Session, type Environment } from "./api";
+import { Feedback } from "./shared";
+
+type Source = { name: string; url: string };
+type Catalog = { repository: string; channels: string[] };
+type Release = {
+  component: string;
+  variant: string;
+  version: string;
+  os: string;
+  arch: string;
+  sha256: string;
+  size: number;
+  source: { ref?: string; commit?: string };
+};
+type Index = { channel: string; sequence: number; artifacts: Release[] };
+
+function Connect({
+  session,
+  path,
+  source,
+}: {
+  session: Session;
+  path: string;
+  source?: Source;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [interactive, setInteractive] = useState(false);
+  const connect = useMutation({
+    gcTime: 0,
+    mutationFn: (data: FormData) =>
+      api<Catalog[]>(path, Object.fromEntries(data), session.csrf),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await queries.invalidateQueries({ queryKey: ["catalog", path] });
+      await queries.invalidateQueries({ queryKey: ["sources", path] });
+    },
+  });
+  return (
+    <>
+      <button
+        className={source ? "" : "primary"}
+        onClick={() => {
+          connect.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        {source ? "Replace credential" : "Add release source"}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Connect to Artifact Keeper"
+        onClose={() => {
+          dialog.current?.querySelector("form")?.reset();
+          connect.reset();
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            connect.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Artifact Keeper</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <label>
+            Source key
+            <input
+              required
+              name="name"
+              readOnly={!!source}
+              defaultValue={source?.name}
+              placeholder="builds"
+              maxLength={40}
+            />
+          </label>
+          <label>
+            Base URL
+            <input
+              required
+              type="url"
+              name="url"
+              readOnly={!!source}
+              defaultValue={source?.url}
+              placeholder="https://…"
+            />
+          </label>
+          <label>
+            Credential
+            <select
+              value={interactive ? "login" : "token"}
+              onChange={(e) => setInteractive(e.target.value === "login")}
+            >
+              <option value="token">Read token</option>
+              <option value="login">Username and password</option>
+            </select>
+          </label>
+          {interactive ? (
+            <>
+              <label>
+                Username
+                <input name="username" required autoComplete="off" />
+              </label>
+              <label>
+                Password
+                <input
+                  name="password"
+                  type="password"
+                  required
+                  autoComplete="off"
+                />
+              </label>
+            </>
+          ) : (
+            <label>
+              Read token
+              <input required name="token" type="password" autoComplete="off" />
+            </label>
+          )}
+          <p className="hint">
+            Only the token is stored, encrypted. Replace it here when access
+            expires.
+          </p>
+          <Feedback error={connect.error} />
+          <button className="primary" disabled={connect.isPending}>
+            {connect.isPending ? "Checking access…" : "Test and save"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
+function Browser({ path, name }: { path: string; name: string }) {
+  const [selection, choose] = useState("");
+  const url = path + "/" + name;
+  const { data, error, isFetching, refetch } = useQuery({
+    queryKey: ["catalog", path, name],
+    queryFn: () => api<Catalog[]>(url),
+    gcTime: 0,
+  });
+  const release = useQuery({
+    queryKey: ["catalog", path, name, selection],
+    enabled: !!selection && !error && !isFetching,
+    queryFn: () => api<Index>(url + "/" + selection),
+    gcTime: 0,
+  });
+  return (
+    <section>
+      <button
+        onClick={() => {
+          choose("");
+          void refetch();
+        }}
+        disabled={isFetching}
+      >
+        Refresh access
+      </button>
+      <Feedback error={error} />
+      {isFetching ? (
+        <p role="status">Checking repositories…</p>
+      ) : (
+        !error && (
+          <>
+            {data?.length === 0 && <p>No readable release catalogs found.</p>}
+            {data?.map((c) => (
+              <div
+                key={c.repository}
+                className="flex items-center flex-wrap gap-2"
+              >
+                <strong>{c.repository}</strong>
+                {c.channels.map((ch) => (
+                  <button
+                    key={ch}
+                    aria-pressed={selection === c.repository + "/" + ch}
+                    onClick={() => choose(c.repository + "/" + ch)}
+                  >
+                    {ch}
+                  </button>
+                ))}
+              </div>
+            ))}
+            {selection && (
+              <>
+                <Feedback error={release.error} />
+                {release.isFetching ? (
+                  <p role="status">Checking releases…</p>
+                ) : (
+                  !release.error &&
+                  release.data && (
+                    <>
+                      <h3>
+                        {selection} · sequence {release.data.sequence}
+                      </h3>
+                      {release.data.artifacts.length === 0 && (
+                        <p>This channel is empty.</p>
+                      )}
+                      {release.data.artifacts.map((item, i) => (
+                        <div key={i} className="release">
+                          <strong>
+                            {item.component} {item.variant} · {item.version}
+                          </strong>
+                          <span>
+                            {item.os} / {item.arch} ·{" "}
+                            {item.size.toLocaleString()} bytes
+                          </span>
+                          {item.source?.ref && <span>{item.source.ref}</span>}
+                          <code>
+                            {item.source?.commit || "Commit unavailable"}
+                          </code>
+                          <code>SHA-256 {item.sha256}</code>
+                        </div>
+                      ))}
+                    </>
+                  )
+                )}
+              </>
+            )}
+          </>
+        )
+      )}
+    </section>
+  );
+}
+
+export function Sources({
+  session,
+  env,
+  back,
+}: {
+  session: Session;
+  env: Environment;
+  back: () => void;
+}) {
+  const path = "environments/" + env.key + "/sources";
+  const [open, show] = useState("");
+  const list = useQuery({
+    queryKey: ["sources", path],
+    queryFn: () => api<Source[]>(path),
+  });
+  return (
+    <>
+      <button className="back" onClick={back}>
+        <ArrowLeft size={16} />
+        Applications
+      </button>
+      <div className="titlebar">
+        <h1>Release sources</h1>
+        <Connect path={path} session={session} />
+      </div>
+      <p>
+        Browse releases for {env.name}. Selecting a channel does not install
+        anything.
+      </p>
+      <Feedback error={list.error} />
+      {list.data?.length === 0 && (
+        <div className="empty">
+          <h2>No sources connected</h2>
+          <p>Use a read credential to discover available releases.</p>
+        </div>
+      )}
+      {list.data?.map((src) => (
+        <section className="site" key={src.name}>
+          <div className="titlebar">
+            <h2>{src.name}</h2>
+            <Connect path={path} source={src} session={session} />
+          </div>
+          <code>{src.url}</code>
+          <div>
+            <button
+              aria-expanded={open === src.name}
+              onClick={() => show(open === src.name ? "" : src.name)}
+            >
+              {open === src.name ? "Close catalogs" : "Browse releases"}
+            </button>
+          </div>
+          {open === src.name && <Browser path={path} name={src.name} />}
+        </section>
+      ))}
+    </>
+  );
+}

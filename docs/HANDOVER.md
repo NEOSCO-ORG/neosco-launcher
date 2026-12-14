@@ -94,7 +94,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with release discovery, secret assignment and API
+Continue [Milestone 1](ROADMAP.md) with TLS, secret assignment and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
@@ -142,3 +142,19 @@ for crash recovery, and uninterrupted process reload are outstanding.
 Linux tests verify that a live process survives state reopen and that a changed
 creation time prevents termination. Chromium exercises creation, log inspection,
 restart with the same upstream PID, viewer restrictions and explicit stop.
+
+## Release discovery
+
+Schema 7 adds named sources within each environment, with credential revisions
+and independent index freshness records. Administrators can list and configure
+sources at `environments/{key}/sources`. GET `{source}` beneath that path checks
+paginated repository access and catalog readability. GET
+`{source}/{repository}/{channel}` rechecks access and reads the channel index.
+The launcher accepts HTTPS only, refuses redirects, limits each response to
+2 MiB and stores tokens encrypted. A changed base URL needs a new source key.
+
+Local tests use a synthetic TLS service. They exercise distinct grants,
+direct access checks, a replaced token, stale and conflicting indexes and a
+redirect to a separate server. A live reader and publisher were not exercised.
+This browser only inspects metadata. Verification of downloaded files,
+provenance and compatibility is required before deployment.

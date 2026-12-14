@@ -1,0 +1,271 @@
+// Package releases discovers accessible release catalogs without installing files.
+package releases
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+)
+
+var (
+	ErrURL      = errors.New("use an HTTPS base URL without credentials, query or fragment")
+	ErrConnect  = errors.New("release source is unreachable")
+	ErrAuth     = errors.New("release source rejected the credential")
+	ErrAccess   = errors.New("repository or channel unavailable to this credential")
+	ErrMissing  = errors.New("release metadata is missing")
+	ErrMetadata = errors.New("invalid release metadata")
+	ErrRedirect = errors.New("release source redirects are disabled")
+	ErrConflict = errors.New("required repositories disagree on release identity or digest")
+	name        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+	digest      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+type Client struct {
+	base, token string
+	http        *http.Client
+}
+
+func New(base, token string, transport http.RoundTripper) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.ContainsAny(base, "#\\\r\n") {
+		return nil, ErrURL
+	}
+	return &Client{strings.TrimRight(u.String(), "/"), token, &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+func (c *Client) fetch(ctx context.Context, path string, body []byte, target any) (string, error) {
+	method := "GET"
+	if body != nil {
+		method = "POST"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+"/api/v1/"+path, bytes.NewReader(body))
+	if err != nil {
+		return "", ErrURL
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		if c.token == "" {
+			return "", ErrAuth
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return "", ErrConnect
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case 200:
+	case 401:
+		return "", ErrAuth
+	case 403:
+		return "", ErrAccess
+	case 404:
+		return "", ErrMissing
+	default:
+		if res.StatusCode/100 == 3 {
+			return "", ErrRedirect
+		}
+		return "", ErrConnect
+	}
+	const limit = 2 << 20
+	payload, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(payload) > limit || json.Unmarshal(payload, target) != nil {
+		return "", ErrMetadata
+	}
+	hash := sha256.Sum256(payload)
+	return hex.EncodeToString(hash[:]), nil
+}
+func (c *Client) Login(ctx context.Context, user, password string) (string, error) {
+	if user == "" || password == "" {
+		return "", ErrAuth
+	}
+	body, _ := json.Marshal(map[string]string{"username": user, "password": password})
+	var response struct {
+		Token string `json:"access_token"`
+	}
+	if _, err := c.fetch(ctx, "auth/login", body, &response); err != nil {
+		return "", err
+	}
+	if response.Token == "" {
+		return "", ErrAuth
+	}
+	c.token = response.Token
+	return response.Token, nil
+}
+
+type Catalog struct {
+	Repo     string   `json:"repository"`
+	Channels []string `json:"channels"`
+	Schema   int      `json:"schemaVersion"`
+}
+
+func (c *Client) repositories(ctx context.Context) ([]string, error) {
+	seen := map[string]bool{}
+	keys := []string{}
+	for page := 1; page <= 100; page++ {
+		var result struct {
+			Items      []struct{ Key string }
+			Pagination struct {
+				Page  int
+				Pages int `json:"total_pages"`
+			}
+		}
+		if _, err := c.fetch(ctx, "repositories?page="+strconv.Itoa(page)+"&per_page=100", nil, &result); err != nil {
+			return nil, err
+		}
+		if result.Items == nil || result.Pagination.Page != page || result.Pagination.Pages < 0 || len(result.Items) > 100 {
+			return nil, ErrMetadata
+		}
+		for _, item := range result.Items {
+			if !name.MatchString(item.Key) || seen[item.Key] {
+				return nil, ErrMetadata
+			}
+			seen[item.Key] = true
+			keys = append(keys, item.Key)
+		}
+		if page >= result.Pagination.Pages {
+			return keys, nil
+		}
+	}
+	return nil, ErrMetadata
+}
+func (c *Client) catalog(ctx context.Context, key string) (Catalog, error) {
+	var v Catalog
+	_, err := c.fetch(ctx, "repositories/"+key+"/download/catalog.json", nil, &v)
+	if err != nil {
+		return Catalog{}, err
+	}
+	if v.Schema != 1 || len(v.Channels) == 0 || len(v.Channels) > 512 {
+		return Catalog{}, ErrMetadata
+	}
+	seen := map[string]bool{}
+	for _, ch := range v.Channels {
+		if !name.MatchString(ch) || seen[ch] {
+			return Catalog{}, ErrMetadata
+		}
+		seen[ch] = true
+	}
+	v.Repo = key
+	return v, nil
+}
+func (c *Client) Discover(ctx context.Context) ([]Catalog, error) {
+	keys, err := c.repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	catalogs := []Catalog{}
+	for _, key := range keys {
+		v, err := c.catalog(ctx, key)
+		if err == ErrAccess || err == ErrMissing || err == ErrMetadata {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		catalogs = append(catalogs, v)
+	}
+	return catalogs, nil
+}
+
+type Artifact struct {
+	Component string `json:"component"`
+	Variant   string `json:"variant"`
+	Version   string `json:"version"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	SHA       string `json:"sha256"`
+	Source    struct {
+		Ref    string `json:"ref"`
+		Commit string `json:"commit"`
+		ID     string `json:"id"`
+	} `json:"source"`
+}
+type Index struct {
+	Schema    int        `json:"schemaVersion"`
+	Channel   string     `json:"channel"`
+	Sequence  int64      `json:"sequence"`
+	Generated time.Time  `json:"generatedAt"`
+	Artifacts []Artifact `json:"artifacts"`
+	Digest    string     `json:"-"`
+}
+
+func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) {
+	keys, err := c.repositories(ctx)
+	if err != nil {
+		return Index{}, err
+	}
+	if !slices.Contains(keys, repo) {
+		return Index{}, ErrAccess
+	}
+	catalog, err := c.catalog(ctx, repo)
+	if err != nil {
+		return Index{}, err
+	}
+	if !slices.Contains(catalog.Channels, channel) {
+		return Index{}, ErrAccess
+	}
+	var idx Index
+	idx.Digest, err = c.fetch(ctx, "repositories/"+repo+"/download/"+channel+"/index.json", nil, &idx)
+	if err != nil {
+		return Index{}, err
+	}
+	if idx.Schema != 1 || idx.Channel != channel || idx.Sequence < 1 || idx.Generated.IsZero() || idx.Artifacts == nil {
+		return Index{}, ErrMetadata
+	}
+	for _, a := range idx.Artifacts {
+		if !name.MatchString(a.Component) || a.Variant != "" && !name.MatchString(a.Variant) || !semver.IsValid("v"+a.Version) || !digest.MatchString(a.SHA) || a.Size < 1 || !fs.ValidPath(a.Path) || a.Path == "." || strings.ContainsAny(a.Path, "\\%:?#\x00\r\n") || a.OS == "" || a.Arch == "" {
+			return Index{}, ErrMetadata
+		}
+	}
+	return idx, nil
+}
+
+func Select(items []Artifact, component, variant, os, arch, pin string, prerelease bool) (Artifact, error) {
+	var best Artifact
+	rank := -1
+	for _, item := range items {
+		if item.Component != component || item.Variant != variant || pin != "" && item.Version != pin || !prerelease && semver.Prerelease("v"+item.Version) != "" {
+			continue
+		}
+		if item.OS != "*" && item.OS != os || item.Arch != "*" && item.Arch != arch {
+			continue
+		}
+		score := 0
+		if item.OS == os {
+			score++
+		}
+		if item.Arch == arch {
+			score++
+		}
+		cmp := semver.Compare("v"+item.Version, "v"+best.Version)
+		if score == rank && cmp == 0 && item.SHA != best.SHA {
+			return Artifact{}, ErrConflict
+		}
+		if score > rank || score == rank && cmp > 0 {
+			best = item
+			rank = score
+		}
+	}
+	if rank < 0 {
+		return Artifact{}, ErrMissing
+	}
+	return best, nil
+}

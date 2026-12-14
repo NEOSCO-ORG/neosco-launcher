@@ -43,6 +43,7 @@ test("embedded console runs offline, protects setup and persists the environment
     console.log("fixture is ready");
     http.createServer((_req,res)=>res.end(String(process.pid))).listen(Number(process.env.PORT),process.env.HOST);
     setTimeout(()=>process.exit(),90000).unref();
+    setInterval(()=>{if(!require("node:fs").existsSync(__filename))process.exit()},200).unref();
   `,
   );
   const errors: string[] = [];
@@ -148,6 +149,17 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(pid).toMatch(/^\d+$/);
       await service.getByRole("button", { name: "View logs" }).click();
       await expect(service.getByText("fixture is ready")).toBeVisible();
+      await page.getByRole("button", { name: "Release sources" }).click();
+      await expect(page.getByText("No sources connected")).toBeVisible();
+      await page.getByRole("button", { name: "Add release source" }).click();
+      await expect(page.getByLabel("Base URL")).toHaveValue("");
+      await page
+        .getByRole("combobox", { name: "Credential" })
+        .selectOption("login");
+      await expect(
+        page.getByRole("textbox", { name: "Username" }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");

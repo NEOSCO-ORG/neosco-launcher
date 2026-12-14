@@ -1,3 +1,4 @@
+import { Sources } from "./Sources";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
@@ -309,11 +310,15 @@ export function Applications({
   env,
   back,
 }: Props & { back: () => void }) {
+  const [sources, browse] = useState(false);
   const { data, error } = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () => api<{ apps: App[]; address: string }>(endpoint(env)),
     refetchInterval: 10000,
   });
+  const canBrowse = session.global || session.roles[env.key] === "admin";
+  if (sources && canBrowse)
+    return <Sources session={session} env={env} back={() => browse(false)} />;
   return (
     <>
       <button className="back" onClick={back}>
@@ -322,7 +327,12 @@ export function Applications({
       </button>
       <div className="titlebar">
         <h1>{env.name}</h1>
-        {session.global && <Editor env={env} session={session} />}
+        <div className="flex flex-wrap gap-2">
+          {canBrowse && (
+            <button onClick={() => browse(true)}>Release sources</button>
+          )}
+          {session.global && <Editor env={env} session={session} />}
+        </div>
       </div>
       <p>
         Applications · {data?.address || "Application listener unavailable"}

@@ -539,3 +539,18 @@ textarea {
   overflow: auto;
   border-radius: 8px;
 }
+.site section,
+.release {
+  display: grid;
+  gap: 10px;
+}
+.release {
+  padding: 14px;
+  background: #f4f7ff;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.site button[aria-pressed="true"] {
+  color: white;
+  background: var(--blue);
+}

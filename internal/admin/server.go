@@ -43,6 +43,7 @@ type attempts struct {
 }
 
 type Server struct {
+	transport http.RoundTripper
 	host      *hosting.Host
 	db        *state.Store
 	addr      string
@@ -102,6 +103,11 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.routes.HandleFunc("POST "+api+"totp/{action}", s.protect(s.factor))
 	s.routes.HandleFunc("POST "+api+"logout", s.protect(s.logout))
 	s.routes.HandleFunc("GET "+api+"overview", s.protect(s.overview))
+	sources := api + "environments/{key}/sources"
+	s.routes.HandleFunc("GET "+sources, s.protect(s.sources))
+	s.routes.HandleFunc("POST "+sources, s.protect(s.saveSource))
+	s.routes.HandleFunc("GET "+sources+"/{source}", s.protect(s.browse))
+	s.routes.HandleFunc("GET "+sources+"/{source}/{repo}/{channel}", s.protect(s.browse))
 	s.routes.HandleFunc("POST "+api+"environments", s.global(s.createEnvironment))
 	s.routes.HandleFunc("POST "+api+"environments/{key}/rename", s.protect(s.renameEnvironment))
 	s.routes.HandleFunc("GET "+api+"users", s.global(s.users))
