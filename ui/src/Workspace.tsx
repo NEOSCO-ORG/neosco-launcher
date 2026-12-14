@@ -175,6 +175,82 @@ function NewEnvironment({
     </>
   );
 }
+function DeleteEnvironment({
+  env,
+  csrf,
+}: {
+  env: Overview["environments"][number];
+  csrf: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const remove = useMutation({
+    mutationFn: (confirm: boolean) =>
+      api("environments/" + env.key + "/delete", { confirm }, csrf),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await queries.invalidateQueries({ queryKey: ["overview"] });
+    },
+  });
+  return (
+    <>
+      <button
+        onClick={() => {
+          remove.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        Delete environment
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Delete environment"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            remove.mutate(new FormData(e.currentTarget).has("confirm"));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Delete {env.name}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <p>
+            This stops running processes and removes this environment's
+            applications, database profiles, stored credentials, routes,
+            schedules, backups, launcher-managed release packages, database
+            files, logs, shared-secret delegations and scoped roles.
+          </p>
+          <p className="hint">
+            Operator-owned site directories, executables, working and data
+            directories, external database data, global shared secrets and audit
+            records are retained. The port block and public aliases are
+            released. This action cannot be undone.
+          </p>
+          <label className="toggle">
+            <input type="checkbox" name="confirm" required />I understand the
+            environment and its launcher-managed records will be removed
+          </label>
+          <Feedback error={remove.error} />
+          <button
+            className="primary"
+            disabled={remove.isPending}
+            aria-label="Confirm deletion"
+          >
+            {remove.isPending ? "Deleting…" : "Confirm deletion"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
 export function Workspace({ session }: { session: Session }) {
   const [selected, select] = useState("");
   const [tab, setTab] = useState("Environments");
@@ -354,6 +430,9 @@ export function Workspace({ session }: { session: Session }) {
                             env={e}
                             csrf={session.csrf}
                           />
+                        )}
+                        {session.global && (
+                          <DeleteEnvironment env={e} csrf={session.csrf} />
                         )}
                       </div>
                     ))}

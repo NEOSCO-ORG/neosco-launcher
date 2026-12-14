@@ -862,3 +862,20 @@ launcher-managed backups. External database data is never contacted or
 removed. Tests cover confirmation, roles, busy-free cleanup of every related
 table, credential removal, file containment and cleanup, audit records and the
 console dialog.
+
+## Environment deletion
+
+POST `environments/{key}/delete` requires global administrator rights and
+explicit confirmation. The host stops every managed application before
+removing anything, then reuses application and database deletion for each
+profile, removes remaining environment-scoped rows transactionally, deletes
+confined database and log directories, refreshes routes and reloads traffic
+policies, error pages and bans. Database operation locks are reserved before
+the call so active queries, backups and restores block deletion with a
+conflict. The environment row, roles, delegations, sources, freshness, routing,
+alerts and incidents are removed. Operator files, external database data,
+global shared secrets and audit rows remain. Tests cover authorization,
+confirmation, busy databases, active route removal, retained site files,
+database directory removal, state cleanup across every related table,
+delegation and role cleanup, traffic reload support, audit records and the
+console workflow.

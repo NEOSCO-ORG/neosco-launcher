@@ -301,6 +301,32 @@ func weaker(old, next Settings) bool {
 	}
 	return len(old.Allow) > 0 && !slices.Equal(old.Allow, next.Allow) || len(old.Methods) > 0 && !slices.Equal(old.Methods, next.Methods)
 }
+
+// Reload refreshes stored policies, error pages and active bans after
+// launcher-owned scopes are removed or restored.
+func (e *Engine) Reload() error {
+	e.edit.Lock()
+	defer e.edit.Unlock()
+	layers, err := e.db.Policies()
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.layers = layers
+	e.cache = map[string]*policy{}
+	e.mu.Unlock()
+	if err = e.Pages.load(e.db); err != nil {
+		return err
+	}
+	e.bans.write.Lock()
+	e.bans.mu.Lock()
+	e.bans.entries = map[banKey]state.Ban{}
+	e.bans.attempts = map[banKey]strikes{}
+	e.bans.mu.Unlock()
+	e.bans.write.Unlock()
+	return e.loadBans(time.Now())
+}
+
 func (e *Engine) lookup(env, app string) *policy {
 	key := scope(env, app)
 	e.mu.RLock()

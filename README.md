@@ -879,3 +879,21 @@ incident records and launcher-managed files under the database directory. For
 SQLite this includes the database file and backups. For network databases the
 external server and its data are retained; only local launcher-managed backup
 files are removed. Audit records remain. This action cannot be undone.
+
+### Delete an environment
+
+A global administrator can choose **Delete environment** from the environment
+list and confirm the effect. Deletion stops managed processes, then removes
+the environment's applications, database profiles, stored credentials,
+routes, schedules, backups, launcher-managed release packages, database files,
+logs, shared-secret delegations, app-scoped policies and error pages, alerts,
+incidents and scoped roles. Operator-owned site directories, executables,
+working and data directories, external database data, global shared secrets
+and audit records are retained. Public aliases and the reserved port block are
+released. This action cannot be undone.
+
+Processes are all stopped before deletion begins. Database operations reserve
+their per-database locks first; an in-flight query, backup or restore blocks
+the deletion with a conflict response. Deletion removes each application and
+database profile with its own audit record and then records
+`environment.delete`.

@@ -125,7 +125,9 @@ func (p *Pages) load(db *state.Store) error {
 			delete(saved, k)
 		}
 	}
+	p.mu.Lock()
 	p.db, p.saved = db, saved
+	p.mu.Unlock()
 	return nil
 }
 

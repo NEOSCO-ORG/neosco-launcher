@@ -925,6 +925,30 @@ test("embedded console runs offline, protects setup and persists the environment
           () => document.documentElement.scrollWidth <= innerWidth,
         ),
       ).toBe(true);
+      await page.getByRole("button", { name: "All environments" }).click();
+      const importedRow = page
+        .locator(".env")
+        .filter({ has: page.getByRole("heading", { name: "Imported" }) });
+      await importedRow
+        .getByRole("button", { name: "Delete environment" })
+        .click();
+      const deleteEnvironment = page.getByRole("dialog", {
+        name: "Delete environment",
+      });
+      await expect(deleteEnvironment).toContainText(
+        "Operator-owned site directories",
+      );
+      await deleteEnvironment
+        .getByLabel(
+          "I understand the environment and its launcher-managed records will be removed",
+        )
+        .check();
+      await deleteEnvironment
+        .getByRole("button", { name: "Confirm deletion" })
+        .click();
+      await expect(page.getByRole("heading", { name: "Imported" })).toHaveCount(
+        0,
+      );
     });
     expect(errors).toEqual([]);
   } finally {

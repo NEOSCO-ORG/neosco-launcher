@@ -21,6 +21,10 @@ func (h *Host) DeleteApplication(actor, env, key string, confirm bool) error {
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
+	return h.deleteApplicationLocked(actor, env, key)
+}
+
+func (h *Host) stopApplicationLocked(actor, env, key string) error {
 	apps, err := h.db.Applications(env)
 	if err != nil {
 		return err
@@ -35,12 +39,6 @@ func (h *Host) DeleteApplication(actor, env, key string, confirm bool) error {
 	}
 	if !found {
 		return state.ErrMissing
-	}
-	original := a
-	var originalActive *state.Config
-	if a.Active != nil {
-		copy := *a.Active
-		originalActive = &copy
 	}
 	if a.Stopping {
 		if err = h.finishStop(actor, &a); err != nil {
@@ -70,9 +68,34 @@ func (h *Host) DeleteApplication(actor, env, key string, confirm bool) error {
 		return err
 	}
 	if pending.Port != 0 {
-		if err = h.reconcile(a); err != nil {
-			return err
+		return h.reconcile(a)
+	}
+	return nil
+}
+
+func (h *Host) deleteApplicationLocked(actor, env, key string) error {
+	apps, err := h.db.Applications(env)
+	if err != nil {
+		return err
+	}
+	var original state.Application
+	found := false
+	for _, item := range apps {
+		if item.Key == key {
+			original, found = item, true
+			break
 		}
+	}
+	if !found {
+		return state.ErrMissing
+	}
+	var originalActive *state.Config
+	if original.Active != nil {
+		copy := *original.Active
+		originalActive = &copy
+	}
+	if err = h.stopApplicationLocked(actor, env, key); err != nil {
+		return err
 	}
 	route := h.Route(env, key)
 	removed, err := h.db.DeleteApplication(actor, env, key)
@@ -92,9 +115,9 @@ func (h *Host) DeleteApplication(actor, env, key string, confirm bool) error {
 	h.failedStarts.Delete(prefix)
 	h.starting.Delete(prefix)
 	delete(h.samples, prefix)
-	a.Active = nil
-	a.Maintenance = false
-	if err = h.activate(actor, a, "delete"); err != nil {
+	original.Active = nil
+	original.Maintenance = false
+	if err = h.activate(actor, original, "delete"); err != nil {
 		return err
 	}
 	if err = h.RefreshRoutes(); err != nil {
@@ -122,6 +145,78 @@ func (h *Host) DeleteApplication(actor, env, key string, confirm bool) error {
 		}
 	}
 	h.removeLogs(env, key)
+	return nil
+}
+
+// DeleteEnvironment stops every managed application, removes all application
+// and database profiles, and deletes remaining environment-scoped records.
+func (h *Host) DeleteEnvironment(actor, env string, confirm bool) error {
+	if !confirm {
+		return ErrConfirmation
+	}
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	envs, err := h.db.Environments()
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, item := range envs {
+		if item.Key == env {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return state.ErrMissing
+	}
+	apps, err := h.db.Applications(env)
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		if err = h.stopApplicationLocked(actor, env, app.Key); err != nil {
+			return err
+		}
+	}
+	for _, app := range apps {
+		if err = h.deleteApplicationLocked(actor, env, app.Key); err != nil {
+			return err
+		}
+	}
+	databases, err := h.db.Databases(env)
+	if err != nil {
+		return err
+	}
+	for _, database := range databases {
+		if err = h.db.DeleteDatabase(actor, env, database.Key); err != nil {
+			return err
+		}
+		if err = h.db.RemoveDatabaseFiles(env, database.Key); err != nil {
+			h.db.RecordOutcome(actor, "environment.delete-files.failed", env+"/"+database.Key, state.OutcomeFailure)
+			return err
+		}
+	}
+	if err = h.db.DeleteEnvironment(actor, env); err != nil {
+		return err
+	}
+	if err = h.db.RemoveEnvironmentFiles(env); err != nil {
+		h.db.RecordOutcome(actor, "environment.delete-files.failed", env, state.OutcomeFailure)
+		return err
+	}
+	if err = h.db.RemoveLogDirectory(env); err != nil {
+		h.db.RecordOutcome(actor, "environment.delete-files.failed", env, state.OutcomeFailure)
+		return err
+	}
+	if err = h.RefreshRoutes(); err != nil {
+		return err
+	}
+	if err = h.Traffic.Reload(); err != nil {
+		h.db.RecordOutcome(actor, "environment.reload-failed", env, state.OutcomeFailure)
+		return err
+	}
 	return nil
 }
 

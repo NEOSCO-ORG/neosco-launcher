@@ -43,6 +43,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	s.handleAPI("POST "+api+"environments/{key}/lifecycle", s.protect(s.controlEnvironment))
+	s.handleAPI("POST "+api+"environments/{key}/delete", s.global(s.deleteEnvironment))
 	path := api + "environments/{key}/apps"
 	s.handleAPI("POST "+path+"/{app}/logging", s.global(s.logging))
 	s.handleAPI("POST "+path+"/{app}/supervision", s.global(s.supervision))
@@ -374,6 +375,45 @@ func (s *Server) deleteApplication(w http.ResponseWriter, r *http.Request, v ses
 		return
 	}
 	if err := s.host.DeleteApplication(v.user, env, r.PathValue("app"), req.Confirm); err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	var req struct{ Confirm bool }
+	if !decode(w, r, &req) {
+		return
+	}
+	if !req.Confirm {
+		fail(w, 409, "confirmation", "Confirm that the environment and its launcher-managed records will be removed.")
+		return
+	}
+	databases, err := s.db.Databases(env)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	var reserved []string
+	for _, database := range databases {
+		slot := env + "/" + database.Key
+		if _, busy := s.databaseJobs.LoadOrStore(slot, true); busy {
+			for _, held := range reserved {
+				s.databaseJobs.Delete(held)
+			}
+			fail(w, 409, "busy", "Another operation is using a database in this environment.")
+			return
+		}
+		reserved = append(reserved, slot)
+	}
+	defer func() {
+		for _, held := range reserved {
+			s.databaseJobs.Delete(held)
+		}
+	}()
+	if err = s.host.DeleteEnvironment(v.user, env, req.Confirm); err != nil {
 		appError(w, err)
 		return
 	}

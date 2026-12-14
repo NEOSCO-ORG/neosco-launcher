@@ -225,3 +225,145 @@ func TestDeleteDatabaseState(t *testing.T) {
 		t.Fatal("database delete audit missing", events)
 	}
 }
+
+func TestDeleteEnvironmentState(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, key := range []string{"lab", "other"} {
+		if _, err = s.CreateEnvironment("owner", key, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.ConfigureApp("owner", "lab", "api", Config{Kind: "process", Path: "/bin/true"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureApp("owner", "other", "keep", Config{Kind: "process", Path: "/bin/true"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveSecret("owner", "lab", "api", "APP_KEY", "secret", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveShared("owner", SharedChange{Name: "SHARED", Value: "value", Environments: []string{"lab", "other"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.GrantShared("owner", "lab", "api", "SHARED", false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.GrantShared("owner", "other", "keep", "SHARED", false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveDatabase("owner", "lab", Database{Key: "store", Engine: "sqlite"}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err = s.SaveSnapshot("owner", "lab", "store", Snapshot{ID: "snap1", Actor: "owner", Created: now, Size: 1, Digest: "abc", Destination: "lab/store"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveSchedule("owner", Schedule{Env: "lab", Key: "store", Hours: 1, Keep: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetSource("owner", "lab", "builds", "https://source.example.test", "token"); err != nil {
+		t.Fatal(err)
+	}
+	src, err := s.Sources("lab")
+	if err != nil || len(src) != 1 {
+		t.Fatal("source setup", src, err)
+	}
+	if err = s.Remember("lab", src[0], "repo", "stable", 1, "hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SavePolicy("owner", "lab", `{"deny":["192.0.2.2"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SavePolicy("owner", "lab/api", `{"methods":["GET"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SavePage("owner", PageKey{Scope: "lab", Status: 404}, Page{Template: "<h1>env</h1>"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SavePage("owner", PageKey{Scope: "lab/api", Status: 503}, Page{Template: "<h1>app</h1>"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ScheduleWindows("owner", "lab", []string{"api"}, time.Now().Unix()+60, time.Now().Unix()+3600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureAlert("owner", "save", AlertTarget{Name: "lab-alert", Kind: "webhook", Environment: "lab", Critical: true}, []byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO incidents(environment,app,reason,critical,opened,reminder) VALUES('lab','api','test',0,?,?)", time.Now().Unix(), time.Now().Unix()+3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO deliveries(target,event,incident) SELECT 'lab-alert','opened',id FROM incidents WHERE environment='lab'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureUser("owner", Identity{Username: "scoped", Roles: map[string]string{"lab": "admin", "other": "viewer"}}, &Account{Username: "scoped", Salt: []byte{1}, Hash: []byte{2}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RemoveLogDirectory("lab"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.DataDir(), "databases", "lab", "store")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RemoveEnvironmentFiles("lab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(s.DataDir(), "databases", "lab")); !os.IsNotExist(err) {
+		t.Fatal("environment database directory remained")
+	}
+	if err = s.DeleteEnvironment("owner", "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteEnvironment("owner", "lab"); !errors.Is(err, ErrMissing) {
+		t.Fatal("missing environment deletion", err)
+	}
+	envs, err := s.Environments()
+	if err != nil || len(envs) != 1 || envs[0].Key != "other" {
+		t.Fatal("remaining environments", envs, err)
+	}
+	if apps, err := s.Applications("other"); err != nil || len(apps) != 1 {
+		t.Fatal("unrelated application removed", apps, err)
+	}
+	if _, _, err = s.Lookup("scoped"); err != nil {
+		t.Fatal("scoped user removed", err)
+	}
+	var roles int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM roles WHERE environment='lab'").Scan(&roles); err != nil || roles != 0 {
+		t.Fatal("lab roles remained", roles, err)
+	}
+	if grants, err := s.SharedSecrets(""); err != nil || len(grants) != 1 || len(grants[0].Environments) != 1 || grants[0].Environments[0] != "other" {
+		t.Fatal("shared secret delegation cleanup", grants, err)
+	}
+	checks := []struct {
+		query string
+		args  []any
+	}{
+		{"SELECT COUNT(*) FROM applications WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM databases WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM snapshots WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM backup_schedules WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM sources WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM freshness WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM routing WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM traffic_policy WHERE scope='lab' OR scope LIKE 'lab/%'", nil},
+		{"SELECT COUNT(*) FROM error_pages WHERE scope='lab' OR scope LIKE 'lab/%'", nil},
+		{"SELECT COUNT(*) FROM maintenance_windows WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM alert_targets WHERE environment='lab'", nil},
+		{"SELECT COUNT(*) FROM secrets WHERE (scope='process' AND owner LIKE 'lab/%') OR (scope IN ('database','source') AND owner='lab') OR (scope='alert' AND field='lab-alert')", nil},
+		{"SELECT COUNT(*) FROM incidents WHERE environment='lab'", nil},
+	}
+	for _, check := range checks {
+		var count int
+		if err = s.db.QueryRow(check.query, check.args...).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s left %d rows: %v", check.query, count, err)
+		}
+	}
+	events, err := s.Audit()
+	if err != nil || len(events) == 0 || events[0].Action != "environment.delete" || events[0].Target != "lab" {
+		t.Fatal("environment delete audit", events, err)
+	}
+}
