@@ -124,7 +124,7 @@ func listen(preferred int, bind func(string, string) (net.Listener, error)) (net
 		if err == nil {
 			return l, nil
 		}
-		if !errors.Is(err, syscall.EADDRINUSE) {
+		if !addressInUse(err) {
 			return nil, err
 		}
 	}

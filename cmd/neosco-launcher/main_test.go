@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,7 +32,7 @@ func TestServeRestart(t *testing.T) {
 	t.Setenv("NEOSCO_DATA_DIR", dir)
 	t.Setenv("NEOSCO_ADMIN_PORT", "20010")
 	occupied, err := net.Listen("tcp4", "127.0.0.1:20010")
-	if err != nil && !errors.Is(err, syscall.EADDRINUSE) {
+	if err != nil && !addressInUse(err) {
 		t.Fatal(err)
 	}
 	if occupied != nil {
