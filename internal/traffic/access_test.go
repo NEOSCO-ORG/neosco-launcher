@@ -23,7 +23,7 @@ func TestMethodPaths(t *testing.T) {
 	}{
 		{"GET", "/reports/view", true}, {"POST", "/reports/view", false}, {"GET", "/reports/private", false}, {"GET", "/reports//private", false}, {"POST", "/submit", true}, {"POST", "/submit/a", false}, {"DELETE", "/public/x", false}, {"GET", "/public/x", true},
 	} {
-		if p.permits(tc.verb, tc.path) != tc.want {
+		if (p.pathRestriction(tc.verb, tc.path) == "") != tc.want {
 			t.Fatal(tc)
 		}
 	}

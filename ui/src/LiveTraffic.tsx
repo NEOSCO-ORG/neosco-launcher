@@ -5,6 +5,8 @@ type Entry = {
   environment: string;
   app: string;
   action: string;
+  stage?: string;
+  source?: string;
   reason: string;
   client?: string;
   address?: string;
@@ -83,6 +85,11 @@ export function LiveTraffic() {
             {new Date(row.at).toLocaleString()} ·{" "}
             {row.address ?? row.client ?? "Unknown peer"}
           </span>
+          {row.stage && (
+            <span>
+              Stage · {row.stage} · {row.source === "*" ? "Global" : row.source}
+            </span>
+          )}
           {row.matches ? (
             <span>
               {row.reason} · Score {row.score} of {row.threshold} ·{" "}

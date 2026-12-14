@@ -68,20 +68,21 @@ func matches(rules []pathMatcher, verb, route string) bool {
 	return false
 }
 
-func (p *policy) permits(verb, route string) bool {
-	if matches(p.paths, verb, route) || len(p.allowedPaths) > 0 && !matches(p.allowedPaths, verb, route) {
-		return false
-	}
-	// Match normalized duplicate separators as well, without changing the URL
-	// the application receives or removing a meaningful trailing slash.
+func (p *policy) pathRestriction(verb, route string) string {
+	clean := route
 	if strings.Contains(route, "//") {
-		clean := path.Clean(route)
+		clean = path.Clean(route)
 		if clean != "/" && strings.HasSuffix(route, "/") {
 			clean += "/"
 		}
-		return !matches(p.paths, verb, clean) && (len(p.allowedPaths) == 0 || matches(p.allowedPaths, verb, clean))
 	}
-	return true
+	if matches(p.paths, verb, route) || clean != route && matches(p.paths, verb, clean) {
+		return "paths"
+	}
+	if len(p.allowedPaths) > 0 && (!matches(p.allowedPaths, verb, route) || clean != route && !matches(p.allowedPaths, verb, clean)) {
+		return "allowedPaths"
+	}
+	return ""
 }
 
 func countryCode(code string) bool {
@@ -188,13 +189,13 @@ func (e *Engine) CountryStatus() CountryStatus {
 	}
 	return CountryStatus{}
 }
-func (e *Engine) countryDecision(p *policy, ip netip.Addr, decision string) (string, string) {
-	if decision != "allowed" || len(p.AllowCountries)+len(p.DenyCountries) == 0 {
-		return decision, ""
+func (e *Engine) lookupCountry(p *policy, ip netip.Addr) (string, string) {
+	if len(p.AllowCountries)+len(p.DenyCountries) == 0 {
+		return "", ""
 	}
 	table := e.countries.current.Load()
 	if table == nil || len(table.networks) == 0 {
-		return decision, "Country check skipped. No usable local data."
+		return "", "Country check skipped. No usable local data."
 	}
 	code := ""
 	for _, bits := range table.widths {
@@ -205,11 +206,8 @@ func (e *Engine) countryDecision(p *policy, ip netip.Addr, decision string) (str
 			break
 		}
 	}
-	if slices.Contains(p.DenyCountries, code) || len(p.AllowCountries) > 0 && !slices.Contains(p.AllowCountries, code) {
-		decision = "country restriction"
-	}
 	if code == "" {
-		return decision, "Address not mapped in local country data."
+		return "unmapped", "Address not mapped in local country data."
 	}
-	return decision, "Local country match · " + code
+	return code, "Local country match · " + code
 }

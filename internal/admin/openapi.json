@@ -4516,6 +4516,30 @@
             "items": {
               "type": "string"
             }
+          },
+          "stages": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "address",
+                "method",
+                "path",
+                "country",
+                "rate",
+                "waf"
+              ]
+            }
+          },
+          "alwaysAllow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Global administrators only. Exempts the resolved address from temporary bans and all six stages."
           }
         }
       }

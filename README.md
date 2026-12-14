@@ -649,3 +649,20 @@ Choose allowed or denied countries per policy. With data loaded, an allow
 list rejects unmapped addresses. Denials take priority. Configure trusted
 proxies before relying on geographic decisions. No client address leaves
 the launcher for this lookup.
+
+### Order the public traffic checks
+
+In **SecOps → Security rules**, select **Evaluation order** and move checks
+up or down. Every order contains address, method, path, country, rate and WAF
+exactly once. The first rejection decides the response. Earlier stages can
+consume quota or record a WAF match before a later rejection. Preview uses
+the same order without consuming quota or adding bans.
+
+Proxy resolution, invalid-policy handling, size limits and the in-flight
+limit stay fixed. A global administrator may set **Global address exceptions**
+for explicitly trusted addresses. Those addresses bypass temporary bans and
+all six editable checks on every application. Review proxy trust before
+adding an exception. Never exempt a shared proxy address. Exceptions leave
+CORS, maintenance, application authentication and local console security in
+place. Other clients encounter the active blocklist before the editable
+stages.

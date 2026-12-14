@@ -19,6 +19,8 @@ import (
 )
 
 type Settings struct {
+	Stages         []string `json:"stages"`
+	AlwaysAllow    []string `json:"alwaysAllow"`
 	AllowedPaths   []string `json:"allowedPaths"`
 	AllowCountries []string `json:"allowCountries"`
 	DenyCountries  []string `json:"denyCountries"`
@@ -89,8 +91,10 @@ type Engine struct {
 	rates      limiter
 }
 type policy struct {
-	limits []pathLimit
-	rules  []rule
+	origins map[string]string
+	exempt  []netip.Prefix
+	limits  []pathLimit
+	rules   []rule
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -104,7 +108,7 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -147,6 +151,9 @@ func prefixes(values []string) ([]netip.Prefix, error) {
 }
 func compile(s Settings) (*policy, error) {
 	p := &policy{Settings: s}
+	if !validOrder(s.Stages) {
+		return nil, ErrPolicy
+	}
 	if err := p.compileLimits(); err != nil {
 		return nil, err
 	}
@@ -160,6 +167,9 @@ func compile(s Settings) (*policy, error) {
 		return nil, ErrPolicy
 	}
 	var err error
+	if p.exempt, err = prefixes(s.AlwaysAllow); err != nil {
+		return nil, err
+	}
 	if p.bypass, err = prefixes(s.Bypass); err != nil {
 		return nil, err
 	}
@@ -205,7 +215,7 @@ func merge(parent Settings, key, raw string) (Settings, Patch, error) {
 	var known Patch
 	json.Unmarshal(fields, &known)
 	for k, v := range changes {
-		if _, ok := known[k]; !ok || string(v) == "null" || key != "*" && (k == "trusted" || k == "requireProxy") {
+		if _, ok := known[k]; !ok || string(v) == "null" || key != "*" && (k == "trusted" || k == "requireProxy" || k == "alwaysAllow") {
 			return parent, nil, ErrPolicy
 		}
 	}
@@ -233,6 +243,7 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	}
 	v := View{Effective: defaults()}
 	rateScope := "*"
+	origins := map[string]string{}
 	hash := sha256.New()
 	for _, key := range keys {
 		raw := layers[key]
@@ -244,12 +255,16 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 			patch = Patch{}
 		}
 		v.Settings, v.Effective = patch, next
+		for field := range patch {
+			origins[field] = key
+		}
 		if patch["perMinute"] != nil {
 			rateScope = key
 		}
 	}
 	v.Revision = fmt.Sprintf("%x", hash.Sum(nil))
 	p, _ := compile(v.Effective)
+	p.origins = origins
 	p.Invalid, p.rateScope = v.Invalid, rateScope
 	if v.Invalid {
 		v.Warning = "Invalid stored policy. Traffic is paused for affected routes until an administrator repairs that scope."
@@ -259,6 +274,9 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return p, v
 }
 func weaker(old, next Settings) bool {
+	if !slices.Equal(old.AlwaysAllow, next.AlwaysAllow) || !slices.Equal(old.Stages, next.Stages) {
+		return true
+	}
 	if len(old.AllowedPaths) > 0 && !slices.Equal(old.AllowedPaths, next.AllowedPaths) || len(old.AllowCountries) > 0 && !slices.Equal(old.AllowCountries, next.AllowCountries) {
 		return true
 	}
@@ -362,19 +380,18 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
 		}
-		var ip netip.Addr
-		ip, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
-		v.Decision, v.CountryMatch = e.countryDecision(p, ip, v.Decision)
-		if e.blocked(banKey{input.Environment, input.App, ip.String()}, time.Now()) > 0 {
-			v.Decision = "temporary ban"
-		}
-		if v.Decision == "allowed" {
-			if _, score := p.inspect(sample.Path, "", ""); score >= p.Threshold {
-				if p.WAF == "block" {
-					v.Decision = "WAF block"
-				} else {
-					v.Decision = "allowed with WAF detection"
-				}
+		ip, decision := p.fixed(sample.Address, sample.Forwarded, len(sample.Path), 0)
+		v.Decision = decision
+		if decision == "allowed" {
+			ev := Event{Environment: input.Environment, App: input.App}
+			eval := evaluation{ip: ip, method: sample.Method, path: sample.Path, event: &ev}
+			v.Decision = e.evaluate(p, &eval)
+			v.CountryMatch = eval.country
+			if v.Decision == "allowed" && ev.Score >= p.Threshold {
+				v.Decision = "allowed with WAF detection"
+			}
+			if ev.Stage == "exception" {
+				v.Decision = ev.Reason
 			}
 		}
 	}

@@ -4,8 +4,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -45,7 +43,7 @@ func (p *policy) client(peer, forwarded string) (netip.Addr, bool) {
 	}
 	return ip, true
 }
-func (p *policy) admit(peer, forwarded, method, path string, urlSize int, bodySize int64) (netip.Addr, string) {
+func (p *policy) fixed(peer, forwarded string, urlSize int, bodySize int64) (netip.Addr, string) {
 	ip, ok := p.client(peer, forwarded)
 	switch {
 	case p.Invalid:
@@ -58,13 +56,6 @@ func (p *policy) admit(peer, forwarded, method, path string, urlSize int, bodySi
 		return ip, "body limit"
 	case p.BodyBytes > 0 && bodySize < 0:
 		return ip, "length required"
-	case contains(p.deny, ip) || len(p.allow) > 0 && !contains(p.allow, ip):
-		return ip, "address restriction"
-	case len(p.Methods) > 0 && !slices.Contains(p.Methods, method):
-		return ip, "method restriction"
-	}
-	if !p.permits(method, path) {
-		return ip, "path restriction"
 	}
 	return ip, "allowed"
 }
@@ -77,17 +68,10 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		verb = r.Header.Get("Access-Control-Request-Method")
 	}
 	peer, port, _ := net.SplitHostPort(r.RemoteAddr)
-	ip, decision := p.admit(peer, strings.Join(r.Header.Values("X-Forwarded-For"), ","), verb, "/"+rest, len(r.URL.RequestURI()), r.ContentLength)
+	ip, decision := p.fixed(peer, strings.Join(r.Header.Values("X-Forwarded-For"), ","), len(r.URL.RequestURI()), r.ContentLength)
 	if headerSize(r) > p.HeaderBytes {
 		decision = "header limit"
 	}
-	if ip.IsValid() && decision != "untrusted proxy" && decision != "invalid policy" {
-		if remaining := e.blocked(banKey{env, app, ip.String()}, time.Now()); remaining > 0 {
-			decision = "temporary ban"
-			w.Header().Set("Retry-After", strconv.FormatInt(remaining, 10))
-		}
-	}
-	decision, _ = e.countryDecision(p, ip, decision)
 	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
 	defer func() { e.history.record(event, ip, time.Now()) }()
 	reject := func(code int, reason string) *Admission {
@@ -100,9 +84,6 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		return reject(refusalCode(w, p, decision), decision)
 	}
 	key := scope(env, app)
-	if !e.rates.take(w, p, ip, time.Now(), key, "/"+rest) {
-		return reject(429, "rate limit")
-	}
 	if !e.concurrent.reserve(key, p.InFlight) {
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
@@ -114,18 +95,9 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			admission.Close()
 		}
 	}()
-	if p.WAF != "off" && !slices.Contains(p.Exclude, "/"+rest) {
-		event.Matches, event.Score = p.inspect("/"+rest, r.URL.RawQuery, bodyPrefix(r))
-		if event.Score > 0 {
-			event.Threshold = p.Threshold
-			event.Reason = "WAF match"
-			if event.Score >= p.Threshold && p.WAF == "block" {
-				if outcome := e.strike(env, app, ip, p, time.Now()); outcome != "" {
-					event.Reason = outcome
-				}
-				return reject(403, event.Reason)
-			}
-		}
+	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
+	if result := e.evaluate(p, &eval); result != "allowed" {
+		return reject(refusalCode(w, p, result), result)
 	}
 	if p.preflight(r) {
 		if !p.permitPreflight(w, r) {
@@ -152,6 +124,8 @@ func refusalCode(w http.ResponseWriter, p *policy, decision string) int {
 	switch decision {
 	case "invalid policy":
 		return 503
+	case "rate limit":
+		return 429
 	case "header limit":
 		return 431
 	case "URL limit":

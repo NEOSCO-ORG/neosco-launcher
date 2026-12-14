@@ -203,6 +203,9 @@ test("embedded console runs offline, protects setup and persists the environment
         "<h1>Missing {{status}}</h1>",
       );
       await page.getByRole("button", { name: "Security rules" }).click();
+      await page.getByRole("checkbox", { name: "Evaluation order" }).check();
+      await page.getByRole("button", { name: "Move method up" }).click();
+      await expect(page.getByText("1. method", { exact: true })).toBeVisible();
       await page.getByRole("checkbox", { name: "Path rate limits" }).check();
       await page.getByLabel("Path rate limits override").fill("10 /login");
       await page.getByLabel("Application path").fill("/login/test");

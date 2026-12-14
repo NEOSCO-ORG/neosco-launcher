@@ -26,7 +26,7 @@ func TestRouteLimitSelection(t *testing.T) {
 	test := func(app, path string, ok bool, limit string) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		if l.take(w, p, ip, now, "lab/"+app, path) != ok || w.Header().Get("RateLimit-Limit") != limit || !ok && w.Header().Get("Retry-After") != "58" {
+		if (l.charge(w, p, ip, now, "lab/"+app, path) == "") != ok || w.Header().Get("RateLimit-Limit") != limit || !ok && w.Header().Get("Retry-After") != "58" {
 			t.Fatal(app, path, w.Header())
 		}
 	}

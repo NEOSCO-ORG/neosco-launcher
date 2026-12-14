@@ -57,10 +57,10 @@ type limiter struct {
 
 // Check both counters under one lock. A rejected request cannot consume the
 // other quota. The client sees the counter with the least remaining capacity.
-func (l *limiter) take(w http.ResponseWriter, p *policy, ip netip.Addr, now time.Time, app, requestPath string) bool {
+func (l *limiter) charge(w http.ResponseWriter, p *policy, ip netip.Addr, now time.Time, app, requestPath string) string {
 	route := p.matchLimit(requestPath)
 	if p.PerMinute == 0 && route.limit == 0 {
-		return true
+		return ""
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -76,8 +76,9 @@ func (l *limiter) take(w http.ResponseWriter, p *policy, ip netip.Addr, now time
 		{bucket{p.rateScope, ip}, p.PerMinute},
 		{bucket{app + ":" + route.prefix, ip}, route.limit},
 	}
+	field := "perMinute"
 	limit, remaining, needed := 0, 0, 0
-	for _, q := range quotas {
+	for i, q := range quotas {
 		if q.limit == 0 {
 			continue
 		}
@@ -88,6 +89,9 @@ func (l *limiter) take(w http.ResponseWriter, p *policy, ip netip.Addr, now time
 		left := q.limit - used
 		if limit == 0 || left < remaining {
 			limit, remaining = q.limit, left
+			if i == 1 {
+				field = "pathLimits"
+			}
 		}
 	}
 	accept := remaining > 0 && len(l.counts)+needed <= 65536
@@ -108,5 +112,8 @@ func (l *limiter) take(w http.ResponseWriter, p *policy, ip netip.Addr, now time
 	if !accept {
 		w.Header().Set("Retry-After", seconds)
 	}
-	return accept
+	if !accept {
+		return field
+	}
+	return ""
 }

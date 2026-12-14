@@ -639,3 +639,15 @@ The operator supplies the data file. It is outside the SQLite recovery
 bundle. Tests cover method and path combinations, trusted proxy resolution,
 unmapped addresses, overlapping networks, corrupt reloads and startup
 without data.
+
+## Policy stage order
+
+The policy compiler requires a complete permutation of six stages. Existing
+policies retain the default order. Samples and live traffic share evaluation,
+including exclusions and WAF modes. Live decisions record the decisive stage
+and policy scope. The global exception list is unavailable to scoped editors.
+The in-flight cap now applies before the editable stages so WAF body inspection
+remains bounded even when it runs first.
+
+Tests compare preview to persisted order, verify invalid edits leave the last
+policy active and confirm that resource checks still protect exempt addresses.

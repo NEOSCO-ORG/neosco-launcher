@@ -17,6 +17,8 @@ import (
 const capacity = 2000
 
 type Event struct {
+	Stage       string  `json:"stage,omitempty"`
+	Source      string  `json:"source,omitempty"`
 	ID          uint64  `json:"id"`
 	At          int64   `json:"at"`
 	Environment string  `json:"environment"`

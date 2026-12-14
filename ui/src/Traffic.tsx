@@ -9,6 +9,14 @@ import { Feedback } from "./shared";
 type Scope = { environment: string; app: string };
 type Route = Scope & { alias: string; domain: string; port: number };
 const fields = {
+  stages: [
+    "Evaluation order",
+    "First rejection wins. A rate check consumes quota even if a later stage denies the request. Proxy, size, concurrency and ban checks stay fixed.",
+  ],
+  alwaysAllow: [
+    "Global address exceptions",
+    "Bypass temporary bans and all six editable stages on every application. Enter only trusted IPs or CIDRs, one per line. Application authentication and maintenance still apply.",
+  ],
   waf: [
     "WAF mode",
     "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
@@ -278,7 +286,8 @@ function Editor({
         {(Object.keys(fields) as Key[])
           .filter(
             (key) =>
-              !scope.environment || !["trusted", "requireProxy"].includes(key),
+              !scope.environment ||
+              !["trusted", "requireProxy", "alwaysAllow"].includes(key),
           )
           .map((key) => {
             const [title, hint] = fields[key];
@@ -301,7 +310,15 @@ function Editor({
                 )}
                 {enabled[key] && (
                   <>
-                    {Array.isArray(value) ? (
+                    {key === "stages" && Array.isArray(value) ? (
+                      <StageOrder
+                        initial={value}
+                        onChange={() => {
+                          stage(undefined);
+                          mark(false);
+                        }}
+                      />
+                    ) : Array.isArray(value) ? (
                       <textarea
                         name={key}
                         aria-label={title + " override"}
@@ -543,6 +560,52 @@ export function Traffic({ session, environments }: Props) {
           )}
         </>
       )}
+    </>
+  );
+}
+
+function StageOrder({
+  initial,
+  onChange,
+}: {
+  initial: string[];
+  onChange: () => void;
+}) {
+  const [order, change] = useState(initial);
+  function move(index: number, delta: number) {
+    const next = [...order];
+    next.splice(index + delta, 0, ...next.splice(index, 1));
+    change(next);
+    onChange();
+  }
+  return (
+    <>
+      <input name="stages" type="hidden" value={order.join("\n")} />
+      <ol className="stages">
+        {order.map((name, i) => (
+          <li key={name}>
+            <span>
+              {i + 1}. {name}
+            </span>
+            <button
+              type="button"
+              disabled={i === 0}
+              aria-label={"Move " + name + " up"}
+              onClick={() => move(i, -1)}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              disabled={i === order.length - 1}
+              aria-label={"Move " + name + " down"}
+              onClick={() => move(i, 1)}
+            >
+              ↓
+            </button>
+          </li>
+        ))}
+      </ol>
     </>
   );
 }
