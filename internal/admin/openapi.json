@@ -2762,6 +2762,120 @@
           }
         },
         "operationId": "listRuntimes"
+      },
+      "post": {
+        "summary": "Inspect or install an approved runtime from its official distribution",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action",
+                  "name",
+                  "version"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "inspect",
+                      "install"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "enum": [
+                      "java",
+                      "node"
+                    ]
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "Java major or exact Node.js version"
+                  },
+                  "digest": {
+                    "type": "string",
+                    "description": "Required for install. Use the SHA-256 from inspection."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Selected distribution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "digest": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Installed runtime",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "installRuntime"
       }
     },
     "/environments/{key}/apps/{app}/runtime": {

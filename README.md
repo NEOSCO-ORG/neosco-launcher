@@ -479,3 +479,17 @@ executable field or enter an absolute path directly. A packaged process has
 a **Runtime** action for staging an executable change. Deploy the package
 explicitly to apply it. A rollback uses the earlier deployment's executable.
 Keep versions referenced by retained releases on disk.
+
+### Install a private runtime
+
+In **Installation → Install a runtime**, choose a Java major version for
+the latest matching Eclipse Temurin JRE or an exact Node.js release. Inspect
+the distribution first. Review the HTTPS source and SHA-256, then choose
+**Approve and install**. Inspection contacts the publisher. Installation
+checks the publisher metadata again and rejects a changed digest.
+
+The launcher stages an archive under its data directory, verifies the entire
+download and installs it in `runtimes/<sha256>`. Existing installations stay
+in place. No system package or active process changes. Select the new runtime
+in the process settings and apply it explicitly. The Node.js installation
+provides the runtime without a package manager.

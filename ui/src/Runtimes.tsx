@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
@@ -54,7 +54,7 @@ export function Executable({ path }: { path?: string }) {
     </>
   );
 }
-export function RuntimeList() {
+export function RuntimeList({ session }: { session: Session }) {
   const { data, error, refetch, isFetching } = useInventory();
   return (
     <section className="site">
@@ -68,6 +68,7 @@ export function RuntimeList() {
         Version labels come from local installation metadata. Verify the path
         before selecting a runtime.
       </p>
+      <Install session={session} />
       <Feedback error={error} />
       {data?.length === 0 && (
         <span>
@@ -151,5 +152,102 @@ export function RuntimeEditor({
         </form>
       </dialog>
     </>
+  );
+}
+
+type Package = { name: string; version: string; url: string; digest: string };
+function Install({ session }: { session: Session }) {
+  const [name, select] = useState("java");
+  const [version, change] = useState("");
+  const inspect = useMutation({
+    mutationFn: () =>
+      api<Package>(
+        "runtimes",
+        { action: "inspect", name, version },
+        session.csrf,
+      ),
+  });
+  const install = useMutation({
+    mutationFn: (digest: string) =>
+      api<Runtime>(
+        "runtimes",
+        { action: "install", name, version, digest },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      inspect.reset();
+      await queries.invalidateQueries({ queryKey: ["runtimes"] });
+    },
+  });
+  const busy = install.isPending || inspect.isPending;
+  return (
+    <details>
+      <summary>Install a runtime</summary>
+      <form
+        onChange={() => {
+          inspect.reset();
+          install.reset();
+        }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          inspect.mutate();
+        }}
+      >
+        <label>
+          Distribution
+          <select
+            disabled={busy}
+            value={name}
+            onChange={(e) => {
+              select(e.target.value);
+              change("");
+            }}
+          >
+            <option value="java">Eclipse Temurin JRE</option>
+            <option value="node">Node.js runtime</option>
+          </select>
+        </label>
+        <label>
+          {name === "java" ? "Java major version" : "Exact Node.js version"}
+          <input
+            value={version}
+            disabled={busy}
+            onChange={(e) => change(e.target.value.trim())}
+            placeholder={name === "java" ? "21" : "24.11.1"}
+            required
+          />
+        </label>
+        <p className="hint">
+          Inspection contacts{" "}
+          {name === "java"
+            ? "Adoptium for the latest JRE in this major version"
+            : "nodejs.org for the selected version"}
+          . Installation verifies the published checksum and keeps existing
+          versions. No application changes automatically.
+        </p>
+        <button disabled={busy}>
+          {inspect.isPending ? "Inspecting…" : "Inspect distribution"}
+        </button>
+        {inspect.data && (
+          <div className="release">
+            <strong>{inspect.data.version}</strong>
+            <code>{inspect.data.url}</code>
+            <code>SHA-256 {inspect.data.digest}</code>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => install.mutate(inspect.data.digest)}
+            >
+              {install.isPending ? "Installing…" : "Approve and install"}
+            </button>
+          </div>
+        )}
+        {install.isSuccess && (
+          <p role="status">Installed {title(install.data)}</p>
+        )}
+        <Feedback error={inspect.error ?? install.error} />
+      </form>
+    </details>
   );
 }

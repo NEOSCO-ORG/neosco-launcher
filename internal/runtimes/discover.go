@@ -19,8 +19,15 @@ type Runtime struct {
 	Version string `json:"version,omitempty"`
 }
 
-func Discover() []Runtime {
+func Discover(dataDir string) []Runtime {
+	parent, _ := filepath.Abs(filepath.Join(dataDir, "runtimes"))
+	entries, _ := os.ReadDir(parent)
 	dirs := filepath.SplitList(os.Getenv("PATH"))
+	for _, entry := range entries {
+		if entry.IsDir() && digestPattern.MatchString(entry.Name()) {
+			dirs = append(dirs, filepath.Join(parent, entry.Name(), "bin"))
+		}
+	}
 	if root := os.Getenv("JAVA_HOME"); filepath.IsAbs(root) {
 		dirs = append(dirs, filepath.Join(root, "bin"))
 	}

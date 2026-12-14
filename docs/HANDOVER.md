@@ -504,4 +504,20 @@ does not hide a valid executable. Custom absolute paths remain supported.
 Changing the desired executable of a packaged process preserves its current
 deployment, pending arguments and release binding. Tests exercise permissions,
 inventory parsing, selection in Chromium and separation of active and desired
-settings. Managed runtime download and installation are pending.
+settings. See the installation workflow below for managed downloads.
+
+## Explicit runtime installation
+
+Global administrators can inspect official Node.js or Adoptium metadata,
+approve the displayed checksum and install side by side. The API takes a
+version and approved digest. The engine constructs distribution URLs and
+restricts redirects to the GitHub release asset host for Temurin. Archive
+extraction shares the release bounds and path checks. Node.js selection
+retains only the executable, license and version header where present.
+The JRE retains its distribution files except redundant legal notice links.
+The launcher never removes an existing runtime.
+
+Tests reject changed approvals, tampered downloads, duplicate installs and
+unauthorized requests. The opt-in Linux integration check downloads to a
+temporary directory, discovers the installation and runs a version query.
+Run it with `NEOSCO_TEST_RUNTIMES=1 go test -count=1 -run TestLiveInstall ./internal/runtimes`.

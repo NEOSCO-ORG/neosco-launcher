@@ -284,7 +284,7 @@ export function Workspace({ session }: { session: Session }) {
                     </div>
                   ))}
                 </dl>
-                {session.global && <RuntimeList />}
+                {session.global && <RuntimeList session={session} />}
               </>
             ) : (
               <>

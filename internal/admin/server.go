@@ -43,6 +43,7 @@ type attempts struct {
 }
 
 type Server struct {
+	runtimeJob   sync.Mutex
 	databaseJobs sync.Map
 	operations   []string
 	transport    http.RoundTripper

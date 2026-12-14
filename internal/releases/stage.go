@@ -87,7 +87,7 @@ func (c *Client) Stage(ctx context.Context, parent, repo string, a Artifact, lim
 	if err != nil {
 		return "", err
 	}
-	if err = unpack(ctx, dir, a.Path, archive, n, limits); err != nil {
+	if err = Extract(ctx, dir, a.Path, archive, n, limits, nil); err != nil {
 		os.RemoveAll(dir)
 		return "", err
 	}
@@ -152,7 +152,11 @@ func (e *extraction) entry(path string, mode fs.FileMode, size int64, input io.R
 	e.remaining.Expanded -= n
 	return nil
 }
-func unpack(ctx context.Context, dir, path string, file *os.File, size int64, limits Limits) error {
+
+// Extract validates every output entry inside a private staging directory.
+// An optional projection can omit or rename distribution members. It cannot
+// change member types, permit links or disable output bounds.
+func Extract(ctx context.Context, dir, path string, file *os.File, size int64, limits Limits, project func(string, fs.FileMode) string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -172,11 +176,18 @@ func unpack(ctx context.Context, dir, path string, file *os.File, size int64, li
 			if err = ctx.Err(); err != nil {
 				return err
 			}
+			name := item.Name
+			if project != nil {
+				name = project(name, item.Mode())
+				if name == "" {
+					continue
+				}
+			}
 			rd, err := item.Open()
 			if err != nil {
 				return ErrArchive
 			}
-			err = e.entry(item.Name, item.Mode(), int64(item.UncompressedSize64), rd)
+			err = e.entry(name, item.Mode(), int64(item.UncompressedSize64), rd)
 			rd.Close()
 			if err != nil {
 				return err
@@ -191,6 +202,7 @@ func unpack(ctx context.Context, dir, path string, file *os.File, size int64, li
 		// Bound metadata and padding as well as extracted file sizes.
 		stream := &io.LimitedReader{R: gz, N: limits.Expanded + int64(limits.Files)*4096 + 1<<20}
 		tr := tar.NewReader(stream)
+		entries := 0
 		for {
 			if err = ctx.Err(); err != nil {
 				return err
@@ -199,10 +211,24 @@ func unpack(ctx context.Context, dir, path string, file *os.File, size int64, li
 			if err == io.EOF {
 				break
 			}
-			if err != nil || header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
+			if err != nil {
 				return ErrArchive
 			}
-			if err = e.entry(header.Name, header.FileInfo().Mode(), header.Size, tr); err != nil {
+			entries++
+			if entries > limits.Files {
+				return ErrLimit
+			}
+			name := header.Name
+			if project != nil {
+				name = project(name, header.FileInfo().Mode())
+				if name == "" {
+					continue
+				}
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
+				return ErrArchive
+			}
+			if err = e.entry(name, header.FileInfo().Mode(), header.Size, tr); err != nil {
 				return err
 			}
 		}

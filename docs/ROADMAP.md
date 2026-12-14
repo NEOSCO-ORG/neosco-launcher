@@ -34,7 +34,7 @@ Sites and process packages support verified deployment and rollback. The suite
 covers shared grants, conflicting digests, interrupted process reloads and
 traffic through cutover. Environment templates support stopped clones and
 JSON transfer with credential placeholders. Maintenance windows preserve independent holds and reopen healthy apps.
-Complete runtime management and dependency ordering. Managed SQLite and the three network engines
+Java and Node.js support discovery and explicit verified installation. Dependency ordering remains pending. Managed SQLite and the three network engines
 support manual and scheduled backups, optional encryption, retention and restore. The query console supports
 SQLite, PostgreSQL, MySQL and MariaDB. SQL Server and Oracle remain pending. Use a disposable test database for restore tests.
 

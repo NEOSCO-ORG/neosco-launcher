@@ -14,6 +14,7 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("POST "+api+"runtimes", s.global(s.installRuntime))
 	s.handleAPI("GET "+api+"runtimes", s.global(s.runtimes))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/runtime", s.global(s.setRuntime))
 	s.handleAPI("POST "+api+"environments/{key}/maintenance", s.protect(s.maintenanceWindow))

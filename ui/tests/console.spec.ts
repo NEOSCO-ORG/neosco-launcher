@@ -55,6 +55,11 @@ test("embedded console runs offline, protects setup and persists the environment
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (e) => {
+    if (
+      e.text().includes("status of 422") &&
+      e.location().url.endsWith("/runtimes")
+    )
+      return;
     if (e.type() === "error" && !e.text().includes("status of 409"))
       errors.push(e.text());
   });
@@ -475,6 +480,20 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("user.create")).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
+      await page.getByText("Install a runtime", { exact: true }).click();
+      await page
+        .getByRole("combobox", { name: "Distribution", exact: true })
+        .selectOption("node");
+      await page.getByLabel("Exact Node.js version").fill("invalid");
+      const rejected = page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/runtimes") && res.request().method() === "POST",
+      );
+      await page.getByRole("button", { name: "Inspect distribution" }).click();
+      expect((await rejected).status()).toBe(422);
+      await expect(page.getByRole("alert")).toContainText(
+        "selected distribution",
+      );
       await page.getByRole("button", { name: "Security" }).click();
       await page.getByLabel("Current password").fill(password);
       await page.getByRole("button", { name: "Set up authenticator" }).click();
