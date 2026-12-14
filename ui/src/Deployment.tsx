@@ -192,10 +192,7 @@ export function Deployment({
               </label>
             </>
           ) : (
-            <p>
-              This switches the site at /{env.key}/{existing}/ after
-              verification.
-            </p>
+            <p>This switches the selected site after verification.</p>
           )}
           <p className="hint">
             Only deploy trusted standalone sites. This action publishes the

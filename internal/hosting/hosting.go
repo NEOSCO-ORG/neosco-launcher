@@ -19,13 +19,15 @@ import (
 )
 
 type Host struct {
-	TLS      *Certificate
-	db       *state.Store
-	Address  string
-	mu       sync.Mutex
-	routesMu sync.RWMutex
-	routes   map[string]state.Application
-	requests map[string]*sync.WaitGroup
+	routingMu sync.Mutex
+	mapping   routing
+	TLS       *Certificate
+	db        *state.Store
+	Address   string
+	mu        sync.Mutex
+	routesMu  sync.RWMutex
+	routes    map[string]state.Application
+	requests  map[string]*sync.WaitGroup
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
@@ -48,7 +50,7 @@ func New(db *state.Store, addr string) (*Host, error) {
 			h.routes[a.Prefix()] = a
 		}
 	}
-	return h, nil
+	return h, h.RefreshRoutes()
 }
 func (h *Host) Configure(actor, env, key string, c state.Config, create bool) error {
 	if !h.mu.TryLock() {
@@ -62,7 +64,10 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		if err := checkProcess(c); err != nil {
 			return err
 		}
-		return h.db.ConfigureApp(actor, env, key, c, create)
+		if err := h.db.ConfigureApp(actor, env, key, c, create); err != nil {
+			return err
+		}
+		return h.RefreshRoutes()
 	}
 	if c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
@@ -73,7 +78,10 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 	if err := h.ready(c); err != nil {
 		return err
 	}
-	return h.db.ConfigureApp(actor, env, key, c, create)
+	if err := h.db.ConfigureApp(actor, env, key, c, create); err != nil {
+		return err
+	}
+	return h.RefreshRoutes()
 }
 
 func (h *Host) Change(actor, env, key, action string) error {
@@ -275,17 +283,19 @@ func openFile(root *os.Root, name string) (*os.File, error) {
 }
 func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.Host != h.Address || strings.HasPrefix(r.URL.Path, "/neosco-launcher/") || strings.ContainsAny(r.URL.Path, "\\\x00") {
+	if r.URL.Path == "/neosco-launcher" || strings.HasPrefix(r.URL.Path, "/neosco-launcher/") || strings.ContainsAny(r.URL.Path, "\\\x00") {
 		http.NotFound(w, r)
 		return
 	}
-	segments := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 3)
-	if len(segments) < 2 {
-		http.NotFound(w, r)
-		return
+	for _, part := range strings.Split(r.URL.Path, "/") {
+		if part == "." || part == ".." {
+			http.NotFound(w, r)
+			return
+		}
 	}
-	prefix := "/" + segments[0] + "/" + segments[1] + "/"
 	h.routesMu.RLock()
+	route := h.resolve(r)
+	prefix := route.id
 	a, ok := h.routes[prefix]
 	if group := h.requests[prefix]; group != nil && ok {
 		group.Add(1)
@@ -300,12 +310,16 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		maintenance(w, r)
 		return
 	}
-	if len(segments) == 2 {
-		http.Redirect(w, r, prefix, http.StatusPermanentRedirect)
+	if route.redirect {
+		location := route.prefix
+		if r.URL.RawQuery != "" {
+			location += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, location, http.StatusPermanentRedirect)
 		return
 	}
 	if a.Active.Kind == "process" {
-		proxy(w, r, a, segments[2])
+		proxy(w, r, a, route.prefix, route.rest)
 		return
 	}
 	if r.Method != "GET" && r.Method != "HEAD" {
@@ -313,12 +327,12 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
-	h.static(w, r, a, segments[2])
+	h.static(w, r, a, route.prefix, route.rest)
 }
 
 var versionedAsset = regexp.MustCompile(`(?i)[.-][a-z0-9_-]{8,64}\.(js|css|woff2|png|svg|webp)$`)
 
-func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, name string) {
+func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, prefix, name string) {
 	root, err := h.siteRoot(*a.Active)
 	if err != nil {
 		http.Error(w, "Site unavailable", 503)
@@ -329,12 +343,16 @@ func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Applicatio
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "HEAD" {
-			json.NewEncoder(w).Encode(map[string]string{"basePath": a.Prefix(), "api": a.Active.API})
+			json.NewEncoder(w).Encode(map[string]string{"basePath": prefix, "api": a.Active.API})
 		}
 		return
 	}
-	if name == "" {
-		name = "index.html"
+	if name == "" || strings.HasSuffix(name, "/") {
+		if name != "" && a.Active.SPA && strings.Contains(r.Header.Get("Accept"), "text/html") && fs.ValidPath(strings.TrimSuffix(name, "/")) {
+			name = "index.html"
+		} else {
+			name += "index.html"
+		}
 	}
 	f, err := openFile(root, name)
 	if errors.Is(err, fs.ErrNotExist) && a.Active.Release != nil && versionedAsset.MatchString(name) {

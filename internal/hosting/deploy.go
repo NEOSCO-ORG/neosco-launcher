@@ -191,6 +191,11 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		return err
 	}
 	switched = true
+	if req.Create {
+		if err = h.RefreshRoutes(); err != nil {
+			return err
+		}
+	}
 	h.routesMu.Lock()
 	h.routes[a.Prefix()] = a
 	h.routesMu.Unlock()

@@ -62,6 +62,19 @@ for launcher use. When the application
 port is occupied the launcher requests a free loopback port for the session.
 Check **Applications** for the current address.
 
+### Public routes
+
+Global administrators can edit **Environment route** or an application's
+**Route** without changing its internal key. Changes take effect immediately.
+Both hostname and path routes are optional additions to the loopback listener.
+Arrange local name resolution or a proxy that preserves the original Host header.
+
+The application hostname serves that application at the root. An environment
+hostname selects its environment first, then the first path segment identifies
+the application. The shared address uses both public aliases. If configured,
+a default handles an unmatched path within the selected environment.
+Unrecognized hosts return 404. No default is assigned automatically.
+
 ### HTTPS for applications
 
 Place a PEM certificate chain in `tls/chain.pem` and its owner-only private

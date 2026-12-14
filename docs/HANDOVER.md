@@ -129,8 +129,7 @@ Tests exercise the embedded UI and actual loopback HTTP, directory containment,
 SPA fallback, maintenance, revocation, permission checks and pending reload.
 The application listener supports an operator-provided certificate, hot
 reload, expiry status, optional redirects and port fallback. Tests perform TLS
-handshakes before and after a failed and a successful reload. Host aliases,
-dedicated ports, ACME and scheduled maintenance remain pending.
+handshakes before and after a failed and a successful reload. Dedicated ports, ACME and scheduled maintenance remain pending.
 
 ## Local process hosting
 
@@ -230,3 +229,13 @@ changes across the installation.
 Tests exercise refused overlap, a failed candidate, continued requests,
 port reuse, cleanup after interruption, and a secret revocation applied by
 reload. The browser verifies the replacement survives engine restart.
+
+## Public aliases
+
+Schema 12 separates stable keys from public aliases. A global administrator
+can POST `environments/{key}/route` with an optional app key. Domain mappings
+are unique across the installation. Application paths are unique within an
+environment. One default is allowed per scope. Tests exercise changed URLs,
+domain precedence, defaults, scoped fallback, collision handling, deep links,
+reserved paths and persistence. Path changes require the operator to ensure
+that static asset URLs still work at the new prefix.

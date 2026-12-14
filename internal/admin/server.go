@@ -361,6 +361,12 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request, v ses
 	case err != nil:
 		fail(w, 500, "state", "Unable to save the environment.")
 	default:
+		if s.host != nil {
+			if err = s.host.RefreshRoutes(); err != nil {
+				appError(w, err)
+				return
+			}
+		}
 		respond(w, 201, e)
 	}
 }

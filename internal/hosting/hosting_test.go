@@ -82,3 +82,75 @@ func TestStaticSwitchAndBoundaries(t *testing.T) {
 	change("stop")
 	check("/lab/site/", "", 404, "")
 }
+
+func TestAliasesAndScopedFallback(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, env := range []string{"lab", "other"} {
+		if _, err = db.CreateEnvironment("owner", env, env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host, err := New(db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []string{"lab", "other"} {
+		dir := t.TempDir()
+		if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte(env), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err = host.Configure("owner", env, "site", state.Config{Kind: "static", Path: dir, SPA: true}, true); err != nil {
+			t.Fatal(err)
+		}
+		if err = host.Change("owner", env, "site", "start"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	route := func(env, app, alias, domain string, fallback bool, want error) {
+		t.Helper()
+		err := host.UpdateRoute("owner", state.Route{Environment: env, App: app, Alias: alias, Domain: domain, Default: fallback})
+		if err != want {
+			t.Fatal("unexpected route update", err)
+		}
+	}
+	route("lab", "", "public", "lab.test", false, nil)
+	route("lab", "site", "portal", "portal.test", false, nil)
+	route("other", "", "public", "", false, state.ErrRoute)
+	route("other", "site", "portal", "portal.test", false, state.ErrRoute)
+	route("other", "site", "portal", "", false, nil)
+	route("lab", "", "neosco-launcher", "", false, ErrConfiguration)
+	if _, err = db.CreateEnvironment("owner", "public", "Duplicate"); err != state.ErrDuplicate {
+		t.Fatal("alias not reserved")
+	}
+	check := func(url string, status int, part string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "http://"+url, nil)
+		r.Header.Set("Accept", "text/html")
+		host.ServeHTTP(w, r)
+		if w.Code != status || !strings.Contains(w.Body.String(), part) {
+			t.Fatalf("route %s status %d", url, w.Code)
+		}
+	}
+	check("example.test/lab/site/", 404, "")
+	check("example.test/public/portal/", 200, "lab")
+	check("lab.test/portal/runtime-config.json", 200, `"basePath":"/portal/"`)
+	check("portal.test/runtime-config.json", 200, `"basePath":"/"`)
+	check("example.test/other/portal/", 200, "other")
+	route("lab", "", "public", "lab.test", true, nil)
+	route("lab", "site", "portal", "portal.test", true, nil)
+	route("other", "", "other", "", true, state.ErrRoute)
+	host, err = New(db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("example.test/inbox", 200, "lab")
+	check("example.test/other/inbox", 404, "")
+	check("lab.test/other/portal/", 200, "lab")
+	check("unknown.test/public/portal/", 404, "")
+	check("portal.test/neosco-launcher/api/v1/session", 404, "")
+}

@@ -235,6 +235,25 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await (await page.request.get(deployed)).text()).toBe(
         "verified 1.0.0",
       );
+      const siteCard = page
+        .getByRole("article")
+        .filter({
+          has: page.getByRole("heading", { name: "site", exact: true }),
+        });
+      await siteCard
+        .getByRole("button", { name: "Route", exact: true })
+        .click();
+      await page.getByRole("dialog").getByLabel("Public alias").fill("portal");
+      await page.getByRole("button", { name: "Save route" }).click();
+      await expect(
+        siteCard.getByText("/integration-lab/portal/"),
+      ).toBeVisible();
+      expect((await page.request.get(target)).status()).toBe(404);
+      expect(
+        await (
+          await page.request.get(target.replace("/site/", "/portal/"))
+        ).text(),
+      ).toBe("local fixture");
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");

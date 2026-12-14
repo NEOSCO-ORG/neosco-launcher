@@ -1,0 +1,56 @@
+package state
+
+import (
+	"database/sql"
+	"errors"
+)
+
+type Route struct {
+	Environment string `json:"environment"`
+	App         string `json:"app"`
+	Alias       string `json:"alias"`
+	Domain      string `json:"domain"`
+	Default     bool   `json:"default"`
+}
+
+func (s *Store) Routes() ([]Route, error) {
+	rows, err := s.db.Query("SELECT environment,app,alias,domain,fallback FROM routing ORDER BY environment,app")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	routes := []Route{}
+	for rows.Next() {
+		var r Route
+		if err = rows.Scan(&r.Environment, &r.App, &r.Alias, &r.Domain, &r.Default); err != nil {
+			return nil, err
+		}
+		routes = append(routes, r)
+	}
+	return routes, rows.Err()
+}
+
+var ErrRoute = errors.New("public alias, domain or default is in use")
+
+func (s *Store) SetRoute(actor string, r Route) error {
+	return s.change(actor, "route.configure", r.Environment+"/"+r.App, func(tx *sql.Tx) error {
+		// Stable keys remain reserved even when their public alias differs.
+		if r.App == "" && r.Alias != r.Environment || r.App != "" && r.Alias != r.App {
+			var exists bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM routing WHERE (app='' AND ?='' AND environment=?) OR (app!='' AND ?!='' AND environment=? AND app=?))", r.App, r.Alias, r.App, r.Environment, r.Alias).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return ErrRoute
+			}
+		}
+		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,fallback=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Default, r.Environment, r.App)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrRoute
+		}
+		return nil
+	})
+}

@@ -651,6 +651,9 @@
                           "type": "boolean"
                         }
                       }
+                    },
+                    "route": {
+                      "$ref": "#/components/schemas/Route"
                     }
                   },
                   "additionalProperties": false
@@ -1258,6 +1261,58 @@
         },
         "operationId": "deploySite"
       }
+    },
+    "/environments/{key}/route": {
+      "post": {
+        "summary": "Set the public alias, hostname and fallback as a global administrator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Route"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "configureRoute"
+      }
     }
   },
   "components": {
@@ -1507,6 +1562,9 @@
           },
           "parallel": {
             "type": "boolean"
+          },
+          "route": {
+            "$ref": "#/components/schemas/Route"
           }
         },
         "additionalProperties": false
@@ -1657,6 +1715,30 @@
             "description": "Additional repository keys that must agree on this exact release."
           }
         }
+      },
+      "Route": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "readOnly": true
+          },
+          "app": {
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "alias"
+        ]
       }
     }
   }

@@ -262,7 +262,7 @@ func terminate(p state.Process) error {
 	}
 	return ErrAction
 }
-func proxy(w http.ResponseWriter, r *http.Request, a state.Application, rest string) {
+func proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string) {
 	if !alive(a.Process) {
 		http.Error(w, "Application unavailable", 503)
 		return
@@ -273,7 +273,7 @@ func proxy(w http.ResponseWriter, r *http.Request, a state.Application, rest str
 		pr.Out.URL.RawPath = ""
 		pr.SetURL(upstream)
 		pr.SetXForwarded()
-		pr.Out.Header.Set("X-Forwarded-Prefix", strings.TrimSuffix(a.Prefix(), "/"))
+		pr.Out.Header.Set("X-Forwarded-Prefix", strings.TrimSuffix(prefix, "/"))
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			http.Error(w, "Upstream timeout", 504)

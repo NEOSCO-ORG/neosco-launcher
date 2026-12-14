@@ -19,7 +19,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 11
+	SchemaVersion = 12
 )
 
 type Store struct {
@@ -268,6 +268,13 @@ func (s *Store) AddEnvironment(actor string, e Environment) (Environment, error)
 	}
 	if e.Port+BlockSize > 30000 {
 		return e, ErrNoPorts
+	}
+	var conflict bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM routing WHERE app='' AND alias=?)", e.Key).Scan(&conflict); err != nil {
+		return e, err
+	}
+	if conflict {
+		return e, ErrDuplicate
 	}
 	result, err := tx.Exec("INSERT INTO environments(key,name,port,stable_only) VALUES(?,?,?,?) ON CONFLICT(key) DO NOTHING", e.Key, e.Name, e.Port, e.StableOnly)
 	if err != nil {

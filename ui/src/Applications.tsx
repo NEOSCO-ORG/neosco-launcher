@@ -16,7 +16,15 @@ type Config = {
   api?: string;
   spa?: boolean;
 };
+type Route = {
+  environment: string;
+  app: string;
+  alias: string;
+  domain: string;
+  default: boolean;
+};
 type App = {
+  route: Route;
   parallel: boolean;
   version?: string;
   history?: HistoryEntry[];
@@ -34,6 +42,103 @@ type Props = { session: Session; env: Environment };
 const endpoint = (env: Environment) => "environments/" + env.key + "/apps";
 const refresh = (env: Environment) =>
   queries.invalidateQueries({ queryKey: ["apps", env.key] });
+function RouteEditor({ session, env, route }: Props & { route: Route }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const save = useMutation({
+    mutationFn: (fields: FormData) =>
+      api(
+        "environments/" + env.key + "/route",
+        {
+          app: route.app,
+          alias: fields.get("alias"),
+          domain: fields.get("domain"),
+          default: fields.has("default"),
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await refresh(env);
+    },
+  });
+  return (
+    <>
+      <button
+        onClick={() => {
+          save.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        {route.app ? "Route" : "Environment route"}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Public route"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          key={JSON.stringify(route)}
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Public route</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <p className="hint">
+            Changing this route takes effect immediately. The internal key
+            remains {route.app || env.key}.
+          </p>
+          <label>
+            Public alias
+            <input
+              required
+              name="alias"
+              maxLength={40}
+              defaultValue={route.alias}
+            />
+          </label>
+          <label>
+            Hostname (optional)
+            <input
+              name="domain"
+              placeholder="app.example.test"
+              defaultValue={route.domain}
+            />
+          </label>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              name="default"
+              defaultChecked={route.default}
+            />
+            Default{" "}
+            {route.app
+              ? "application in this environment"
+              : "environment on this listener"}
+          </label>
+          <p className="hint">
+            {route.app
+              ? "The default application receives unmatched paths within this environment."
+              : "The default environment handles unmatched paths on the shared address."}
+          </p>
+          <Feedback error={save.error} />
+          <button className="primary" disabled={save.isPending}>
+            Save route
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
 function Editor({ session, env, app }: Props & { app?: App }) {
   const [kind, setKind] = useState(app?.kind ?? "static");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -403,6 +508,8 @@ function Item({
       </div>
       <div className="flex gap-2 items-center">
         <code>{app.prefix}</code>
+        {app.route.domain && <code>{app.route.domain}</code>}
+        {app.route.default && <small>Default</small>}
         {app.running && address && (
           <a
             href={(secure ? "https://" : "http://") + address + app.prefix}
@@ -446,6 +553,9 @@ function Item({
           ) : (
             change("start", "Start")
           ))}
+        {session.global && (
+          <RouteEditor session={session} env={env} route={app.route} />
+        )}
         {session.global && app.kind === "process" && (
           <Secrets env={env} app={app} session={session} />
         )}
@@ -492,6 +602,7 @@ export function Applications({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
       api<{
+        route: Route;
         apps: App[];
         address: string;
         tls: {
@@ -514,6 +625,9 @@ export function Applications({
       <div className="titlebar">
         <h1>{env.name}</h1>
         <div className="flex flex-wrap gap-2">
+          {session.global && data && (
+            <RouteEditor session={session} env={env} route={data.route} />
+          )}
           {canBrowse && (
             <button onClick={() => browse(true)}>Release sources</button>
           )}
@@ -524,6 +638,12 @@ export function Applications({
         Applications {env.stableOnly ? "· Stable only" : ""} ·{" "}
         {data?.address || "Application listener unavailable"}
       </p>
+      {data && (
+        <p className="hint">
+          /{data.route.alias}/ {data.route.domain}{" "}
+          {data.route.default ? "· Default environment" : ""}
+        </p>
+      )}
       {data?.tls && (
         <p
           role={data.tls.expiring || data.tls.reloadFailed ? "alert" : "status"}

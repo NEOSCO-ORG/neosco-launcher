@@ -14,6 +14,7 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	path := api + "environments/{key}/apps"
 	s.handleAPI("POST "+path+"/{app}/secrets", s.global(s.secret))
@@ -35,8 +36,10 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		return
 	}
 	result := []map[string]any{}
+	environmentRoute := s.host.Route(env, "")
 	for _, a := range apps {
-		row := map[string]any{"key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": a.Prefix()}
+		appRoute := s.host.Route(env, a.Key)
+		row := map[string]any{"route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
 		row["parallel"] = a.Active != nil && a.Active.Parallel && a.Desired.Parallel
 		if a.Desired.Release != nil {
 			row["version"] = a.Desired.Release.Version
@@ -62,7 +65,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		result = append(result, row)
 	}
-	respond(w, 200, map[string]any{"apps": result, "address": s.host.Address, "tls": s.host.TLS.Status()})
+	respond(w, 200, map[string]any{"apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()})
 }
 func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
 	var req struct {
@@ -187,6 +190,26 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 			appError(w, err)
 		default:
 			sourceError(w, err)
+		}
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) route(w http.ResponseWriter, r *http.Request, v session) {
+	var route state.Route
+	if !decode(w, r, &route) {
+		return
+	}
+	route.Environment = r.PathValue("key")
+	if err := s.host.UpdateRoute(v.user, route); err != nil {
+		switch err {
+		case state.ErrRoute:
+			fail(w, 409, "route", "Choose a unique alias and hostname. Clear the previous default before assigning a new one.")
+		case hosting.ErrConfiguration:
+			fail(w, 400, "route", "Choose a lowercase public alias and an optional DNS hostname without a port.")
+		default:
+			appError(w, err)
 		}
 		return
 	}
