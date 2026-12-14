@@ -284,12 +284,12 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path == "/neosco-launcher" || strings.HasPrefix(r.URL.Path, "/neosco-launcher/") || strings.ContainsAny(r.URL.Path, "\\\x00") {
-		http.NotFound(w, r)
+		h.Traffic.Pages.Write(w, r, "", "", 404, false)
 		return
 	}
 	for _, part := range strings.Split(r.URL.Path, "/") {
 		if part == "." || part == ".." {
-			http.NotFound(w, r)
+			h.Traffic.Pages.Write(w, r, "", "", 404, false)
 			return
 		}
 	}
@@ -302,6 +302,9 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	}
 	prefix := route.id
 	a, ok := h.routes[prefix]
+	if !ok {
+		a.Environment = route.environment
+	}
 	if !ok && prefix != "" {
 		a.Environment, a.Key, _ = strings.Cut(strings.Trim(prefix, "/"), "/")
 	}
@@ -311,8 +314,8 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		defer group.Done()
 	}
 	h.routesMu.RUnlock()
-	if !ok && !scheduled {
-		http.NotFound(w, r)
+	if !ok && (!scheduled || a.Key == "") {
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return
 	}
 	admission := h.Traffic.Admit(w, r, a.Environment, a.Key, route.rest)
@@ -321,11 +324,11 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	}
 	defer admission.Close()
 	if a.Maintenance || scheduled && !admission.BypassesWindow(r) {
-		maintenance(w, r)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
 		return
 	}
 	if a.Active == nil {
-		http.NotFound(w, r)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return
 	}
 	if route.redirect {
@@ -337,7 +340,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	if a.Active.Kind == "process" {
-		proxy(w, r, a, route.prefix, route.rest, admission.ModifyResponse)
+		h.proxy(w, r, a, route.prefix, route.rest, admission.ModifyResponse)
 		return
 	}
 	if r.Method != "GET" && r.Method != "HEAD" {
@@ -353,7 +356,7 @@ var versionedAsset = regexp.MustCompile(`(?i)[.-][a-z0-9_-]{8,64}\.(js|css|woff2
 func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, prefix, name string) {
 	root, err := h.siteRoot(*a.Active)
 	if err != nil {
-		http.Error(w, "Site unavailable", 503)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return
 	}
 	defer root.Close()
@@ -395,13 +398,13 @@ func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Applicatio
 		f, err = openFile(root, name)
 	}
 	if err != nil {
-		http.NotFound(w, r)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return
 	}
 	if name == "index.html" {
@@ -409,25 +412,6 @@ func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Applicatio
 	}
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
-func maintenance(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Retry-After", "60")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Neosco-Maintenance", "true")
-	w.Header().Add("Vary", "Accept")
-	accept := r.Header.Get("Accept")
-	kind, body := "text/html; charset=utf-8", "<!doctype html><title>Maintenance</title><h1>Maintenance in progress</h1><p>Please try again shortly.</p>"
-	if strings.Contains(accept, "json") {
-		kind, body = "application/json", `{"maintenance":true}`
-	} else if strings.Contains(accept, "xml") {
-		kind, body = "application/xml", "<maintenance>true</maintenance>"
-	}
-	w.Header().Set("Content-Type", kind)
-	w.WriteHeader(503)
-	if r.Method != "HEAD" {
-		w.Write([]byte(body))
-	}
-}
-
 func validatePublic(c state.Config) error {
 	if c.API != "" {
 		u, err := url.Parse(c.API)

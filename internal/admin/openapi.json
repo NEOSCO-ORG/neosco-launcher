@@ -2946,6 +2946,136 @@
         },
         "operationId": "setRuntime"
       }
+    },
+    "/error-pages": {
+      "post": {
+        "summary": "Inspect, preview or save a scoped HTML error page",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action",
+                  "status"
+                ],
+                "description": "Omit scope for global settings. Preview and save require the current revision and settings. An empty template restores inheritance. Interception is per application and status.",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "inspect",
+                      "preview",
+                      "save"
+                    ]
+                  },
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "settings": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "template": {
+                        "type": "string",
+                        "maxLength": 8192
+                      },
+                      "intercept": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  "revision": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer",
+                    "enum": [
+                      403,
+                      404,
+                      429,
+                      502,
+                      503,
+                      504
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Saved settings and rendered HTML for the selected status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "saved": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "template": {
+                          "type": "string",
+                          "maxLength": 8192
+                        },
+                        "intercept": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "builtin": {
+                      "type": "string"
+                    },
+                    "effective": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "preview": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "errorPages"
+      }
     }
   },
   "components": {

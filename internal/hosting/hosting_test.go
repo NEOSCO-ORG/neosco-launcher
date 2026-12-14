@@ -165,3 +165,55 @@ func TestAliasesAndScopedFallback(t *testing.T) {
 	}
 	check("example.test/other/portal/hidden", 200, "other")
 }
+
+func TestPublicPageRouting(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "static", Path: dir}, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"*", "lab", "lab/site"} {
+		for _, status := range []int{403, 404, 503} {
+			if err = db.SavePage("owner", state.PageKey{Scope: scope, Status: status}, state.Page{Template: "<h1>" + scope + " {{status}}</h1>"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err = db.SavePolicy("owner", "lab/site", `{"paths":["prefix:/blocked"]}`); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(path, expected string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test"+path, nil))
+		if !strings.Contains(w.Body.String(), "<h1>"+expected+"</h1>") {
+			t.Fatal(path, w.Body.String())
+		}
+	}
+	check("/unknown/", "* 404")
+	check("/lab/unknown/", "lab 404")
+	check("/lab/site/", "lab/site 404")
+	if err = h.Change("owner", "lab", "site", "start"); err != nil {
+		t.Fatal(err)
+	}
+	check("/lab/site/missing", "lab/site 404")
+	check("/lab/site/blocked", "lab/site 403")
+	if err = h.Change("owner", "lab", "site", "hold"); err != nil {
+		t.Fatal(err)
+	}
+	check("/lab/site/", "lab/site 503")
+}

@@ -493,3 +493,20 @@ download and installs it in `runtimes/<sha256>`. Existing installations stay
 in place. No system package or active process changes. Select the new runtime
 in the process settings and apply it explicitly. The Node.js installation
 provides the runtime without a package manager.
+
+### Error pages
+
+Open **SecOps → Error pages**. Choose a scope and HTTP status, edit the
+template, then preview and save. The application overrides its environment,
+which overrides the global page. **Restore inheritance** clears the draft and
+turns interception off. Save to apply the reset.
+
+Use `{{status}}`, `{{title}}` and `{{message}}` with the tags `h1`, `h2`, `p`,
+`strong`, `em` and `br` without attributes. Templates are limited to 8 KiB.
+The 503 title changes during maintenance. No request data or upstream error
+details appear in the placeholders.
+
+Only an application can opt into replacing an upstream HTML error for a
+specific status. This discards the original body and headers except for
+Retry-After. Leave it off when the application handles its own errors.
+API responses in JSON and XML keep their structured content.

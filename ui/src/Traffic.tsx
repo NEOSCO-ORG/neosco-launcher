@@ -1,3 +1,4 @@
+import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
 import { useState } from "react";
@@ -371,7 +372,7 @@ export function Traffic({ session, environments }: Props) {
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
-    enabled: rules,
+    enabled: rules || tab === "pages",
     refetchOnWindowFocus: false,
   });
   const target = useQuery({
@@ -393,6 +394,11 @@ export function Traffic({ session, environments }: Props) {
         {manage && (
           <button aria-pressed={rules} onClick={() => show("rules")}>
             Security rules
+          </button>
+        )}
+        {manage && (
+          <button aria-pressed={tab === "pages"} onClick={() => show("pages")}>
+            Error pages
           </button>
         )}
         <button aria-pressed={tab === "live"} onClick={() => show("live")}>
@@ -447,24 +453,32 @@ export function Traffic({ session, environments }: Props) {
             )}
           </div>
           <Feedback error={error ?? target.error} />
-          {current && (
-            <Editor
+          {tab === "pages" ? (
+            <ErrorPages
               key={scope.environment + "/" + scope.app}
               session={session}
               scope={scope}
-              current={current}
-              update={(view) =>
-                queries.setQueryData(
-                  [
-                    "traffic",
-                    session.username,
-                    scope.environment,
-                    ...(scope.app ? [scope.app] : []),
-                  ],
-                  view,
-                )
-              }
             />
+          ) : (
+            current && (
+              <Editor
+                key={scope.environment + "/" + scope.app}
+                session={session}
+                scope={scope}
+                current={current}
+                update={(view) =>
+                  queries.setQueryData(
+                    [
+                      "traffic",
+                      session.username,
+                      scope.environment,
+                      ...(scope.app ? [scope.app] : []),
+                    ],
+                    view,
+                  )
+                }
+              />
+            )
           )}
         </>
       )}

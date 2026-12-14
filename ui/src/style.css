@@ -608,3 +608,10 @@ details summary {
   min-width: 0;
   width: 100%;
 }
+.error-preview {
+  width: 100%;
+  min-height: 12rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}

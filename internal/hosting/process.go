@@ -320,13 +320,16 @@ func terminate(p state.Process) error {
 	}
 	return ErrAction
 }
-func proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string, modify func(*http.Response) error) {
+func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string, modify func(*http.Response) error) {
 	if !alive(a.Process) {
-		http.Error(w, "Application unavailable", 503)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return
 	}
 	upstream := &url.URL{Scheme: "http", Host: target(a.Process.Port)}
-	forward := &httputil.ReverseProxy{Transport: transport, ModifyResponse: modify, Rewrite: func(pr *httputil.ProxyRequest) {
+	forward := &httputil.ReverseProxy{Transport: transport, ModifyResponse: func(res *http.Response) error {
+		h.Traffic.Pages.Intercept(r, res, a.Environment, a.Key)
+		return modify(res)
+	}, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.Out.URL.Path = "/" + rest
 		pr.Out.URL.RawPath = ""
 		pr.SetURL(upstream)
@@ -334,10 +337,10 @@ func proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, 
 		pr.Out.Header.Set("X-Forwarded-Prefix", strings.TrimSuffix(prefix, "/"))
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 		if errors.Is(err, context.DeadlineExceeded) {
-			http.Error(w, "Upstream timeout", 504)
+			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 504, false)
 			return
 		}
-		http.Error(w, "Upstream unavailable", 502)
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 502, false)
 	}}
 	forward.ServeHTTP(w, r)
 }

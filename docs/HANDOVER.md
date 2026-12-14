@@ -521,3 +521,17 @@ Tests reject changed approvals, tampered downloads, duplicate installs and
 unauthorized requests. The opt-in Linux integration check downloads to a
 temporary directory, discovers the installation and runs a version query.
 Run it with `NEOSCO_TEST_RUNTIMES=1 go test -count=1 -run TestLiveInstall ./internal/runtimes`.
+
+## Public error pages
+
+Schema 26 adds scoped overrides for 403, 404, 429, 502, 503 and 504.
+SecOps uses the same restricted renderer for preview and delivery. Inspect,
+preview and save require administration rights at the selected scope.
+Revision checks include inherited settings. Templates and request data stay
+out of the audit log. Invalid stored markup falls back to the next level.
+Upstream HTML substitution is disabled by default, never inherited and
+applies per application and status. The management listener remains separate.
+
+Tests cover fallback after restart, stale saves, markup validation, structured
+responses, HEAD and selective upstream replacement. The embedded console test
+previews a draft in a sandboxed frame and verifies persisted status selection.

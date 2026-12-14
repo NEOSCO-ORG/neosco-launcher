@@ -78,8 +78,8 @@ func (h *Host) Route(env, app string) state.Route {
 }
 
 type match struct {
-	id, prefix, rest string
-	redirect         bool
+	id, prefix, rest, environment string
+	redirect                      bool
 }
 
 // Resolve host bindings first. Once an environment is selected, an unmatched
@@ -126,7 +126,7 @@ func (h *Host) resolve(r *http.Request) match {
 		}
 	}
 	if app == "" {
-		return match{}
+		return match{environment: env}
 	}
 	return match{id: "/" + env + "/" + app + "/", prefix: prefix, rest: rest, redirect: redirect}
 }

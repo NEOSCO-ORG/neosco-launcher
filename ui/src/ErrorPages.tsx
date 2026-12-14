@@ -1,0 +1,221 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { api, queries, type Session } from "./api";
+import { Feedback } from "./shared";
+
+type Scope = { environment: string; app: string };
+type Props = { session: Session; scope: Scope };
+type View = {
+  saved: { template: string; intercept: boolean };
+  builtin: string;
+  source: string;
+  effective: string;
+  preview: string;
+  revision: string;
+};
+const statuses = [
+  [403, "Forbidden"],
+  [404, "Not found"],
+  [429, "Too many requests"],
+  [502, "Bad gateway"],
+  [503, "Service unavailable"],
+  [504, "Gateway timeout"],
+] as const;
+
+export function ErrorPages({ session, scope }: Props) {
+  const [status, select] = useState(404);
+  const key = [
+    "error-pages",
+    session.username,
+    scope.environment,
+    scope.app,
+    status,
+  ] as const;
+  const page = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) =>
+      api<View>(
+        "error-pages",
+        { action: "inspect", ...scope, status },
+        session.csrf,
+        signal,
+      ),
+    refetchOnWindowFocus: false,
+    gcTime: 0,
+  });
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Error pages</h2>
+        <label>
+          HTTP status
+          <select
+            value={status}
+            onChange={(e) => select(Number(e.target.value))}
+          >
+            {statuses.map(([code, label]) => (
+              <option key={code} value={code}>
+                {code} · {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p>
+        Customize the HTML shown to visitors. JSON and XML responses stay
+        unchanged.
+      </p>
+      <Feedback error={page.error} />
+      {page.data && (
+        <Editor
+          key={status}
+          session={session}
+          scope={scope}
+          status={status}
+          current={page.data}
+          update={(view) => queries.setQueryData(key, view)}
+          reload={() => void page.refetch()}
+        />
+      )}
+    </section>
+  );
+}
+
+function Editor({
+  session,
+  scope,
+  status,
+  current,
+  update,
+  reload,
+}: Props & {
+  status: number;
+  current: View;
+  update: (view: View) => void;
+  reload: () => void;
+}) {
+  const [draft, change] = useState(current.saved);
+  const edit = useMutation({
+    mutationFn: (action: "preview" | "save") =>
+      api<View>(
+        "error-pages",
+        {
+          action,
+          ...scope,
+          status,
+          settings: draft,
+          revision: current.revision,
+        },
+        session.csrf,
+      ),
+    onSuccess: (view, action) => {
+      if (action === "save") update(view);
+    },
+  });
+  const view = edit.data ?? current;
+  const dirty =
+    draft.template !== current.saved.template ||
+    draft.intercept !== current.saved.intercept;
+  return (
+    <>
+      <div className="policy-fields">
+        <div>
+          <label>
+            HTML template
+            <textarea
+              rows={7}
+              maxLength={8192}
+              placeholder="Leave blank to inherit"
+              disabled={edit.isPending}
+              value={draft.template}
+              onChange={(e) => {
+                edit.reset();
+                change({ ...draft, template: e.target.value });
+              }}
+            />
+          </label>
+          <p className="hint">
+            Use {"{{status}}, {{title}} and {{message}}"} with h1, h2, p,
+            strong, em and br. Tags cannot have attributes. Limit 8 KiB.
+          </p>
+          {status === 503 && (
+            <p>
+              During maintenance, {"{{title}}"} reads “Maintenance in progress”.
+            </p>
+          )}
+          {scope.app && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={draft.intercept}
+                disabled={edit.isPending}
+                onChange={(e) => {
+                  edit.reset();
+                  change({ ...draft, intercept: e.target.checked });
+                }}
+              />
+              Replace upstream HTML for {status} on {scope.app}
+            </label>
+          )}
+        </div>
+        <div>
+          <h3>
+            {dirty && !edit.data ? "Saved page" : "Preview"} · {view.source}
+          </h3>
+          <iframe
+            className="error-preview"
+            sandbox=""
+            title="Error page preview"
+            srcDoc={view.preview}
+          />
+        </div>
+      </div>
+      <div className="actions">
+        <button
+          disabled={edit.isPending}
+          onClick={() => edit.mutate("preview")}
+        >
+          Preview page
+        </button>
+        <button
+          disabled={!dirty || edit.isPending}
+          className="primary"
+          onClick={() => edit.mutate("save")}
+        >
+          Save page
+        </button>
+        <button
+          disabled={edit.isPending}
+          onClick={() => {
+            edit.reset();
+            change({ template: "", intercept: false });
+          }}
+        >
+          Restore inheritance
+        </button>
+        {edit.isError && (
+          <button
+            onClick={() => {
+              edit.reset();
+              reload();
+            }}
+          >
+            Reload saved page
+          </button>
+        )}
+      </div>
+      <Feedback error={edit.error} />
+      {edit.isSuccess && edit.variables === "save" && (
+        <p role="status">Error page saved</p>
+      )}
+      <h3>Built-in template</h3>
+      <pre className="output">{current.builtin}</pre>
+      <h3>Saved template</h3>
+      {current.saved.template ? (
+        <pre className="output">{current.saved.template}</pre>
+      ) : (
+        <p>Inherited from {current.source.toLowerCase()}.</p>
+      )}
+    </>
+  );
+}

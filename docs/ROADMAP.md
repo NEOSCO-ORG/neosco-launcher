@@ -55,7 +55,7 @@ SQLite, PostgreSQL, MySQL and MariaDB. SQL Server and Oracle remain pending. Use
 
 Incident routing now includes Telegram, signed webhooks, Slack, Teams and
 Discord. Complete email and Telegram interactions. Deliver [SecOps](SECOPS.md),
-error templates, diagnostics, metrics and opt-in telemetry. Inherited policies now cover address, method, path, request size and rate
+diagnostics, metrics and opt-in telemetry. Scoped HTML error pages support preview and optional upstream replacement. Inherited policies now cover address, method, path, request size and rate
 controls. WAF scoring and role-filtered live traffic are available. Temporary bans, manual removal and burst alerts are available. Add optional integrations.
 
 **Exit test.** Demonstrate a scoped policy change, a false positive review,

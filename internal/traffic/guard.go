@@ -134,7 +134,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	reject := func(code int, reason string) *Admission {
 		event.Reason = reason
 		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, http.StatusText(code), code)
+		e.Pages.Write(w, r, env, app, code, false)
 		return nil
 	}
 	if decision != "allowed" {

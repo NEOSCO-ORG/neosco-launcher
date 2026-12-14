@@ -70,6 +70,7 @@ type View struct {
 }
 
 type Engine struct {
+	Pages      Pages
 	concurrent concurrency
 	bans       bans
 	history    history
@@ -102,6 +103,9 @@ func New(db *state.Store) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{db: db, layers: layers, cache: map[string]*policy{}, bans: bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}}}
+	if err = e.Pages.load(db); err != nil {
+		return nil, err
+	}
 	return e, e.loadBans(time.Now())
 }
 func scope(env, app string) string {

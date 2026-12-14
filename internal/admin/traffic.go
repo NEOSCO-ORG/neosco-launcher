@@ -97,3 +97,25 @@ func (s *Server) trafficBans(w http.ResponseWriter, r *http.Request, v session) 
 	}
 	w.WriteHeader(204)
 }
+
+func (s *Server) errorPages(w http.ResponseWriter, r *http.Request, v session) {
+	var req traffic.PageInput
+	if !decode(w, r, &req) {
+		return
+	}
+	if v.identity.Role(req.Environment) != "admin" {
+		denied(w)
+		return
+	}
+	view, err := s.host.Traffic.Pages.Edit(v.user, req)
+	switch err {
+	case nil:
+		respond(w, 200, view)
+	case traffic.ErrPage:
+		fail(w, 400, "settings", err.Error())
+	case traffic.ErrPageRevision:
+		fail(w, 409, "revision", err.Error())
+	default:
+		appError(w, err)
+	}
+}

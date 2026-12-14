@@ -142,6 +142,25 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("Ports 20016–20031")).toBeVisible();
       await page.getByRole("button", { name: "SecOps" }).click();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
+      await page.getByRole("button", { name: "Error pages" }).click();
+      await page
+        .getByLabel("HTML template")
+        .fill("<h1>Missing {{status}}</h1>");
+      await page.getByRole("button", { name: "Preview page" }).click();
+      await expect(
+        page
+          .frameLocator('iframe[title="Error page preview"]')
+          .getByRole("heading"),
+      ).toHaveText("Missing 404");
+      await page.getByRole("button", { name: "Save page" }).click();
+      await expect(page.getByText("Error page saved")).toBeVisible();
+      await page.getByLabel("HTTP status").selectOption("503");
+      await expect(page.getByLabel("HTML template")).toHaveValue("");
+      await page.getByLabel("HTTP status").selectOption("404");
+      await expect(page.getByLabel("HTML template")).toHaveValue(
+        "<h1>Missing {{status}}</h1>",
+      );
+      await page.getByRole("button", { name: "Security rules" }).click();
       await page.getByRole("checkbox", { name: "Denied addresses" }).check();
       await page.getByLabel("Denied addresses override").fill("192.0.2.0/24");
       await page.getByRole("button", { name: "Preview rules" }).click();

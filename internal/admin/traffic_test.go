@@ -40,7 +40,21 @@ func TestPolicyAuthorization(t *testing.T) {
 			want = 200
 		}
 		res := request(t, s, "traffic", `{"action":"inspect","environment":"lab"}`, user, token, want)
+		request(t, s, "error-pages", `{"action":"inspect","status":404}`, user, token, 403)
+		request(t, s, "error-pages", `{"action":"inspect","status":404,"environment":"other"}`, user, token, 403)
+		page := request(t, s, "error-pages", `{"action":"inspect","status":404,"environment":"lab"}`, user, token, want)
 		if want == 200 {
+			var p traffic.PageView
+			if json.Unmarshal(page.Body.Bytes(), &p) != nil || p.Revision == "" {
+				t.Fatal("missing page")
+			}
+			change := func(settings string, code int) {
+				request(t, s, "error-pages", fmt.Sprintf(`{"action":"save","status":404,"environment":"lab","revision":%q,"settings":%s}`, p.Revision, settings), user, token, code)
+			}
+			change(`{"intercept":true}`, 400)
+			change(`{"template":"<script>"}`, 400)
+			change(`{"template":"Custom {{status}}"}`, 200)
+			change(`{"template":"Outdated"}`, 409)
 			if json.Unmarshal(res.Body.Bytes(), &view) != nil || view.Invalid {
 				t.Fatal("invalid after repair")
 			}
