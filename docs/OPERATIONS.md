@@ -4,9 +4,9 @@
 
 Global administrators manage launcher users, authentication resets, role
 assignments, fleet connections and global grants. Assign roles per environment,
-including no access. A remote launcher's default role can be overridden per
-environment within the connection's maximum grant. Enforce the same decisions
-on the API, CLI, browser, bot and remote relay.
+including no access. Each inbound relay credential carries an explicit maximum
+role (administrator, operator or viewer) enforced on relayed requests. Enforce
+the same decisions on the API, CLI, browser, bot and remote relay.
 
 | Within the assigned scope | Viewer | Operator | Admin |
 |---|:---:|:---:|:---:|
@@ -118,3 +118,16 @@ Only launcher updates support bulk rollout. An administrator selects targets
 and a version. Update one node at a time by default, with optional bounded
 concurrency. Verify readiness before each next batch. Pause on failure or
 unknown state. Allow explicit resume or cancellation of remaining work.
+
+## Fleet relay
+
+Link nodes with an explicit one-time spoke credential, optional IP allowlist,
+and per-hub HTTPS policy or custom CA. Relayed API and streaming traffic is
+proxied server-side from the hub; credentials never reach browsers. Relay
+requests are one-hop only: fleet/proxy routes and local-credential endpoints
+are rejected, every action is audited on the spoke with a relay actor and hub
+source, and invalid credentials feed brute-force protection. The dedicated
+relay listener bypasses public application WAF, GeoIP and rate limits. Live
+fleet overview fetches aggregate status without copying spoke state. Bulk
+launcher updates are explicit, target-selected, sequential by default, wait
+for readiness and pause on failure; applications are never bulk-deployed.

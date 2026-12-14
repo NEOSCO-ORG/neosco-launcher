@@ -73,9 +73,12 @@ sensitive values. Test the full UI with keyboard-only navigation.
 ## 4. Operate a fleet and distribute verified releases
 
 Host-service lifecycle is delivered with systemd, launchd and Windows service
-installation, startup policies, stop-all and update-manager restart. Tray
-integration, fleet management, release packaging/automation and desktop shell
-remain in progress. Maintain a single version identity across packages.
+installation, startup policies, stop-all and update-manager restart. Fleet
+relay is delivered with authenticated hub/spoke links, one-hop API and stream
+proxy, live overview, remote-context UI, spoke auditing and explicit bulk
+launcher updates. Tray integration, release packaging/automation, SQL
+Server/Oracle support and desktop shell remain in progress. Maintain a single
+version identity across packages.
 
 | Target | Deliverables |
 |---|---|

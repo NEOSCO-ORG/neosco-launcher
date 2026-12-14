@@ -62,7 +62,11 @@ test("embedded console runs offline, protects setup and persists the environment
         e.location().url.endsWith("/updates/check"))
     )
       return;
-    if (e.type() === "error" && !e.text().includes("status of 409"))
+    if (
+      e.type() === "error" &&
+      !e.text().includes("status of 409") &&
+      !e.text().includes("status of 502")
+    )
       errors.push(e.text());
   });
   const password = randomUUID();
@@ -830,6 +834,68 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Disable scraping" }).click();
       await expect(
         page.getByRole("button", { name: "Enable scraping" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Fleet", exact: true }).click();
+      await expect(
+        page.getByRole("heading", { name: "Fleet and linked launchers" }),
+      ).toBeVisible();
+      await expect(page.getByText("Standalone", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "New link credential" }).click();
+      const linkDialog = page.getByRole("dialog", {
+        name: "New link credential",
+      });
+      await linkDialog.getByLabel("Credential name").fill("browser hub");
+      await linkDialog
+        .getByLabel("Allowed hub addresses (optional, one per line)")
+        .fill("127.0.0.1/32");
+      await linkDialog
+        .getByRole("button", { name: "Create credential" })
+        .click();
+      const fleetToken = await page.locator(".fleet-token").innerText();
+      expect(fleetToken).toMatch(/^nsl\./);
+      await page
+        .getByRole("button", { name: "I saved this credential" })
+        .click();
+      await expect(page.locator(".fleet-token")).toHaveCount(0);
+      await expect(page.locator("body")).not.toContainText(fleetToken);
+      await page.getByRole("button", { name: "Add linked launcher" }).click();
+      const spokeDialog = page.getByRole("dialog", {
+        name: "Add linked launcher",
+      });
+      await spokeDialog.getByLabel("Launcher key").fill("remote-lab");
+      await spokeDialog.getByLabel("Display name").fill("Remote lab");
+      await spokeDialog.getByLabel("Spoke URL").fill("https://127.0.0.1:1");
+      const storedToken = randomUUID();
+      await spokeDialog.getByLabel("Link credential").fill(storedToken);
+      await spokeDialog
+        .getByRole("button", { name: "Save linked launcher" })
+        .click();
+      await expect(
+        page.locator(".release strong", { hasText: "Remote lab" }).first(),
+      ).toBeVisible();
+      await expect(page.locator("body")).not.toContainText(storedToken);
+      await expect(
+        page.getByText("Hub and spoke", { exact: true }),
+      ).toBeVisible();
+      await page.getByLabel("Active launcher").selectOption("remote-lab");
+      await expect(page.getByText("Remote launcher")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Return to local launcher" }),
+      ).toBeVisible();
+      await expect(page.getByText(/Managing/)).toContainText("Remote lab");
+      await page
+        .getByRole("button", { name: "Return to local launcher" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "Return to local launcher" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("heading", { name: "Fleet and linked launchers" }),
+      ).toBeVisible();
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Remove" }).click();
+      await expect(
+        page.getByText("No linked launchers configured."),
       ).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();

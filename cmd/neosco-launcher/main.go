@@ -293,6 +293,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	host.RestorePorts()
 	defer host.ClosePorts()
 	handler.WithHost(host)
+	stopRelay := startRelay(runCtx, dir, handler)
+	defer stopRelay()
 	jobs, cancelJobs := context.WithCancel(runCtx)
 	jobsDone := make(chan struct{})
 	supervisionDone := make(chan struct{})

@@ -1,0 +1,19 @@
+CREATE TABLE fleet_links(
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL UNIQUE,
+ role TEXT NOT NULL CHECK(role IN ('viewer','operator','admin')),
+ ip_allow TEXT NOT NULL DEFAULT '',
+ created INTEGER NOT NULL,
+ rotated INTEGER NOT NULL,
+ last_used INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE fleet_spokes(
+ key TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ url TEXT NOT NULL,
+ allow_http INTEGER NOT NULL DEFAULT 0 CHECK(allow_http IN (0,1)),
+ ca_pem TEXT NOT NULL DEFAULT '',
+ created INTEGER NOT NULL,
+ updated INTEGER NOT NULL
+) STRICT;
+ALTER TABLE audit ADD COLUMN source TEXT NOT NULL DEFAULT '';

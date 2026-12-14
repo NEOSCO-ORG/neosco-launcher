@@ -1,0 +1,754 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, queries, type Session } from "./api";
+import { Feedback } from "./shared";
+
+type Spoke = {
+  key: string;
+  name: string;
+  url: string;
+  allowHttp: boolean;
+  caPem?: string;
+  hasCredential: boolean;
+  created: number;
+  updated: number;
+};
+type Link = {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin";
+  ipAllow: string[];
+  created: number;
+  rotated: number;
+  lastUsed: number;
+};
+type NodeStatus = {
+  version: string;
+  schema: number;
+  health: "ready" | "degraded" | "unavailable";
+  environments: number;
+  pausedEnvironments: number;
+  applications: number;
+  running: number;
+  unhealthy: number;
+  maintenance: number;
+  incidents: number;
+  checkedAt: number;
+};
+type SpokeStatus = {
+  key: string;
+  name: string;
+  url: string;
+  online: boolean;
+  status?: NodeStatus;
+  error?: string;
+  checkedAt: number;
+};
+type CheckResult = {
+  current?: string;
+  version?: string;
+  commit?: string;
+  notes?: string;
+  sha256?: string;
+  size?: number;
+  available?: boolean;
+  checkedAt?: number;
+  nextCheck?: number;
+  error?: string;
+};
+type CheckRow = { key: string; name: string; result: CheckResult };
+type UpdateResult = {
+  key: string;
+  name: string;
+  status: "updated" | "failed" | "paused";
+  version?: string;
+  message?: string;
+};
+type UpdateSummary = {
+  version: string;
+  results: UpdateResult[];
+  updated: number;
+  failed: number;
+  paused: number;
+  complete: boolean;
+};
+type LinkToken = { link: Link; token: string };
+
+function SpokeEditor({
+  session,
+  editing,
+  onSaved,
+}: {
+  session: Session;
+  editing?: Spoke;
+  onSaved: () => Promise<void> | void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const save = useMutation({
+    mutationFn: (form: FormData) =>
+      api(
+        "fleet/spokes/configure",
+        {
+          key: String(form.get("key") ?? "").trim(),
+          name: String(form.get("name") ?? "").trim(),
+          url: String(form.get("url") ?? "").trim(),
+          credential: String(form.get("credential") ?? ""),
+          allowHttp: form.has("allowHttp"),
+          caPem: String(form.get("caPem") ?? ""),
+          create: !editing,
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await onSaved();
+    },
+  });
+  return (
+    <>
+      <button
+        className={editing ? "" : "primary"}
+        type="button"
+        onClick={() => {
+          save.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        {editing ? "Edit" : "Add linked launcher"}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label={
+          editing
+            ? "Edit linked launcher " + editing.name
+            : "Add linked launcher"
+        }
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>{editing ? editing.name : "Add linked launcher"}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              ×
+            </button>
+          </div>
+          <label>
+            Launcher key
+            <input
+              name="key"
+              required
+              maxLength={40}
+              pattern="[a-z][a-z0-9\-]*"
+              disabled={Boolean(editing)}
+              defaultValue={editing?.key}
+              placeholder="spoke-one"
+            />
+          </label>
+          <label>
+            Display name
+            <input
+              name="name"
+              required
+              maxLength={80}
+              defaultValue={editing?.name}
+              placeholder="Remote launcher"
+            />
+          </label>
+          <label>
+            Spoke URL
+            <input
+              name="url"
+              type="url"
+              required
+              maxLength={2048}
+              defaultValue={editing?.url}
+              placeholder="https://spoke.example.test:9443"
+            />
+          </label>
+          <label>
+            Link credential
+            <input
+              name="credential"
+              type="password"
+              autoComplete="off"
+              required={!editing}
+              placeholder={
+                editing
+                  ? "Leave empty to keep the stored credential"
+                  : "Paste the one-time credential from the spoke"
+              }
+            />
+          </label>
+          <p className="hint">
+            The credential is encrypted at rest and never shown again after
+            saving. HTTPS is required unless the explicit HTTP exception below
+            is checked for this linked launcher.
+          </p>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              name="allowHttp"
+              defaultChecked={editing?.allowHttp}
+            />
+            Allow plain HTTP for this linked launcher
+          </label>
+          <label>
+            Custom CA certificates (PEM, optional)
+            <textarea
+              name="caPem"
+              rows={4}
+              defaultValue={editing?.caPem}
+              placeholder="-----BEGIN CERTIFICATE-----"
+            />
+          </label>
+          <Feedback error={save.error} />
+          <button className="primary" disabled={save.isPending}>
+            Save linked launcher
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
+function LinkEditor({ session }: { session: Session }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [created, setCreated] = useState<LinkToken>();
+  const create = useMutation({
+    mutationFn: (form: FormData) =>
+      api<LinkToken>(
+        "fleet/links",
+        {
+          name: String(form.get("name") ?? "").trim(),
+          role: String(form.get("role") ?? "admin"),
+          ipAllow: String(form.get("ipAllow") ?? "")
+            .split(/[\n,]+/)
+            .map((item) => item.trim())
+            .filter(Boolean),
+        },
+        session.csrf,
+      ),
+    onSuccess: async (result) => {
+      dialog.current?.close();
+      setCreated(result);
+      await queries.invalidateQueries({ queryKey: ["fleet-links"] });
+    },
+  });
+  return (
+    <>
+      <button
+        className="primary"
+        type="button"
+        onClick={() => {
+          create.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        New link credential
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="New link credential"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            create.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>New link credential</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              ×
+            </button>
+          </div>
+          <label>
+            Credential name
+            <input name="name" required maxLength={60} placeholder="Hub one" />
+          </label>
+          <label>
+            Maximum relay role
+            <select name="role" defaultValue="admin">
+              <option value="admin">Administrator</option>
+              <option value="operator">Operator</option>
+              <option value="viewer">Viewer</option>
+            </select>
+          </label>
+          <label>
+            Allowed hub addresses (optional, one per line)
+            <textarea
+              name="ipAllow"
+              rows={3}
+              placeholder="192.0.2.10&#10;198.51.100.0/24"
+            />
+          </label>
+          <p className="hint">
+            An empty allowlist permits any address that has the credential. The
+            token is shown once and can be rotated or revoked later.
+          </p>
+          <Feedback error={create.error} />
+          <button className="primary" disabled={create.isPending}>
+            Create credential
+          </button>
+        </form>
+      </dialog>
+      {created && (
+        <div className="release" role="status">
+          <strong>Link credential · {created.link.name}</strong>
+          <span>
+            Copy this credential now. It will not be shown again after
+            dismissing this message.
+          </span>
+          <code className="fleet-token">{created.token}</code>
+          <button type="button" onClick={() => setCreated(undefined)}>
+            I saved this credential
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function BulkUpdates({
+  session,
+  spokes,
+}: {
+  session: Session;
+  spokes: Spoke[];
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    setSelected(spokes.map((spoke) => spoke.key));
+  }, [spokes]);
+  const check = useMutation({
+    mutationFn: () =>
+      api<CheckRow[]>("fleet/updates/check", { keys: selected }, session.csrf),
+    onSuccess: (rows) => {
+      if (!version) {
+        const available = rows.find((row) => row.result.available);
+        if (available?.result.version) setVersion(available.result.version);
+      }
+    },
+  });
+  const apply = useMutation({
+    mutationFn: () =>
+      api<UpdateSummary>(
+        "fleet/updates/apply",
+        { keys: selected, version, confirm: true },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await queries.invalidateQueries({ queryKey: ["fleet-overview"] });
+    },
+  });
+  const toggle = (key: string, checked: boolean) =>
+    setSelected((current) =>
+      checked
+        ? Array.from(new Set([...current, key]))
+        : current.filter((item) => item !== key),
+    );
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Bulk launcher updates</h2>
+        <strong>{selected.length} selected</strong>
+      </div>
+      <p>
+        Check signed launcher update metadata on selected linked launchers and
+        apply one explicit version sequentially. Every spoke verifies the
+        artifact and rolls back independently; a failure pauses remaining
+        targets. This never bulk-deploys applications.
+      </p>
+      {spokes.length === 0 ? (
+        <p>Add a linked launcher to enable fleet updates.</p>
+      ) : (
+        <>
+          <fieldset className="fleet-targets">
+            <legend>Targets</legend>
+            {spokes.map((spoke) => (
+              <label className="toggle" key={spoke.key}>
+                <input
+                  type="checkbox"
+                  checked={selected.includes(spoke.key)}
+                  onChange={(e) => toggle(spoke.key, e.target.checked)}
+                />
+                {spoke.name} ({spoke.key})
+              </label>
+            ))}
+          </fieldset>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={check.isPending || selected.length === 0}
+              onClick={() => check.mutate()}
+            >
+              {check.isPending ? "Checking…" : "Check update metadata"}
+            </button>
+            <label>
+              Target version
+              <input
+                value={version}
+                onChange={(e) => setVersion(e.target.value.trim())}
+                placeholder="0.9.0"
+              />
+            </label>
+            <button
+              type="button"
+              className="primary"
+              disabled={apply.isPending || selected.length === 0 || !version}
+              onClick={() => {
+                apply.reset();
+                dialog.current?.showModal();
+              }}
+            >
+              Review bulk update
+            </button>
+          </div>
+          <Feedback error={check.error ?? apply.error} />
+          {check.data && (
+            <div className="rows">
+              {check.data.map((row) => (
+                <div className="env" key={row.key}>
+                  <strong>{row.name}</strong>
+                  {row.result.error ? (
+                    <span>{row.result.error}</span>
+                  ) : (
+                    <span>
+                      {row.result.available
+                        ? `Version ${row.result.version} available · current ${row.result.current ?? "unknown"}`
+                        : "Launcher is up to date"}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {apply.data && (
+            <div className="release" role="status">
+              <strong>
+                Bulk update {apply.data.complete ? "complete" : "paused"} ·
+                updated {apply.data.updated}, failed {apply.data.failed}, paused{" "}
+                {apply.data.paused}
+              </strong>
+              {apply.data.results.map((row) => (
+                <span key={row.key}>
+                  {row.name} · {row.status}
+                  {row.message ? " · " + row.message : ""}
+                </span>
+              ))}
+            </div>
+          )}
+          <dialog ref={dialog} aria-label="Bulk launcher update">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                apply.mutate();
+              }}
+            >
+              <div className="titlebar">
+                <h2>Apply launcher {version}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => dialog.current?.close()}
+                >
+                  ×
+                </button>
+              </div>
+              <p>
+                Apply launcher version {version} to {selected.length} linked
+                launcher{selected.length === 1 ? "" : "s"} one at a time. Each
+                target downloads, verifies and self-checks independently, then
+                restarts through its own host service if configured. Remaining
+                targets pause after a failure.
+              </p>
+              <label className="toggle">
+                <input type="checkbox" name="confirm" required />I confirm the
+                explicit bulk launcher update
+              </label>
+              <Feedback error={apply.error} />
+              <button
+                className="primary"
+                disabled={apply.isPending}
+                aria-label="Confirm bulk update"
+              >
+                {apply.isPending ? "Updating…" : "Confirm bulk update"}
+              </button>
+            </form>
+          </dialog>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function Fleet({ session }: { session: Session }) {
+  const spokes = useQuery({
+    queryKey: ["fleet-spokes"],
+    queryFn: () => api<Spoke[]>("fleet/spokes"),
+  });
+  const links = useQuery({
+    queryKey: ["fleet-links"],
+    queryFn: () => api<Link[]>("fleet/links"),
+  });
+  const overview = useQuery({
+    queryKey: ["fleet-overview"],
+    queryFn: () => api<SpokeStatus[]>("fleet/overview"),
+    enabled: Boolean(spokes.data?.length),
+    refetchInterval: 15000,
+  });
+  const [token, setToken] = useState<{ name: string; token: string }>();
+  const rotate = useMutation({
+    mutationFn: (link: Link) =>
+      api<LinkToken>("fleet/links/rotate", { id: link.id }, session.csrf),
+    onSuccess: async (result) => {
+      setToken({ name: result.link.name, token: result.token });
+      await queries.invalidateQueries({ queryKey: ["fleet-links"] });
+    },
+  });
+  const revoke = useMutation({
+    mutationFn: (id: string) => api("fleet/links/revoke", { id }, session.csrf),
+    onSuccess: async () => {
+      await queries.invalidateQueries({ queryKey: ["fleet-links"] });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (key: string) =>
+      api("fleet/spokes/remove", { key }, session.csrf),
+    onSuccess: async () => {
+      await Promise.all([
+        queries.invalidateQueries({ queryKey: ["fleet-spokes"] }),
+        queries.invalidateQueries({ queryKey: ["fleet-overview"] }),
+      ]);
+    },
+  });
+  const spokeList = spokes.data ?? [];
+  const linkList = links.data ?? [];
+  const role =
+    spokeList.length && linkList.length
+      ? "Hub and spoke"
+      : spokeList.length
+        ? "Hub"
+        : linkList.length
+          ? "Spoke"
+          : "Standalone";
+  const statusByKey = new Map(
+    (overview.data ?? []).map((status) => [status.key, status]),
+  );
+  return (
+    <>
+      <div className="titlebar">
+        <h1>Fleet and linked launchers</h1>
+        <strong>{role}</strong>
+      </div>
+      <p>
+        Link launchers explicitly with a one-time credential and optional IP
+        allowlist. Relayed management API calls and streams are proxied
+        server-side; credentials never reach browsers and relay actions are
+        audited on the spoke with the hub address.
+      </p>
+      <Feedback
+        error={
+          spokes.error ??
+          links.error ??
+          overview.error ??
+          remove.error ??
+          rotate.error ??
+          revoke.error
+        }
+      />
+      <section className="site">
+        <div className="titlebar">
+          <h2>Linked launchers</h2>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={overview.isFetching || !spokeList.length}
+              onClick={() => void overview.refetch()}
+            >
+              {overview.isFetching ? "Refreshing…" : "Refresh status"}
+            </button>
+            <SpokeEditor
+              session={session}
+              onSaved={async () => {
+                await Promise.all([
+                  queries.invalidateQueries({ queryKey: ["fleet-spokes"] }),
+                  queries.invalidateQueries({ queryKey: ["fleet-overview"] }),
+                ]);
+              }}
+            />
+          </div>
+        </div>
+        <p>
+          Hub connections to spokes. HTTPS is required by default; plain HTTP
+          requires an explicit scoped exception. Custom CA certificates can
+          verify private certificate authorities.
+        </p>
+        {spokeList.length === 0 ? (
+          <p>No linked launchers configured.</p>
+        ) : (
+          <div className="rows">
+            {spokeList.map((spoke) => {
+              const status = statusByKey.get(spoke.key);
+              return (
+                <div className="release" key={spoke.key}>
+                  <div className="titlebar">
+                    <strong>
+                      {spoke.name} · <code>{spoke.key}</code>
+                    </strong>
+                    <div className="flex flex-wrap gap-2">
+                      <SpokeEditor
+                        session={session}
+                        editing={spoke}
+                        onSaved={async () => {
+                          await Promise.all([
+                            queries.invalidateQueries({
+                              queryKey: ["fleet-spokes"],
+                            }),
+                            queries.invalidateQueries({
+                              queryKey: ["fleet-overview"],
+                            }),
+                          ]);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={remove.isPending}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              "Remove linked launcher " + spoke.name + "?",
+                            )
+                          )
+                            remove.mutate(spoke.key);
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                  <code>{spoke.url}</code>
+                  <span>
+                    {status
+                      ? status.online && status.status
+                        ? `Online · version ${status.status.version} · ${status.status.health} · ${status.status.applications} apps (${status.status.running} running, ${status.status.unhealthy} unhealthy) · ${status.status.environments} environments · ${status.status.incidents} open incidents`
+                        : `Offline · ${status.error ?? "no response"}`
+                      : "Status not checked yet"}
+                  </span>
+                  <small>
+                    {spoke.allowHttp
+                      ? "Explicit plain-HTTP exception · "
+                      : "HTTPS · "}
+                    {spoke.hasCredential
+                      ? "credential stored encrypted"
+                      : "credential missing"}
+                    {spoke.caPem ? " · custom CA" : ""}
+                  </small>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+      <section className="site">
+        <div className="titlebar">
+          <h2>Inbound link credentials</h2>
+          <LinkEditor session={session} />
+        </div>
+        <p>
+          Spoke credentials accepted by the relay listener. The credential is
+          shown once, stored encrypted, and can be rotated or revoked. An empty
+          allowlist accepts any address that presents the credential.
+        </p>
+        {token && (
+          <div className="release" role="status">
+            <strong>Rotated credential · {token.name}</strong>
+            <span>
+              Copy this replacement credential now. It will not be shown again.
+            </span>
+            <code className="fleet-token">{token.token}</code>
+            <button type="button" onClick={() => setToken(undefined)}>
+              I saved this credential
+            </button>
+          </div>
+        )}
+        {linkList.length === 0 ? (
+          <p>No inbound link credentials.</p>
+        ) : (
+          <div className="rows">
+            {linkList.map((link) => (
+              <div className="release" key={link.id}>
+                <strong>
+                  {link.name} · {link.role}
+                </strong>
+                <span>
+                  {link.ipAllow.length
+                    ? "Allowed hubs: " + link.ipAllow.join(", ")
+                    : "Allowed hubs: any address with this credential"}
+                </span>
+                <small>
+                  {link.lastUsed
+                    ? "Last used " +
+                      new Date(link.lastUsed * 1000).toLocaleString()
+                    : "Not used yet"}
+                </small>
+                <div className="actions">
+                  <button
+                    type="button"
+                    disabled={rotate.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Rotate credential " +
+                            link.name +
+                            "? The previous token stops working immediately.",
+                        )
+                      )
+                        rotate.mutate(link);
+                    }}
+                  >
+                    Rotate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revoke.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Revoke credential " +
+                            link.name +
+                            "? The hub will lose access.",
+                        )
+                      )
+                        revoke.mutate(link.id);
+                    }}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      <BulkUpdates session={session} spokes={spokeList} />
+    </>
+  );
+}

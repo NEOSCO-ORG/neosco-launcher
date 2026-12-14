@@ -730,3 +730,76 @@ details summary {
   font-size: 12px;
   color: var(--muted);
 }
+.launcher-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.launcher-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.launcher-switch select {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  color: #142039;
+}
+.remote-pill {
+  color: #8a3b00;
+}
+.remote-pill i {
+  background: #d97706;
+  box-shadow: 0 0 0 4px #fde7c7;
+}
+.remote-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 4%;
+  background: #172554;
+  color: white;
+  font-size: 13px;
+  border-bottom: 3px solid #f59e0b;
+}
+.remote-banner strong {
+  color: white;
+}
+.remote-banner span {
+  flex: 1;
+  min-width: 220px;
+  line-height: 1.5;
+}
+.remote-banner button {
+  color: white;
+  border: 1px solid #ffffff66;
+  background: #ffffff18;
+}
+.remote-banner button:hover {
+  background: #ffffff2e;
+  color: white;
+}
+.fleet-targets {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 16px 0;
+  display: grid;
+  gap: 8px;
+}
+.fleet-token {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f4f7fc;
+  user-select: all;
+}

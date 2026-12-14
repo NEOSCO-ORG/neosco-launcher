@@ -1097,6 +1097,723 @@
         "operationId": "localStopAllApplications"
       }
     },
+    "/fleet/spokes": {
+      "get": {
+        "summary": "List linked launchers configured on this hub as a global administrator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FleetSpoke"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "listFleetSpokes"
+      }
+    },
+    "/fleet/spokes/configure": {
+      "post": {
+        "summary": "Create or update a linked launcher with encrypted credential, HTTPS policy and optional custom CA",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "credential": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "description": "Explicit link credential issued by the spoke; empty on update preserves the stored value."
+                  },
+                  "allowHttp": {
+                    "type": "boolean",
+                    "description": "Explicit scoped exception for plain HTTP."
+                  },
+                  "caPem": {
+                    "type": "string",
+                    "description": "Optional PEM CA certificates for the linked launcher TLS certificate."
+                  },
+                  "create": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name",
+                  "url",
+                  "allowHttp",
+                  "create"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": 204
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "configureFleetSpoke"
+      }
+    },
+    "/fleet/spokes/remove": {
+      "post": {
+        "summary": "Remove a linked launcher and its encrypted credential",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": 204
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "removeFleetSpoke"
+      }
+    },
+    "/fleet/spokes/test": {
+      "post": {
+        "summary": "Fetch live status from one linked launcher",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetSpokeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "testFleetSpoke"
+      }
+    },
+    "/fleet/links": {
+      "get": {
+        "summary": "List inbound relay credentials without token values",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FleetLink"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "listFleetLinks"
+      },
+      "post": {
+        "summary": "Create an inbound relay credential; the token is shown only once",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "operator",
+                      "admin"
+                    ]
+                  },
+                  "ipAllow": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Optional 1-64 IP addresses or CIDR prefixes allowed to use this credential."
+                  }
+                },
+                "required": [
+                  "name",
+                  "role"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetLinkToken"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "createFleetLink"
+      }
+    },
+    "/fleet/links/rotate": {
+      "post": {
+        "summary": "Rotate an inbound relay credential and return the replacement token once",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetLinkToken"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "rotateFleetLink"
+      }
+    },
+    "/fleet/links/revoke": {
+      "post": {
+        "summary": "Revoke and delete an inbound relay credential",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": 204
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "revokeFleetLink"
+      }
+    },
+    "/fleet/overview": {
+      "get": {
+        "summary": "Fetch live status of every linked launcher without copying spoke state",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FleetSpokeStatus"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "getFleetOverview"
+      }
+    },
+    "/fleet/updates/check": {
+      "post": {
+        "summary": "Check launcher update metadata on selected linked launchers without installing anything",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Selected linked launcher keys; empty selects all."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FleetUpdateCheck"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "checkFleetUpdates"
+      }
+    },
+    "/fleet/updates/apply": {
+      "post": {
+        "summary": "Explicitly verify and apply a launcher version to linked launchers one at a time, pausing on failure",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Selected linked launcher keys; empty selects all."
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "Launcher version without a leading v."
+                  },
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "Explicit operator confirmation. Each spoke verifies and rolls back independently."
+                  }
+                },
+                "required": [
+                  "version",
+                  "confirm"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetUpdateSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "applyFleetUpdates"
+      }
+    },
+    "/fleet/proxy/{key}/{path...}": {
+      "get": {
+        "summary": "Proxy a management API read through the hub using the stored spoke credential",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path...",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Relative management API path; fleet/relay routes are rejected to prevent chaining."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Relayed response, including streaming bodies"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "proxyFleetRead"
+      },
+      "post": {
+        "summary": "Proxy a management API mutation through the hub using the stored spoke credential",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path...",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Relative management API path; fleet/relay routes are rejected to prevent chaining."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Forwarded management API JSON body."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Relayed response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "proxyFleetMutation"
+      }
+    },
+    "/node-status": {
+      "get": {
+        "summary": "Read aggregate live node status for a local global administrator or an authenticated relay credential",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetNodeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "getNodeStatus"
+      }
+    },
     "/updates/configure": {
       "post": {
         "summary": "Configure the signed update metadata URL and scheduled check interval as a global administrator",
@@ -5510,6 +6227,10 @@
               "failure"
             ],
             "description": "Recorded operation outcome. Rejected, failed and pending cleanup events are failure."
+          },
+          "source": {
+            "type": "string",
+            "description": "Originating hub address for relayed audit actions."
           }
         },
         "additionalProperties": false
@@ -6667,6 +7388,323 @@
             "type": "boolean"
           }
         }
+      },
+      "FleetLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ]
+          },
+          "ipAllow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created": {
+            "type": "integer"
+          },
+          "rotated": {
+            "type": "integer"
+          },
+          "lastUsed": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "ipAllow",
+          "created",
+          "rotated",
+          "lastUsed"
+        ]
+      },
+      "FleetLinkToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "link": {
+            "$ref": "#/components/schemas/FleetLink"
+          },
+          "token": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Shown only once when created or rotated."
+          }
+        },
+        "required": [
+          "link",
+          "token"
+        ]
+      },
+      "FleetSpoke": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "allowHttp": {
+            "type": "boolean"
+          },
+          "caPem": {
+            "type": "string"
+          },
+          "hasCredential": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "integer"
+          },
+          "updated": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "url",
+          "allowHttp",
+          "hasCredential",
+          "created",
+          "updated"
+        ]
+      },
+      "FleetNodeStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "integer"
+          },
+          "health": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "degraded",
+              "unavailable"
+            ]
+          },
+          "environments": {
+            "type": "integer"
+          },
+          "pausedEnvironments": {
+            "type": "integer"
+          },
+          "applications": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "integer"
+          },
+          "unhealthy": {
+            "type": "integer"
+          },
+          "maintenance": {
+            "type": "integer"
+          },
+          "incidents": {
+            "type": "integer"
+          },
+          "checkedAt": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "schema",
+          "health",
+          "environments",
+          "pausedEnvironments",
+          "applications",
+          "running",
+          "unhealthy",
+          "maintenance",
+          "incidents",
+          "checkedAt"
+        ]
+      },
+      "FleetSpokeStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/FleetNodeStatus"
+          },
+          "error": {
+            "type": "string"
+          },
+          "checkedAt": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "url",
+          "online",
+          "checkedAt"
+        ]
+      },
+      "FleetUpdateCheckResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "checkedAt": {
+            "type": "integer"
+          },
+          "nextCheck": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "FleetUpdateCheck": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/FleetUpdateCheckResult"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "result"
+        ]
+      },
+      "FleetUpdateTargetResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "updated",
+              "failed",
+              "paused"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "status"
+        ]
+      },
+      "FleetUpdateSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FleetUpdateTargetResult"
+            }
+          },
+          "updated": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "paused": {
+            "type": "integer"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "results",
+          "updated",
+          "failed",
+          "paused",
+          "complete"
+        ]
       }
     }
   }

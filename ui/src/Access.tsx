@@ -204,6 +204,7 @@ type Event = {
   action: string;
   target: string;
   outcome: string;
+  source?: string;
 };
 type AuditPolicy = { days: number; mode: "keep" | "archive" | "prune" };
 function AuditRetention({
@@ -316,6 +317,7 @@ export function Audit({ session }: { session: Session }) {
               <code>{e.action}</code>
               {e.target}
               <span>{e.outcome}</span>
+              {e.source && <span>from {e.source}</span>}
               <span>{e.time}</span>
             </div>
           ))}

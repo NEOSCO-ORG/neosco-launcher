@@ -1,6 +1,7 @@
 import { Metrics } from "./Metrics";
 import { Diagnostics, LauncherLogs } from "./Diagnostics";
 import { HostService } from "./HostService";
+import { Fleet } from "./Fleet";
 import { RuntimeList } from "./Runtimes";
 import { Updates } from "./Updates";
 import { Traffic } from "./Traffic";
@@ -26,6 +27,7 @@ import {
   Layers3,
   LogOut,
   Monitor,
+  Network,
   Plus,
   Server,
   X,
@@ -34,6 +36,8 @@ import {
   api,
   queries,
   refreshSession,
+  setRemoteLauncher,
+  switchLauncher,
   type Session,
   type Overview,
 } from "./api";
@@ -361,6 +365,19 @@ function MoveBlock({
 export function Workspace({ session }: { session: Session }) {
   const [selected, select] = useState("");
   const [tab, setTab] = useState("Environments");
+  const [launcherKey, setLauncherKey] = useState("");
+  const spokes = useQuery({
+    queryKey: ["fleet-spokes"],
+    queryFn: () =>
+      api<{ key: string; name: string; url: string }[]>("fleet/spokes"),
+    enabled: session.global,
+  });
+  const linked = spokes.data?.find((spoke) => spoke.key === launcherKey);
+  const changeLauncher = async (key: string) => {
+    setLauncherKey(key);
+    select("");
+    await switchLauncher(key);
+  };
   const menus = [
     { name: "Environments", icon: Layers3 },
     ...(session.global
@@ -369,6 +386,7 @@ export function Workspace({ session }: { session: Session }) {
           { name: "Shared secrets", icon: KeyRound },
           { name: "Audit log", icon: History },
           { name: "Public status", icon: Globe },
+          { name: "Fleet", icon: Network },
         ]
       : []),
     ...(session.global ||
@@ -386,10 +404,14 @@ export function Workspace({ session }: { session: Session }) {
   ];
   const logout = useMutation({
     mutationFn: () => api("logout", {}, session.csrf),
-    onSuccess: refreshSession,
+    onSuccess: () => {
+      setRemoteLauncher("");
+      setLauncherKey("");
+      return refreshSession();
+    },
   });
   const { data, error } = useQuery({
-    queryKey: ["overview", session.username],
+    queryKey: ["overview", session.username, launcherKey],
     queryFn: () => api<Overview>("overview"),
   });
   const current = data?.environments.find((e) => e.key === selected);
@@ -437,13 +459,51 @@ export function Workspace({ session }: { session: Session }) {
         <header>
           <div className="flex gap-2 items-center">
             <Monitor size={16} />
-            Local launcher
+            {linked ? "Linked launcher · " + linked.name : "Local launcher"}
             <ChevronRight size={14} />
             {tab}
           </div>
-          <Local />
+          <div className="launcher-controls">
+            {session.global && spokes.data && spokes.data.length > 0 && (
+              <label className="launcher-switch">
+                Launcher
+                <select
+                  aria-label="Active launcher"
+                  value={launcherKey}
+                  onChange={(e) => void changeLauncher(e.target.value)}
+                >
+                  <option value="">Local launcher</option>
+                  {spokes.data.map((spoke) => (
+                    <option key={spoke.key} value={spoke.key}>
+                      {spoke.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {linked ? (
+              <span className="local remote-pill">
+                <i />
+                Remote context
+              </span>
+            ) : (
+              <Local />
+            )}
+          </div>
         </header>
-        <div className="panel">
+        {linked && (
+          <div className="remote-banner" role="status">
+            <strong>Remote launcher</strong>
+            <span>
+              Managing <strong>{linked.name}</strong> through the local hub.
+              Actions are relayed server-side and audited on that node.
+            </span>
+            <button type="button" onClick={() => void changeLauncher("")}>
+              Return to local launcher
+            </button>
+          </div>
+        )}
+        <div className="panel" key={launcherKey || "local"}>
           <Feedback error={error ?? logout.error} />
           {data &&
             (current ? (
@@ -469,6 +529,8 @@ export function Workspace({ session }: { session: Session }) {
               <Audit session={session} />
             ) : tab === "Public status" && session.global ? (
               <PublicStatus session={session} />
+            ) : tab === "Fleet" && session.global ? (
+              <Fleet session={session} />
             ) : tab === "Security" ? (
               <Security session={session} />
             ) : tab === "Installation" ? (

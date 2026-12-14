@@ -141,3 +141,29 @@ operation stops every managed application through the console, API or CLI;
 service uninstall removes only the OS registration and preserves the data
 directory. Service and user mode expose the same management API and console
 capabilities, with the mode difference explained in the Installation panel.
+
+## Fleet relay
+
+Each launcher is an independent node and may act as a hub, a spoke or both.
+The admin listener stays loopback-only; remote relay traffic uses an explicit
+spoke listener configured with `NEOSCO_RELAY_PORT` and HTTPS by default.
+A plain-HTTP exception requires both `NEOSCO_RELAY_TLS=off` and
+`NEOSCO_RELAY_ALLOW_HTTP=1`. Hub-to-spoke connections require HTTPS unless a
+per-link explicit exception is enabled, support optional custom CA
+certificates, and never follow redirects.
+
+Inbound spoke credentials are explicit, shown once, encrypted at rest, and
+revocable or rotatable; an optional IP allowlist bounds hub addresses. The hub
+stores its spoke credentials encrypted and proxies API and streaming traffic
+server-side so credentials never reach browsers. Relayed requests are limited
+to one hop: fleet/proxy and local-credential routes are rejected on the spoke
+and by the hub. The spoke audits each relay action with a recognizable relay
+actor and hub address source. The separate relay surface bypasses public
+application WAF, GeoIP and rate limits, while invalid credentials feed the
+brute-force limiter.
+
+Hub overview queries a live aggregate status endpoint without copying spoke
+state databases. The launcher switcher and persistent remote-context banner
+identify linked operation. Bulk updates orchestrate only explicit launcher
+self-update, one target at a time by default, waiting for readiness and pausing
+remaining targets on failure; there is no bulk application deployment.

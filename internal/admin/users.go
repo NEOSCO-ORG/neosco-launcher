@@ -57,10 +57,12 @@ func (s *Server) configureUser(w http.ResponseWriter, r *http.Request, v session
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Another administrator may have revoked this session while we waited.
-	_, actor, err := s.db.Lookup(v.user)
-	if err != nil || actor.Revision != v.identity.Revision || actor.Disabled || !actor.Global {
-		denied(w)
-		return
+	if !v.relay {
+		_, actor, lookupErr := s.db.Lookup(v.user)
+		if lookupErr != nil || actor.Revision != v.identity.Revision || actor.Disabled || !actor.Global {
+			denied(w)
+			return
+		}
 	}
 	var credentials *state.Account
 	if req.Password != "" {
@@ -68,7 +70,7 @@ func (s *Server) configureUser(w http.ResponseWriter, r *http.Request, v session
 		rand.Read(salt)
 		credentials = &state.Account{Username: req.Username, Salt: salt, Hash: passwordHash(req.Password, salt)}
 	}
-	err = s.db.ConfigureUser(v.user, req.Identity, credentials, req.Create)
+	err := s.db.ConfigureUser(v.user, req.Identity, credentials, req.Create)
 	switch {
 	case errors.Is(err, state.ErrDuplicate):
 		fail(w, 409, "duplicate", "Username already in use.")

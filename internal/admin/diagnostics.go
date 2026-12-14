@@ -156,6 +156,7 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 			checks = append(checks, check("OTLP collector", export.State == "accepted", "Last export accepted.", "Check the HTTPS collector, bearer token and OTLP/HTTP signal support."))
 		}
 	}
+	checks = append(checks, s.fleetChecks(ctx, u.Username)...)
 	return append(checks, s.profileChecks()...)
 }
 func inventoryFailure(name string) diagnostic {

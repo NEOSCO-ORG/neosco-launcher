@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiURL } from "./api";
 type Entry = {
   id: number;
   at: number;
@@ -25,7 +26,7 @@ export function LiveTraffic() {
   const [status, change] = useState("Connecting");
   const [filter, select] = useState("");
   useEffect(() => {
-    const stream = new EventSource("/neosco-launcher/api/v1/traffic/events");
+    const stream = new EventSource(apiURL("traffic/events"));
     stream.onopen = () => change("Connected");
     stream.onerror = () => {
       change(

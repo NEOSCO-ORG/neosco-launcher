@@ -5,7 +5,8 @@ The first development build supports local administrator setup, sign-in, creatin
 environments, assigning roles to users and reviewing the audit log. You can also serve
 static applications and HTTP processes, inspect health and enable maintenance.
 Verified sites and HTTP processes support explicit deployment and rollback.
-Remote access and installers remain on the roadmap.
+Linked launchers can be managed through an explicit fleet relay. Desktop
+shells, installers and additional database engines remain on the roadmap.
 
 ## Run locally
 
@@ -1091,3 +1092,70 @@ the operator to the desktop update path. When
 `NEOSCO_SERVICE_MANAGER` is `systemd`, `launchd` or `windows`, confirmed
 updates restart through that native service manager instead of starting a
 detached child, and the restarted engine re-adopts surviving applications.
+
+
+### Link launchers over the fleet relay
+
+Any launcher can be standalone, a hub, a spoke, or both; no separate hub
+edition is required. The local admin listener remains loopback-only. Remote
+linked-launcher traffic uses an explicit opt-in relay listener on the spoke.
+Set it in the spoke's service unit or environment:
+
+```sh
+NEOSCO_RELAY_PORT=9443
+NEOSCO_RELAY_ADDR=0.0.0.0
+# HTTPS is the default and loads chain.pem and private.key from <data>/tls.
+# For an explicit scoped plain-HTTP exception only:
+# NEOSCO_RELAY_PORT=9443 NEOSCO_RELAY_ADDR=0.0.0.0
+# NEOSCO_RELAY_TLS=off NEOSCO_RELAY_ALLOW_HTTP=1
+```
+
+On the spoke, open **Fleet and linked launchers → Inbound link credentials**
+as a global administrator. Enter a name, maximum relay role (administrator,
+operator or viewer), and an optional IP allowlist (up to 64 addresses or CIDR
+prefixes). The `nsl.…` token is shown once and stored encrypted in the
+launcher vault. Rotating immediately invalidates the old token; revoking
+deletes it. Without an allowlist, any address presenting the token is
+accepted.
+
+On the hub, add a linked launcher under **Linked launchers** with its key,
+display name, base URL, and the one-time credential from the spoke. The hub
+encrypts the stored credential and never returns it to browsers. HTTPS is
+required by default; **Allow plain HTTP for this linked launcher** is an
+explicit per-link exception. Paste one or more PEM certificates under
+**Custom CA certificates** when the spoke uses a private certificate
+authority. Redirects are never followed so credentials cannot leak to
+another origin.
+
+The hub switcher in the top bar selects the local launcher or any configured
+linked launcher. A persistent high-contrast remote-context banner identifies
+the selected spoke, and all management API calls and live streams are proxied
+server-side through the hub using its stored credential. Credentials are
+never sent to the browser. **Return to local launcher** restores the local
+context. The linked launcher's environments, applications, logs, metrics
+and other console pages use the same management capabilities as the local
+launcher according to the relay credential's role.
+
+Relay requests are limited to one hop. A relayed request cannot invoke fleet
+management, proxy routes, local-credential endpoints, authentication setup or
+TOTP routes. The separate relay listener never passes through public
+application WAF, GeoIP or application rate limits. Invalid relay credentials
+are rate-limited and feed the same five-attempt lockout protection, and every
+relay request is audited on the spoke as `fleet.relay` with an actor such as
+`relay:alex@192.0.2.10` plus the hub address in the audit `source` field.
+Mutations retain the same recognizable relay actor. The hub never copies the
+spoke state database; **Refresh status** fetches live version, health,
+environment/application counts, maintenance and incident totals from
+`GET /api/v1/node-status`. Diagnostics include a live check per linked
+launcher.
+
+**Bulk launcher updates** on the Fleet page explicitly check signed update
+metadata and apply one selected launcher version sequentially. Each spoke
+verifies, self-checks and rolls back independently through its own update
+path; the hub waits for each target to report readiness before moving to the
+next and marks remaining targets paused after a failure. There is no bulk
+application deployment. The relay API endpoints are documented in the
+embedded OpenAPI contract, including `GET/POST /api/v1/fleet/proxy/{key}/{path...}`,
+`/api/v1/fleet/spokes*`, `/api/v1/fleet/links*`, `/api/v1/fleet/overview`,
+`/api/v1/fleet/updates/check`, `/api/v1/fleet/updates/apply` and
+`/api/v1/node-status`.

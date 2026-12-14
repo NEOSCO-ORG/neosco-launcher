@@ -1055,3 +1055,61 @@ browser Host service panel and startup selector. Linux cross-checks also
 compile the Windows and macOS service files. Real systemd, launchd and Windows
 SCM host-service installation remains a platform-specific manual acceptance
 check; no claim is made that those managers were exercised in this container.
+
+## Fleet relay and linked launchers
+
+Schema 42 adds `fleet_links` (inbound spoke credentials, role, optional IP
+allowlist, timestamps), `fleet_spokes` (hub links with URL, scoped plain-HTTP
+flag and optional custom CA PEM) and an audit `source` column. Relay
+credentials and hub-stored spoke credentials are sealed in the vault under
+`fleet-link/<id>/token` and `fleet-spoke/<key>/credential`; metadata APIs and
+browser responses never return stored values. Creation and rotation return
+the one-time `nsl.<id>.<secret>` token once; revocation invalidates it
+immediately. Every vault key rotation re-encrypts these credentials.
+
+The spoke relay listener is opt-in via `NEOSCO_RELAY_PORT` (optional
+`NEOSCO_RELAY_ADDR`, default loopback) and uses the launcher certificate in
+`<data>/tls` by default. Plain HTTP requires both `NEOSCO_RELAY_TLS=off` and
+`NEOSCO_RELAY_ALLOW_HTTP=1`. `admin.Server.RelayHandler` authenticates the
+`X-Neosco-Relay-Key` header, enforces the credential IP allowlist, limits
+relayed requests to one hop, rejects all fleet management/proxy paths and
+local-credential/auth routes, builds a relay actor identity
+`relay:<hub-user>@<hub-ip>`, and dispatches the regular management API with
+CSRF exempt only for the relay identity. Invalid credentials feed a per-IP
+five-attempt lockout. Each relayed request appends a `fleet.relay` (or
+failure/chain) audit record with actor and source; ordinary mutations use the
+same relay actor. The dedicated listener bypasses public application WAF,
+GeoIP and rate admission.
+
+Hub APIs (`GET/POST fleet/spokes*`, `fleet/links*`, `fleet/overview`,
+`fleet/updates/check`, `fleet/updates/apply`, `GET/POST
+fleet/proxy/{key}/{path...}`) are global-administrator only. Transport
+validation requires HTTPS unless the per-link explicit HTTP exception is set
+and validates optional CA PEM into the system root pool; redirects are
+disabled. The proxy forwards only JSON/event-stream requests and safe
+response headers, streams with flushing, and translates spoke 401 into a
+local 502 so the hub session is not logged out. Live overview concurrently
+fetches `node-status` aggregate version, schema, health, environment/app
+counts, running/unhealthy/maintenance and incident counts; the hub stores no
+spoke state. Diagnostics adds a `Linked launcher · <name>` check. Bulk update
+checks metadata per selected spoke, applies one target at a time with
+explicit confirmation, polls target node status for readiness before the
+next target, and pauses remaining targets after a failure; each spoke runs
+its own signed update/self-check/rollback path. No bulk application
+deployment exists.
+
+The console adds a Fleet page for hub links, one-time inbound credentials
+(create/rotate/revoke and optional allowlist), role summary (standalone, hub,
+spoke, hub and spoke), live status and bulk updates. The top bar launcher
+switcher routes non-fleet API calls and EventSource streams through the hub
+proxy and shows a persistent high-contrast remote-context banner with a
+return-to-local action. Tests cover vault encryption, rotation, revocation,
+IP allowlist, role checks, HTTPS enforcement, explicit HTTP exception, custom
+CA TLS, no-redirect handling, API and streaming proxy, remote-context banner
+and one-time token UI, live overview without state copy, diagnostics,
+relay actor/source auditing, spoke invalid-credential lockout, depth-1
+chaining rejection, public traffic-policy bypass, bulk update ordering,
+pause-on-failure, readiness timeout and independent failure reporting.
+Real cross-host deployment over a platform TLS listener remains a manual
+acceptance check; the automated relay tests use real loopback HTTP/TLS
+listeners.

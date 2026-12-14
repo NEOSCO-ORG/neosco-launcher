@@ -77,14 +77,14 @@ func (s *Store) pruneAuditBatch(now time.Time) (int, error) {
 		return 0, nil
 	}
 	cutoff := now.UTC().AddDate(0, 0, -p.Days).Format(time.DateTime)
-	rows, err := tx.Query("SELECT id,occurred_at,actor,action,target,outcome FROM audit WHERE occurred_at<? ORDER BY occurred_at,id LIMIT 1000", cutoff)
+	rows, err := tx.Query("SELECT id,occurred_at,actor,action,target,outcome,source FROM audit WHERE occurred_at<? ORDER BY occurred_at,id LIMIT 1000", cutoff)
 	if err != nil {
 		return 0, err
 	}
 	var events []archiveRow
 	for rows.Next() {
 		var row archiveRow
-		if err = rows.Scan(&row.ID, &row.Time, &row.Actor, &row.Action, &row.Target, &row.Outcome); err != nil {
+		if err = rows.Scan(&row.ID, &row.Time, &row.Actor, &row.Action, &row.Target, &row.Outcome, &row.Source); err != nil {
 			rows.Close()
 			return 0, err
 		}

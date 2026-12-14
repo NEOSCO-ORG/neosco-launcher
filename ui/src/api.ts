@@ -26,6 +26,37 @@ export type Overview = {
 export const queries = new QueryClient({
   defaultOptions: { queries: { retry: false } },
 });
+let remoteLauncher = "";
+function localRoute(route: string) {
+  return (
+    route === "session" ||
+    route === "login" ||
+    route === "setup" ||
+    route === "logout" ||
+    route === "login-link" ||
+    route === "fleet" ||
+    route.startsWith("fleet/") ||
+    route === "totp" ||
+    route.startsWith("totp/")
+  );
+}
+export function apiURL(route: string) {
+  const prefix =
+    remoteLauncher && !localRoute(route)
+      ? "fleet/proxy/" + encodeURIComponent(remoteLauncher) + "/"
+      : "";
+  return "/neosco-launcher/api/v1/" + prefix + route;
+}
+export function setRemoteLauncher(key: string) {
+  remoteLauncher = key;
+}
+export async function switchLauncher(key: string) {
+  remoteLauncher = key;
+  await queries.resetQueries({
+    predicate: (q) =>
+      q.queryKey[0] !== "session" && q.queryKey[0] !== "fleet-spokes",
+  });
+}
 export async function api<T>(
   route: string,
   body?: unknown,
@@ -33,7 +64,7 @@ export async function api<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const r = await fetch(
-    "/neosco-launcher/api/v1/" + route,
+    apiURL(route),
     body === undefined
       ? {}
       : {
@@ -55,6 +86,14 @@ export async function api<T>(
 }
 export async function refreshSession() {
   await queries.cancelQueries();
+  // Unmount the signed-in workspace before dropping its cached queries so
+  // active observers cannot immediately refetch with stale or missing cookies.
+  queries.setQueryData<Session>(["session"], (current) =>
+    current
+      ? { ...current, username: "", global: false, roles: {}, csrf: "" }
+      : current,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
   queries.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
   await queries.invalidateQueries({ queryKey: ["session"] });
 }

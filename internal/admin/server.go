@@ -40,6 +40,7 @@ type session struct {
 	identity   state.Identity
 	user, csrf string
 	until      time.Time
+	relay      bool
 }
 
 type attempts struct {
@@ -60,6 +61,7 @@ type Server struct {
 	updateSelfCheck       func(ctx context.Context, staged, version string) error
 	updateServiceManager  string
 	updateWatchdogSeconds int
+	fleetReadyTimeout     time.Duration
 	serviceManager        string
 	serviceExe            string
 	serviceDataDir        string
@@ -135,6 +137,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("GET "+api+"overview", s.protect(s.overview))
 	s.registerDatabases()
 	s.registerAlerts()
+	s.registerFleet()
 	sources := api + "environments/{key}/sources"
 	s.handleAPI("GET "+sources, s.protect(s.sources))
 	s.handleAPI("POST "+sources, s.protect(s.saveSource))
@@ -203,6 +206,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case api + "environments/import":
 			limit = 1 << 20
 		}
+		if strings.HasPrefix(r.URL.Path, api+"fleet/proxy/") {
+			limit = 2 << 20
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
 	s.routes.ServeHTTP(w, r)
@@ -229,6 +235,9 @@ func decode(w http.ResponseWriter, r *http.Request, body any) bool {
 }
 
 func (s *Server) current(r *http.Request) session {
+	if relay, ok := r.Context().Value(relayContextKey{}).(session); ok {
+		return relay
+	}
 	c, err := r.Cookie(s.cookie)
 	if err != nil {
 		return session{}
@@ -256,7 +265,7 @@ func (s *Server) protect(next func(http.ResponseWriter, *http.Request, session))
 			fail(w, 401, "unauthorized", "Sign in to continue.")
 			return
 		}
-		if r.Method == "POST" && !same(r.Header.Get("X-CSRF-Token"), v.csrf) {
+		if r.Method == "POST" && !v.relay && !same(r.Header.Get("X-CSRF-Token"), v.csrf) {
 			fail(w, 403, "csrf", "Reload the console and try again.")
 			return
 		}
