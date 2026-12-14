@@ -150,7 +150,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		limit := int64(8192)
-		if r.URL.Path == api+"environments/import" {
+		switch r.URL.Path {
+		case api + "error-pages":
+			// One template byte can take six bytes in JSON, plus the revision and scope.
+			limit = 64 << 10
+		case api + "environments/import":
 			limit = 1 << 20
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)

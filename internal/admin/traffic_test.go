@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
@@ -62,4 +63,31 @@ func TestPolicyAuthorization(t *testing.T) {
 			request(t, s, "overview", "", user, token, 200)
 		}
 	}
+}
+
+func TestPageSizeAfterDecoding(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	res := request(t, s, "error-pages", `{"action":"inspect","status":404}`, owner, csrf, 200)
+	var page traffic.PageView
+	if json.Unmarshal(res.Body.Bytes(), &page) != nil {
+		t.Fatal("page")
+	}
+	send := func(content string, want int) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"action": "preview", "status": 404, "settings": map[string]string{"template": content}, "revision": page.Revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request(t, s, "error-pages", string(raw), owner, csrf, want)
+	}
+	send(strings.Repeat("&", 8192), 200)
+	send(strings.Repeat("é", 4096), 200)
+	send(strings.Repeat("é", 4096)+"x", 400)
+	request(t, s, "traffic", strings.Repeat(" ", 8192)+`{"action":"inspect"}`, owner, csrf, 400)
 }

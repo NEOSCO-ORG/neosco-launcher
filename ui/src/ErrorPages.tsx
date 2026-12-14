@@ -113,6 +113,7 @@ function Editor({
     },
   });
   const view = edit.data ?? current;
+  const bytes = new TextEncoder().encode(draft.template).length;
   const dirty =
     draft.template !== current.saved.template ||
     draft.intercept !== current.saved.intercept;
@@ -124,7 +125,7 @@ function Editor({
             HTML template
             <textarea
               rows={7}
-              maxLength={8192}
+              aria-invalid={bytes > 8192}
               placeholder="Leave blank to inherit"
               disabled={edit.isPending}
               value={draft.template}
@@ -136,8 +137,14 @@ function Editor({
           </label>
           <p className="hint">
             Use {"{{status}}, {{title}} and {{message}}"} with h1, h2, p,
-            strong, em and br. Tags cannot have attributes. Limit 8 KiB.
+            strong, em and br. Tags cannot have attributes. {bytes} / 8192 UTF-8
+            bytes.
           </p>
+          {bytes > 8192 && (
+            <p role="alert">
+              Shorten the template by at least {bytes - 8192} bytes.
+            </p>
+          )}
           {status === 503 && (
             <p>
               During maintenance, {"{{title}}"} reads “Maintenance in progress”.
@@ -172,13 +179,13 @@ function Editor({
       </div>
       <div className="actions">
         <button
-          disabled={edit.isPending}
+          disabled={edit.isPending || bytes > 8192}
           onClick={() => edit.mutate("preview")}
         >
           Preview page
         </button>
         <button
-          disabled={!dirty || edit.isPending}
+          disabled={!dirty || edit.isPending || bytes > 8192}
           className="primary"
           onClick={() => edit.mutate("save")}
         >

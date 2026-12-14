@@ -611,3 +611,9 @@ restores. Logs contain fixed operation names, severity, identifiers and
 status. Tests use a local TLS endpoint and decode all three protobuf signal
 types. No external collector was contacted. Application-side exporter
 injection and instrumentation for future update operations remain pending.
+
+## Template size limits
+
+The error page editor counts UTF-8 bytes. The API accepts a 64 KiB JSON
+envelope so escaping cannot consume the 8 KiB decoded template allowance.
+Boundary tests cover escaped characters and multibyte text.

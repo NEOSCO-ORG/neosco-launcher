@@ -171,6 +171,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "SecOps" }).click();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await page.getByRole("button", { name: "Error pages" }).click();
+      await page.getByLabel("HTML template").fill("é".repeat(4097));
+      await expect(
+        page.getByRole("button", { name: "Save page" }),
+      ).toBeDisabled();
+      await expect(
+        page.getByText("Shorten the template by at least 2 bytes."),
+      ).toBeVisible();
       await page
         .getByLabel("HTML template")
         .fill("<h1>Missing {{status}}</h1>");
