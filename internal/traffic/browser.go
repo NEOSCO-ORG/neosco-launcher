@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -118,4 +119,9 @@ func (p *policy) permitPreflight(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Access-Control-Allow-Methods", requested)
 	w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization")
 	return true
+}
+
+func (a *Admission) BypassesWindow(r *http.Request) bool {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	return err == nil && contains(a.policy.bypass, peer.Addr().Unmap())
 }

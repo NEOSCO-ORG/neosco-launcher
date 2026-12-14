@@ -156,7 +156,9 @@ func (s *Store) Remind(now time.Time) error {
  SELECT t.name,'reminder',i.id FROM alert_targets t JOIN incidents i ON i.resolved=0
  WHERE (t.environment IS NULL OR t.environment=i.environment) AND (t.critical=0 OR i.critical=1)
  AND i.acknowledged='' AND i.muted<=? AND i.reminder<=?
- AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.environment=i.environment AND a.key=i.app AND (a.maintenance OR a.active IS NULL))`, now.Unix(), now.Unix())
+ AND (i.reason!='Application health check failed' OR (
+ NOT EXISTS (SELECT 1 FROM applications a WHERE a.environment=i.environment AND a.key=i.app AND (a.maintenance OR a.active IS NULL))
+ AND NOT EXISTS (SELECT 1 FROM maintenance_windows w WHERE w.environment=i.environment AND (w.app='' OR w.app=i.app) AND w.starts<=?)))`, now.Unix(), now.Unix(), now.Unix())
 	if err != nil {
 		return err
 	}

@@ -56,6 +56,10 @@ const fields = {
     "Denied paths",
     "One rule per line, relative to the app root. Use prefix:/private, glob:/*.tmp or regex:^/draft$.",
   ],
+  maintenanceBypass: [
+    "Scheduled maintenance exceptions",
+    "One IP or CIDR per line. Manual holds and other security policies still apply.",
+  ],
   manageCors: [
     "Manage CORS",
     "Use the launcher origin list and remove upstream CORS permissions. Leave disabled to use the application policy.",

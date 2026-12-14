@@ -20,6 +20,7 @@ import (
 )
 
 type Host struct {
+	windows     []state.Window
 	Traffic     *traffic.Engine
 	dedicatedMu sync.Mutex
 	dedicated   map[int]*http.Server
@@ -56,9 +57,12 @@ func New(db *state.Store, addr string) (*Host, error) {
 			}
 			h.requests[a.Prefix()] = new(sync.WaitGroup)
 		}
-		if a.Active != nil {
+		if a.Active != nil || a.Maintenance {
 			h.routes[a.Prefix()] = a
 		}
+	}
+	if err = h.refreshWindows(); err != nil {
+		return nil, err
 	}
 	return h, h.RefreshRoutes()
 }
@@ -109,6 +113,16 @@ func (h *Host) Change(actor, env, key, action string) error {
 		}
 		if (a.Desired.Release != nil || a.Desired.Path == "") && (action == "start" || action == "reload") {
 			return ErrAction
+		}
+		if a.Active == nil && (action == "hold" || action == "resume") {
+			if a.Maintenance == (action == "hold") {
+				return ErrAction
+			}
+			a.Maintenance = action == "hold"
+			if err = h.db.Transition(actor, a, action); err != nil {
+				return err
+			}
+			return h.activate(actor, a, action)
 		}
 		if a.Desired.Kind == "process" {
 			switch action {
@@ -288,12 +302,16 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	}
 	prefix := route.id
 	a, ok := h.routes[prefix]
+	if !ok && prefix != "" {
+		a.Environment, a.Key, _ = strings.Cut(strings.Trim(prefix, "/"), "/")
+	}
+	scheduled, _ := h.scheduled(a.Environment, a.Key, time.Now().Unix())
 	if group := h.requests[prefix]; group != nil && ok {
 		group.Add(1)
 		defer group.Done()
 	}
 	h.routesMu.RUnlock()
-	if !ok {
+	if !ok && !scheduled {
 		http.NotFound(w, r)
 		return
 	}
@@ -302,8 +320,12 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	defer admission.Close()
-	if a.Maintenance {
+	if a.Maintenance || scheduled && !admission.BypassesWindow(r) {
 		maintenance(w, r)
+		return
+	}
+	if a.Active == nil {
+		http.NotFound(w, r)
 		return
 	}
 	if route.redirect {
@@ -421,7 +443,11 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 	prefix := a.Prefix()
 	prior := h.requests[prefix]
 	if a.Active == nil {
-		delete(h.routes, prefix)
+		if a.Maintenance {
+			h.routes[prefix] = a
+		} else {
+			delete(h.routes, prefix)
+		}
 		delete(h.requests, prefix)
 	} else {
 		h.routes[prefix] = a

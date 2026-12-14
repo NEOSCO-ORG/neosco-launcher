@@ -259,6 +259,17 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await (await page.request.get(target)).text()).toEqual(
         "local fixture",
       );
+      await page.getByRole("button", { name: "Schedule downtime" }).click();
+      await page.getByRole("button", { name: "Schedule window" }).click();
+      await expect(
+        page.getByText("Entire environment · Active now"),
+      ).toBeVisible();
+      expect((await page.request.get(target)).status()).toBe(503);
+      await page.getByRole("button", { name: "Cancel window" }).click();
+      await expect(
+        page.getByText("Entire environment · Active now"),
+      ).toHaveCount(0);
+      expect((await page.request.get(target)).status()).toBe(200);
       await page.getByRole("button", { name: "Maintenance" }).click();
       await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
       expect((await page.request.get(target)).status()).toBe(503);

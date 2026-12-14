@@ -118,7 +118,9 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 			key := app.Environment + "/" + app.Key
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Temporary traffic ban", Critical: true}, bans[key], now)
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "WAF detection burst"}, bursts[key], now)
-			if app.Maintenance || app.Active == nil {
+			scheduled, waiting := s.host.Scheduled(app.Environment, app.Key)
+			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Maintenance waiting for readiness", Critical: true}, waiting, now)
+			if app.Maintenance || scheduled || app.Active == nil {
 				continue
 			}
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, !s.host.Healthy(app), now)

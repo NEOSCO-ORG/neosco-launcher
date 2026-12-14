@@ -14,6 +14,7 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("POST "+api+"environments/{key}/maintenance", s.protect(s.maintenanceWindow))
 	s.handleAPI("GET "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("POST "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("GET "+api+"traffic/events", s.protect(s.trafficEvents))
@@ -49,7 +50,8 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	environmentRoute := s.host.Route(env, "")
 	for _, a := range apps {
 		appRoute := s.host.Route(env, a.Key)
-		row := map[string]any{"route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
+		scheduled, waiting := s.host.Scheduled(env, a.Key)
+		row := map[string]any{"scheduled": scheduled, "waiting": waiting, "route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
 		if s.host.TLS.Allows(appRoute.Domain) {
 			row["tlsDomain"] = appRoute.Domain
 		} else if s.host.TLS.Allows(environmentRoute.Domain) {
@@ -87,7 +89,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		result = append(result, row)
 	}
-	payload := map[string]any{"apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
+	payload := map[string]any{"windows": s.host.Windows(env), "apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
 	if v.identity.Global {
 		missing, err := s.db.Missing(env)
 		if err != nil {

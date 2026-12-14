@@ -480,3 +480,17 @@ CORS apply before dispatch. Managed CORS strips upstream access-control
 headers, varies by Origin, and only echoes exact allowed origins. Tests
 cover accepted and rejected preflights, conflicting upstream headers,
 request concurrency, release of capacity and sibling isolation.
+
+## Scheduled maintenance
+
+Schema 25 persists environment and application windows separately from
+manual and deployment holds. Group scheduling is atomic. At expiry, a single
+transaction replaces the window with individual holds for unavailable apps.
+A background check releases each when ready. Stopped apps support manual
+holds and scheduled maintenance responses. A blocked end raises an incident
+if still present at the next alert check.
+
+Tests cover invalid ranges, atomic selection, operator permissions, restart,
+overlap, independent manual holds, address exceptions, stopped applications,
+readiness failure and recovery, and the explicit override. The browser checks
+that an active window serves HTTP 503 and cancellation reopens the route.

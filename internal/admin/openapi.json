@@ -675,6 +675,32 @@
                           }
                         }
                       }
+                    },
+                    "windows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "starts": {
+                            "type": "integer"
+                          },
+                          "ends": {
+                            "type": "integer"
+                          },
+                          "environment": {
+                            "type": "string"
+                          },
+                          "app": {
+                            "type": "string"
+                          },
+                          "waiting": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
                     }
                   },
                   "additionalProperties": false
@@ -2616,6 +2642,91 @@
         },
         "operationId": "removeBan"
       }
+    },
+    "/environments/{key}/maintenance": {
+      "post": {
+        "summary": "Schedule, cancel or override a maintenance window",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false,
+                "description": "Schedule with Unix seconds and either all or a list of application keys. Cancel or override by window ID. Override requires administrator access.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "starts": {
+                    "type": "integer"
+                  },
+                  "ends": {
+                    "type": "integer"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "schedule",
+                      "cancel",
+                      "override"
+                    ]
+                  },
+                  "all": {
+                    "type": "boolean"
+                  },
+                  "apps": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "maintenanceWindow"
+      }
     }
   },
   "components": {
@@ -2889,6 +3000,12 @@
           "tlsDomain": {
             "type": "string",
             "description": "Approved TLS hostname selected for this route."
+          },
+          "scheduled": {
+            "type": "boolean"
+          },
+          "waiting": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -3369,6 +3486,12 @@
             "minimum": 256,
             "maximum": 32768,
             "default": 32768
+          },
+          "maintenanceBypass": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

@@ -445,3 +445,22 @@ The launcher handles preflight checks locally. The method list defaults to
 GET, HEAD and POST for preflight. Supported request headers are Accept,
 Content-Type and Authorization. Credentialed browser requests are not
 enabled. Keep application authentication and CSRF checks in place.
+
+### Schedule downtime
+
+Open an environment and choose **Schedule downtime**. Enter the start and
+end in the displayed local time zone. Select the entire environment or
+individual applications. Environment windows also cover apps added during
+the window. The launcher stores absolute instants and checks the start on
+each request, including for stopped applications.
+
+At the scheduled end, each healthy application reopens unless another
+hold still applies. An unavailable application stays in maintenance and
+is checked again every five seconds. Administrators can use **Override
+readiness** to remove just that hold. This action is audited and never starts
+an application. Manual holds remain independent.
+
+Administrators can configure **Scheduled maintenance exceptions** in SecOps
+for approved addresses. Verify the trusted proxy settings first. These
+exceptions do not bypass a manual hold, public access controls or application
+authentication.

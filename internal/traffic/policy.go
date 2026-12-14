@@ -20,6 +20,7 @@ import (
 )
 
 type Settings struct {
+	Bypass         []string `json:"maintenanceBypass"`
 	InFlight       int      `json:"inFlight"`
 	HeaderBytes    int      `json:"headerBytes"`
 	ReadSeconds    int      `json:"readSeconds"`
@@ -82,10 +83,10 @@ type Engine struct {
 type policy struct {
 	rules []rule
 	Settings
-	Invalid              bool
-	trusted, allow, deny []netip.Prefix
-	paths                []func(string) bool
-	rateScope            string
+	Invalid                      bool
+	trusted, allow, deny, bypass []netip.Prefix
+	paths                        []func(string) bool
+	rateScope                    string
 }
 
 var ErrRevision = errors.New("policy changed, inspect it again")
@@ -93,7 +94,7 @@ var ErrPolicy = errors.New("check the address ranges, methods, path rules and li
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -142,6 +143,9 @@ func compile(s Settings) (*policy, error) {
 		return nil, ErrPolicy
 	}
 	var err error
+	if p.bypass, err = prefixes(s.Bypass); err != nil {
+		return nil, err
+	}
 	if p.trusted, err = prefixes(s.Trusted); err != nil {
 		return nil, err
 	}
@@ -251,6 +255,9 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return p, v
 }
 func weaker(old, next Settings) bool {
+	if !slices.Equal(old.Bypass, next.Bypass) {
+		return true
+	}
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}

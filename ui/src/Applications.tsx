@@ -1,3 +1,4 @@
+import { Maintenance, type WindowEntry } from "./Maintenance";
 import { Databases } from "./Databases";
 import { Grants } from "./SharedSecrets";
 import { Deployment, type HistoryEntry, type Approval } from "./Deployment";
@@ -40,6 +41,8 @@ type App = {
   kind: string;
   running: boolean;
   maintenance: boolean;
+  scheduled: boolean;
+  waiting: boolean;
   healthy: boolean;
   pending: boolean;
   desired?: Config;
@@ -545,14 +548,22 @@ function Item({
         <h2>
           {app.key} {app.version && <small>· {app.version}</small>}
         </h2>
-        <strong className={app.healthy && !app.maintenance ? "healthy" : ""}>
-          {!app.running
-            ? "Stopped"
-            : app.maintenance
-              ? "Maintenance"
-              : app.healthy
-                ? "Healthy"
-                : "Unavailable"}
+        <strong
+          className={
+            app.healthy && !app.maintenance && !app.scheduled ? "healthy" : ""
+          }
+        >
+          {app.waiting
+            ? "Waiting for readiness"
+            : app.scheduled
+              ? "Scheduled maintenance"
+              : !app.running
+                ? "Stopped"
+                : app.maintenance
+                  ? "Maintenance"
+                  : app.healthy
+                    ? "Healthy"
+                    : "Unavailable"}
         </strong>
       </div>
       <div className="flex gap-2 items-center">
@@ -608,6 +619,11 @@ function Item({
         </p>
       )}
       <div className="flex gap-2 flex-wrap">
+        {canControl &&
+          !app.running &&
+          (app.maintenance
+            ? change("resume", "Remove hold")
+            : change("hold", "Hold while stopped"))}
         {canControl &&
           (app.running ? (
             <>
@@ -706,6 +722,7 @@ export function Applications({
       api<{
         route: Route;
         apps: App[];
+        windows: WindowEntry[];
         missing?: { app: string; name: string }[];
         address: string;
         tls: {
@@ -798,6 +815,14 @@ export function Applications({
             </p>
           ))}
         </section>
+      )}
+      {data && (
+        <Maintenance
+          environment={env.key}
+          session={session}
+          apps={data.apps}
+          windows={data.windows}
+        />
       )}
       {data?.apps.length === 0 && (
         <div className="empty">
