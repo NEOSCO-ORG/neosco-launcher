@@ -19,12 +19,13 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 2
+	SchemaVersion = 3
 )
 
 type Store struct {
-	db   *sql.DB
-	lock *flock.Flock
+	vault vault
+	db    *sql.DB
+	lock  *flock.Flock
 }
 
 func Open(dir, seedPort string) (*Store, error) {
@@ -74,6 +75,9 @@ func Open(dir, seedPort string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	if err = store.initialize(fresh, seedPort); err != nil {
 		return nil, fmt.Errorf("initialize state: %w", err)
+	}
+	if err = store.loadVault(dir); err != nil {
+		return nil, err
 	}
 	ok = true
 	return store, nil

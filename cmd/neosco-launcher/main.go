@@ -56,9 +56,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|rotate-key] [--data-dir DIRECTORY] | version")
 		return nil
-	case "serve", "setup-code":
+	case "serve", "setup-code", "rotate-key":
 	default:
 		return errors.New("unknown command, see --help")
 	}
@@ -78,6 +78,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		*dir = filepath.Join(config, "neosco-launcher", "v1")
+	}
+	if command == "rotate-key" {
+		if _, err := os.Stat(filepath.Join(*dir, "state.db")); err != nil {
+			return errors.New("choose an existing data directory")
+		}
+		db, err := state.Open(*dir, "")
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		if db.ExternalKey() {
+			return errors.New("an external master key is configured")
+		}
+		return db.RotateKey("local-console")
 	}
 	path := filepath.Join(*dir, "runtime.json")
 	if command == "setup-code" {

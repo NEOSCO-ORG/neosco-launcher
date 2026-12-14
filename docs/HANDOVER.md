@@ -59,18 +59,32 @@ can read GET `audit` across the installation. This returns the latest 200 events
 from the last 50,000 entries, pruned on insert after 90 days.
 All POST requests require a matching browser origin and JSON content type.
 
+## Encryption
+
+Schema 3 stores encrypted fields separately from account hashes. The engine
+generates an owner-only master key in its private data directory. To supply
+an external key instead, set `NEOSCO_MASTER_KEY_FILE` at initialization and
+on every start. Use an owner-only regular file containing 32 random bytes in
+standard Base64. A missing or incorrect key blocks startup.
+
+Stop the engine and run `neosco-launcher rotate-key` to replace a local key.
+The engine writes the next generation before switching all records in one
+transaction and removing the previous key. External keys cannot be rotated
+by this command. Keep the matching key protected with any offline state copy.
+Losing it makes that copy unusable. A failed rotation may leave an unused key
+file. Windows installations must restrict the data directory ACL separately.
+
 ## Verification record
 
 Linux x86_64 local checks exercised the Go tests with the race detector, the
 embedded production console in Chromium, a narrow viewport, persistence on
 restart, invalid setup attempts, occupied port fallback and rejection of an
-unrelated database. The Windows x86_64 and macOS arm64 binaries were
-cross-compiled only. Native account permissions, native execution and hosted
-CI results need separate verification. No release was produced.
+unrelated database. Hosted checks at `2669080` passed on Linux, macOS and Windows, including
+occupied port fallback. Native account permissions still need verification. No release was produced.
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with TOTP, encrypted secrets, recovery and API
+Continue [Milestone 1](ROADMAP.md) with TOTP, secret assignment, recovery and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks and a viewer signing in after restart in Chromium.
