@@ -8,17 +8,18 @@ import (
 )
 
 type Config struct {
-	Package         string   `json:"package,omitempty"`
-	ReleaseParallel bool     `json:"releaseParallel,omitempty"`
-	Parallel        bool     `json:"parallel,omitempty"`
-	Release         *Release `json:"release,omitempty"`
-	Args            []string `json:"args,omitempty"`
-	Probe           string   `json:"probe,omitempty"`
-	Health          string   `json:"health,omitempty"`
-	Kind            string   `json:"kind"`
-	Path            string   `json:"path"`
-	API             string   `json:"api,omitempty"`
-	SPA             bool     `json:"spa,omitempty"`
+	Logging         *LogPolicy `json:"logging,omitempty"`
+	Package         string     `json:"package,omitempty"`
+	ReleaseParallel bool       `json:"releaseParallel,omitempty"`
+	Parallel        bool       `json:"parallel,omitempty"`
+	Release         *Release   `json:"release,omitempty"`
+	Args            []string   `json:"args,omitempty"`
+	Probe           string     `json:"probe,omitempty"`
+	Health          string     `json:"health,omitempty"`
+	Kind            string     `json:"kind"`
+	Path            string     `json:"path"`
+	API             string     `json:"api,omitempty"`
+	SPA             bool       `json:"spa,omitempty"`
 }
 type Process struct {
 	Job        string

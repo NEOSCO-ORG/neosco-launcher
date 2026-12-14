@@ -203,8 +203,14 @@ Run the launcher under a dedicated unprivileged account. A global administrator
 can execute programs with that account's permissions. This is not a sandbox.
 The executable's parent directory is the working directory. Keep credentials
 out of arguments and application output. Operators can read the last 64 KiB of
-combined stdout and stderr. The launcher keeps five compressed
-archives and rotates the active log at 50 MiB.
+combined stdout and stderr. By default the launcher rotates the active
+log at 50 MiB and keeps five compressed archives.
+
+Open **View logs → Log rotation** as a global administrator to change the
+file size (1–1024 MiB), archive count (1–50) or compression. Settings apply
+to the next process start. On rotation the launcher retains the newest
+archives across both formats and removes excess files for that log. Each
+parallel instance has a separate log. Existing archives keep their format.
 
 Use **Start** to run a process. A normal launcher restart leaves it running.
 The launcher checks process identity before proxying or stopping. If both

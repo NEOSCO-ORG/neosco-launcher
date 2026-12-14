@@ -85,7 +85,7 @@ func checkProcess(c state.Config) error {
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
 		return ErrConfiguration
 	}
-	if !state.ValidProbe(c.Probe, c.Health) {
+	if !c.LogPolicy().Valid() || !state.ValidProbe(c.Probe, c.Health) {
 		return ErrConfiguration
 	}
 	for _, arg := range c.Args {
@@ -201,7 +201,7 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 			os.RemoveAll(dir)
 		}
 	}()
-	f, err := logPipe(log, values)
+	f, err := logPipe(log, values, a.Desired.LogPolicy())
 	if err != nil {
 		return err
 	}
@@ -425,4 +425,12 @@ func (h *Host) SetExecutable(actor, env, key, path string) error {
 		return err
 	}
 	return h.db.SetExecutable(actor, env, key, path)
+}
+
+func (h *Host) SetLogging(actor, env, key string, p state.LogPolicy) error {
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	return h.db.SetLogging(actor, env, key, p)
 }

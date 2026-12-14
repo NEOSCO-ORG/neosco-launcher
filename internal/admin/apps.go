@@ -40,6 +40,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	path := api + "environments/{key}/apps"
+	s.handleAPI("POST "+path+"/{app}/logging", s.global(s.logging))
 	s.handleAPI("POST "+path+"/{app}/supervision", s.global(s.supervision))
 	s.handleAPI("POST "+path+"/{app}/secrets", s.global(s.secret))
 	s.handleAPI("GET "+path+"/{app}/logs", s.protect(s.logs))
@@ -300,6 +301,22 @@ func (s *Server) supervision(w http.ResponseWriter, r *http.Request, v session) 
 		return
 	}
 	if err := s.host.SetSupervision(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) logging(w http.ResponseWriter, r *http.Request, v session) {
+	var p state.LogPolicy
+	if !decode(w, r, &p) {
+		return
+	}
+	if !p.Valid() {
+		fail(w, 400, "logging", "Choose 1–1024 MiB per file and 1–50 retained archives.")
+		return
+	}
+	if err := s.host.SetLogging(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {
 		appError(w, err)
 		return
 	}

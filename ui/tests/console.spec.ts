@@ -413,6 +413,13 @@ test("embedded console runs offline, protects setup and persists the environment
       pid = await (await page.request.get(processURL!)).text();
       expect(pid).toMatch(/^\d+$/);
       await service.getByRole("button", { name: "View logs" }).click();
+      await service.getByText(/Log rotation · 50 MiB/).click();
+      await service.getByLabel("Archives to keep").fill("3");
+      await service.getByRole("button", { name: "Save log settings" }).click();
+      await expect(
+        service.getByText(/Log rotation · 50 MiB · 3 archives/),
+      ).toBeVisible();
+      await service.getByText(/Log rotation · 50 MiB/).click();
       await expect(
         service.getByText("fixture is ready [redacted]"),
       ).toBeVisible();

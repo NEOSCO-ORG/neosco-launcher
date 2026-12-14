@@ -26,6 +26,15 @@ func TestRecoveryAccessAndIncident(t *testing.T) {
 	if err = s.db.ConfigureApp("owner", "lab", "service", cfg, true); err != nil {
 		t.Fatal(err)
 	}
+	logs := "environments/lab/apps/service/logging"
+	policy := `{"sizeMiB":8,"retain":2,"compress":true}`
+	request(t, s, logs, policy, scoped, token, 403)
+	request(t, s, logs, `{"sizeMiB":1,"retain":51}`, owner, csrf, 400)
+	request(t, s, logs, policy, owner, csrf, 204)
+	apps, err := s.db.Applications("lab")
+	if err != nil || apps[0].Desired.LogPolicy().Retain != 2 || apps[0].Desired.Health != "/" {
+		t.Fatal("logging settings", err)
+	}
 	path := "environments/lab/apps/service/supervision"
 	body := `{"crash":true,"backoff":20,"failures":3,"limit":2}`
 	request(t, s, path, body, scoped, token, 403)

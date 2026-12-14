@@ -9,13 +9,21 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
+
+type captureSettings struct {
+	Values []string
+	Policy state.LogPolicy
+}
 
 // The log reader outlives the engine. Its only input is a private pipe,
 // initialized with the values to redact before handing it to the process.
-func logPipe(path string, values []string) (*os.File, error) {
+func logPipe(path string, values []string, policy state.LogPolicy) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, err
@@ -40,23 +48,31 @@ func logPipe(path string, values []string) (*os.File, error) {
 		return nil, err
 	}
 	go logger.Wait()
-	if err = json.NewEncoder(out).Encode(values); err != nil {
+	if err = json.NewEncoder(out).Encode(captureSettings{values, policy}); err != nil {
 		out.Close()
 		return nil, err
 	}
 	return out, nil
 }
 
-func Capture(input io.Reader, path string, limit int64) error {
+func Capture(input io.Reader, path string) error {
 	reader := bufio.NewReader(input)
 	config, err := reader.ReadBytes('\n')
 	if err != nil {
 		return err
 	}
-	var values []string
-	if err = json.Unmarshal(config, &values); err != nil {
+	var settings captureSettings
+	if err = json.Unmarshal(config, &settings); err != nil {
 		return err
 	}
+	if !settings.Policy.Valid() {
+		return state.ErrInvalid
+	}
+	return captureLines(reader, path, settings, int64(settings.Policy.SizeMiB)<<20)
+}
+
+func captureLines(reader *bufio.Reader, path string, settings captureSettings, limit int64) error {
+	values := settings.Values
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
 	open := func() (*os.File, error) { return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600) }
 	dst, err := open()
@@ -106,7 +122,7 @@ func Capture(input io.Reader, path string, limit int64) error {
 			if err = dst.Close(); err != nil {
 				return err
 			}
-			if err = rotate(path); err != nil {
+			if err = rotate(path, settings.Policy); err != nil {
 				return err
 			}
 			dst, err = open()
@@ -124,25 +140,46 @@ func Capture(input io.Reader, path string, limit int64) error {
 
 }
 
-func rotate(path string) error {
-	previous := func(index int) string { return path + "." + strconv.Itoa(index) + ".gz" }
-	for i := 4; i > 0; i-- {
-		if err := os.Rename(previous(i), previous(i+1)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+// Prepare the complete archive before retiring any old output. Numbering is
+// shared by plain and compressed archives, including across policy changes.
+func rotate(path string, p state.LogPolicy) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".archive-*")
+	if err != nil {
+		return err
 	}
+	defer os.Remove(tmp.Name())
 	in, err := os.Open(path)
 	if err != nil {
+		tmp.Close()
 		return err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(previous(1), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if err != nil {
+	suffix := ""
+	if p.Compress {
+		suffix = ".gz"
+		gz := gzip.NewWriter(tmp)
+		_, err = io.Copy(gz, in)
+		err = errors.Join(err, gz.Close())
+	} else {
+		_, err = io.Copy(tmp, in)
+	}
+	if err = errors.Join(err, in.Close(), tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
-	gz := gzip.NewWriter(out)
-	_, err = io.Copy(gz, in)
-	if err = errors.Join(err, gz.Close(), out.Close()); err != nil {
+	archive := func(i int) string { return path + "." + strconv.Itoa(i) }
+	for i := state.MaxLogArchives; i > 0; i-- {
+		for _, ext := range []string{"", ".gz"} {
+			source := archive(i) + ext
+			if i >= p.Retain {
+				err = os.Remove(source)
+			} else {
+				err = os.Rename(source, archive(i+1)+ext)
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if err = os.Rename(tmp.Name(), archive(1)+suffix); err != nil {
 		return err
 	}
 	return os.Truncate(path, 0)

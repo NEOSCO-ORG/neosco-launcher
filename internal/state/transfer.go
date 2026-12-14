@@ -20,16 +20,17 @@ type Portable struct {
 	Apps       []Definition `json:"apps"`
 }
 type Definition struct {
-	Key      string   `json:"key"`
-	Alias    string   `json:"alias"`
-	Default  bool     `json:"default"`
-	Kind     string   `json:"kind"`
-	SPA      bool     `json:"spa,omitempty"`
-	Args     []string `json:"args,omitempty"`
-	Probe    string   `json:"probe,omitempty"`
-	Health   string   `json:"health,omitempty"`
-	Parallel bool     `json:"parallel,omitempty"`
-	Secrets  []string `json:"secrets,omitempty"`
+	Logging  *LogPolicy `json:"logging,omitempty"`
+	Key      string     `json:"key"`
+	Alias    string     `json:"alias"`
+	Default  bool       `json:"default"`
+	Kind     string     `json:"kind"`
+	SPA      bool       `json:"spa,omitempty"`
+	Args     []string   `json:"args,omitempty"`
+	Probe    string     `json:"probe,omitempty"`
+	Health   string     `json:"health,omitempty"`
+	Parallel bool       `json:"parallel,omitempty"`
+	Secrets  []string   `json:"secrets,omitempty"`
 }
 type Placeholder struct {
 	App  string `json:"app"`
@@ -108,6 +109,7 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 			if err = json.Unmarshal([]byte(raw), &c); err != nil {
 				return err
 			}
+			item.Logging = c.Logging
 			item.Probe = c.Probe
 			item.Kind, item.SPA, item.Args, item.Health, item.Parallel, item.Secrets = c.Kind, c.SPA, c.Args, c.Health, c.Parallel, secrets[item.Key]
 			out.Apps = append(out.Apps, item)
@@ -142,7 +144,7 @@ func (p Portable) validate() error {
 		fallback = fallback || d.Default
 		switch d.Kind {
 		case "process":
-			if !ValidProbe(d.Probe, d.Health) || len(d.Args) > 128 || len(d.Secrets) > 64 || d.SPA {
+			if (d.Logging != nil && !d.Logging.Valid()) || !ValidProbe(d.Probe, d.Health) || len(d.Args) > 128 || len(d.Secrets) > 64 || d.SPA {
 				return ErrInvalid
 			}
 			for _, arg := range d.Args {
@@ -151,7 +153,7 @@ func (p Portable) validate() error {
 				}
 			}
 		case "static":
-			if d.Probe != "" || d.Health != "" || len(d.Args) > 0 || len(d.Secrets) > 0 || d.Parallel {
+			if d.Logging != nil || d.Probe != "" || d.Health != "" || len(d.Args) > 0 || len(d.Secrets) > 0 || d.Parallel {
 				return ErrInvalid
 			}
 		default:
@@ -193,7 +195,7 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 			return err
 		}
 		for _, item := range p.Apps {
-			cfg := Config{Kind: item.Kind, SPA: item.SPA, Args: item.Args, Probe: item.Probe, Health: item.Health, Parallel: item.Parallel}
+			cfg := Config{Logging: item.Logging, Kind: item.Kind, SPA: item.SPA, Args: item.Args, Probe: item.Probe, Health: item.Health, Parallel: item.Parallel}
 			raw, err := json.Marshal(cfg)
 			if err != nil || len(raw) > 8192 {
 				return ErrInvalid

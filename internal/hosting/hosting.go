@@ -88,7 +88,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		}
 		return h.RefreshRoutes()
 	}
-	if c.Probe != "" || c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
+	if c.Logging != nil || c.Probe != "" || c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
 	}
 	if err := validatePublic(c); err != nil {

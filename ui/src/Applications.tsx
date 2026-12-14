@@ -11,7 +11,9 @@ import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
+type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
+  logging?: LogPolicy;
   parallel?: boolean;
   release?: Approval;
   args?: string[];
@@ -191,6 +193,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               ? {
                   kind,
                   path: form.get("path"),
+                  logging: app?.desired?.logging,
                   probe,
                   health: form.get("health") ?? "",
                   parallel: form.has("parallel"),
@@ -506,7 +509,81 @@ function Secrets({ env, app, session }: Props & { app: App }) {
     </>
   );
 }
-function Logs({ env, app }: { env: Environment; app: App }) {
+function LogSettings({ env, app, session }: Props & { app: App }) {
+  const policy = app.desired?.logging ?? {
+    sizeMiB: 50,
+    retain: 5,
+    compress: true,
+  };
+  const save = useMutation({
+    mutationFn: (data: FormData) =>
+      api(
+        endpoint(env) + "/" + app.key + "/logging",
+        {
+          sizeMiB: Number(data.get("sizeMiB")),
+          retain: Number(data.get("retain")),
+          compress: data.has("compress"),
+        },
+        session.csrf,
+      ),
+    onSuccess: () => refresh(env),
+  });
+  return (
+    <details>
+      <summary>
+        Log rotation · {policy.sizeMiB} MiB · {policy.retain} archives
+      </summary>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(new FormData(e.currentTarget));
+        }}
+        onChange={() => save.reset()}
+      >
+        <label>
+          File size (MiB)
+          <input
+            type="number"
+            name="sizeMiB"
+            min={1}
+            max={1024}
+            required
+            defaultValue={policy.sizeMiB}
+          />
+        </label>
+        <label>
+          Archives to keep
+          <input
+            type="number"
+            name="retain"
+            min={1}
+            max={50}
+            required
+            defaultValue={policy.retain}
+          />
+        </label>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            name="compress"
+            defaultChecked={policy.compress}
+          />
+          Compress new archives
+        </label>
+        <p className="hint">
+          Changes take effect at the next process start. Reducing retention
+          removes older archives at the next rotation.
+        </p>
+        <Feedback error={save.error} />
+        <button disabled={save.isPending}>Save log settings</button>
+        {save.isSuccess && (
+          <small role="status">Saved for the next start</small>
+        )}
+      </form>
+    </details>
+  );
+}
+function Logs({ env, app, session }: Props & { app: App }) {
   const [open, toggle] = useState(false);
   const { data, error } = useQuery({
     queryKey: ["logs", env.key, app.key],
@@ -526,6 +603,9 @@ function Logs({ env, app }: { env: Environment; app: App }) {
           <p className="hint">Latest 64 KiB of standard output and errors</p>
           <Feedback error={error} />
           <pre className="output">{data?.text || "No output yet"}</pre>
+          {session.global && (
+            <LogSettings env={env} app={app} session={session} />
+          )}
         </>
       )}
     </div>
@@ -779,7 +859,9 @@ function Item({
           ))}
         </details>
       )}
-      {app.kind === "process" && canControl && <Logs env={env} app={app} />}
+      {app.kind === "process" && canControl && (
+        <Logs env={env} app={app} session={session} />
+      )}
     </article>
   );
 }

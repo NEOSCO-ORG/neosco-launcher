@@ -3883,6 +3883,66 @@
         },
         "operationId": "setSupervision"
       }
+    },
+    "/environments/{key}/apps/{app}/logging": {
+      "post": {
+        "summary": "Set rotation and retention for the next process start as a global administrator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogPolicy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "setLogging"
+      }
     }
   },
   "components": {
@@ -4082,6 +4142,9 @@
               "process"
             ],
             "description": "Defaults to HTTP for processes. Only HTTP uses a health path. Process-only workers have no public endpoint."
+          },
+          "logging": {
+            "$ref": "#/components/schemas/LogPolicy"
           }
         },
         "additionalProperties": false,
@@ -4474,6 +4537,9 @@
                     "process"
                   ],
                   "description": "Defaults to HTTP for processes. Only HTTP uses a health path. Process-only workers have no public endpoint."
+                },
+                "logging": {
+                  "$ref": "#/components/schemas/LogPolicy"
                 }
               },
               "required": [
@@ -4795,6 +4861,29 @@
           "memoryRestart": {
             "type": "boolean",
             "default": false
+          }
+        }
+      },
+      "LogPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sizeMiB",
+          "retain"
+        ],
+        "properties": {
+          "sizeMiB": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "retain": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "compress": {
+            "type": "boolean"
           }
         }
       }

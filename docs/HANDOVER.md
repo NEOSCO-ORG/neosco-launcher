@@ -697,3 +697,13 @@ after collecting memory. An elevated reading must persist through the
 configured window and a final check before it authorizes a restart.
 Tests cover sampling gaps, boundary values, PID mismatch, real child RSS,
 alert-only operation, bounded restart and incident resolution.
+
+## Application log rotation
+
+Per-process rotation settings live in the desired configuration and travel
+with environment templates. Global administrators can edit them on local
+and packaged processes. Existing running instances retain the previous
+policy until a new process starts. The detached capture helper receives its
+policy and redaction values over the private pipe. Tests exercise mixed
+compressed and plain archives, smaller retention, oversized lines, access
+control, redaction and a browser edit followed by reload.

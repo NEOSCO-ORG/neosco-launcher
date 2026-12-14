@@ -42,7 +42,7 @@ func identity() string {
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "capture-output" {
-		if hosting.Capture(os.Stdin, os.Args[2], 50<<20) != nil {
+		if hosting.Capture(os.Stdin, os.Args[2]) != nil {
 			os.Exit(1)
 		}
 		return
