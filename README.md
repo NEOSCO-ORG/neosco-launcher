@@ -395,3 +395,24 @@ listener and remains reachable.
   inherited the same limit. A child override starts its own allowance.
   Zero disables the limit. A positive body limit rejects unknown lengths
   with HTTP 411. The default request URL limit is 8,192 bytes.
+
+### Review a WAF detection
+
+The WAF starts in **Detect** mode. Open **SecOps → Live traffic** and filter
+for detected requests. A detection lists the matching rule IDs and their
+scores. The original request still goes to the application if independent
+access checks allow it. Choose **Security rules** and select the application
+to add an exact path exclusion or change the threshold. Review the proposed
+scope before enabling **Block**. Exclusions affect only WAF inspection.
+
+Each rule contributes once per request. Built-in checks look for script
+elements, SQL union expressions, parent directory references and active
+script URIs. Add up to 16 custom rules per effective policy. Each line uses
+`name:score:expression` with a unique lowercase key, a score of 1–100 and a
+Go regular expression. A score of 5 reaches the default threshold.
+
+Inspection covers the relative path, decoded query and the first 128 KiB
+of uncompressed text, JSON or URL-encoded form bodies. Multipart, binary,
+encoded bodies and upgraded connections skip body inspection. These limited
+checks can miss harmful requests and flag legitimate text. Keep application
+authentication and validation in place.

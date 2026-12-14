@@ -1,0 +1,98 @@
+import { useEffect, useState } from "react";
+type Entry = {
+  id: number;
+  at: number;
+  environment: string;
+  app: string;
+  action: string;
+  reason: string;
+  client?: string;
+  address?: string;
+  matches?: { id: string; score: number }[];
+  score?: number;
+  threshold?: number;
+};
+type Batch = {
+  reset: boolean;
+  events: Entry[];
+  counts: Record<string, number>;
+};
+export function LiveTraffic() {
+  const [rows, update] = useState<Entry[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [status, change] = useState("Connecting");
+  const [filter, select] = useState("");
+  useEffect(() => {
+    const stream = new EventSource("/neosco-launcher/api/v1/traffic/events");
+    stream.onopen = () => change("Connected");
+    stream.onerror = () => {
+      change(
+        stream.readyState === EventSource.CLOSED
+          ? "Stream closed"
+          : "Reconnecting",
+      );
+      if (stream.readyState === EventSource.CLOSED) {
+        update([]);
+        setCounts({});
+      }
+    };
+    stream.onmessage = (e) => {
+      const batch = JSON.parse(e.data) as Batch;
+      setCounts(batch.counts);
+      update((previous) =>
+        [...(batch.reset ? [] : previous), ...batch.events].slice(-2000),
+      );
+    };
+    return () => stream.close();
+  }, []);
+  const visible = rows
+    .filter((row) => !filter || row.action === filter)
+    .slice(-100)
+    .reverse();
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Live traffic</h2>
+        <span role="status">{status}</span>
+      </div>
+      <p>
+        Admission decisions from the last 2,000 requests on this launcher.
+        Viewers see totals only. Client references rotate daily.
+      </p>
+      <div className="actions">
+        {["", "allowed", "detected", "blocked"].map((k) => (
+          <button key={k} aria-pressed={filter === k} onClick={() => select(k)}>
+            {k || "All"} ·{" "}
+            {k
+              ? (counts[k] ?? 0)
+              : Object.values(counts).reduce((a, b) => a + b, 0)}
+          </button>
+        ))}
+      </div>
+      {visible.length === 0 ? (
+        <p>No matching events visible.</p>
+      ) : (
+        <p>Showing the latest {visible.length} matching events.</p>
+      )}
+      {visible.map((row) => (
+        <article className="release" key={row.id}>
+          <strong>
+            {row.environment}/{row.app} · {row.action}
+          </strong>
+          <span>
+            {new Date(row.at).toLocaleString()} ·{" "}
+            {row.address ?? row.client ?? "Unknown peer"}
+          </span>
+          {row.matches ? (
+            <span>
+              {row.reason} · Score {row.score} of {row.threshold} ·{" "}
+              {row.matches.map((m) => m.id + " +" + m.score).join(", ")}
+            </span>
+          ) : (
+            row.reason !== "allowed" && <span>{row.reason}</span>
+          )}
+        </article>
+      ))}
+    </section>
+  );
+}

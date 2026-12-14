@@ -1,8 +1,12 @@
 package admin
 
 import (
-	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
 )
 
 func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
@@ -24,5 +28,46 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 409, "revision", err.Error())
 	default:
 		appError(w, err)
+	}
+}
+
+// A short stream fits within the management write timeout. Browsers reconnect
+// using Last-Event-ID. Revalidate the grant before every subsequent batch.
+func (s *Server) trafficEvents(w http.ResponseWriter, r *http.Request, v session) {
+	cursor := r.Header.Get("Last-Event-ID")
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	end := time.NewTimer(12 * time.Second)
+	defer end.Stop()
+	for {
+		window := s.host.Traffic.Events(v.identity, cursor)
+		if window.Cursor != cursor || window.Reset {
+			data, err := json.Marshal(window)
+			if err != nil {
+				return
+			}
+			if _, err = fmt.Fprintf(w, "id: %s\nretry: 1000\ndata: %s\n\n", window.Cursor, data); err != nil {
+				return
+			}
+			cursor = window.Cursor
+		} else if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+			return
+		}
+		if http.NewResponseController(w).Flush() != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-end.C:
+			return
+		case <-tick.C:
+			v = s.current(r)
+			if v.user == "" {
+				return
+			}
+		}
 	}
 }

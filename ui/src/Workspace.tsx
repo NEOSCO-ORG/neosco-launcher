@@ -185,7 +185,7 @@ export function Workspace({ session }: { session: Session }) {
     Object.values(session.roles).some((r) => r === "admin" || r === "operator")
       ? [{ name: "Alerts", icon: Bell }]
       : []),
-    ...(session.global || Object.values(session.roles).includes("admin")
+    ...(session.global || Object.keys(session.roles).length > 0
       ? [{ name: "SecOps", icon: ShieldCheck }]
       : []),
     { name: "Security", icon: KeyRound },

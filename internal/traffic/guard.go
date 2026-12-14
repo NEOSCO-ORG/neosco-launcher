@@ -115,6 +115,8 @@ func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest st
 	p := e.lookup(env, app)
 	peer, port, _ := net.SplitHostPort(r.RemoteAddr)
 	ip, decision := p.admit(peer, strings.Join(r.Header.Values("X-Forwarded-For"), ","), r.Method, "/"+rest, len(r.URL.RequestURI()), r.ContentLength)
+	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
+	defer func() { e.history.record(event, ip, time.Now()) }()
 	code := http.StatusForbidden
 	switch decision {
 	case "invalid policy":
@@ -130,6 +132,20 @@ func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Allow", strings.Join(p.Methods, ", "))
 	case "allowed":
 		if e.rates.take(w, p, ip, time.Now()) {
+			if p.WAF != "off" && !slices.Contains(p.Exclude, "/"+rest) {
+				event.Matches, event.Score = p.inspect("/"+rest, r.URL.RawQuery, bodyPrefix(r))
+				if event.Score > 0 {
+					event.Threshold = p.Threshold
+					event.Reason = "WAF match"
+					if event.Score >= p.Threshold && p.WAF == "block" {
+						break
+					}
+				}
+			}
+			event.Action = "allowed"
+			if event.Score >= p.Threshold {
+				event.Action = "detected"
+			}
 			r.RemoteAddr = net.JoinHostPort(ip.String(), port)
 			for _, name := range []string{"Forwarded", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"} {
 				r.Header.Del(name)
@@ -137,6 +153,7 @@ func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest st
 			return true
 		}
 		code = 429
+		event.Reason = "rate limit"
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Error(w, http.StatusText(code), code)

@@ -1,3 +1,4 @@
+import { LiveTraffic } from "./LiveTraffic";
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
@@ -6,6 +7,22 @@ import { Feedback } from "./shared";
 type Scope = { environment: string; app: string };
 type Route = Scope & { alias: string; domain: string; port: number };
 const fields = {
+  waf: [
+    "WAF mode",
+    "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
+  ],
+  threshold: [
+    "WAF threshold",
+    "Combined score from 1 to 100. Each rule contributes once.",
+  ],
+  rules: [
+    "Custom WAF rules",
+    "One name:score:expression per line. Use a short lowercase key and a regular expression.",
+  ],
+  exclude: [
+    "WAF exclusions",
+    "Exact application paths, one per line. Other access checks still apply.",
+  ],
   trusted: [
     "Trusted proxies",
     "Addresses or CIDRs. Only these peers can supply X-Forwarded-For.",
@@ -44,7 +61,7 @@ const fields = {
   ],
 };
 type Key = keyof typeof fields;
-type Value = string[] | number | boolean;
+type Value = string | string[] | number | boolean;
 type View = {
   settings: Partial<Record<Key, Value>>;
   inherited: Record<Key, Value>;
@@ -120,7 +137,9 @@ function Editor({
               .filter(Boolean)
           : typeof initial === "number"
             ? Number(raw)
-            : form.has(key);
+            : typeof initial === "string"
+              ? raw
+              : form.has(key);
       }
       const sample = Object.fromEntries(
         ["method", "path", "address", "forwarded"].map((key) => [
@@ -194,6 +213,16 @@ function Editor({
                         rows={2}
                         defaultValue={value.join("\n")}
                       />
+                    ) : typeof value === "string" ? (
+                      <select
+                        name={key}
+                        aria-label={title + " override"}
+                        defaultValue={value}
+                      >
+                        <option value="detect">Detect</option>
+                        <option value="block">Block</option>
+                        <option value="off">Off</option>
+                      </select>
                     ) : typeof value === "boolean" ? (
                       <label className="toggle">
                         <input
@@ -294,6 +323,7 @@ export function Traffic({ session, environments }: Props) {
   const allowed = environments.filter(
     (e) => session.global || session.roles[e.key] === "admin",
   );
+  const [live, show] = useState(allowed.length === 0 && !session.global);
   const [scope, select] = useState<Scope>({
     environment: session.global ? "" : (allowed[0]?.key ?? ""),
     app: "",
@@ -302,12 +332,13 @@ export function Traffic({ session, environments }: Props) {
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
+    enabled: !live,
     refetchOnWindowFocus: false,
   });
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
-    enabled: !!scope.app,
+    enabled: !live && !!scope.app,
     refetchOnWindowFocus: false,
   });
 
@@ -319,61 +350,77 @@ export function Traffic({ session, environments }: Props) {
         Control access to public applications. Local administration stays
         available.
       </p>
-      <div className="policy-fields">
-        <label>
-          Policy scope
-          <select
-            value={scope.environment}
-            onChange={(e) => {
-              select({ environment: e.target.value, app: "" });
-            }}
-          >
-            {session.global && <option value="">Global</option>}
-            {allowed.map((e) => (
-              <option key={e.key} value={e.key}>
-                {e.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {scope.environment && (
-          <label>
-            Application scope
-            <select
-              value={scope.app}
-              onChange={(e) => {
-                select({ ...scope, app: e.target.value });
-              }}
-            >
-              <option value="">All applications</option>
-              {data?.routes
-                .filter((r) => r.app)
-                .map((r) => (
-                  <option key={r.app}>{r.app}</option>
-                ))}
-            </select>
-          </label>
+      <div className="actions">
+        {(allowed.length > 0 || session.global) && (
+          <button aria-pressed={!live} onClick={() => show(false)}>
+            Security rules
+          </button>
         )}
+        <button aria-pressed={live} onClick={() => show(true)}>
+          Live traffic
+        </button>
       </div>
-      <Feedback error={error ?? target.error} />
-      {current && (
-        <Editor
-          key={scope.environment + "/" + scope.app}
-          session={session}
-          scope={scope}
-          current={current}
-          update={(view) =>
-            queries.setQueryData(
-              [
-                "traffic",
-                session.username,
-                scope.environment,
-                ...(scope.app ? [scope.app] : []),
-              ],
-              view,
-            )
-          }
-        />
+      {live ? (
+        <LiveTraffic />
+      ) : (
+        <>
+          <div className="policy-fields">
+            <label>
+              Policy scope
+              <select
+                value={scope.environment}
+                onChange={(e) => {
+                  select({ environment: e.target.value, app: "" });
+                }}
+              >
+                {session.global && <option value="">Global</option>}
+                {allowed.map((e) => (
+                  <option key={e.key} value={e.key}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {scope.environment && (
+              <label>
+                Application scope
+                <select
+                  value={scope.app}
+                  onChange={(e) => {
+                    select({ ...scope, app: e.target.value });
+                  }}
+                >
+                  <option value="">All applications</option>
+                  {data?.routes
+                    .filter((r) => r.app)
+                    .map((r) => (
+                      <option key={r.app}>{r.app}</option>
+                    ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <Feedback error={error ?? target.error} />
+          {current && (
+            <Editor
+              key={scope.environment + "/" + scope.app}
+              session={session}
+              scope={scope}
+              current={current}
+              update={(view) =>
+                queries.setQueryData(
+                  [
+                    "traffic",
+                    session.username,
+                    scope.environment,
+                    ...(scope.app ? [scope.app] : []),
+                  ],
+                  view,
+                )
+              }
+            />
+          )}
+        </>
       )}
     </>
   );

@@ -442,3 +442,18 @@ The public handler enforces address, path, method, request size and rate
 rules before maintenance and proxy dispatch. Tests cover inheritance, stale
 edits, malformed rules, admin recovery, forwarding chains, role isolation,
 rate windows, aliases, host bindings, scoped defaults and dedicated ports.
+
+## WAF and live traffic
+
+Traffic policies now include off, detect and block modes, custom scored
+expressions, exact path exclusions and thresholds. Read prefixes are replayed
+before forwarding. WAF matching does not store request content. The engine
+retains 2,000 admission events in memory across all applications. Restart
+clears history. Server-sent events revalidate the session between batches,
+honor Last-Event-ID and reset the view on a buffer gap or a new engine.
+Viewers receive aggregate counts. Operators receive daily pseudonyms and
+rule IDs. Administrators can see addresses within their grants.
+
+Tests cover identical fixtures in detect and block modes, bounded inspection,
+binary and multipart skips, replayed body bytes, redaction, cursor recovery,
+role filtering and daily client reference rotation.

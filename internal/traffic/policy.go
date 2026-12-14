@@ -19,6 +19,10 @@ import (
 )
 
 type Settings struct {
+	WAF          string   `json:"waf"`
+	Threshold    int      `json:"threshold"`
+	Rules        []string `json:"rules"`
+	Exclude      []string `json:"exclude"`
 	Trusted      []string `json:"trusted"`
 	RequireProxy bool     `json:"requireProxy"`
 	Allow        []string `json:"allow"`
@@ -56,14 +60,16 @@ type View struct {
 }
 
 type Engine struct {
-	edit   sync.Mutex
-	mu     sync.RWMutex
-	db     *state.Store
-	layers map[string]string
-	cache  map[string]*policy
-	rates  limiter
+	history history
+	edit    sync.Mutex
+	mu      sync.RWMutex
+	db      *state.Store
+	layers  map[string]string
+	cache   map[string]*policy
+	rates   limiter
 }
 type policy struct {
+	rules []rule
 	Settings
 	Invalid              bool
 	trusted, allow, deny []netip.Prefix
@@ -76,7 +82,7 @@ var ErrPolicy = errors.New("check the address ranges, methods, path rules and li
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -114,6 +120,9 @@ func prefixes(values []string) ([]netip.Prefix, error) {
 }
 func compile(s Settings) (*policy, error) {
 	p := &policy{Settings: s}
+	if err := p.compileWAF(); err != nil {
+		return nil, err
+	}
 	if s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
 		return nil, ErrPolicy
 	}
@@ -227,6 +236,9 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return p, v
 }
 func weaker(old, next Settings) bool {
+	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) {
+		return true
+	}
 	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
 		return true
 	}
@@ -315,6 +327,15 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	v.Routes = affected
 	if sample := input.Sample; sample != nil {
 		_, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
+		if v.Decision == "allowed" {
+			if _, score := p.inspect(sample.Path, "", ""); score >= p.Threshold {
+				if p.WAF == "block" {
+					v.Decision = "WAF block"
+				} else {
+					v.Decision = "allowed with WAF detection"
+				}
+			}
+		}
 	}
 	return v, nil
 }

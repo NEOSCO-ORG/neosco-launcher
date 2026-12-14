@@ -2490,6 +2490,36 @@
         },
         "operationId": "trafficPolicy"
       }
+    },
+    "/traffic/events": {
+      "get": {
+        "operationId": "streamTraffic",
+        "summary": "Stream scoped admission decisions and aggregate counts",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Event stream with a cursor, reset flag, counts and scoped events. Viewers see counts only.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3173,6 +3203,34 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1099511627776
+          },
+          "waf": {
+            "type": "string",
+            "enum": [
+              "off",
+              "detect",
+              "block"
+            ],
+            "default": "detect"
+          },
+          "threshold": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 5
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

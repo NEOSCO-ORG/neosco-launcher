@@ -432,6 +432,17 @@ test("embedded console runs offline, protects setup and persists the environment
           await page.request.get(target.replace("/site/", "/portal/"))
         ).text(),
       ).toBe("local fixture");
+      const trafficMarker = randomUUID();
+      const res = await page.request.get(dedicated!, {
+        params: { note: "<script>", hidden: trafficMarker },
+      });
+      expect(res.status()).toBe(200);
+      await page.getByRole("button", { name: "SecOps" }).click();
+      await page.getByRole("button", { name: "Live traffic" }).click();
+      await expect(page.getByText(/script-element \+5/)).toBeVisible();
+      await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
+        0,
+      );
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");
