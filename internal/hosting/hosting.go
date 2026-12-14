@@ -60,6 +60,11 @@ func New(db *state.Store, addr string) (*Host, error) {
 			if err := h.reconcile(a); err != nil {
 				db.Record("launcher", "process.cleanup-pending", a.Environment+"/"+a.Key)
 			}
+			if a.Stopping && exited(a.Process) {
+				if err := h.finishStop("launcher", &a); err != nil {
+					db.Record("launcher", "process.stop-pending", a.Environment+"/"+a.Key)
+				}
+			}
 			h.requests[a.Prefix()] = new(sync.WaitGroup)
 		}
 		if a.Active != nil || a.Maintenance {
@@ -116,6 +121,9 @@ func (h *Host) Change(actor, env, key, action string) error {
 		if a.Key != key {
 			continue
 		}
+		if a.Stopping && action != "stop" {
+			return ErrAction
+		}
 		if (a.Desired.Release != nil || a.Desired.Path == "") && (action == "start" || action == "reload") {
 			return ErrAction
 		}
@@ -145,12 +153,16 @@ func (h *Host) Change(actor, env, key, action string) error {
 				if a.Active == nil {
 					return ErrAction
 				}
-				if err = h.retire(a.Process, a.Supervision); err != nil {
-					return err
+				if !a.Stopping {
+					if err = h.db.BeginStop(actor, a); err != nil {
+						return err
+					}
+					a.Stopping = true
+					if err = h.activate(actor, a, "stopping"); err != nil {
+						return err
+					}
 				}
-				a.Process = state.Process{}
-				a.Active = nil
-				if err = h.db.Transition(actor, a, action); err != nil {
+				if err = h.finishStop(actor, &a); err != nil {
 					return err
 				}
 			case "hold", "resume":
@@ -203,6 +215,21 @@ func (h *Host) Change(actor, env, key, action string) error {
 	return state.ErrMissing
 }
 
+func (h *Host) finishStop(actor string, a *state.Application) error {
+	if err := h.retire(a.Process, a.Supervision); err != nil {
+		return err
+	}
+	stopped := *a
+	stopped.Process = state.Process{}
+	stopped.Active = nil
+	stopped.Stopping = false
+	if err := h.db.Transition(actor, stopped, "stop"); err != nil {
+		return err
+	}
+	*a = stopped
+	return nil
+}
+
 func (h *Host) ready(c state.Config) error {
 	root, err := h.siteRoot(c)
 	if err != nil {
@@ -217,6 +244,9 @@ func (h *Host) ready(c state.Config) error {
 }
 
 func (h *Host) Healthy(a state.Application) bool {
+	if a.Stopping {
+		return false
+	}
 	if a.Active != nil && a.Active.Kind == "process" {
 		return h.Address != "" && available(a)
 	}
@@ -358,7 +388,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	defer admission.Close()
-	if a.Maintenance || scheduled && !admission.BypassesWindow(r) {
+	if a.Stopping || a.Maintenance || scheduled && !admission.BypassesWindow(r) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
 		return
 	}

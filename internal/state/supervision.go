@@ -59,7 +59,7 @@ func (s *Store) SaveRecovery(a Application, action string) error {
 		return err
 	}
 	return s.change("supervisor", "process."+action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
-		result, err := tx.Exec("UPDATE applications SET recovery=? WHERE environment=? AND key=? AND pid=? AND started=? AND active IS NOT NULL AND maintenance=0 AND applied_revision=secret_revision", string(data), a.Environment, a.Key, a.Process.PID, a.Process.Started)
+		result, err := tx.Exec("UPDATE applications SET recovery=? WHERE environment=? AND key=? AND pid=? AND started=? AND active IS NOT NULL AND stopping=0 AND maintenance=0 AND applied_revision=secret_revision", string(data), a.Environment, a.Key, a.Process.PID, a.Process.Started)
 		if err != nil {
 			return err
 		}

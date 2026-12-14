@@ -81,6 +81,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 				mode = "http"
 			}
 			row["probe"] = mode
+			row["stopping"] = a.Stopping
 			row["recovery"] = a.Recovery
 			if v.identity.Global {
 				row["supervision"] = a.Supervision

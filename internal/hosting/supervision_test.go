@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -208,8 +209,34 @@ func TestSupervision(t *testing.T) {
 	must(h.SetSupervision("tester", env, "service", watch))
 	tick(5)
 	checkMemory(false)
+	must(h.SetSupervision("tester", env, "service", policy))
+	// Simulate engine loss between persisting a stop and sending a signal.
+	must(db.BeginStop("tester", read()))
+	h, err = New(db, "example.test")
+	must(err)
+	if a := tick(600); !a.Stopping || !alive(a.Process) || h.Healthy(a) || change("reload") != ErrAction {
+		t.Fatal("lost outstanding stop")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test/"+env+"/service/", nil))
+	if w.Code != 503 {
+		t.Fatal("stopping process still public", w.Code)
+	}
 	must(change("stop"))
 	if a := tick(600); a.Active != nil || a.Recovery != (state.Recovery{}) {
 		t.Fatal("manual stop lost")
+	}
+	// A stop interrupted after the signal can finish on the next boot.
+	must(change("start"))
+	a = read()
+	must(db.BeginStop("tester", a))
+	must(terminate(a.Process))
+	if got := tick(600); !got.Stopping || got.Recovery.Due != 0 {
+		t.Fatal("treated operator stop as a crash")
+	}
+	h, err = New(db, "example.test")
+	must(err)
+	if got := tick(600); got.Active != nil || got.Stopping || got.Process.PID != 0 {
+		t.Fatal("stop did not finish")
 	}
 }

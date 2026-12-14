@@ -731,3 +731,11 @@ Termination checks for group exit before clearing protected files. The
 console limits these controls to Unix hosts. Tests observe a real SIGINT
 handler and a child that ignores SIGTERM until the timeout. Windows retains
 direct Job Object termination.
+
+## Interrupted stops
+
+Schema 30 persists an operator stop request before sending any signal.
+Pending stops block new traffic, recovery, deployment and other lifecycle
+changes. Startup finalizes only a confirmed exit. A surviving process
+requires an explicit retry. Tests reconstruct the launcher both before
+the first signal and after exit, with crash recovery enabled.

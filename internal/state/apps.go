@@ -31,6 +31,7 @@ type Process struct {
 	Executable string
 }
 type Application struct {
+	Stopping                        bool        `json:"-"`
 	Supervision                     Supervision `json:"-"`
 	Recovery                        Recovery    `json:"-"`
 	SecretRevision, AppliedRevision int         `json:"-"`
@@ -47,7 +48,7 @@ func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key 
 func (s *Store) DataDir() string     { return s.vault.dir }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +57,7 @@ func (s *Store) Applications(env string) ([]Application, error) {
 	for rows.Next() {
 		var a Application
 		var desired, active, supervision, recovery string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery); err != nil {
+		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery, &a.Stopping); err != nil {
 			return nil, err
 		}
 		a.Supervision = Supervision{Failures: 3, Backoff: 10, Limit: 3}
@@ -184,7 +185,7 @@ func (s *Store) Transition(actor string, a Application, action string) error {
 			}
 			active = string(b)
 		}
-		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=?,job=?,recovery=CASE WHEN ? THEN '{}' ELSE recovery END WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Process.Job, a.Active == nil, a.Environment, a.Key)
+		res, err := tx.Exec("UPDATE applications SET active=?,stopping=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=?,job=?,recovery=CASE WHEN ? THEN '{}' ELSE recovery END WHERE environment=? AND key=?", active, a.Stopping, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Process.Job, a.Active == nil, a.Environment, a.Key)
 		if err != nil {
 			return err
 		}

@@ -69,6 +69,9 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if a.Key == "" || (a.Desired.Kind != "static" && a.Desired.Kind != "process") {
 		return state.ErrMissing
 	}
+	if a.Stopping {
+		return ErrAction
+	}
 	if len(req.Required) > 31 {
 		return ErrApproval
 	}

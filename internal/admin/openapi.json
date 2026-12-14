@@ -4277,6 +4277,10 @@
           "stopSignals": {
             "type": "boolean",
             "description": "Host supports Unix process group signals."
+          },
+          "stopping": {
+            "type": "boolean",
+            "description": "An explicit stop is pending. Automatic recovery and traffic are suspended."
           }
         },
         "additionalProperties": false

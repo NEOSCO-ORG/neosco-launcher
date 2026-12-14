@@ -751,3 +751,9 @@ process group, then forces termination if its verified leader is still
 running at the deadline. If descendants outlive a missing leader, inspect
 the group before retrying. Protected files remain until exit is confirmed.
 Windows stops the verified Job Object directly and has no Unix signal setting.
+
+An explicit stop pauses routing and automatic recovery before the first
+signal. If the launcher restarts during that operation, it finalizes a
+confirmed exit. Otherwise the application shows **Stop pending**. Inspect
+the process on the host and use **Retry stop** to finish. The launcher
+will refuse to signal a process whose identity it cannot verify.

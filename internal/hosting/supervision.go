@@ -62,7 +62,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 			return
 		}
 		p := a.Supervision
-		if a.Active == nil || a.Active.Kind != "process" || !p.Valid() || (!p.Crash && !p.Unhealthy && p.MemoryMiB == 0) {
+		if a.Stopping || a.Active == nil || a.Active.Kind != "process" || !p.Valid() || (!p.Crash && !p.Unhealthy && p.MemoryMiB == 0) {
 			continue
 		}
 		scheduled, _ := h.Scheduled(a.Environment, a.Key)

@@ -56,7 +56,7 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Pub
 			}
 		}
 		p := a.Process
-		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
+		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=? AND stopping=0", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
 		if err != nil {
 			return err
 		}
@@ -97,4 +97,19 @@ func (s *Store) FreePorts(env string) ([]int, error) {
 		}
 	}
 	return ports, rows.Err()
+}
+
+// BeginStop makes an explicit stop durable before the first OS signal. A
+// launcher interruption must never turn an operator stop into a crash retry.
+func (s *Store) BeginStop(actor string, a Application) error {
+	return s.change(actor, "process.stop-requested", a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
+		res, err := tx.Exec("UPDATE applications SET stopping=1,recovery='{}' WHERE environment=? AND key=? AND pid=? AND started=? AND active IS NOT NULL AND pid>0 AND stopping=0", a.Environment, a.Key, a.Process.PID, a.Process.Started)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrStale
+		}
+		return nil
+	})
 }

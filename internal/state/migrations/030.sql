@@ -1,0 +1,1 @@
+ALTER TABLE applications ADD COLUMN stopping INTEGER NOT NULL DEFAULT 0 CHECK(stopping IN (0,1));

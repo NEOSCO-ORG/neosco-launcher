@@ -52,6 +52,7 @@ type App = {
   prefix: string;
   kind: string;
   running: boolean;
+  stopping?: boolean;
   maintenance: boolean;
   scheduled: boolean;
   waiting: boolean;
@@ -680,20 +681,27 @@ function Item({
             app.healthy && !app.maintenance && !app.scheduled ? "healthy" : ""
           }
         >
-          {app.waiting
-            ? "Waiting for readiness"
-            : app.scheduled
-              ? "Scheduled maintenance"
-              : !app.running
-                ? "Stopped"
-                : app.maintenance
-                  ? "Maintenance"
-                  : app.healthy
-                    ? "Healthy"
-                    : "Unavailable"}
+          {app.stopping
+            ? "Stop pending"
+            : app.waiting
+              ? "Waiting for readiness"
+              : app.scheduled
+                ? "Scheduled maintenance"
+                : !app.running
+                  ? "Stopped"
+                  : app.maintenance
+                    ? "Maintenance"
+                    : app.healthy
+                      ? "Healthy"
+                      : "Unavailable"}
         </strong>
       </div>
-      {app.probe === "process" ? (
+      {app.stopping ? (
+        <p>
+          Traffic and recovery are paused. If the previous stop was interrupted,
+          inspect the process and retry the stop.
+        </p>
+      ) : app.probe === "process" ? (
         <small>Background worker · No public route</small>
       ) : (
         <div className="flex gap-2 items-center">
@@ -785,7 +793,9 @@ function Item({
             ? change("resume", "Remove hold")
             : change("hold", "Hold while stopped"))}
         {canControl &&
-          (app.running ? (
+          (app.stopping ? (
+            change("stop", "Retry stop")
+          ) : app.running ? (
             <>
               {app.pending &&
                 (app.version
