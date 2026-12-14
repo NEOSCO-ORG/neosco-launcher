@@ -1,0 +1,22 @@
+# Local build output and tools
+/target/
+/bin/
+/dist/
+/coverage/
+/ui/dist/
+/ui/node_modules/
+/desktop/src-tauri/gen/
+/desktop/src-tauri/binaries/
+*.tsbuildinfo
+.DS_Store
+
+# Runtime data and private configuration
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.pem
+runtime.json
+*.log
