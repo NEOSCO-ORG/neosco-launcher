@@ -14,6 +14,8 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("GET "+api+"traffic/bans", s.protect(s.trafficBans))
+	s.handleAPI("POST "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("GET "+api+"traffic/events", s.protect(s.trafficEvents))
 	s.handleAPI("POST "+api+"traffic", s.protect(s.traffic))
 	s.handleAPI("GET "+api+"environments/{key}/export", s.global(s.export))

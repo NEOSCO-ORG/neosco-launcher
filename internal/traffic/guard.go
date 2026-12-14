@@ -115,6 +115,12 @@ func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest st
 	p := e.lookup(env, app)
 	peer, port, _ := net.SplitHostPort(r.RemoteAddr)
 	ip, decision := p.admit(peer, strings.Join(r.Header.Values("X-Forwarded-For"), ","), r.Method, "/"+rest, len(r.URL.RequestURI()), r.ContentLength)
+	if ip.IsValid() && decision != "untrusted proxy" && decision != "invalid policy" {
+		if remaining := e.blocked(banKey{env, app, ip.String()}, time.Now()); remaining > 0 {
+			decision = "temporary ban"
+			w.Header().Set("Retry-After", strconv.FormatInt(remaining, 10))
+		}
+	}
 	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
 	defer func() { e.history.record(event, ip, time.Now()) }()
 	code := http.StatusForbidden
@@ -138,6 +144,9 @@ func (e *Engine) Allow(w http.ResponseWriter, r *http.Request, env, app, rest st
 					event.Threshold = p.Threshold
 					event.Reason = "WAF match"
 					if event.Score >= p.Threshold && p.WAF == "block" {
+						if outcome := e.strike(env, app, ip, p, time.Now()); outcome != "" {
+							event.Reason = outcome
+						}
 						break
 					}
 				}

@@ -416,3 +416,16 @@ of uncompressed text, JSON or URL-encoded form bodies. Multipart, binary,
 encoded bodies and upgraded connections skip body inspection. These limited
 checks can miss harmful requests and flag legitimate text. Keep application
 authentication and validation in place.
+
+### Respond to repeated WAF blocks
+
+Automatic bans are disabled by default. For one application, set **WAF
+mode** to Block and set **Automatic ban threshold** to the number of blocked
+requests from one address in a calendar minute that should trigger a ban.
+Check client address resolution first. A shared proxy address can represent
+many users. Detect mode never triggers a ban.
+
+Bans start at five minutes by default. Each repeat within 24 hours of expiry
+doubles the duration up to level seven or one day, whichever comes first.
+Bans persist across engine restarts. Changing the policy leaves active bans
+in place. Use **SecOps → Blocklist** to remove one early and reset its level.

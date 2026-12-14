@@ -1,3 +1,4 @@
+import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -10,6 +11,14 @@ const fields = {
   waf: [
     "WAF mode",
     "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
+  ],
+  banAfter: [
+    "Automatic ban threshold",
+    "Zero disables bans. Set a count of WAF blocks from one address in one minute to ban it on this application only.",
+  ],
+  banMinutes: [
+    "Initial ban minutes",
+    "From 1 to 1,440 minutes. Repeat bans within a day increase in duration.",
   ],
   threshold: [
     "WAF threshold",
@@ -323,7 +332,9 @@ export function Traffic({ session, environments }: Props) {
   const allowed = environments.filter(
     (e) => session.global || session.roles[e.key] === "admin",
   );
-  const [live, show] = useState(allowed.length === 0 && !session.global);
+  const manage = allowed.length > 0 || session.global;
+  const [tab, show] = useState(manage ? "rules" : "live");
+  const rules = tab === "rules";
   const [scope, select] = useState<Scope>({
     environment: session.global ? "" : (allowed[0]?.key ?? ""),
     app: "",
@@ -332,13 +343,13 @@ export function Traffic({ session, environments }: Props) {
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
-    enabled: !live,
+    enabled: rules,
     refetchOnWindowFocus: false,
   });
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
-    enabled: !live && !!scope.app,
+    enabled: rules && !!scope.app,
     refetchOnWindowFocus: false,
   });
 
@@ -351,16 +362,23 @@ export function Traffic({ session, environments }: Props) {
         available.
       </p>
       <div className="actions">
-        {(allowed.length > 0 || session.global) && (
-          <button aria-pressed={!live} onClick={() => show(false)}>
+        {manage && (
+          <button aria-pressed={rules} onClick={() => show("rules")}>
             Security rules
           </button>
         )}
-        <button aria-pressed={live} onClick={() => show(true)}>
+        <button aria-pressed={tab === "live"} onClick={() => show("live")}>
           Live traffic
         </button>
+        {manage && (
+          <button aria-pressed={tab === "bans"} onClick={() => show("bans")}>
+            Blocklist
+          </button>
+        )}
       </div>
-      {live ? (
+      {tab === "bans" ? (
+        <Blocklist session={session} />
+      ) : tab === "live" ? (
         <LiveTraffic />
       ) : (
         <>

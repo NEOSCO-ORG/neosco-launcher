@@ -14,11 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
 type Settings struct {
+	BanAfter     int      `json:"banAfter"`
+	BanMinutes   int      `json:"banMinutes"`
 	WAF          string   `json:"waf"`
 	Threshold    int      `json:"threshold"`
 	Rules        []string `json:"rules"`
@@ -60,6 +63,7 @@ type View struct {
 }
 
 type Engine struct {
+	bans    bans
 	history history
 	edit    sync.Mutex
 	mu      sync.RWMutex
@@ -82,14 +86,15 @@ var ErrPolicy = errors.New("check the address ranges, methods, path rules and li
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{db: db, layers: layers, cache: map[string]*policy{}}, nil
+	e := &Engine{db: db, layers: layers, cache: map[string]*policy{}, bans: bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}}}
+	return e, e.loadBans(time.Now())
 }
 func scope(env, app string) string {
 	if env == "" {
@@ -123,7 +128,7 @@ func compile(s Settings) (*policy, error) {
 	if err := p.compileWAF(); err != nil {
 		return nil, err
 	}
-	if s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
+	if s.BanAfter < 0 || s.BanAfter > 10000 || s.BanMinutes < 1 || s.BanMinutes > 1440 || s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
 		return nil, ErrPolicy
 	}
 	var err error
@@ -326,7 +331,11 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	}
 	v.Routes = affected
 	if sample := input.Sample; sample != nil {
-		_, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
+		var ip netip.Addr
+		ip, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
+		if e.blocked(banKey{input.Environment, input.App, ip.String()}, time.Now()) > 0 {
+			v.Decision = "temporary ban"
+		}
 		if v.Decision == "allowed" {
 			if _, score := p.inspect(sample.Path, "", ""); score >= p.Threshold {
 				if p.WAF == "block" {

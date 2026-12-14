@@ -108,12 +108,16 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 	if status := s.host.TLS.Status(); status != nil {
 		s.db.Report(state.Incident{Reason: "Certificate expiry or reload failure", Critical: true}, status.Expiring || status.ReloadFailed, now)
 	}
+	bans, bursts := s.host.Traffic.SecuritySignals(now)
 	apps, err := s.db.Applications("")
 	if err == nil {
 		for _, app := range apps {
 			if ctx.Err() != nil {
 				return
 			}
+			key := app.Environment + "/" + app.Key
+			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Temporary traffic ban", Critical: true}, bans[key], now)
+			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "WAF detection burst"}, bursts[key], now)
 			if app.Maintenance || app.Active == nil {
 				continue
 			}

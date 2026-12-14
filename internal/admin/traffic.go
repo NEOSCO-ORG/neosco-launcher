@@ -71,3 +71,29 @@ func (s *Server) trafficEvents(w http.ResponseWriter, r *http.Request, v session
 		}
 	}
 }
+
+func (s *Server) trafficBans(w http.ResponseWriter, r *http.Request, v session) {
+	canManage := v.identity.Global
+	for _, role := range v.identity.Roles {
+		if role == "admin" {
+			canManage = true
+		}
+	}
+	if !canManage {
+		denied(w)
+		return
+	}
+	if r.Method == "GET" {
+		respond(w, 200, s.host.Traffic.Blocklist(v.identity, time.Now()))
+		return
+	}
+	var req struct{ ID string }
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := s.host.Traffic.Unban(v.identity, req.ID, time.Now()); err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}

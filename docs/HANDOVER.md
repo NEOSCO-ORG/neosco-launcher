@@ -457,3 +457,16 @@ rule IDs. Administrators can see addresses within their grants.
 Tests cover identical fixtures in detect and block modes, bounded inspection,
 binary and multipart skips, replayed body bytes, redaction, cursor recovery,
 role filtering and daily client reference rotation.
+
+## Temporary bans and security incidents
+
+Schema 24 keeps active address bans and their escalation level for 24 hours
+after expiry. Each ban is scoped to one application. An environment admin
+can inspect and remove bans for that environment. The immutable ban ID
+protects a newer ban from stale removal. The audit records the scope and ID
+without copying the client address.
+
+Every minute the alert worker checks for active bans and for ten or more
+threshold matches per application in the past minute of the 2,000-event
+buffer. Bans are critical incidents and bursts are warnings. These summaries
+can miss events evicted before the check. Neither sends client addresses.

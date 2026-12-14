@@ -443,6 +443,8 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
         0,
       );
+      await page.getByRole("button", { name: "Blocklist" }).click();
+      await expect(page.getByText("No active bans.")).toBeVisible();
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");
