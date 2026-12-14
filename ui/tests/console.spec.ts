@@ -381,6 +381,11 @@ test("embedded console runs offline, protects setup and persists the environment
       ).not.toBeChecked();
       await editor.getByLabel("Restart after a confirmed exit").check();
       await editor.getByLabel("Maximum attempts").fill("4");
+      await editor.getByLabel("Monitor resident memory").check();
+      await expect(
+        editor.getByLabel("Restart on sustained high memory"),
+      ).not.toBeChecked();
+      await editor.getByLabel("Memory threshold (MiB)").fill("768");
       await editor
         .getByRole("button", { name: "Save and reset attempts" })
         .click();
@@ -401,6 +406,9 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       await service.getByRole("button", { name: "Start", exact: true }).click();
       await expect(service.getByText("Healthy", { exact: true })).toBeVisible();
+      await expect(
+        service.getByText(/MiB resident · Alert above 768 MiB/),
+      ).toBeVisible();
       const processURL = await service.getByRole("link").getAttribute("href");
       pid = await (await page.request.get(processURL!)).text();
       expect(pid).toMatch(/^\d+$/);

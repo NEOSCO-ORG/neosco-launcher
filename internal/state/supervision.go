@@ -6,15 +6,20 @@ import (
 )
 
 type Supervision struct {
-	Crash     bool `json:"crash"`
-	Unhealthy bool `json:"unhealthy"`
-	Failures  int  `json:"failures"`
-	Backoff   int  `json:"backoff"`
-	Limit     int  `json:"limit"`
+	MemoryMiB     int  `json:"memoryMiB"`
+	MemorySeconds int  `json:"memorySeconds"`
+	MemoryRestart bool `json:"memoryRestart"`
+	Crash         bool `json:"crash"`
+	Unhealthy     bool `json:"unhealthy"`
+	Failures      int  `json:"failures"`
+	Backoff       int  `json:"backoff"`
+	Limit         int  `json:"limit"`
 }
 
 func (p Supervision) Valid() bool {
-	return p.Failures >= 2 && p.Failures <= 30 && p.Backoff >= 5 && p.Backoff <= 300 && p.Limit >= 1 && p.Limit <= 10
+	memoryValid := p.MemoryMiB == 0 && p.MemorySeconds == 0 && !p.MemoryRestart ||
+		p.MemoryMiB >= 1 && p.MemoryMiB <= 1048576 && p.MemorySeconds >= 10 && p.MemorySeconds <= 3600
+	return memoryValid && p.Failures >= 2 && p.Failures <= 30 && p.Backoff >= 5 && p.Backoff <= 300 && p.Limit >= 1 && p.Limit <= 10
 }
 
 type Recovery struct {
@@ -60,4 +65,8 @@ func (s *Store) SaveRecovery(a Application, action string) error {
 		}
 		return nil
 	})
+}
+
+func (a Application) MemoryIncident() Incident {
+	return Incident{Environment: a.Environment, App: a.Key, Reason: "Sustained high process memory", Critical: true}
 }

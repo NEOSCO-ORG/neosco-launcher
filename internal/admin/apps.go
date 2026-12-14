@@ -82,6 +82,9 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			row["recovery"] = a.Recovery
 			if v.identity.Global {
 				row["supervision"] = a.Supervision
+				if a.Active != nil && a.Supervision.MemoryMiB > 0 {
+					row["residentBytes"] = hosting.ResidentBytes(a.Process)
+				}
 			}
 		}
 		row["portReady"] = s.host.PortReady(appRoute.Port)
@@ -293,7 +296,7 @@ func (s *Server) supervision(w http.ResponseWriter, r *http.Request, v session) 
 		return
 	}
 	if !p.Valid() {
-		fail(w, 400, "supervision", "Choose 2–30 failed probes, a 5–300 second delay and 1–10 attempts.")
+		fail(w, 400, "supervision", "Check the retry settings and memory threshold. Memory monitoring requires 1–1048576 MiB for 10–3600 seconds.")
 		return
 	}
 	if err := s.host.SetSupervision(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {

@@ -709,3 +709,16 @@ Recovery uses the active version and port. It skips stopped applications,
 maintenance, pending configuration or credential changes, unresolved process
 cleanup and uncertain identities. The executable and installed files must
 remain available locally. It never downloads a release.
+
+### Resident memory alerts
+
+In **Recovery settings**, enable **Monitor resident memory** and choose a
+threshold in MiB and a duration from 10 seconds to one hour. The launcher
+samples the verified main process every five seconds. A missing sample, a
+reading at or below the threshold, or a gap longer than 15 seconds restarts
+the observation period. Child processes are excluded.
+
+The default action opens a critical incident. Select **Restart on sustained
+high memory** to also use the recovery delay and attempt limit. The
+launcher rechecks memory before stopping a process. This is a sampled
+watchdog and cannot enforce a hard allocation limit.

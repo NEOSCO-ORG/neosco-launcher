@@ -687,3 +687,13 @@ Export and import preserve the check and reject conflicting paths.
 Tests compare an HTTP failure to a live TCP listener, check port closure and
 identity mismatch and ensure a worker cannot expose a service on its port.
 The browser selects a TCP check for a real process and exercises reload.
+
+## Memory watchdog
+
+The schema 29 policy accepts optional memory settings. Observation state is
+local to the current process identity and cleared on restart. Alerts apply
+to the leader's resident set only. Process identity is verified before and
+after collecting memory. An elevated reading must persist through the
+configured window and a final check before it authorizes a restart.
+Tests cover sampling gaps, boundary values, PID mismatch, real child RSS,
+alert-only operation, bounded restart and incident resolution.

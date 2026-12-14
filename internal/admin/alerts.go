@@ -126,6 +126,9 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 			scheduled, waiting := s.host.Scheduled(app.Environment, app.Key)
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Maintenance waiting for readiness", Critical: true}, waiting, now)
 			if app.Desired.Kind == "process" {
+				if app.Active == nil || app.Supervision.MemoryMiB == 0 {
+					s.db.Report(app.MemoryIncident(), false, now)
+				}
 				s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Process restart limit reached", Critical: true}, app.Recovery.Blocked && app.Active != nil, now)
 			}
 			if app.Maintenance || scheduled || app.Active == nil {

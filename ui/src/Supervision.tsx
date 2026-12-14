@@ -1,10 +1,13 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
 export type Policy = {
+  memoryMiB: number;
+  memorySeconds: number;
+  memoryRestart: boolean;
   crash: boolean;
   unhealthy: boolean;
   failures: number;
@@ -24,12 +27,16 @@ export function Supervision({
   app: string;
   policy: Policy;
 }) {
+  const [memory, setMemory] = useState(policy.memoryMiB > 0);
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useMutation({
     mutationFn: (data: FormData) =>
       api(
         "environments/" + environment + "/apps/" + app + "/supervision",
         {
+          memoryMiB: Number(data.get("memoryMiB")),
+          memorySeconds: Number(data.get("memorySeconds")),
+          memoryRestart: data.has("memoryRestart"),
           crash: data.has("crash"),
           unhealthy: data.has("unhealthy"),
           failures: Number(data.get("failures")),
@@ -48,6 +55,7 @@ export function Supervision({
       <button
         onClick={() => {
           save.reset();
+          setMemory(policy.memoryMiB > 0);
           dialog.current?.querySelector("form")?.reset();
           dialog.current?.showModal();
         }}
@@ -98,6 +106,52 @@ export function Supervision({
               required
             />
           </label>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={memory}
+              onChange={(e) => setMemory(e.target.checked)}
+            />
+            Monitor resident memory
+          </label>
+          {memory && (
+            <>
+              <label>
+                Memory threshold (MiB)
+                <input
+                  name="memoryMiB"
+                  type="number"
+                  min={1}
+                  max={1048576}
+                  required
+                  defaultValue={policy.memoryMiB || 512}
+                />
+              </label>
+              <label>
+                Time above threshold (seconds)
+                <input
+                  name="memorySeconds"
+                  type="number"
+                  min={10}
+                  max={3600}
+                  required
+                  defaultValue={policy.memorySeconds || 60}
+                />
+              </label>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  name="memoryRestart"
+                  defaultChecked={policy.memoryRestart}
+                />
+                Restart on sustained high memory
+              </label>
+              <small>
+                Alert on the main process only. Child processes are excluded.
+                Restarts share the attempt limit below.
+              </small>
+            </>
+          )}
           <label>
             Initial delay (seconds)
             <input

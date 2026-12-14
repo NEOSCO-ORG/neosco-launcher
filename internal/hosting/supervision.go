@@ -10,6 +10,7 @@ import (
 )
 
 type healthSample struct {
+	memory       memoryWindow
 	process      state.Process
 	failures     int
 	healthySince time.Time
@@ -61,7 +62,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 			return
 		}
 		p := a.Supervision
-		if a.Active == nil || a.Active.Kind != "process" || !p.Valid() || (!p.Crash && !p.Unhealthy) {
+		if a.Active == nil || a.Active.Kind != "process" || !p.Valid() || (!p.Crash && !p.Unhealthy && p.MemoryMiB == 0) {
 			continue
 		}
 		scheduled, _ := h.Scheduled(a.Environment, a.Key)
@@ -74,10 +75,14 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 		}
 		// Probe outside the lifecycle lock. Re-read under lock before acting.
 		healthy := available(a)
+		var rss uint64
+		if p.MemoryMiB > 0 {
+			rss = ResidentBytes(a.Process)
+		}
 		if ctx.Err() != nil || !h.mu.TryLock() {
 			continue
 		}
-		err := h.evaluate(ctx, a, healthy, now)
+		err := h.evaluate(ctx, a, healthy, rss, now)
 		h.mu.Unlock()
 		if err != nil {
 			h.db.Record("supervisor", "process.recovery-failed", a.Environment+"/"+a.Key)
@@ -85,7 +90,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 	}
 }
 
-func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, now time.Time) error {
+func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, rss uint64, now time.Time) error {
 	apps, err := h.db.Applications(a.Environment)
 	if err != nil {
 		return err
@@ -110,13 +115,26 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		sample = healthSample{process: a.Process}
 	}
 	p, r := a.Supervision, &a.Recovery
+	high := sample.memory.sustained(now, rss, p)
+	if p.MemoryMiB > 0 && rss != 0 && (high || sample.memory.since.IsZero()) {
+		if err := h.db.Report(a.MemoryIncident(), high, now); err != nil {
+			return err
+		}
+	}
+	memoryRestart := high && p.MemoryRestart
 	if healthy {
 		sample.failures = 0
-		if sample.healthySince.IsZero() {
+	} else {
+		sample.failures++
+	}
+	if healthy && !memoryRestart {
+		if p.MemoryRestart && (!sample.memory.since.IsZero() || rss == 0) {
+			sample.healthySince = time.Time{}
+		} else if sample.healthySince.IsZero() {
 			sample.healthySince = now
 		}
 		h.samples[a.Prefix()] = sample
-		if (r.Attempts != 0 || r.Blocked) && now.Sub(sample.healthySince) >= 5*time.Minute {
+		if !sample.healthySince.IsZero() && (r.Attempts != 0 || r.Blocked) && now.Sub(sample.healthySince) >= 5*time.Minute {
 			*r = state.Recovery{}
 			return h.db.SaveRecovery(a, "stable")
 		}
@@ -127,7 +145,6 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		return nil
 	}
 	sample.healthySince = time.Time{}
-	sample.failures++
 	h.samples[a.Prefix()] = sample
 	if r.Blocked {
 		return nil
@@ -137,7 +154,7 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		if !p.Crash {
 			return nil
 		}
-	} else if !p.Unhealthy || sample.failures < p.Failures || !alive(a.Process) {
+	} else if (!memoryRestart && (!p.Unhealthy || sample.failures < p.Failures)) || !alive(a.Process) {
 		return nil
 	}
 	if r.Attempts >= p.Limit {
@@ -153,12 +170,22 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		return nil
 	}
 	// A failed probe must never authorize killing an unrelated or recovered PID.
-	if !crashed && available(a) {
-		return nil
+	if !crashed {
+		if memoryRestart {
+			if ResidentBytes(a.Process) <= uint64(p.MemoryMiB)<<20 {
+				return nil
+			}
+		} else if available(a) {
+			return nil
+		}
 	}
 	r.Due = 0
 	r.Attempts++
-	if err := h.db.SaveRecovery(a, "retry"); err != nil {
+	action := "retry"
+	if memoryRestart {
+		action = "memory-retry"
+	}
+	if err := h.db.SaveRecovery(a, action); err != nil {
 		return err
 	}
 	if err := checkProcess(*a.Active); err != nil {

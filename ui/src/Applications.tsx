@@ -33,6 +33,7 @@ type Route = {
 type App = {
   probe?: string;
   supervision?: Policy;
+  residentBytes?: number;
   recovery?: Recovery;
   portReady: boolean;
   tlsDomain?: string;
@@ -637,7 +638,16 @@ function Item({
             </a>
           )}
         </div>
-      )}{" "}
+      )}
+      {app.residentBytes !== undefined && app.supervision && (
+        <p>
+          {app.residentBytes
+            ? (app.residentBytes / 1048576).toFixed(1) + " MiB resident"
+            : "Memory reading unavailable"}{" "}
+          · Alert above {app.supervision.memoryMiB} MiB for{" "}
+          {app.supervision.memorySeconds} seconds
+        </p>
+      )}
       {app.recovery?.blocked ? (
         <p role="alert">
           Crash loop · Automatic restarts paused after {app.recovery.attempts}{" "}
@@ -649,7 +659,9 @@ function Item({
           {new Date(app.recovery.due * 1000).toLocaleString()}
         </p>
       ) : app.supervision &&
-        (app.supervision.crash || app.supervision.unhealthy) ? (
+        (app.supervision.crash ||
+          app.supervision.unhealthy ||
+          app.supervision.memoryRestart) ? (
         <p>
           Automatic recovery enabled · {app.recovery?.attempts ?? 0} of{" "}
           {app.supervision.limit} attempts used

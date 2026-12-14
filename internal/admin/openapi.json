@@ -4198,6 +4198,10 @@
               "process"
             ],
             "description": "Defaults to HTTP for processes. Only HTTP uses a health path. Process-only workers have no public endpoint."
+          },
+          "residentBytes": {
+            "type": "integer",
+            "description": "Main process resident bytes or zero if unavailable"
           }
         },
         "additionalProperties": false
@@ -4777,6 +4781,20 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "memoryMiB": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1048576,
+            "description": "Zero disables memory monitoring"
+          },
+          "memorySeconds": {
+            "type": "integer",
+            "description": "10–3600 seconds while enabled, zero otherwise"
+          },
+          "memoryRestart": {
+            "type": "boolean",
+            "default": false
           }
         }
       }

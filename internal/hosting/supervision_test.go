@@ -174,6 +174,40 @@ func TestSupervision(t *testing.T) {
 	if b.Process == a.Process || !available(b) {
 		t.Fatal("unhealthy recovery failed", b.Recovery)
 	}
+	watch := state.Supervision{MemoryMiB: 1, MemorySeconds: 10, Backoff: 5, Failures: 2, Limit: 1}
+	must(h.SetSupervision("tester", env, "service", watch))
+	tick(5)
+	tick(5)
+	if a := tick(5); a.Process != b.Process || a.Recovery != (state.Recovery{}) {
+		t.Fatal("alert-only policy restarted service")
+	}
+	checkMemory := func(open bool) {
+		t.Helper()
+		list, err := db.Incidents(state.Identity{Global: true})
+		must(err)
+		for _, i := range list {
+			if i.Reason == b.MemoryIncident().Reason && i.Environment == env && i.App == "service" && (i.Resolved == 0) == open {
+				return
+			}
+		}
+		t.Fatal("missing memory incident transition", list)
+	}
+	checkMemory(true)
+	watch.MemoryRestart = true
+	must(h.SetSupervision("tester", env, "service", watch))
+	tick(5)
+	tick(5)
+	if tick(5).Recovery.Due == 0 {
+		t.Fatal("no scheduled restart")
+	}
+	c := tick(5)
+	if c.Process == b.Process || c.Recovery.Attempts != 1 || !available(c) {
+		t.Fatal("did not restart high memory process")
+	}
+	watch.MemoryMiB = 1048576
+	must(h.SetSupervision("tester", env, "service", watch))
+	tick(5)
+	checkMemory(false)
 	must(change("stop"))
 	if a := tick(600); a.Active != nil || a.Recovery != (state.Recovery{}) {
 		t.Fatal("manual stop lost")
