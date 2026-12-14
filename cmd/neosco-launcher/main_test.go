@@ -8,6 +8,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,6 +69,9 @@ func TestServeRestart(t *testing.T) {
 		if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 			t.Fatal("discovery file permissions")
 		}
+		if rt.LocalToken == "" || strings.Contains(output.String(), rt.LocalToken) {
+			t.Fatal("missing or exposed local credential")
+		}
 		res, err := http.Get(rt.URL)
 		if err != nil {
 			t.Fatal(err)
@@ -98,8 +102,34 @@ func TestServeRestart(t *testing.T) {
 				t.Fatal("setup failed", res.StatusCode)
 			}
 			data, err := os.ReadFile(path)
-			if err != nil || bytes.Contains(data, []byte(rt.SetupCode)) {
-				t.Fatal("setup code remained on disk")
+			if err != nil || bytes.Contains(data, []byte(rt.SetupCode)) || !bytes.Contains(data, []byte(rt.LocalToken)) {
+				t.Fatal("runtime discovery contents after setup")
+			}
+			var login bytes.Buffer
+			if err = run(ctx, []string{"login-url"}, &login); err != nil {
+				t.Fatal("login-url failed", err)
+			}
+			link := strings.TrimSpace(login.String())
+			parsed, err := url.Parse(link)
+			if err != nil || parsed.Host != req.URL.Host || parsed.Query().Get("token") == "" || strings.Contains(login.String(), rt.LocalToken) {
+				t.Fatal("invalid login URL", link, err)
+			}
+			client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			linked, err := client.Get(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			linked.Body.Close()
+			if linked.StatusCode != 303 || linked.Header.Get("Location") != "/neosco-launcher/" || len(linked.Cookies()) != 1 {
+				t.Fatal("one-time exchange failed", linked.StatusCode, linked.Header)
+			}
+			replay, err := client.Get(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay.Body.Close()
+			if replay.StatusCode != 401 {
+				t.Fatal("one-time link replayed", replay.StatusCode)
 			}
 		} else if err == nil || rt.SetupCode != "" {
 			t.Fatal("setup repeated after restart")

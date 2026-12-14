@@ -1,0 +1,121 @@
+package admin
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+type loginLink struct {
+	user  string
+	until time.Time
+}
+
+const loginLinkLifetime = 60 * time.Second
+
+// WithLocalToken installs the owner-only credential from runtime discovery.
+func (s *Server) WithLocalToken(token string) *Server {
+	s.mu.Lock()
+	s.localToken = token
+	s.mu.Unlock()
+	return s
+}
+
+func (s *Server) loginLink(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	limiter := s.attempts[":local"]
+	if limiter == nil {
+		limiter = new(attempts)
+		s.attempts[":local"] = limiter
+	}
+	if limiter.blocked(w, now) {
+		return
+	}
+	provided := r.Header.Get("X-Neosco-Local-Token")
+	if s.localToken == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(s.localToken)) != 1 {
+		limiter.reject(now)
+		s.db.RecordOutcome("anonymous", "login-link.rejected", "launcher", state.OutcomeFailure)
+		fail(w, 401, "credential", "Use the local launcher credential.")
+		return
+	}
+	var body struct{}
+	if !decode(w, r, &body) {
+		return
+	}
+	account, err := s.db.Admin()
+	if err != nil {
+		fail(w, 500, "state", "Cannot read the administrator account.")
+		return
+	}
+	if account == nil {
+		fail(w, 409, "setup", "Complete launcher setup first.")
+		return
+	}
+	for id, link := range s.links {
+		if !now.Before(link.until) {
+			delete(s.links, id)
+		}
+	}
+	if len(s.links) >= 64 {
+		fail(w, 429, "busy", "Too many pending sign-in links. Try again shortly.")
+		return
+	}
+	token := rand.Text() + rand.Text()
+	until := now.Add(loginLinkLifetime)
+	s.links[token] = loginLink{user: account.Username, until: until}
+	limiter.failures = 0
+	link := "http://" + s.addr + Base + "login?token=" + url.QueryEscape(token)
+	respond(w, 200, map[string]any{"url": link, "expires": until.Unix()})
+}
+
+func (s *Server) exchangeLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.URL.Query().Get("token")
+	now := time.Now()
+	s.mu.Lock()
+	link, ok := s.links[token]
+	if token != "" {
+		delete(s.links, token)
+	}
+	s.mu.Unlock()
+	if token == "" || !ok || !now.Before(link.until) {
+		fail(w, 401, "link", "This sign-in link is invalid or expired.")
+		return
+	}
+	_, identity, err := s.db.Lookup(link.user)
+	if err != nil || !identity.Global || identity.Disabled {
+		fail(w, 401, "link", "This sign-in link is invalid or expired.")
+		return
+	}
+	id := rand.Text()
+	s.mu.Lock()
+	for sid, v := range s.sessions {
+		if !now.Before(v.until) {
+			delete(s.sessions, sid)
+		}
+	}
+	if len(s.sessions) >= 64 {
+		var oldest string
+		for sid, v := range s.sessions {
+			if oldest == "" || v.until.Before(s.sessions[oldest].until) {
+				oldest = sid
+			}
+		}
+		delete(s.sessions, oldest)
+	}
+	s.sessions[id] = session{identity: identity, user: link.user, csrf: rand.Text(), until: now.Add(lifetime)}
+	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: id, Path: api, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
+	w.Header().Set("Location", Base)
+	w.WriteHeader(http.StatusSeeOther)
+}

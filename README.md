@@ -964,3 +964,21 @@ address or CIDR prefix per line, up to 64 entries. The default permits
 current list before Host and Origin validation; removing the address currently
 in use locks that client out immediately. Changes are audited as
 `access.configure`.
+
+### Open a local browser sign-in link
+
+While the engine is running, `runtime.json` inside the private data directory
+contains the local URL and an owner-only local credential generated for that
+engine run. Run:
+
+```sh
+./bin/neosco-launcher login-url
+```
+
+The command exchanges the credential locally for a single-use sign-in URL
+valid for 60 seconds. Opening it in the system browser creates a normal
+browser session, removes the token from the address by redirecting to
+`/neosco-launcher/`, and cannot be reused. The credential never appears in the
+URL, logs or command output. The API endpoint `POST /api/v1/login-link` with
+header `X-Neosco-Local-Token` returns the same link for a desktop shell. Invalid
+credentials are rate-limited and audited as `login-link.rejected`.

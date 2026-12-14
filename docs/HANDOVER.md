@@ -955,3 +955,17 @@ Invalid or empty lists are rejected, and changes are audited as
 `access.configure`. Tests cover defaults, normalization, invalid entries,
 authorization, enforcement for allowed and denied peers, lockout behavior and
 the browser form.
+
+## One-time local login exchange
+
+The runtime discovery file now includes a random owner-only local credential
+for the current engine run. The CLI `login-url` command reads only that file
+and calls POST `api/v1/login-link` with the credential in a local header.
+The server validates it with constant-time comparison, rate-limits failures,
+writes `login-link.rejected` failure audits, and returns a 60-second link token
+stored in memory. GET `/neosco-launcher/login?token=...` atomically consumes
+the token, creates a normal HttpOnly SameSite session for the current global
+administrator, and redirects to the management root without the token. Reuse,
+expiry, setup-incomplete, disabled administrators and capacity limits are
+covered by tests along with cookie attributes, runtime file permissions,
+credential non-disclosure and the CLI exchange flow.

@@ -59,7 +59,9 @@ type Server struct {
 	routes       *http.ServeMux
 	mu           sync.Mutex
 	setupCode    string
+	localToken   string
 	sessions     map[string]session
+	links        map[string]loginLink
 	attempts     map[string]*attempts
 	onClaim      func()
 }
@@ -74,8 +76,9 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		db:      db, addr: addr, version: version,
 		setupCode: code, onClaim: onClaim,
 		cookie:   "neosco_" + strings.ReplaceAll(addr, ":", "_"),
-		sessions: make(map[string]session), attempts: make(map[string]*attempts),
-		routes: http.NewServeMux(),
+		sessions: make(map[string]session), links: make(map[string]loginLink),
+		attempts: make(map[string]*attempts),
+		routes:   http.NewServeMux(),
 	}
 	s.routes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, Base, http.StatusFound) })
 	s.routes.HandleFunc("GET "+Base+"{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -110,9 +113,11 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(contract)
 	})
+	s.routes.HandleFunc("GET "+Base+"login", s.exchangeLogin)
 	s.handleAPI("GET "+api+"session", s.sessionInfo)
 	s.handleAPI("POST "+api+"setup", s.authenticate)
 	s.handleAPI("POST "+api+"login", s.authenticate)
+	s.handleAPI("POST "+api+"login-link", s.loginLink)
 	s.handleAPI("POST "+api+"totp/{action}", s.protect(s.factor))
 	s.handleAPI("POST "+api+"logout", s.protect(s.logout))
 	s.handleAPI("GET "+api+"overview", s.protect(s.overview))

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -68,9 +69,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|rotate-key|recover --username NAME|backup --file FILE|restore --file FILE] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|recover --username NAME|backup --file FILE|restore --file FILE] [--data-dir DIRECTORY] | version")
 		return nil
-	case "serve", "setup-code", "rotate-key", "recover", "backup", "restore":
+	case "serve", "setup-code", "login-url", "rotate-key", "recover", "backup", "restore":
 	default:
 		return errors.New("unknown command, see --help")
 	}
@@ -134,6 +135,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return db.RotateKey("local-console")
 	}
 	path := filepath.Join(*dir, "runtime.json")
+	if command == "login-url" {
+		return printLoginURL(path, out)
+	}
 	if command == "setup-code" {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -153,8 +157,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 type discovery struct {
-	URL       string `json:"url"`
-	SetupCode string `json:"setupCode,omitempty"`
+	URL        string `json:"url"`
+	SetupCode  string `json:"setupCode,omitempty"`
+	LocalToken string `json:"localToken,omitempty"`
 }
 
 func (rt discovery) publish(path string) error {
@@ -212,7 +217,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	}
 	defer l.Close()
 	addr := l.Addr().String()
-	rt := discovery{URL: "http://" + addr + admin.Base}
+	rt := discovery{URL: "http://" + addr + admin.Base, LocalToken: rand.Text() + rand.Text()}
 	account, err := db.Admin()
 	if err != nil {
 		return err
@@ -231,6 +236,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	handler.WithLocalToken(rt.LocalToken)
 	host, err := hosting.New(db, "")
 	if err != nil {
 		return err
@@ -303,4 +309,37 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		}
 		return nil
 	}
+}
+
+func printLoginURL(path string, out io.Writer) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("start the launcher with this data directory first: %w", err)
+	}
+	var rt discovery
+	if err = json.Unmarshal(data, &rt); err != nil || rt.LocalToken == "" {
+		return errors.New("invalid runtime file")
+	}
+	req, err := http.NewRequest("POST", rt.URL+"api/v1/login-link", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Origin", "http://"+req.URL.Host)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Neosco-Local-Token", rt.LocalToken)
+	client := http.Client{Timeout: 5 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return errors.New("cannot reach the running launcher")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return fmt.Errorf("launcher rejected the local credential (status %d)", res.StatusCode)
+	}
+	var result struct{ URL string }
+	if err = json.NewDecoder(res.Body).Decode(&result); err != nil || result.URL == "" {
+		return errors.New("invalid launcher response")
+	}
+	fmt.Fprintln(out, result.URL)
+	return nil
 }
