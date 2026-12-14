@@ -325,6 +325,32 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText("Request cancelled.", { exact: false }),
       ).toBeVisible();
+      await page.getByRole("button", { name: "Add database" }).click();
+      await page.getByLabel("Database key").fill("disposable-db");
+      await page.getByRole("button", { name: "Create database" }).click();
+      await expect(
+        page.getByRole("heading", { name: "disposable-db" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Delete database" }).click();
+      const deleteDatabase = page.getByRole("dialog", {
+        name: "Delete database",
+      });
+      await expect(deleteDatabase).toContainText("SQLite database file");
+      await deleteDatabase
+        .getByLabel(
+          "I understand the profile, history and launcher-managed files will be removed",
+        )
+        .check();
+      await deleteDatabase
+        .getByRole("button", { name: "Confirm deletion" })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "disposable-db" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("option", { name: /disposable-db/ }),
+      ).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "store" })).toBeVisible();
       await page
         .getByRole("button", { name: "Applications", exact: true })
         .click();

@@ -869,3 +869,13 @@ retained. Deleting an application cannot be undone. The deletion is audited as
 `application.delete`. If process identity or pending cleanup cannot be verified,
 deletion stops with an error and leaves the application records available for
 inspection.
+
+### Delete a database profile
+
+Environment administrators and global administrators can choose **Delete
+database** for a profile. Confirm the effect before saving. Deleting removes
+the profile, its stored credential, backup schedule, backup history, queued
+incident records and launcher-managed files under the database directory. For
+SQLite this includes the database file and backups. For network databases the
+external server and its data are retained; only local launcher-managed backup
+files are removed. Audit records remain. This action cannot be undone.

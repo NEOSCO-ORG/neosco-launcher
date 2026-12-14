@@ -3,6 +3,7 @@ package state
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -125,5 +126,102 @@ func TestDeleteApplicationState(t *testing.T) {
 	events, err := s.Audit()
 	if err != nil || len(events) == 0 || events[0].Action != "application.delete" || events[0].Target != "lab/api" || events[0].Outcome != OutcomeSuccess {
 		t.Fatal("delete audit", events, err)
+	}
+}
+
+func TestDeleteDatabaseState(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveDatabase("owner", "lab", Database{Key: "store", Engine: "sqlite"}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveDatabase("owner", "lab", Database{Key: "pg", Engine: "postgres", Host: "db.example.test", Port: 5432, Database: "demo", User: "u"}, "password", true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveDatabase("owner", "lab", Database{Key: "other", Engine: "sqlite"}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err = s.SaveSnapshot("owner", "lab", "store", Snapshot{ID: "snap1", Actor: "owner", Created: now, Size: 1, Digest: "abc", Destination: "lab/store"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveSchedule("owner", Schedule{Env: "lab", Key: "store", Hours: 1, Keep: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO incidents(environment,app,reason,critical,opened,reminder) VALUES('lab','store','Scheduled backup failed',1,?,?)", now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO alert_targets(name,kind,critical) VALUES('notify','webhook',1); INSERT INTO deliveries(target,event,incident) SELECT 'notify','opened',id FROM incidents WHERE environment='lab' AND app='store'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO placeholders(environment,app,name) VALUES('lab','@database','store')"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.DataDir(), "databases", "lab", "store")
+	if err = os.MkdirAll(filepath.Join(dir, "backups"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "data.db"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteDatabase("owner", "lab", "store"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteDatabase("owner", "lab", "store"); !errors.Is(err, ErrMissing) {
+		t.Fatal("missing database deletion", err)
+	}
+	if err = s.DeleteDatabase("owner", "lab", "pg"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.DatabaseCredential("lab", "pg"); !errors.Is(err, ErrMissing) {
+		t.Fatal("pg credential still accessible", err)
+	}
+	if err = s.RemoveDatabaseFiles("lab", "store"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("database files remained", err)
+	}
+	if err = s.RemoveDatabaseFiles("../lab", "store"); !errors.Is(err, ErrInvalid) {
+		t.Fatal("path traversal accepted", err)
+	}
+	items, err := s.Databases("lab")
+	if err != nil || len(items) != 1 || items[0].Key != "other" {
+		t.Fatal("unrelated database removed", items, err)
+	}
+	checks := []struct {
+		query string
+		args  []any
+	}{
+		{"SELECT COUNT(*) FROM snapshots WHERE environment='lab' AND app='store'", nil},
+		{"SELECT COUNT(*) FROM backup_schedules WHERE environment='lab' AND app='store'", nil},
+		{"SELECT COUNT(*) FROM secrets WHERE scope='database' AND owner='lab' AND field='pg'", nil},
+		{"SELECT COUNT(*) FROM incidents WHERE environment='lab' AND app='store'", nil},
+		{"SELECT COUNT(*) FROM placeholders WHERE environment='lab' AND app='@database' AND name='store'", nil},
+	}
+	for _, check := range checks {
+		var count int
+		if err = s.db.QueryRow(check.query, check.args...).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s left %d rows: %v", check.query, count, err)
+		}
+	}
+	events, err := s.Audit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Action == "database.delete" && event.Target == "lab/store" && event.Outcome == OutcomeSuccess {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("database delete audit missing", events)
 	}
 }

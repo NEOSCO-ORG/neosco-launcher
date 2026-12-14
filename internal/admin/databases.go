@@ -18,7 +18,40 @@ func (s *Server) registerDatabases() {
 	s.handleAPI("GET "+path+"/{database}/backups", s.protect(s.backups))
 	s.handleAPI("GET "+path, s.protect(s.listDatabases))
 	s.handleAPI("POST "+path, s.global(s.saveDatabase))
+	s.handleAPI("POST "+path+"/{database}/delete", s.protect(s.deleteDatabase))
 	s.handleAPI("POST "+path+"/{database}/{operation}", s.protect(s.useDatabase))
+}
+
+func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	if v.identity.Role(env) != "admin" {
+		denied(w)
+		return
+	}
+	var req struct{ Confirm bool }
+	if !decode(w, r, &req) {
+		return
+	}
+	if !req.Confirm {
+		fail(w, 409, "confirmation", "Confirm that the database profile, history and launcher-managed files will be removed.")
+		return
+	}
+	key := r.PathValue("database")
+	release := s.reserveDB(w, env, key)
+	if release == nil {
+		return
+	}
+	defer release()
+	if err := s.db.DeleteDatabase(v.user, env, key); err != nil {
+		appError(w, err)
+		return
+	}
+	if err := s.db.RemoveDatabaseFiles(env, key); err != nil {
+		s.db.RecordOutcome(v.user, "database.delete-files.failed", env+"/"+key, state.OutcomeFailure)
+		fail(w, 500, "state", "Database profile deleted, but launcher-managed files could not be removed.")
+		return
+	}
+	w.WriteHeader(204)
 }
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request, v session) {
 	env := r.PathValue("key")

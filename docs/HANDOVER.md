@@ -849,3 +849,16 @@ backups, audit rows and remote database data stay untouched.
 Tests cover active-application refusal, confirmation, role rejection, cleanup
 of every related table, process termination and log removal, route removal,
 retained operator files, audit recording and the browser dialog.
+
+## Database deletion
+
+POST `environments/{key}/databases/{database}/delete` requires explicit
+confirmation and an environment or global administrator, and takes the same
+per-database operation slot as queries and backups. The transaction removes
+the profile, encrypted credential, snapshots, schedule, queued deliveries and
+incidents and matching placeholders. The launcher then removes the confined
+`databases/<environment>/<key>` directory containing the SQLite file and
+launcher-managed backups. External database data is never contacted or
+removed. Tests cover confirmation, roles, busy-free cleanup of every related
+table, credential removal, file containment and cleanup, audit records and the
+console dialog.

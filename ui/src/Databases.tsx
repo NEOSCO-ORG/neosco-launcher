@@ -205,6 +205,76 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
   );
 }
 
+function DeleteDatabase({
+  session,
+  path,
+  profile,
+}: Props & { profile: Profile }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const remove = useMutation({
+    mutationFn: (confirm: boolean) =>
+      api(path + "/" + profile.key + "/delete", { confirm }, session.csrf),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await queries.invalidateQueries({ queryKey: ["databases", path] });
+    },
+  });
+  const sqlite = profile.engine === "sqlite";
+  return (
+    <>
+      <button
+        onClick={() => {
+          remove.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        Delete database
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Delete database"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            remove.mutate(new FormData(e.currentTarget).has("confirm"));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Delete {profile.key}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <p>
+            {sqlite
+              ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory."
+              : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained."}{" "}
+            Audit records are retained. This action cannot be undone.
+          </p>
+          <label className="toggle">
+            <input type="checkbox" name="confirm" required />I understand the
+            profile, history and launcher-managed files will be removed
+          </label>
+          <Feedback error={remove.error} />
+          <button
+            className="primary"
+            disabled={remove.isPending}
+            aria-label="Confirm deletion"
+          >
+            {remove.isPending ? "Deleting…" : "Confirm deletion"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
 function download(key: string, result: Result, csv: boolean) {
   const quote = (v: string | null) => {
     const text = v ?? "";
@@ -293,6 +363,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         {session.global && profile.engine !== "sqlite" && (
           <Connect path={path} profile={profile} session={session} />
         )}
+        <DeleteDatabase path={path} profile={profile} session={session} />
       </div>
       <form
         onSubmit={(e) => {

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 )
 
@@ -63,6 +64,59 @@ func (s *Store) DatabaseCredential(env, key string) (Database, string, error) {
 	secret, err := s.vault.get(tx, ref{"database", env, key})
 	return d, string(secret), err
 }
+func (s *Store) DeleteDatabase(actor, env, key string) error {
+	owner := env + "/" + key
+	return s.change(actor, "database.delete", owner, func(tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM databases WHERE environment=? AND key=?)", env, key).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrMissing
+		}
+		statements := []struct {
+			query string
+			args  []any
+		}{
+			{query: "DELETE FROM deliveries WHERE incident IN (SELECT id FROM incidents WHERE environment=? AND app=?)", args: []any{env, key}},
+			{query: "DELETE FROM incidents WHERE environment=? AND app=?", args: []any{env, key}},
+			{query: "DELETE FROM snapshots WHERE environment=? AND app=?", args: []any{env, key}},
+			{query: "DELETE FROM backup_schedules WHERE environment=? AND app=?", args: []any{env, key}},
+			{query: "DELETE FROM secrets WHERE scope='database' AND owner=? AND field=?", args: []any{env, key}},
+			{query: "DELETE FROM placeholders WHERE environment=? AND app='@database' AND name=?", args: []any{env, key}},
+			{query: "DELETE FROM databases WHERE environment=? AND key=?", args: []any{env, key}},
+		}
+		for _, stmt := range statements {
+			if _, err := tx.Exec(stmt.query, stmt.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RemoveDatabaseFiles deletes the launcher-managed directory for one database
+// profile after the state transaction succeeds. The path is confined to the
+// databases directory.
+func (s *Store) RemoveDatabaseFiles(env, key string) error {
+	if !filepath.IsLocal(env) || !filepath.IsLocal(key) || filepath.Base(env) != env || filepath.Base(key) != key {
+		return ErrInvalid
+	}
+	root, err := os.OpenRoot(filepath.Join(s.DataDir(), "databases"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err = root.RemoveAll(filepath.Join(env, key)); err != nil {
+		return err
+	}
+	_ = root.Remove(env)
+	return nil
+}
+
 func (s *Store) SaveDatabase(actor, env string, d Database, password string, create bool) error {
 	s.vault.RLock()
 	defer s.vault.RUnlock()
