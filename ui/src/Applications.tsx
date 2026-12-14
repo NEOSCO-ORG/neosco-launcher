@@ -636,6 +636,86 @@ function Logs({ env, app, session }: Props & { app: App }) {
     </div>
   );
 }
+function RestartProcess({ session, env, app }: Props & { app: App }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const restart = useMutation({
+    mutationFn: (downtime: boolean) =>
+      api(
+        endpoint(env) + "/" + app.key + "/restart",
+        { downtime },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      await refresh(env);
+      dialog.current?.close();
+    },
+    onError: () => refresh(env),
+  });
+  return (
+    <>
+      <button
+        disabled={restart.isPending}
+        onClick={() => {
+          restart.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        Restart
+      </button>
+      <dialog
+        aria-label="Restart process"
+        ref={dialog}
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            restart.mutate(new FormData(e.currentTarget).has("downtime"));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Restart {app.key}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <p>
+            Use the current settings and{" "}
+            {app.version
+              ? "installed version " + app.version
+              : "local executable"}
+            . Existing maintenance holds stay in place.
+          </p>
+          {app.parallel ? (
+            <p>
+              The launcher checks the replacement before switching traffic. A
+              failed replacement leaves the current instance in place.
+            </p>
+          ) : (
+            <>
+              <p>
+                The current process stops first. If startup fails, the
+                application stays stopped under maintenance.
+              </p>
+              <label className="toggle">
+                <input name="downtime" type="checkbox" required />I accept the
+                service interruption
+              </label>
+            </>
+          )}
+          <Feedback error={restart.error} />
+          <button className="primary" disabled={restart.isPending}>
+            Restart current version
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
 function Item({
   app,
   env,
@@ -812,6 +892,9 @@ function Item({
                     )
                   : (app.kind === "static" || app.parallel) &&
                     change("reload", "Reload"))}
+              {!app.pending && app.kind === "process" && address && (
+                <RestartProcess app={app} env={env} session={session} />
+              )}
               {app.maintenance
                 ? change("resume", "Resume")
                 : change("hold", "Maintenance")}

@@ -141,7 +141,7 @@ func (e *Exporter) Start(name, env, app string, headers http.Header) *Span {
 		return nil
 	}
 	switch name {
-	case "http.request", "application.start", "application.stop", "application.reload", "application.hold", "application.resume", "application.health", "deployment", "rollback", "release.discovery", "release.index", "database.query", "database.schema", "database.check", "database.backup", "database.restore", "database.scheduled-backup":
+	case "http.request", "application.start", "application.restart", "application.stop", "application.reload", "application.hold", "application.resume", "application.health", "deployment", "rollback", "release.discovery", "release.index", "database.query", "database.schema", "database.check", "database.backup", "database.restore", "database.scheduled-backup":
 	default:
 		return nil
 	}

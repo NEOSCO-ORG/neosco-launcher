@@ -166,7 +166,13 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
-	if !decode(w, r, &struct{}{}) {
+	action := r.PathValue("action")
+	var req struct{ Downtime bool }
+	if action == "restart" {
+		if !decode(w, r, &req) {
+			return
+		}
+	} else if !decode(w, r, &struct{}{}) {
 		return
 	}
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
@@ -174,7 +180,12 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	span := s.observe("application."+r.PathValue("action"), env, r.PathValue("app"))
-	err := s.host.Change(v.user, env, r.PathValue("app"), r.PathValue("action"))
+	var err error
+	if action == "restart" {
+		err = s.host.Restart(v.user, env, r.PathValue("app"), req.Downtime)
+	} else {
+		err = s.host.Change(v.user, env, r.PathValue("app"), action)
+	}
 	span.End(0, err != nil)
 	if err != nil {
 		appError(w, err)
@@ -216,6 +227,8 @@ func appError(w http.ResponseWriter, err error) {
 		fail(w, 400, "settings", "Check the application key and absolute path. Sites need an index.html outside launcher state. Processes need an executable and a valid health check.")
 	case errors.Is(err, state.ErrNoPorts):
 		fail(w, 409, "ports", "Environment port block is full.")
+	case errors.Is(err, hosting.ErrDowntime):
+		fail(w, 409, "downtime", "Confirm the service interruption before restarting.")
 	case errors.Is(err, hosting.ErrAction):
 		fail(w, 409, "transition", "Check the application status and listener before trying again.")
 	default:

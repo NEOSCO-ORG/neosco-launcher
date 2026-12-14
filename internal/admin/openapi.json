@@ -813,7 +813,8 @@
                 "stop",
                 "reload",
                 "hold",
-                "resume"
+                "resume",
+                "restart"
               ]
             }
           },
@@ -842,7 +843,12 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "downtime": {
+                    "type": "boolean",
+                    "description": "For restart only. Required to be true when parallel operation is unavailable."
+                  }
+                },
                 "additionalProperties": false
               }
             }

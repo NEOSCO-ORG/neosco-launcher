@@ -136,6 +136,9 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	if err != nil || apps[0].Desired.Package == "" || apps[0].Desired.Release == nil || !apps[0].Desired.ReleaseParallel || apps[0].Active.WorkingDir != "" || apps[0].Desired.WorkingDir != edited.WorkingDir {
 		t.Fatal("did not preserve installed package", err)
 	}
+	if err = h.Restart("owner", "lab", "server", true); err != ErrAction {
+		t.Fatal("applied pending settings on restart", err)
+	}
 	check("first")
 	history, err := db.History("lab", "server")
 	if err != nil || len(history) != 1 {
@@ -143,6 +146,9 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	}
 	if err = deploy(1, false, 3, 0); err != nil {
 		t.Fatal(err)
+	}
+	if err = h.Restart("owner", "lab", "server", false); err != nil {
+		t.Fatal("parallel restart", err)
 	}
 	check("second")
 	if err = deploy(0, false, 8, history[0].ID); err != ErrSchema {
@@ -161,6 +167,13 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	check("first")
 	if err = deploy(3, true, 3, 0); err != nil {
 		t.Fatal(err)
+	}
+	if err = h.Restart("owner", "lab", "server", false); err != ErrDowntime {
+		t.Fatal("unconfirmed restart", err)
+	}
+	check("serial")
+	if err = h.Restart("owner", "lab", "server", true); err != nil {
+		t.Fatal("serial restart", err)
 	}
 	check("serial")
 }

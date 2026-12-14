@@ -419,6 +419,17 @@ test("embedded console runs offline, protects setup and persists the environment
       const processURL = await service.getByRole("link").getAttribute("href");
       pid = await (await page.request.get(processURL!)).text();
       expect(pid).toMatch(/^\d+$/);
+      await service
+        .getByRole("button", { name: "Restart", exact: true })
+        .click();
+      await editor
+        .getByRole("button", { name: "Restart current version" })
+        .click();
+      await expect(editor).toHaveCount(0);
+      const restarted = await (await page.request.get(processURL!)).text();
+      expect(restarted).toMatch(/^\d+$/);
+      expect(restarted).not.toBe(pid);
+      pid = restarted;
       await service.getByRole("button", { name: "View logs" }).click();
       await service.getByText(/Log rotation · 50 MiB/).click();
       await service.getByLabel("Archives to keep").fill("3");
@@ -438,6 +449,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("Secret value")).toHaveValue("");
       await page.getByRole("button", { name: "Revoke secret" }).click();
       await expect(service.getByText("Pending reload")).toBeVisible();
+      await expect(
+        service.getByRole("button", { name: "Restart", exact: true }),
+      ).toHaveCount(0);
       await service
         .getByRole("button", { name: "Reload", exact: true })
         .click();

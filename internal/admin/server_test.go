@@ -264,6 +264,12 @@ func TestApplicationPermissions(t *testing.T) {
 			status = 403
 		}
 		request(t, s, path+"/site/start", "{}", c, csrf, status)
+		deniedRestart := 409
+		if role == "viewer" {
+			deniedRestart = 403
+		}
+		request(t, s, path+"/site/restart", "{}", c, csrf, deniedRestart)
+		request(t, s, "environments/hidden/apps/site/restart", "{}", c, csrf, 403)
 		request(t, s, path+"/site/stop", "{}", c, csrf, status)
 	}
 }

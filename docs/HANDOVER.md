@@ -739,3 +739,11 @@ Pending stops block new traffic, recovery, deployment and other lifecycle
 changes. Startup finalizes only a confirmed exit. A surviving process
 requires an explicit retry. Tests reconstruct the launcher both before
 the first signal and after exit, with crash recovery enabled.
+
+## Operator restart
+
+The restart action supports unchanged local and packaged processes. It
+checks current grants and settings, verified process identity and overlap
+approval. A serial restart requires explicit downtime confirmation. Tests
+exercise real parallel and serial package restarts, rejected pending edits,
+role checks and a browser restart that changes the responding PID.

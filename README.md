@@ -757,3 +757,15 @@ signal. If the launcher restarts during that operation, it finalizes a
 confirmed exit. Otherwise the application shows **Stop pending**. Inspect
 the process on the host and use **Retry stop** to finish. The launcher
 will refuse to signal a process whose identity it cannot verify.
+
+### Restart the current process
+
+An operator can select **Restart** to run the same installed version again.
+Parallel-capable processes keep the previous instance until the replacement
+passes its checks. Otherwise confirm the interruption before stopping the
+old instance. A failed serial restart leaves the application stopped under
+maintenance. An existing hold stays in effect after a successful restart.
+
+Restart is unavailable with pending settings or credential changes. Review
+and apply those changes separately. Restart never fetches a package or
+changes the release history.
