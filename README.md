@@ -544,3 +544,15 @@ destination, disabling or restarting polling, or restoring a recovery bundle
 clears all pairings. After a normal launcher restart, polling resumes at the
 saved position. A reply can be lost after an action succeeds. Check incident
 state in the console before retrying.
+
+### Diagnose an installation
+
+As a global administrator, open **Installation → Diagnostics** and select
+**Run local checks**. This checks SQLite integrity, directory access, disk
+space, local listeners, certificate status and backup tool discovery. Alert
+results use the latest delivery and polling state. No test alert is sent.
+
+Choose **Test connection** beside a saved release source or database for a
+separate read-only check using its stored credential. A source passes when
+the launcher reads at least one valid catalog. A successful database check
+confirms a read-only connection, without running a backup or restore.

@@ -564,3 +564,19 @@ Mock provider and SQLite tests cover pairing, replay, expiry, revocation,
 private chat checks, permission and severity limits, acknowledgement, silence
 and polling conflicts. No real bot was contacted. Webhook reception and
 dashboard links remain pending.
+
+## On-demand diagnostics
+
+Global administrators can run local checks under Installation. Storage uses
+a temporary file and a bounded SQLite quick check. The application listener
+check connects to its loopback TCP address. Dedicated ports report current
+server ownership. Database utilities use the same platform discovery and
+overrides as backups. Certificate checks read the active TLS state without
+requesting issuance. Delivery status is historical.
+
+Separate audited probes run only for the selected profile or release source.
+The API returns a verdict and corrective advice without provider response
+bodies, URLs, connection details or credentials. Tests cover an unavailable
+listener, a missing utility, redaction, access control, a local HTTPS source
+with a missing catalog and a disposable SQLite database. Fleet and telemetry
+diagnostics are pending those integrations.

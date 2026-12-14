@@ -527,6 +527,16 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("user.create")).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
+      await page.getByRole("button", { name: "Run local checks" }).click();
+      await expect(page.getByText(/SQLite quick check passed/)).toBeVisible();
+      await expect(
+        page.getByText("Local TCP listener accepts connections."),
+      ).toBeVisible();
+      const sourceProbe = page
+        .getByRole("button", { name: /Test Release source/ })
+        .first();
+      await sourceProbe.click();
+      await expect(page.getByText(/readable catalogs/)).toBeVisible();
       await page.getByText("Install a runtime", { exact: true }).click();
       await page
         .getByRole("combobox", { name: "Distribution", exact: true })
