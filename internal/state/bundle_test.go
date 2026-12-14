@@ -24,6 +24,16 @@ func TestRecoveryDrill(t *testing.T) {
 	}
 	file := filepath.Join(root, "recovery.age")
 	pass := rand.Text()
+	if _, err = s.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{Kind: "static", Path: root}
+	if err = s.ConfigureApp("owner", "lab", "site", config, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Transition("owner", Application{Environment: "lab", Key: "site", Active: &config}, "start"); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.Backup(file, pass); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +58,10 @@ func TestRecoveryDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.Close()
+	apps, err := recovered.Applications("lab")
+	if err != nil || len(apps) != 1 || apps[0].Active != nil {
+		t.Fatal("restored application must be stopped")
+	}
 	if err = recovered.ConsumeFactor("owner", "081804", time.Unix(1111111109, 0), false); err != nil {
 		t.Fatal(err)
 	}

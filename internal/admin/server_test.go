@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -226,5 +228,39 @@ func TestEnrollmentAndRecovery(t *testing.T) {
 	_, u, err := s.db.Lookup("owner")
 	if err != nil || u.TOTP {
 		t.Fatal("local recovery failed")
+	}
+}
+
+func TestApplicationPermissions(t *testing.T) {
+	s, code := newServer(t)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	owner, token := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, token, 201)
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte("site"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := "environments/lab/apps"
+	body := fmt.Sprintf(`{"key":"site","create":true,"config":{"kind":"static","path":%q}}`, dir)
+	request(t, s, path, body, owner, token, 204)
+	for _, role := range []string{"viewer", "operator", "admin"} {
+		pass := rand.Text()
+		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, token, 204)
+		c, csrf := signIn(t, s, role, pass, "")
+		request(t, s, path, body, c, csrf, 403)
+		request(t, s, "environments/hidden/apps", "", c, csrf, 403)
+		if strings.Contains(request(t, s, path, "", c, csrf, 200).Body.String(), "desired") {
+			t.Fatal("host configuration leaked")
+		}
+		status := 204
+		if role == "viewer" {
+			status = 403
+		}
+		request(t, s, path+"/site/start", "{}", c, csrf, status)
+		request(t, s, path+"/site/stop", "{}", c, csrf, status)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"golang.org/x/crypto/argon2"
 )
@@ -42,6 +43,7 @@ type attempts struct {
 }
 
 type Server struct {
+	host      *hosting.Host
 	db        *state.Store
 	addr      string
 	version   string
@@ -332,7 +334,7 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request, v ses
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if !envPattern.MatchString(req.Key) || req.Name == "" || utf8.RuneCountInString(req.Name) > 80 {
+	if req.Key == "neosco-launcher" || !envPattern.MatchString(req.Key) || req.Name == "" || utf8.RuneCountInString(req.Name) > 80 {
 		fail(w, 400, "environment", "Enter a name and a lowercase key starting with a letter.")
 		return
 	}

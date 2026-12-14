@@ -2,8 +2,9 @@
 
 Neosco Launcher is a self-hosted console for independent application environments.
 The first development build supports local administrator setup, sign-in, creating
-environments, assigning roles to users and reviewing the audit log. Application hosting,
-deployment, remote access and installers are still on the roadmap.
+environments, assigning roles to users and reviewing the audit log. You can also serve
+local static applications, inspect health and enable maintenance. Process
+hosting, release deployment, remote access and installers are still on the roadmap.
 
 ## Run locally
 
@@ -39,6 +40,24 @@ configuration directory. To use a different location, supply the same
 Use a dedicated owner-only directory. Set `NEOSCO_ADMIN_PORT` to choose a
 preferred port from 20000 through 20015 on first run. The launcher tries
 other ports in that block if needed. Use the address it prints.
+
+## Serve a local site
+
+1. As a global administrator, create an environment and open **Applications**.
+2. Choose **New application**, enter a lowercase key and supply the absolute
+   path to a trusted directory of public files with an `index.html`. Keep this
+   directory separate from launcher state. Anyone on this machine can access
+   the published files. All applications on this listener share a browser origin.
+3. Select **Start** and **Open site**. Build assets for the displayed path
+   `/<environment>/<application>/`. The generated `runtime-config.json` there
+   contains `basePath` and the optional public `api` URL.
+4. Save settings and review the pending reload. Choose **Reload** to switch.
+   Files are served directly, so changes inside a running directory appear
+   immediately. Use a different directory to prepare changes in isolation.
+
+The application listener defaults to `127.0.0.1:8080`. Set `NEOSCO_PUBLIC_PORT`
+to override it or use `0` for an available port. Keep ports 20000–29999 free
+for launcher use. An occupied application port leaves local management available.
 
 ## Development checks
 
@@ -78,7 +97,7 @@ passphrase of at least 16 characters and keep it separately from the bundle.
 ```
 
 Use a new restore directory with an existing parent. Check sign-in, permissions
-and configuration before switching directories. Keep the original intact.
+and configuration before switching directories. Restored applications start stopped. Keep the original intact.
 The bundle includes launcher state and its local key. External key users must
 provide the original key file separately. Back up application files, databases
 and logs independently.

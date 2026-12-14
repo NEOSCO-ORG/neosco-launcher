@@ -148,7 +148,7 @@ func Restore(dir, path, password string) error {
 	if err != nil {
 		return err
 	}
-	err = store.Record("local-console", "state.restore", "launcher")
+	err = store.change("local-console", "state.restore", "launcher", func(tx *sql.Tx) error { _, err := tx.Exec("UPDATE applications SET active=NULL"); return err })
 	if err = errors.Join(err, store.Close()); err != nil {
 		return err
 	}

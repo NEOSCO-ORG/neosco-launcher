@@ -1,3 +1,4 @@
+import { Applications } from "./Applications";
 import { Security } from "./Security";
 import { useState, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -139,6 +140,7 @@ function NewEnvironment({
   );
 }
 export function Workspace({ session }: { session: Session }) {
+  const [selected, select] = useState("");
   const [tab, setTab] = useState("Environments");
   const menus = [
     { name: "Environments", icon: Layers3 },
@@ -159,6 +161,7 @@ export function Workspace({ session }: { session: Session }) {
     queryKey: ["overview", session.username],
     queryFn: () => api<Overview>("overview"),
   });
+  const current = data?.environments.find((e) => e.key === selected);
   return (
     <div className="workspace">
       <aside className="side">
@@ -168,7 +171,10 @@ export function Workspace({ session }: { session: Session }) {
             <button
               key={name}
               aria-current={tab === name ? "page" : undefined}
-              onClick={() => setTab(name)}
+              onClick={() => {
+                select("");
+                setTab(name);
+              }}
             >
               <Icon size={18} />
               {name}
@@ -200,7 +206,13 @@ export function Workspace({ session }: { session: Session }) {
         <div className="panel">
           <Feedback error={error ?? logout.error} />
           {data &&
-            (tab === "Users" && session.global ? (
+            (current ? (
+              <Applications
+                env={current}
+                session={session}
+                back={() => select("")}
+              />
+            ) : tab === "Users" && session.global ? (
               <Access session={session} environments={data.environments} />
             ) : tab === "Audit log" && session.global ? (
               <Audit />
@@ -256,6 +268,9 @@ export function Workspace({ session }: { session: Session }) {
                         <span>
                           Ports {e.port}–{e.port + data.blockSize - 1}
                         </span>
+                        <button onClick={() => select(e.key)}>
+                          Applications
+                        </button>
                         {(session.global ||
                           session.roles?.[e.key] === "admin") && (
                           <NewEnvironment env={e} csrf={session.csrf} />

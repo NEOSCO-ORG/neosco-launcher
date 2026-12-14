@@ -45,7 +45,7 @@ setup code. The code changes on each unclaimed start. The engine clears it
 on setup and removes discovery on graceful shutdown. Sessions last up to
 12 hours and end on restart. After five failed attempts the affected account
 pauses for one minute. Only run in a private user directory.
-There is no public listener or remote administration in this build.
+Both listeners are loopback only. There is no remote administration.
 
 The management root is `/neosco-launcher/`. Its `readyz` endpoint checks
 state access and identifies the running build. Under `api/v1/`, GET `session`
@@ -94,12 +94,11 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with secret assignment, application hosting and API
+Continue [Milestone 1](ROADMAP.md) with process hosting, secret assignment and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-No public routing, process management,
-database tooling or release deployment is implemented yet.
+Process management, database tooling and release deployments remain pending.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -114,3 +113,16 @@ is 4 GiB. Restore checks the entire stream, schema identity, database integrity
 and key proof in a private staging directory before publishing the restored
 directory. Use trusted bundles only. Tests restore TOTP after key rotation and
 reject truncation, a wrong passphrase and an existing destination.
+
+## Local static hosting
+
+Schema 5 adds desired and active settings and a maintenance hold per application.
+The API uses GET and POST `environments/{key}/apps` and POST
+`environments/{key}/apps/{app}/{action}` for start, stop, reload, hold and
+resume. A global administrator chooses host directories. Environment operators
+and admins can change lifecycle. Viewers see status without filesystem paths.
+An ordinary restart preserves active routes. Disaster recovery clears them.
+
+Tests exercise the embedded UI and actual loopback HTTP, directory containment,
+SPA fallback, maintenance, revocation, permission checks and pending reload.
+Host aliases, dedicated ports, TLS and scheduled maintenance remain pending.

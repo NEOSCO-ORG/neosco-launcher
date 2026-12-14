@@ -1,0 +1,263 @@
+// Package hosting manages the loopback application listener independently of administration.
+package hosting
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+type Host struct {
+	db      *state.Store
+	Address string
+	mu      sync.Mutex
+	routes  map[string]state.Application
+}
+
+var ErrConfiguration = errors.New("invalid application settings")
+var ErrAction = errors.New("invalid application transition")
+
+func New(db *state.Store, addr string) (*Host, error) {
+	h := &Host{db: db, Address: addr, routes: map[string]state.Application{}}
+	apps, err := db.Applications("")
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range apps {
+		if a.Active != nil {
+			h.routes[a.Prefix()] = a
+		}
+	}
+	return h, nil
+}
+func (h *Host) Configure(actor, env, key string, c state.Config, create bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c.Kind != "static" || !filepath.IsAbs(c.Path) {
+		return ErrConfiguration
+	}
+	if c.API != "" {
+		u, err := url.Parse(c.API)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(c.API, "\\\r\n") || !((u.Scheme == "https" && u.Hostname() != "") || (strings.HasPrefix(c.API, "/") && !strings.HasPrefix(c.API, "//"))) {
+			return ErrConfiguration
+		}
+	}
+	if err := h.ready(c); err != nil {
+		return err
+	}
+	return h.db.ConfigureApp(actor, env, key, c, create)
+}
+
+func (h *Host) Change(actor, env, key, action string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	apps, err := h.db.Applications(env)
+	if err != nil {
+		return err
+	}
+	for _, a := range apps {
+		if a.Key != key {
+			continue
+		}
+		switch action {
+		case "start", "reload":
+			if (action == "start") != (a.Active == nil) {
+				return ErrAction
+			}
+			if h.Address == "" {
+				return ErrAction
+			}
+			if err = h.ready(a.Desired); err != nil {
+				return err
+			}
+			a.Active = &a.Desired
+		case "stop":
+			if a.Active == nil {
+				return ErrAction
+			}
+			a.Active = nil
+		case "hold", "resume":
+			if a.Active == nil || a.Maintenance == (action == "hold") {
+				return ErrAction
+			}
+			if action == "resume" && h.ready(*a.Active) != nil {
+				return ErrConfiguration
+			}
+			a.Maintenance = action == "hold"
+		default:
+			return ErrAction
+		}
+		if err = h.db.Transition(actor, a, action); err != nil {
+			return err
+		}
+		if a.Active == nil {
+			delete(h.routes, a.Prefix())
+		} else {
+			h.routes[a.Prefix()] = a
+		}
+		return nil
+	}
+	return state.ErrMissing
+}
+
+func (h *Host) ready(c state.Config) error {
+	root, err := h.siteRoot(c)
+	if err != nil {
+		return ErrConfiguration
+	}
+	defer root.Close()
+	file, err := openFile(root, "index.html")
+	if err != nil {
+		return ErrConfiguration
+	}
+	return file.Close()
+}
+
+func (h *Host) Healthy(a state.Application) bool {
+	return a.Active != nil && h.Address != "" && h.ready(*a.Active) == nil
+}
+
+// Avoid serving the state directory or an ancestor containing it.
+func (h *Host) siteRoot(c state.Config) (*os.Root, error) {
+	dir, err := filepath.EvalSymlinks(c.Path)
+	if err != nil {
+		return nil, err
+	}
+	stateDir, err := filepath.Abs(h.db.DataDir())
+	if err != nil {
+		return nil, err
+	}
+	stateDir, err = filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, pair := range [][2]string{{dir, stateDir}, {stateDir, dir}} {
+		rel, err := filepath.Rel(pair[0], pair[1])
+		if err == nil && filepath.IsLocal(rel) {
+			return nil, ErrConfiguration
+		}
+	}
+	return os.OpenRoot(dir)
+}
+func openFile(root *os.Root, name string) (*os.File, error) {
+	if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
+		return nil, fs.ErrInvalid
+	}
+	prefix := ""
+	for _, part := range strings.Split(name, "/") {
+		if strings.HasPrefix(part, ".") {
+			return nil, fs.ErrPermission
+		}
+		prefix = path.Join(prefix, part)
+		st, err := root.Lstat(prefix)
+		if err != nil {
+			return nil, err
+		}
+		if st.Mode()&os.ModeSymlink != 0 || (!st.IsDir() && !st.Mode().IsRegular()) {
+			return nil, fs.ErrPermission
+		}
+		if prefix == name && !st.Mode().IsRegular() {
+			return nil, fs.ErrInvalid
+		}
+	}
+	return root.Open(name)
+}
+func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Host != h.Address || strings.HasPrefix(r.URL.Path, "/neosco-launcher/") || strings.ContainsAny(r.URL.Path, "\\\x00") {
+		http.NotFound(w, r)
+		return
+	}
+	segments := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 3)
+	if len(segments) < 2 {
+		http.NotFound(w, r)
+		return
+	}
+	prefix := "/" + segments[0] + "/" + segments[1] + "/"
+	h.mu.Lock()
+	a, ok := h.routes[prefix]
+	h.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if a.Maintenance {
+		maintenance(w, r)
+		return
+	}
+	if len(segments) == 2 {
+		http.Redirect(w, r, prefix, http.StatusPermanentRedirect)
+		return
+	}
+	if r.Method != "GET" && r.Method != "HEAD" {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method not allowed", 405)
+		return
+	}
+	h.static(w, r, a, segments[2])
+}
+func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, name string) {
+	root, err := h.siteRoot(*a.Active)
+	if err != nil {
+		http.Error(w, "Site unavailable", 503)
+		return
+	}
+	defer root.Close()
+	if name == "runtime-config.json" {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != "HEAD" {
+			json.NewEncoder(w).Encode(map[string]string{"basePath": a.Prefix(), "api": a.Active.API})
+		}
+		return
+	}
+	if name == "" {
+		name = "index.html"
+	}
+	f, err := openFile(root, name)
+	if errors.Is(err, fs.ErrNotExist) && a.Active.SPA && path.Ext(name) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		name = "index.html"
+		f, err = openFile(root, name)
+	}
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	if name == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+func maintenance(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "60")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Neosco-Maintenance", "true")
+	w.Header().Set("Vary", "Accept")
+	accept := r.Header.Get("Accept")
+	kind, body := "text/html; charset=utf-8", "<!doctype html><title>Maintenance</title><h1>Maintenance in progress</h1><p>Please try again shortly.</p>"
+	if strings.Contains(accept, "json") {
+		kind, body = "application/json", `{"maintenance":true}`
+	} else if strings.Contains(accept, "xml") {
+		kind, body = "application/xml", "<maintenance>true</maintenance>"
+	}
+	w.Header().Set("Content-Type", kind)
+	w.WriteHeader(503)
+	if r.Method != "HEAD" {
+		w.Write([]byte(body))
+	}
+}

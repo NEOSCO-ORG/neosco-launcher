@@ -1,0 +1,94 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"reflect"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+func (s *Server) WithHost(host *hosting.Host) {
+	s.host = host
+	path := api + "environments/{key}/apps"
+	s.routes.HandleFunc("GET "+path, s.protect(s.applications))
+	s.routes.HandleFunc("POST "+path, s.global(s.saveApp))
+	s.routes.HandleFunc("POST "+path+"/{app}/{action}", s.protect(s.control))
+}
+func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	role := v.identity.Role(env)
+	if role == "" {
+		denied(w)
+		return
+	}
+	apps, err := s.db.Applications(env)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	result := []map[string]any{}
+	for _, a := range apps {
+		row := map[string]any{"key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && !reflect.DeepEqual(*a.Active, a.Desired), "prefix": a.Prefix()}
+		if v.identity.Global {
+			row["desired"] = a.Desired
+		}
+		result = append(result, row)
+	}
+	respond(w, 200, map[string]any{"apps": result, "address": s.host.Address})
+}
+func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct {
+		Key    string
+		Config state.Config
+		Create bool
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	env := r.PathValue("key")
+	if !envPattern.MatchString(req.Key) || !envPattern.MatchString(env) || env == "neosco-launcher" {
+		appError(w, hosting.ErrConfiguration)
+		return
+	}
+	err := s.host.Configure(v.user, env, req.Key, req.Config, req.Create)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	role := v.identity.Role(env)
+	if role != "admin" && role != "operator" {
+		denied(w)
+		return
+	}
+	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	err := s.host.Change(v.user, env, r.PathValue("app"), r.PathValue("action"))
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+func appError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, state.ErrDuplicate):
+		fail(w, 409, "duplicate", "This key is already in use.")
+	case errors.Is(err, state.ErrMissing):
+		fail(w, 404, "missing", "Check the environment and application key.")
+	case errors.Is(err, hosting.ErrConfiguration):
+		fail(w, 400, "settings", "Check the application key, public API URL and site directory. Choose an absolute path outside launcher state with a readable index.html.")
+	case errors.Is(err, state.ErrNoPorts):
+		fail(w, 409, "ports", "Environment port block is full.")
+	case errors.Is(err, hosting.ErrAction):
+		fail(w, 409, "transition", "Check the application status and listener before trying again.")
+	default:
+		fail(w, 500, "state", "Could not save application state.")
+	}
+}

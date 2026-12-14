@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"github.com/NEOSCO-ORG/neosco-launcher/ui"
 	"golang.org/x/term"
@@ -209,6 +210,42 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	handler, err := admin.New(db, addr, identity(), rt.SetupCode, onClaim, ui.Assets())
 	if err != nil {
 		return err
+	}
+	publicPort := os.Getenv("NEOSCO_PUBLIC_PORT")
+	if publicPort == "" {
+		publicPort = "8080"
+	}
+	port, err := strconv.Atoi(publicPort)
+	if err != nil || port < 0 || port > 65535 || port >= 20000 && port < 30000 {
+		return errors.New("choose a public port outside the launcher port range")
+	}
+	public, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	publicAddr := ""
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Application listener unavailable. Check NEOSCO_PUBLIC_PORT.")
+	} else {
+		defer public.Close()
+		publicAddr = public.Addr().String()
+	}
+	host, err := hosting.New(db, publicAddr)
+	if err != nil {
+		return err
+	}
+	handler.WithHost(host)
+	if public != nil {
+		sites := http.Server{Handler: host, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+		go func() {
+			if err := sites.Serve(public); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintln(os.Stderr, "Application listener stopped.")
+			}
+		}()
+		defer func() {
+			deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if sites.Shutdown(deadline) != nil {
+				sites.Close()
+			}
+		}()
 	}
 	if err = rt.publish(path); err != nil {
 		return err

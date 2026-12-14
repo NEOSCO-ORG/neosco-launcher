@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { randomUUID, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
@@ -26,9 +26,13 @@ test("embedded console runs offline, protects setup and persists the environment
   const dir = await mkdtemp(join(tmpdir(), "neosco-test-"));
   const env = {
     ...process.env,
-    NEOSCO_DATA_DIR: dir,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
     NEOSCO_ADMIN_PORT: "20004",
   };
+  const site = join(dir, "site");
+  await mkdir(site);
+  await writeFile(join(site, "index.html"), "local fixture");
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (e) => {
@@ -97,6 +101,24 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Create environment" }).click();
       await expect(page.getByRole("alert")).toContainText("already in use");
       await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Applications" }).click();
+      await page.getByRole("button", { name: "New application" }).click();
+      await page.getByLabel("Application key").fill("site");
+      await page.getByLabel("Site directory").fill(site);
+      await page.getByRole("button", { name: "Create application" }).click();
+      await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Start", exact: true }).click();
+      const link = page.getByRole("link", { name: "Open site" });
+      await expect(link).toBeVisible();
+      const target = (await link.getAttribute("href"))!;
+      expect(await (await page.request.get(target)).text()).toEqual(
+        "local fixture",
+      );
+      await page.getByRole("button", { name: "Maintenance" }).click();
+      await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+      expect((await page.request.get(target)).status()).toBe(503);
+      await page.getByRole("button", { name: "Resume" }).click();
+      await expect(page.getByText("Healthy")).toBeVisible();
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");
@@ -145,6 +167,9 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       for (const name of ["Users", "Audit log", "Rename", "New environment"])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
+      await page.getByRole("button", { name: "Applications" }).click();
+      await expect(page.getByText("Healthy")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,

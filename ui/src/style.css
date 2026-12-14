@@ -491,3 +491,34 @@ nav {
   gap: 0.5rem;
   margin: 1.5rem 0;
 }
+.site {
+  display: grid;
+  gap: 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 22px;
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+}
+.site a,
+.back {
+  color: var(--blue);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.back {
+  margin-bottom: 20px;
+}
+.site button:not(.primary) {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.site strong {
+  font-size: 14px;
+}
+.healthy {
+  color: #087755;
+}

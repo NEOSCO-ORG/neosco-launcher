@@ -8,15 +8,15 @@ they run in the target environment.
 
 **Delivered.** The Go CLI and embedded console support local-only setup,
 password sign-in, TOTP, encrypted storage, environment roles, audit, an authenticated management API, persistent SQLite state
-and basic environment creation with port allocation. Tests cover a fresh
+and environment creation with port allocation. Local static sites support
+manual start, stop, maintenance, runtime configuration and pending reload. Tests cover a fresh
 start, a restart, occupied port fallback and rejected setup attempts.
 
 **Remaining work**
 
 1. Add secret assignment and versioned API contracts.
-2. Add environment editing and one process and one static site. Expose health,
-   logs, settings and pending reload in the UI.
-3. Route public traffic, add TLS and support runtime configuration. Restart
+2. Add process hosting, health checks, lifecycle controls and logs.
+3. Route process traffic and add TLS. Restart
    the engine with a process still running and prove there is no duplicate.
 4. Exercise release discovery with synthetic private-source fixtures and
    distinct read permissions. Confirm a denied repository cannot be discovered

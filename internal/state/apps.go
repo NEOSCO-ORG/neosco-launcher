@@ -1,0 +1,114 @@
+package state
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
+
+type Config struct {
+	Kind string `json:"kind"`
+	Path string `json:"path"`
+	API  string `json:"api,omitempty"`
+	SPA  bool   `json:"spa,omitempty"`
+}
+type Application struct {
+	Environment string  `json:"environment"`
+	Key         string  `json:"key"`
+	Port        int     `json:"port"`
+	Desired     Config  `json:"desired"`
+	Active      *Config `json:"-"`
+	Maintenance bool    `json:"maintenance"`
+}
+
+func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key + "/" }
+func (s *Store) DataDir() string     { return s.vault.dir }
+
+func (s *Store) Applications(env string) ([]Application, error) {
+	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	apps := []Application{}
+	for rows.Next() {
+		var a Application
+		var desired, active string
+		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(desired), &a.Desired); err != nil {
+			return nil, err
+		}
+		if active != "" {
+			if err = json.Unmarshal([]byte(active), &a.Active); err != nil {
+				return nil, err
+			}
+		}
+		apps = append(apps, a)
+	}
+	return apps, rows.Err()
+}
+
+func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) error {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	action := "application.edit"
+	if create {
+		action = "application.create"
+	}
+	return s.change(actor, action, env+"/"+key, func(tx *sql.Tx) error {
+		if !create {
+			result, err := tx.Exec("UPDATE applications SET desired=? WHERE environment=? AND key=? AND json_extract(desired,'$.kind')=?", string(data), env, key, c.Kind)
+			if err != nil {
+				return err
+			}
+			if n, _ := result.RowsAffected(); n != 1 {
+				return ErrMissing
+			}
+			return nil
+		}
+		var base, count int
+		err := tx.QueryRow("SELECT port,(SELECT count(*) FROM applications WHERE environment=?) FROM environments WHERE key=?", env, env).Scan(&base, &count)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMissing
+		}
+		if err != nil {
+			return err
+		}
+		if count >= BlockSize {
+			return ErrNoPorts
+		}
+		result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, base+count, string(data))
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return ErrDuplicate
+		}
+		return nil
+	})
+}
+
+func (s *Store) Transition(actor string, a Application, action string) error {
+	return s.change(actor, "application."+action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
+		var active any
+		if a.Active != nil {
+			b, err := json.Marshal(a.Active)
+			if err != nil {
+				return err
+			}
+			active = string(b)
+		}
+		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=? WHERE environment=? AND key=?", active, a.Maintenance, a.Environment, a.Key)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrMissing
+		}
+		return nil
+	})
+}
