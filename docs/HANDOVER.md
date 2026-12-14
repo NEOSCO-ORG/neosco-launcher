@@ -283,3 +283,10 @@ records an audit event. The dedicated address accepts its exact Host only.
 It always resolves to the same application, including through maintenance,
 reload and rollback. Tests cover real listeners, assignment conflicts, restart,
 unavailable ports, host isolation and the reserved management path.
+
+## Administration shutdown
+
+A preconnected browser socket without an HTTP request reproduced a five-second
+shutdown timeout in the restart test. The admin server now closes those sockets
+on shutdown while active requests drain. The revised restart test passed 15
+consecutive runs with the race detector on Linux.

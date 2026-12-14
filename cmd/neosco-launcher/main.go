@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -233,6 +234,24 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	fmt.Fprintln(out, "Neosco Launcher", identity(), rt.URL)
 	srv := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	// Shutdown normally waits for unclaimed connections until the header
+	// timeout. Discard browser preconnections without interrupting handlers.
+	var waiting sync.Map
+	srv.ConnState = func(c net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			waiting.Store(c, struct{}{})
+		} else {
+			waiting.Delete(c)
+		}
+	}
+	srv.RegisterOnShutdown(func() {
+		waiting.Range(func(key, _ any) bool {
+			if _, ok := waiting.LoadAndDelete(key); ok {
+				key.(net.Conn).Close()
+			}
+			return true
+		})
+	})
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
 	select {

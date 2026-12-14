@@ -104,6 +104,13 @@ func TestServeRestart(t *testing.T) {
 		} else if err == nil || rt.SetupCode != "" {
 			t.Fatal("setup repeated after restart")
 		}
+		// A browser can preconnect without ever sending a request.
+		idle, err := net.DialTimeout("tcp4", res.Request.URL.Host, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer idle.Close()
+		time.Sleep(30 * time.Millisecond)
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatal(err)
