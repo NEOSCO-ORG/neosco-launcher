@@ -35,6 +35,8 @@ func TestPolicyAuthorization(t *testing.T) {
 		pass := rand.Text()
 		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, csrf, 204)
 		user, token := signIn(t, s, role, pass, "")
+		request(t, s, "traffic/analytics?environment=other", "", user, token, 403)
+		request(t, s, "traffic/analytics?environment=lab", "", user, token, 200)
 		request(t, s, "traffic/countries", "{}", user, token, 403)
 		request(t, s, "traffic", inspect, user, token, 403)
 		request(t, s, "traffic", `{"action":"inspect","environment":"other"}`, user, token, 403)

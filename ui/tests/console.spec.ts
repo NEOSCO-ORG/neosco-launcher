@@ -541,6 +541,19 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
         0,
       );
+      await page.getByRole("button", { name: "Analytics" }).click();
+      await page
+        .getByRole("combobox", { name: "Analytics scope" })
+        .selectOption("integration-lab");
+      await expect(
+        page.getByRole("img", { name: "Admission decisions per minute" }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("script-element", { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
+        0,
+      );
       await page.getByRole("button", { name: "Blocklist" }).click();
       await expect(page.getByText("No active bans.")).toBeVisible();
       await page.getByRole("button", { name: "Users" }).click();

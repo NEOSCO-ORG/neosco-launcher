@@ -666,3 +666,16 @@ adding an exception. Never exempt a shared proxy address. Exceptions leave
 CORS, maintenance, application authentication and local console security in
 place. Other clients encounter the active blocklist before the editable
 stages.
+
+### Review traffic decisions
+
+**SecOps → Analytics** charts the current minute and fourteen preceding
+minutes from the most recent 2,000 launcher decisions. Select an environment
+to narrow the chart and application table. Expand **Minute counts** for the
+same data in a table. Detected requests reached the application admission
+stage without a security rejection. An application can still return an
+error or be in maintenance.
+
+Viewers receive aggregate counts. Blocking reasons and matched WAF rule
+names cover only environments where you are an operator or administrator.
+A single request can match several rules. The window clears on restart.

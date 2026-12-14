@@ -1,0 +1,223 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api, type Session, type Environment } from "./api";
+import { Feedback } from "./shared";
+
+type Counts = { allowed: number; detected: number; blocked: number };
+type Report = {
+  start: number;
+  minutes: Counts[];
+  total: Counts;
+  apps: Record<string, Counts>;
+  matches: Record<string, number>;
+  reasons: Record<string, number>;
+};
+const total = (row: Counts) => row.allowed + row.detected + row.blocked;
+const minute = (start: number, i: number) =>
+  new Date((start + 60 * i) * 1000).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+const types = ["allowed", "detected", "blocked"] as const;
+const colors = { allowed: "#087755", detected: "#ba6300", blocked: "#bc324d" };
+function Timeline({ report }: { report: Report }) {
+  const high = Math.max(1, ...report.minutes.map(total));
+  return (
+    <>
+      <div className="traffic-totals">
+        {types.map((type) => (
+          <span key={type}>
+            <svg width="10" height="10" aria-hidden="true">
+              <circle cx={5} cy={5} r={5} fill={colors[type]} />
+            </svg>
+            {type} <strong>{report.total[type]}</strong>
+          </span>
+        ))}
+      </div>
+      <svg
+        role="img"
+        aria-label="Admission decisions per minute"
+        viewBox="0 0 600 120"
+        className="traffic-bars"
+      >
+        {[0, 60, 119].map((y) => (
+          <line key={y} x1="0" x2="600" y1={y} y2={y} stroke="#dfe5ef" />
+        ))}
+        {report.minutes.map((row, i) => {
+          const scale = 114 / high;
+          const above = {
+            allowed: row.allowed,
+            detected: row.allowed + row.detected,
+            blocked: total(row),
+          };
+          return (
+            <g key={i}>
+              <title>
+                {minute(report.start, i)} · {row.allowed} allowed ·{" "}
+                {row.detected} detected · {row.blocked} blocked
+              </title>
+              {types.map((type) => (
+                <rect
+                  key={type}
+                  x={i * 40 + 6}
+                  y={119 - above[type] * scale}
+                  width={28}
+                  height={row[type] * scale}
+                  fill={colors[type]}
+                />
+              ))}
+            </g>
+          );
+        })}
+      </svg>
+      <div className="traffic-time">
+        {[0, 7, 14].map((i) => (
+          <span key={i}>{minute(report.start, i)}</span>
+        ))}
+      </div>
+      <details>
+        <summary>Minute counts</summary>
+        <Breakdown
+          title="Minute"
+          rows={report.minutes.map((row, i) => [minute(report.start, i), row])}
+        />
+      </details>
+    </>
+  );
+}
+function Breakdown({
+  title,
+  rows,
+}: {
+  title: string;
+  rows: [string, Counts][];
+}) {
+  return (
+    <div
+      className="results"
+      tabIndex={0}
+      role="region"
+      aria-label={title + " counts"}
+    >
+      <table>
+        <thead>
+          <tr>
+            <th>{title}</th>
+            <th>Allowed</th>
+            <th>Detected</th>
+            <th>Blocked</th>
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, row]) => (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              <td>{row.allowed}</td>
+              <td>{row.detected}</td>
+              <td>{row.blocked}</td>
+              <td>{total(row)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+function Ranking({
+  title,
+  counts,
+}: {
+  title: string;
+  counts: Record<string, number>;
+}) {
+  const rows = Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10);
+  return (
+    <div className="release">
+      <h3>{title}</h3>
+      {rows.length === 0 ? (
+        <span>No matches in this interval.</span>
+      ) : (
+        rows.map(([name, n]) => (
+          <div className="traffic-rank" key={name}>
+            <span>{name}</span>
+            <strong>{n}</strong>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+export function Analytics({
+  session,
+  environments,
+}: {
+  session: Session;
+  environments: Environment[];
+}) {
+  const [env, choose] = useState("");
+  const { data, error } = useQuery({
+    queryKey: ["analytics", session.username, env],
+    queryFn: () =>
+      api<Report>("traffic/analytics?environment=" + encodeURIComponent(env)),
+    refetchInterval: 5000,
+  });
+  const details =
+    session.global ||
+    (env
+      ? ["operator", "admin"].includes(session.roles[env])
+      : Object.values(session.roles).some((r) => r !== "viewer"));
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Recent decisions</h2>
+        <label>
+          Analytics scope
+          <select value={env} onChange={(e) => choose(e.target.value)}>
+            <option value="">All visible environments</option>
+            {environments.map((item) => (
+              <option key={item.key} value={item.key}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p>
+        Current minute and the previous 14 minutes, limited to the last 2,000
+        requests across this launcher. Detected requests were allowed through.
+      </p>
+      <Feedback error={error} />
+      {data &&
+        (total(data.total) === 0 ? (
+          <p>No traffic in this interval.</p>
+        ) : (
+          <>
+            <Timeline report={data} />
+            <h3>By application</h3>
+            <Breakdown
+              title="Application"
+              rows={Object.entries(data.apps).sort(
+                (a, b) =>
+                  b[1].blocked - a[1].blocked || total(b[1]) - total(a[1]),
+              )}
+            />
+            {details && (
+              <>
+                <div className="policy-fields">
+                  <Ranking title="Top blocking reasons" counts={data.reasons} />
+                  <Ranking title="Top WAF matches" counts={data.matches} />
+                </div>
+                <p className="hint">
+                  Rankings cover your operator and administrator scopes. One
+                  request can match several WAF rules.
+                </p>
+              </>
+            )}
+          </>
+        ))}
+    </section>
+  );
+}

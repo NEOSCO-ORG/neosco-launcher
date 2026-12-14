@@ -3725,6 +3725,104 @@
         },
         "operationId": "reloadCountries"
       }
+    },
+    "/traffic/analytics": {
+      "get": {
+        "summary": "Recent aggregate admission decisions in authorized environments",
+        "operationId": "trafficAnalytics",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "environment",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Minute buckets in ascending order, starting at the Unix timestamp. Viewer grants exclude reasons and rule names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "total": {
+                      "type": "object",
+                      "properties": {
+                        "allowed": {
+                          "type": "integer"
+                        },
+                        "blocked": {
+                          "type": "integer"
+                        },
+                        "detected": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "start": {
+                      "type": "integer"
+                    },
+                    "minutes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "allowed": {
+                            "type": "integer"
+                          },
+                          "blocked": {
+                            "type": "integer"
+                          },
+                          "detected": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "minItems": 15,
+                      "maxItems": 15
+                    },
+                    "apps": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "allowed": {
+                            "type": "integer"
+                          },
+                          "blocked": {
+                            "type": "integer"
+                          },
+                          "detected": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "reasons": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    "matches": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

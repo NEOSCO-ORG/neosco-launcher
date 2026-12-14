@@ -1,3 +1,4 @@
+import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
@@ -479,6 +480,12 @@ export function Traffic({ session, environments }: Props) {
             Error pages
           </button>
         )}
+        <button
+          aria-pressed={tab === "analytics"}
+          onClick={() => show("analytics")}
+        >
+          Analytics
+        </button>
         <button aria-pressed={tab === "live"} onClick={() => show("live")}>
           Live traffic
         </button>
@@ -488,7 +495,9 @@ export function Traffic({ session, environments }: Props) {
           </button>
         )}
       </div>
-      {tab === "bans" ? (
+      {tab === "analytics" ? (
+        <Analytics session={session} environments={environments} />
+      ) : tab === "bans" ? (
         <Blocklist session={session} />
       ) : tab === "live" ? (
         <LiveTraffic />

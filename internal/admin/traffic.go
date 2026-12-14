@@ -130,3 +130,12 @@ func (s *Server) reloadCountries(w http.ResponseWriter, r *http.Request, v sessi
 	}
 	respond(w, 200, s.host.Traffic.CountryStatus())
 }
+
+func (s *Server) analytics(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.URL.Query().Get("environment")
+	if env != "" && v.identity.Role(env) == "" {
+		denied(w)
+		return
+	}
+	respond(w, 200, s.host.Traffic.Analytics(v.identity, env, time.Now()))
+}

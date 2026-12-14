@@ -651,3 +651,11 @@ remains bounded even when it runs first.
 
 Tests compare preview to persisted order, verify invalid edits leave the last
 policy active and confirm that resource checks still protect exempt addresses.
+
+## Traffic analytics
+
+The SecOps chart and tables share a role-filtered server aggregation of the
+in-memory decision ring. Results include 15 minute buckets, application
+counts, blocking reasons and rule names. Mixed grants are filtered per event.
+No address, client reference or raw request content is returned. Tests cover
+time boundaries, rollover, environment isolation and the console chart.
