@@ -893,3 +893,16 @@ the primary domain and dedicated ports are unaffected. Tests cover validation,
 environment and application precedence, redirects with and without trailing
 slashes, query preservation, default-application redirects, not-found mode,
 primary-domain access, state round trips and the console route editor.
+
+## Environment port-block moves
+
+POST `environments/{key}/block` accepts a block start from 20016 through 29984
+in steps of 16 and requires a global administrator. The transaction rejects
+invalid or already-assigned blocks, active or stopping applications, non-zero
+process state and pending process cleanup. Existing application port
+assignments are renumbered into the new block in order, the environment row is
+updated and `environment.move` records the target. Public routes, dedicated
+ports and settings are unchanged. Tests cover authorization, block validation,
+conflict with assigned blocks, active-application refusal, moving existing and
+newly created applications, idempotent same-block calls, audit records and the
+console dialog.

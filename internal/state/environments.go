@@ -1,10 +1,14 @@
 package state
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 )
+
+var ErrPortBlock = errors.New("port block is already assigned or invalid")
 
 // DeleteEnvironment removes an environment and all remaining launcher-owned
 // records scoped to it in one transaction. Callers are responsible for
@@ -56,6 +60,75 @@ func (s *Store) DeleteEnvironment(actor, env string) error {
 		}
 	}
 	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'environment.delete',?)", actor, env); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MoveEnvironment changes the reserved port block only while no application
+// or pending process in the environment is active.
+func (s *Store) MoveEnvironment(actor, key string, port int) error {
+	if port < FirstPort+BlockSize || port > 30000-BlockSize || (port-FirstPort)%BlockSize != 0 {
+		return ErrPortBlock
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current int
+	err = tx.QueryRow("SELECT port FROM environments WHERE key=?", key).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrMissing
+	}
+	if err != nil {
+		return err
+	}
+	if current == port {
+		return nil
+	}
+	var busy bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM applications WHERE environment=? AND (active IS NOT NULL OR stopping=1 OR pid!=0 OR active_port!=0)) OR EXISTS(SELECT 1 FROM process_cleanup WHERE environment=?)`, key, key).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return ErrActive
+	}
+	var used bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environments WHERE port=? AND key!=?)", port, key).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return ErrPortBlock
+	}
+	rows, err := tx.Query("SELECT key FROM applications WHERE environment=? ORDER BY port,key", key)
+	if err != nil {
+		return err
+	}
+	var apps []string
+	for rows.Next() {
+		var app string
+		if err = rows.Scan(&app); err != nil {
+			rows.Close()
+			return err
+		}
+		apps = append(apps, app)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(apps) > BlockSize {
+		return ErrNoPorts
+	}
+	if _, err = tx.Exec("UPDATE environments SET port=? WHERE key=?", port, key); err != nil {
+		return err
+	}
+	for i, app := range apps {
+		if _, err = tx.Exec("UPDATE applications SET port=? WHERE environment=? AND key=?", port+i, key, app); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'environment.move',?)", actor, key+"/"+strconv.Itoa(port)); err != nil {
 		return err
 	}
 	return tx.Commit()

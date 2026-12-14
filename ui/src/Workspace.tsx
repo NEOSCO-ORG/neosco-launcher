@@ -251,6 +251,94 @@ function DeleteEnvironment({
     </>
   );
 }
+function MoveBlock({
+  env,
+  environments,
+  blockSize,
+  csrf,
+}: {
+  env: Overview["environments"][number];
+  environments: Overview["environments"];
+  blockSize: number;
+  csrf: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const blocks: number[] = [];
+  for (
+    let port = 20000 + blockSize;
+    port + blockSize <= 30000;
+    port += blockSize
+  ) {
+    if (!environments.some((item) => item.port === port)) blocks.push(port);
+  }
+  const move = useMutation({
+    mutationFn: (port: number) =>
+      api("environments/" + env.key + "/block", { port }, csrf),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await queries.invalidateQueries({ queryKey: ["overview"] });
+    },
+  });
+  return (
+    <>
+      <button
+        disabled={blocks.length === 0}
+        onClick={() => {
+          move.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        Move block
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Move port block"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const data = new FormData(e.currentTarget);
+            move.mutate(Number(data.get("port")));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Move {env.name}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <p>
+            Current block: {env.port}–{env.port + blockSize - 1}.
+          </p>
+          <p className="hint">
+            The environment must have no running applications or pending process
+            operations. Moving changes the reserved block only; public aliases
+            and application settings stay the same.
+          </p>
+          <label>
+            New port block
+            <select name="port" required>
+              {blocks.map((port) => (
+                <option key={port} value={port}>
+                  {port}–{port + blockSize - 1}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Feedback error={move.error} />
+          <button className="primary" disabled={move.isPending}>
+            {move.isPending ? "Moving…" : "Move environment"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
 export function Workspace({ session }: { session: Session }) {
   const [selected, select] = useState("");
   const [tab, setTab] = useState("Environments");
@@ -432,7 +520,15 @@ export function Workspace({ session }: { session: Session }) {
                           />
                         )}
                         {session.global && (
-                          <DeleteEnvironment env={e} csrf={session.csrf} />
+                          <>
+                            <MoveBlock
+                              env={e}
+                              environments={data.environments}
+                              blockSize={data.blockSize}
+                              csrf={session.csrf}
+                            />
+                            <DeleteEnvironment env={e} csrf={session.csrf} />
+                          </>
                         )}
                       </div>
                     ))}

@@ -912,3 +912,13 @@ domain are unchanged. An application-level rule overrides an environment-level
 rule for that application. Redirects preserve the application-relative path
 and query string; environment redirects keep the application alias segment.
 The primary hostname is also used with an explicit incoming port when present.
+
+### Move an environment port block
+
+A global administrator can choose **Move block** on an environment and select
+a free reserved block from 20016–29984 in steps of 16. The environment must
+have no active, stopping or pending-process applications; otherwise the move
+returns a conflict. Moving reassigns existing application ports into the new
+block while preserving their relative order. Public aliases, dedicated ports,
+application settings and stored state stay unchanged. Blocks assigned to other
+environments are rejected. The move is audited as `environment.move`.

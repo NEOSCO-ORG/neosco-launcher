@@ -367,3 +367,87 @@ func TestDeleteEnvironmentState(t *testing.T) {
 		t.Fatal("environment delete audit", events, err)
 	}
 }
+
+func TestMoveEnvironmentBlockState(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CreateEnvironment("owner", "other", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureApp("owner", "lab", "site", Config{Kind: "static", Path: "/srv/site"}, true); err != nil {
+		t.Fatal(err)
+	}
+	active, err := json.Marshal(Config{Kind: "static", Path: "/srv/site"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE applications SET active=? WHERE environment='lab' AND key='site'", string(active)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MoveEnvironment("owner", "lab", 20048); !errors.Is(err, ErrActive) {
+		t.Fatal("moved environment with active application", err)
+	}
+	if _, err = s.db.Exec("UPDATE applications SET active=NULL WHERE environment='lab' AND key='site'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []int{20000, 20015, 20017, 30000} {
+		if err = s.MoveEnvironment("owner", "lab", invalid); !errors.Is(err, ErrPortBlock) {
+			t.Fatal("accepted invalid block", invalid, err)
+		}
+	}
+	if err = s.MoveEnvironment("owner", "lab", 20032); !errors.Is(err, ErrPortBlock) {
+		t.Fatal("accepted assigned block", err)
+	}
+	if err = s.MoveEnvironment("owner", "missing", 20048); !errors.Is(err, ErrMissing) {
+		t.Fatal("missing environment", err)
+	}
+	if err = s.MoveEnvironment("owner", "lab", 20048); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MoveEnvironment("owner", "lab", 20048); err != nil {
+		t.Fatal("idempotent move failed", err)
+	}
+	envs, err := s.Environments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range envs {
+		if env.Key == "lab" && env.Port != 20048 {
+			t.Fatal("environment port", env)
+		}
+	}
+	if err = s.ConfigureApp("owner", "lab", "second", Config{Kind: "static", Path: "/srv/second"}, true); err != nil {
+		t.Fatal(err)
+	}
+	apps, err := s.Applications("lab")
+	if err != nil || len(apps) != 2 {
+		t.Fatal("new application", apps, err)
+	}
+	for _, app := range apps {
+		if app.Key == "site" && app.Port != 20048 {
+			t.Fatal("existing application did not move to new block", app.Port)
+		}
+		if app.Key == "second" && app.Port != 20049 {
+			t.Fatal("new application did not use moved block", app.Port)
+		}
+	}
+	events, err := s.Audit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Action == "environment.move" && event.Target == "lab/20048" && event.Outcome == OutcomeSuccess {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("move audit missing", events)
+	}
+}

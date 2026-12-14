@@ -44,6 +44,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	s.handleAPI("POST "+api+"environments/{key}/lifecycle", s.protect(s.controlEnvironment))
 	s.handleAPI("POST "+api+"environments/{key}/delete", s.global(s.deleteEnvironment))
+	s.handleAPI("POST "+api+"environments/{key}/block", s.global(s.moveEnvironmentBlock))
 	path := api + "environments/{key}/apps"
 	s.handleAPI("POST "+path+"/{app}/logging", s.global(s.logging))
 	s.handleAPI("POST "+path+"/{app}/supervision", s.global(s.supervision))
@@ -379,6 +380,26 @@ func (s *Server) deleteApplication(w http.ResponseWriter, r *http.Request, v ses
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (s *Server) moveEnvironmentBlock(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct{ Port int }
+	if !decode(w, r, &req) {
+		return
+	}
+	err := s.db.MoveEnvironment(v.user, r.PathValue("key"), req.Port)
+	switch {
+	case err == nil:
+		w.WriteHeader(204)
+	case errors.Is(err, state.ErrInvalid), errors.Is(err, state.ErrPortBlock):
+		fail(w, 409, "port", "Choose a free port-block start between 20016 and 29984 in steps of 16.")
+	case errors.Is(err, state.ErrActive):
+		fail(w, 409, "transition", "Stop all applications in the environment before moving its port block.")
+	case errors.Is(err, state.ErrMissing):
+		fail(w, 404, "missing", "Environment not found.")
+	default:
+		fail(w, 500, "state", "Unable to move the environment port block.")
+	}
 }
 
 func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request, v session) {
