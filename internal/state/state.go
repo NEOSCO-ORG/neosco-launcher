@@ -19,7 +19,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 16
+	SchemaVersion = 17
 )
 
 type Store struct {
@@ -263,6 +263,18 @@ func (s *Store) AddEnvironment(actor string, e Environment) (Environment, error)
 		return e, err
 	}
 	defer tx.Rollback()
+	e, err = reserveEnvironment(tx, e)
+	if err != nil {
+		return e, err
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'environment.create',?)", actor, e.Key); err != nil {
+		return e, err
+	}
+	return e, tx.Commit()
+}
+
+func reserveEnvironment(tx *sql.Tx, e Environment) (Environment, error) {
+	var err error
 	if err = tx.QueryRow("SELECT COALESCE(MAX(port),?)+? FROM environments", FirstPort, BlockSize).Scan(&e.Port); err != nil {
 		return e, err
 	}
@@ -287,8 +299,5 @@ func (s *Store) AddEnvironment(actor string, e Environment) (Environment, error)
 	if n == 0 {
 		return e, ErrDuplicate
 	}
-	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'environment.create',?)", actor, e.Key); err != nil {
-		return e, err
-	}
-	return e, tx.Commit()
+	return e, nil
 }

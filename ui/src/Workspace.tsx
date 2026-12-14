@@ -1,3 +1,4 @@
+import { Transfer } from "./Transfer";
 import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
 import { Security } from "./Security";
@@ -273,10 +274,16 @@ export function Workspace({ session }: { session: Session }) {
                 <div className="titlebar">
                   <h1>Environments</h1>
                   {session.global && (
-                    <NewEnvironment
-                      global={session.global}
-                      csrf={session.csrf}
-                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Transfer
+                        csrf={session.csrf}
+                        environments={data.environments}
+                      />
+                      <NewEnvironment
+                        global={session.global}
+                        csrf={session.csrf}
+                      />
+                    </div>
                   )}
                 </div>
                 <p>Local workspaces and their reserved port ranges.</p>

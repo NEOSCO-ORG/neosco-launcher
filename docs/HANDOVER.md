@@ -310,3 +310,19 @@ startup, without exposing cache files, keys or the full list of names.
 A local test completes a TLS handshake using a cached certificate, checks
 redirects and unapproved names, and simulates an unavailable authority.
 Actual issuance and renewal against a staging authority remain unverified.
+
+## Environment transfer
+
+Schema 17 stores unresolved credential names. Global administrators can export
+a version 1 template through GET `environments/{key}/export`. POST the template
+to `environments/import` with a new key. The body limit for import is 1 MiB.
+The same endpoint handles clones. The server allocates ports and writes app
+definitions, aliases, default selection and placeholders atomically. It rejects
+unknown fields. Host paths, deployed versions, dedicated ports, domains,
+source URLs, public API destinations, permissions and stored credentials do
+not transfer. Arguments are ordinary configuration and must be reviewed.
+Missing names are advisory. Paths require configuration before local startup.
+
+The Chromium test exports, clones and imports an environment with four
+applications. Go tests check access, conflicts, rollback of invalid imports,
+secret omission, missing-name resolution and startup refusal before setup.

@@ -42,6 +42,23 @@ Use a dedicated owner-only directory. Set `NEOSCO_ADMIN_PORT` to choose a
 preferred port from 20000 through 20015 on first run. The launcher tries
 other ports in that block if needed. Use the address it prints.
 
+## Clone or transfer an environment
+
+As a global administrator open **Environments → Clone or transfer**. Choose
+an existing environment for **Create clone** or **Export JSON**. To import a
+file, select **JSON file** and review the proposed name and key.
+
+Copies start stopped under a new key with fresh ports. Application aliases,
+the default application, channel policy, readiness paths, arguments, overlap
+and deep-link settings transfer. The file includes the names of assigned
+secrets and release sources. Review arguments before sharing or running a
+template. Never put credentials in arguments.
+
+In **Applications**, configure the local executable or site directory, API
+address, credentials, domains and dedicated ports for the new target.
+Recheck database settings and choose packages explicitly. No data, release
+history, grants, credentials or installed packages transfer.
+
 ## Serve a local site
 
 1. As a global administrator, create an environment and open **Applications**.

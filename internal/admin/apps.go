@@ -14,6 +14,8 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("GET "+api+"environments/{key}/export", s.global(s.export))
+	s.handleAPI("POST "+api+"environments/import", s.global(s.importEnvironment))
 	s.handleAPI("GET "+api+"shared-secrets", s.global(s.shared))
 	s.handleAPI("POST "+api+"shared-secrets", s.global(s.saveShared))
 	s.handleAPI("GET "+api+"environments/{key}/shared-secrets", s.protect(s.shared))
@@ -81,7 +83,16 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		result = append(result, row)
 	}
-	respond(w, 200, map[string]any{"apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()})
+	payload := map[string]any{"apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
+	if v.identity.Global {
+		missing, err := s.db.Missing(env)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		payload["missing"] = missing
+	}
+	respond(w, 200, payload)
 }
 func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
 	var req struct {

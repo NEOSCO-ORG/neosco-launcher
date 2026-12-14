@@ -641,6 +641,8 @@ function Item({
                 app={app.key}
               />
             )
+          ) : app.desired && !app.desired.path ? (
+            <span>Set a local path or deploy a compatible package</span>
           ) : app.desired?.args?.some((arg) => arg.includes("{release}")) ? (
             <span>Deploy from Release sources</span>
           ) : (
@@ -702,6 +704,7 @@ export function Applications({
       api<{
         route: Route;
         apps: App[];
+        missing?: { app: string; name: string }[];
         address: string;
         tls: {
           expires?: string;
@@ -771,6 +774,19 @@ export function Applications({
         </p>
       )}
       <Feedback error={error} />
+      {data?.missing && data.missing.length > 0 && (
+        <section className="site">
+          <h2>Connection setup</h2>
+          {data.missing.map((item) => (
+            <p key={item.app + "/" + item.name}>
+              {item.app
+                ? item.app + " · assign secret"
+                : "Connect release source"}{" "}
+              <code>{item.name}</code>
+            </p>
+          ))}
+        </section>
+      )}
       {data?.apps.length === 0 && (
         <div className="empty">
           <h2>No applications yet</h2>

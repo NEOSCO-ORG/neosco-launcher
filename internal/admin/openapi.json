@@ -3,7 +3,7 @@
   "info": {
     "title": "Neosco Launcher",
     "version": "1.0.0",
-    "description": "Use the local origin. Keep the HTTP-only cookie returned by setup or login. Its name depends on the listener address. Requests with JSON bodies are limited to 8192 bytes."
+    "description": "Use the local origin. Keep the HTTP-only cookie returned by setup or login. Its name depends on the listener address. Requests with JSON bodies are limited to 8192 bytes, except for environment imports which accept up to 1 MiB."
   },
   "servers": [
     {
@@ -661,6 +661,20 @@
                     },
                     "route": {
                       "$ref": "#/components/schemas/Route"
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "app": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
                     }
                   },
                   "additionalProperties": false
@@ -1583,6 +1597,88 @@
         },
         "operationId": "grantSharedSecret"
       }
+    },
+    "/environments/{key}/export": {
+      "get": {
+        "summary": "Export application definitions and credential names as a global administrator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Portable"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "exportEnvironment",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/environments/import": {
+      "post": {
+        "summary": "Import a stopped environment under a fresh key as a global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Portable"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "importEnvironment"
+      }
     }
   },
   "components": {
@@ -2044,6 +2140,96 @@
         },
         "required": [
           "alias"
+        ]
+      },
+      "Portable": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,39}$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "stableOnly": {
+            "type": "boolean"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "apps": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                },
+                "alias": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "process",
+                    "static"
+                  ]
+                },
+                "spa": {
+                  "type": "boolean"
+                },
+                "health": {
+                  "type": "string"
+                },
+                "parallel": {
+                  "type": "boolean"
+                },
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 128
+                },
+                "secrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "uniqueItems": true
+                },
+                "default": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "alias",
+                "kind"
+              ]
+            }
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "version",
+          "apps"
         ]
       }
     }

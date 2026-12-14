@@ -142,7 +142,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 415, "content_type", "Expected a JSON request.")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		limit := int64(8192)
+		if r.URL.Path == api+"environments/import" {
+			limit = 1 << 20
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
 	s.routes.ServeHTTP(w, r)
 }

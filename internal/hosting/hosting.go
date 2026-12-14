@@ -100,7 +100,7 @@ func (h *Host) Change(actor, env, key, action string) error {
 		if a.Key != key {
 			continue
 		}
-		if a.Desired.Release != nil && (action == "start" || action == "reload") {
+		if (a.Desired.Release != nil || a.Desired.Path == "") && (action == "start" || action == "reload") {
 			return ErrAction
 		}
 		if a.Desired.Kind == "process" {

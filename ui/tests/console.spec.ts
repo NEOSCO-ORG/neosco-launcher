@@ -403,6 +403,39 @@ test("embedded console runs offline, protects setup and persists the environment
       await service.getByRole("button", { name: "Stop", exact: true }).click();
       await expect(service.getByText("Stopped", { exact: true })).toBeVisible();
       expect((await page.request.get(continued!)).status()).toBe(404);
+      await page.getByRole("button", { name: "All environments" }).click();
+      await page.getByRole("button", { name: "Clone or transfer" }).click();
+      await page.getByLabel("Copy from").selectOption("integration-lab");
+      await expect(page.getByLabel("New environment key")).toHaveValue(
+        "integration-lab-copy",
+      );
+      const file = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export JSON" }).click();
+      const exportPath = await (await file).path();
+      await page.getByRole("button", { name: "Create clone" }).click();
+      await expect(page.getByText("Ports 20032–20047")).toBeVisible();
+      await page.getByRole("button", { name: "Clone or transfer" }).click();
+      await page.getByLabel("Environment file").setInputFiles(exportPath);
+      await page.getByLabel("New environment key").fill("imported");
+      await page.getByLabel("New display name").fill("Imported");
+      await page.getByRole("button", { name: "Import environment" }).click();
+      await expect(page.getByText("Ports 20048–20063")).toBeVisible();
+      await page
+        .locator(".env")
+        .filter({ has: page.getByRole("heading", { name: "Imported" }) })
+        .getByRole("button", { name: "Applications" })
+        .click();
+      await expect(page.getByText("Stopped", { exact: true })).toHaveCount(4);
+      await expect(page.getByText("APP_SHARED", { exact: true })).toBeVisible();
+      await expect(page.getByText("builds", { exact: true })).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Start", exact: true }),
+      ).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
     });
     expect(errors).toEqual([]);
   } finally {
