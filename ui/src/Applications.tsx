@@ -719,7 +719,8 @@ export function Applications({
     refetchInterval: 10000,
   });
   const canBrowse = session.global || session.roles[env.key] === "admin";
-  if (databases && canBrowse)
+  const canInspect = canBrowse || session.roles[env.key] === "operator";
+  if (databases && canInspect)
     return (
       <Databases env={env} session={session} back={() => inspect(false)} />
     );
@@ -737,7 +738,7 @@ export function Applications({
           {session.global && data && (
             <RouteEditor session={session} env={env} route={data.route} />
           )}
-          {canBrowse && (
+          {canInspect && (
             <button onClick={() => inspect(true)}>Databases</button>
           )}
           {canBrowse && (

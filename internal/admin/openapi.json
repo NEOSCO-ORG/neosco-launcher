@@ -1682,7 +1682,7 @@
     },
     "/environments/{key}/databases": {
       "get": {
-        "summary": "List database profiles as an environment administrator",
+        "summary": "List database profiles as an administrator or keys and engines as an operator",
         "parameters": [
           {
             "name": "key",
@@ -1782,7 +1782,7 @@
     },
     "/environments/{key}/databases/{database}/{operation}": {
       "post": {
-        "summary": "Test, browse or query a database as an environment administrator",
+        "summary": "Check, query, inspect, back up or restore a database",
         "parameters": [
           {
             "name": "key",
@@ -1827,7 +1827,9 @@
               "enum": [
                 "check",
                 "schema",
-                "query"
+                "query",
+                "backup",
+                "restore"
               ]
             }
           }
@@ -1857,10 +1859,23 @@
                     "default": 30,
                     "minimum": 1,
                     "maximum": 120
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "confirm": {
+                    "type": "string"
+                  },
+                  "encrypt": {
+                    "type": "boolean"
+                  },
+                  "password": {
+                    "type": "string",
+                    "writeOnly": true
                   }
                 },
                 "additionalProperties": false,
-                "description": "Use an empty object for check and schema. Query requires a single SQL statement."
+                "description": "Use an empty object for check or schema. Query takes one statement. Backup accepts optional encryption and passphrase. Restore requires an ID, exact environment/database confirmation and the original passphrase if encrypted. Only administrators can restore or run SQL."
               }
             }
           }
@@ -1884,6 +1899,69 @@
           }
         },
         "operationId": "useDatabase"
+      }
+    },
+    "/environments/{key}/databases/{database}/backups": {
+      "get": {
+        "summary": "List snapshots for an administrator or operator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "database",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "actor": {
+                        "type": "string"
+                      },
+                      "created": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "size": {
+                        "type": "integer"
+                      },
+                      "digest": {
+                        "type": "string"
+                      },
+                      "encrypted": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "listBackups"
       }
     }
   },

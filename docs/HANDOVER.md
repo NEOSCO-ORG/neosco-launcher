@@ -100,7 +100,7 @@ occupied port fallback. Native account permissions still need verification. No r
 Continue [Milestone 1](ROADMAP.md) with integration checks. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-Database backup tooling remains pending.
+Network database backups remain pending.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -360,3 +360,18 @@ To repeat against a fresh disposable server, set `NEOSCO_TEST_DATABASE_ENGINE`,
 Use a local `testdb` database and `tester` account. Run
 `go test -count=1 -run TestDisposableDatabase ./internal/database`.
 The test creates and drops an example table. Never point it at existing data.
+
+## Manual SQLite backups
+
+Schema 19 indexes successful snapshots by database. Each snapshot has a
+SHA-256 sidecar and digest in state. Backups reserve a 64 MiB safety margin
+in addition to estimated working space. The optional age passphrase is never
+persisted. Restore authenticates the entire stream, checks both recorded
+digests and runs SQLite integrity checks on a staged file before using the
+SQLite backup API to replace live contents. Requests on one database are
+serialized. The launcher cannot pause external writers.
+
+Tests restore plaintext and encrypted copies and reject wrong passphrases,
+broken ciphertext, mismatched sidecars and a wrong confirmation. Operators
+can see database keys, engines and backup history. Only administrators can
+query or restore. No retention policy or scheduler is active yet.

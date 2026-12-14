@@ -13,13 +13,14 @@ import (
 
 func (s *Server) registerDatabases() {
 	path := api + "environments/{key}/databases"
+	s.handleAPI("GET "+path+"/{database}/backups", s.protect(s.backups))
 	s.handleAPI("GET "+path, s.protect(s.listDatabases))
 	s.handleAPI("POST "+path, s.global(s.saveDatabase))
 	s.handleAPI("POST "+path+"/{database}/{operation}", s.protect(s.useDatabase))
 }
 func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request, v session) {
 	env := r.PathValue("key")
-	if v.identity.Role(env) != "admin" {
+	if v.identity.Role(env) != "admin" && v.identity.Role(env) != "operator" {
 		denied(w)
 		return
 	}
@@ -27,6 +28,11 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request, v session
 	if err != nil {
 		appError(w, err)
 		return
+	}
+	if v.identity.Role(env) == "operator" {
+		for i, d := range items {
+			items[i] = state.Database{Engine: d.Engine, Key: d.Key}
+		}
 	}
 	respond(w, 200, items)
 }
@@ -45,6 +51,11 @@ func (s *Server) saveDatabase(w http.ResponseWriter, r *http.Request, v session)
 		databaseError(w, state.ErrInvalid)
 		return
 	}
+	release := s.reserveDB(w, env, d.Key)
+	if release == nil {
+		return
+	}
+	defer release()
 	if !req.Create {
 		existing, secret, err := s.db.DatabaseCredential(env, d.Key)
 		if err != nil {
@@ -83,6 +94,10 @@ func (s *Server) saveDatabase(w http.ResponseWriter, r *http.Request, v session)
 
 func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) {
 	env, key, op := r.PathValue("key"), r.PathValue("database"), r.PathValue("operation")
+	if op == "backup" || op == "restore" {
+		s.backups(w, r, v)
+		return
+	}
 	if v.identity.Role(env) != "admin" {
 		denied(w)
 		return
@@ -105,6 +120,11 @@ func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) 
 		appError(w, state.ErrMissing)
 		return
 	}
+	release := s.reserveDB(w, env, key)
+	if release == nil {
+		return
+	}
+	defer release()
 	d, password, err := s.db.DatabaseCredential(env, key)
 	if err != nil {
 		appError(w, err)
@@ -146,7 +166,7 @@ func databaseError(w http.ResponseWriter, err error) {
 	switch err {
 	case context.Canceled, context.DeadlineExceeded:
 		fail(w, 408, "cancelled", "The query was cancelled or reached its timeout.")
-	case database.ErrQuery, database.ErrConnect, database.ErrLimit:
+	case database.ErrStorage, database.ErrVerify, database.ErrBackup, database.ErrPassword, database.ErrQuery, database.ErrConnect, database.ErrLimit:
 		fail(w, 422, "database", err.Error())
 	case state.ErrInvalid:
 		fail(w, 400, "settings", "Check the database settings or use one supported SQL statement. Changes require write mode.")

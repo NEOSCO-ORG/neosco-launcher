@@ -43,19 +43,20 @@ type attempts struct {
 }
 
 type Server struct {
-	operations []string
-	transport  http.RoundTripper
-	host       *hosting.Host
-	db         *state.Store
-	addr       string
-	version    string
-	cookie     string
-	routes     *http.ServeMux
-	mu         sync.Mutex
-	setupCode  string
-	sessions   map[string]session
-	attempts   map[string]*attempts
-	onClaim    func()
+	databaseJobs sync.Map
+	operations   []string
+	transport    http.RoundTripper
+	host         *hosting.Host
+	db           *state.Store
+	addr         string
+	version      string
+	cookie       string
+	routes       *http.ServeMux
+	mu           sync.Mutex
+	setupCode    string
+	sessions     map[string]session
+	attempts     map[string]*attempts
+	onClaim      func()
 }
 
 func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) (*Server, error) {

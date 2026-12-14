@@ -1,3 +1,4 @@
+import { Backups } from "./Backups";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
@@ -427,6 +428,7 @@ export function Databases({
     queryFn: () => api<Profile[]>(path),
   });
   const [active, select] = useState("");
+  const admin = session.global || session.roles[env.key] === "admin";
   const profile = data?.find((d) => d.key === active) ?? data?.[0];
   return (
     <>
@@ -462,12 +464,25 @@ export function Databases({
               ))}
             </select>
           </label>
-          <Console
-            key={JSON.stringify(profile)}
-            profile={profile}
-            path={path}
-            session={session}
-          />
+          {admin && (
+            <Console
+              key={JSON.stringify(profile)}
+              profile={profile}
+              path={path}
+              session={session}
+            />
+          )}
+          {profile.engine === "sqlite" ? (
+            <Backups
+              key={profile.key}
+              session={session}
+              path={path + "/" + profile.key}
+              target={env.key + "/" + profile.key}
+              admin={admin}
+            />
+          ) : (
+            !admin && <p>Backups are unavailable for this engine.</p>
+          )}
         </>
       )}
     </>

@@ -160,6 +160,24 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("cell", { name: "label", exact: true }),
       ).toBeVisible();
+      await page.getByRole("button", { name: "Create backup" }).click();
+      const backupKey = randomUUID();
+      await page.getByLabel("Encrypt backup").check();
+      await page
+        .getByRole("dialog")
+        .getByLabel("Backup passphrase")
+        .fill(backupKey);
+      await page.getByRole("button", { name: "Save backup" }).click();
+      await page.getByRole("button", { name: "Restore database" }).click();
+      await page
+        .getByLabel("Type integration-lab/store to confirm")
+        .fill("integration-lab/store");
+      await page
+        .getByRole("dialog")
+        .getByLabel("Backup passphrase")
+        .fill(backupKey);
+      await page.getByRole("button", { name: "Confirm replacement" }).click();
+      await expect(page.getByText("Database restored")).toBeVisible();
       await statement.fill("SELECT '=1+1' AS label UNION ALL SELECT 'another'");
       await page.getByLabel("Row limit").fill("1");
       await page.getByRole("button", { name: "Run query" }).click();

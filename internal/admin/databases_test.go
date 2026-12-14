@@ -62,9 +62,30 @@ func TestDatabasePermissions(t *testing.T) {
 		if role == "admin" {
 			code = 200
 		}
-		request(t, s, base, "", user, token, code)
+		listCode := code
+		if role == "operator" {
+			listCode = 200
+		}
+		body := request(t, s, base, "", user, token, listCode).Body.String()
+		if role == "operator" && strings.Contains(body, "db.example.test") {
+			t.Fatal("operator saw connection settings")
+		}
+		request(t, s, base+"/store/backups", "", user, token, listCode)
+		if role != "admin" {
+			request(t, s, base+"/store/restore", "{}", user, token, 403)
+		}
+		if role == "operator" {
+			request(t, s, base+"/store/backup", "{}", user, token, 204)
+		}
 		request(t, s, base, create, user, token, 403)
 		request(t, s, base+"/store/query", `{"sql":"SELECT id FROM inventory"}`, user, token, code)
 		request(t, s, "environments/other/databases/store/query", `{"sql":"SELECT 1"}`, user, token, 403)
 	}
+
+	list, err := s.db.Snapshots("lab", "store")
+	if err != nil || len(list) != 1 {
+		t.Fatal("missing backup")
+	}
+	request(t, s, base+"/store/restore", fmt.Sprintf(`{"id":%q,"confirm":"wrong"}`, list[0].ID), owner, csrf, 400)
+	request(t, s, base+"/store/restore", fmt.Sprintf(`{"id":%q,"confirm":"lab/store"}`, list[0].ID), owner, csrf, 204)
 }

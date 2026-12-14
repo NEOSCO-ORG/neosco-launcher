@@ -154,6 +154,24 @@ requests can race with a commit. Verify the outcome before retrying a write.
 Use **Export CSV** or **Export JSON** for the displayed results. CSV protects
 formula-like cells with a leading apostrophe. Treat exports as sensitive data.
 
+### Back up a managed SQLite database
+
+In **Databases**, select the database and choose **Create backup**.
+Operators can create and inspect backups. Administrators can restore them.
+For encryption, supply a unique passphrase of at least 16 characters and
+keep it separately. Losing it makes the encrypted copy unusable.
+
+Backups are stored in `backups` next to the database file. Keep the payload
+and SHA-256 sidecar together with a matching launcher state backup. A backup
+on the same disk cannot protect you from disk loss. Private staging files
+contain plaintext while copying, encrypting or restoring data.
+
+For restore, pause external writers and take a fresh backup. Choose the saved
+version, type the exact environment and database key, and supply the original
+passphrase for an encrypted copy. The launcher checks the digest and database
+integrity before replacing data. Deployments and rollbacks never trigger this
+operation. Manual copies remain until removed by an administrator offline.
+
 ## Run a local HTTP process
 
 Select **HTTP process** when adding an application. Use an absolute executable
