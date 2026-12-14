@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type Session } from "./api";
 import { Feedback } from "./shared";
 
@@ -77,6 +77,61 @@ export function Diagnostics({ session }: Props) {
             ))}
           </ul>
         </>
+      )}
+    </section>
+  );
+}
+
+type LoggingView = { level: string; file: string };
+export function LauncherLogs({ session }: Props) {
+  const view = useQuery({
+    queryKey: ["logging"],
+    queryFn: () => api<LoggingView>("logging"),
+  });
+  const save = useMutation({
+    mutationFn: (level: string) => api("logging", { level }, session.csrf),
+    onSuccess: async () => {
+      await view.refetch();
+    },
+  });
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Launcher logs</h2>
+        <strong>{view.data?.level ?? ""}</strong>
+      </div>
+      <p>
+        Structured JSON log lines are written to stderr and rotated under the
+        private data directory. The current file rotates at 5 MiB and keeps
+        three older files.
+      </p>
+      <Feedback error={view.error ?? save.error} />
+      {view.data && (
+        <form
+          key={view.data.level}
+          onChange={() => save.reset()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(
+              String(new FormData(e.currentTarget).get("level") ?? ""),
+            );
+          }}
+        >
+          <label>
+            Log level
+            <select name="level" defaultValue={view.data.level} required>
+              <option value="debug">Debug</option>
+              <option value="info">Info</option>
+              <option value="warn">Warn</option>
+              <option value="error">Error</option>
+            </select>
+          </label>
+          <p className="hint">
+            Log file: <code>{view.data.file}</code>
+          </p>
+          <button disabled={save.isPending}>Save log level</button>
+          {save.isSuccess && <small role="status">Log level saved</small>}
+        </form>
       )}
     </section>
   );

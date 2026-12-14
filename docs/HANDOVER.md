@@ -906,3 +906,18 @@ ports and settings are unchanged. Tests cover authorization, block validation,
 conflict with assigned blocks, active-application refusal, moving existing and
 newly created applications, idempotent same-block calls, audit records and the
 console dialog.
+
+## Structured launcher logs
+
+Schema 37 adds a persisted `log_level` setting with debug, info, warn and
+error values, defaulting to info. Global administrators read and update GET
+and POST `logging`; changes are audited as `logging.level` and applied
+atomically to the active slog level. The engine configures a JSON slog handler
+at startup before opening state, writes to stderr and a private rotating file
+at `logs/launcher.log` (5 MiB, three older files), and reloads the persisted
+level after opening state. Startup, readiness, shutdown, public port fallback
+and listener errors emit structured events without secrets or request data.
+The Installation console shows the effective level, path and save control.
+Tests cover JSON formatting, runtime level filtering, persistence, invalid
+levels, file rotation boundaries, role authorization, audit records, startup
+failure logging and the browser workflow.

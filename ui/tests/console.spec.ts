@@ -815,6 +815,15 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText("Local TCP listener accepts connections."),
       ).toBeVisible();
+      await page.getByLabel("Log level").selectOption("debug");
+      await page.getByRole("button", { name: "Save log level" }).click();
+      await expect(page.getByText("Log level saved")).toBeVisible();
+      await expect(page.getByText(/logs\/launcher\.log/)).toBeVisible();
+      const launcherLog = await readFile(
+        join(env.NEOSCO_DATA_DIR, "logs", "launcher.log"),
+        "utf8",
+      );
+      expect(launcherLog).toContain('"msg":"launcher.ready"');
       const sourceProbe = page
         .getByRole("button", { name: /Test Release source/ })
         .first();

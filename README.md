@@ -922,3 +922,17 @@ returns a conflict. Moving reassigns existing application ports into the new
 block while preserving their relative order. Public aliases, dedicated ports,
 application settings and stored state stay unchanged. Blocks assigned to other
 environments are rejected. The move is audited as `environment.move`.
+
+### Configure launcher logs
+
+Open **Installation → Launcher logs** as a global administrator to see the
+current log level and persisted log file location. Choose **Debug**, **Info**,
+**Warn** or **Error** and save. The level changes immediately without
+restarting the engine and is stored in launcher state so it survives restarts.
+
+The engine writes structured JSON lines with timestamps, level, message and
+allowlisted fields to stderr and to `logs/launcher.log` inside the private data
+directory. The file rotates at 5 MiB and keeps three older files. Startup,
+readiness, shutdown, public listener fallback and listener failures are
+recorded; passwords, secrets, request bodies and query data are never logged.
+Launcher log files are separate from state recovery bundles.

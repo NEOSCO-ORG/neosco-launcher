@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"golang.org/x/net/netutil"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -24,7 +24,7 @@ func publicListener(value string, fallback bool) (net.Listener, error) {
 	if err != nil && fallback && addressInUse(err) {
 		l, err = net.Listen("tcp4", "127.0.0.1:0")
 		if err == nil {
-			fmt.Fprintln(os.Stderr, "Preferred application port occupied. Using", l.Addr())
+			slog.Warn("public.port-fallback", "address", l.Addr().String())
 		}
 	}
 	return l, err
@@ -44,7 +44,7 @@ func runListener(l net.Listener, handler http.Handler, cert *hosting.Certificate
 			err = server.ServeTLS(l, "", "")
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(os.Stderr, "Application listener stopped.")
+			slog.Error("public.listener-stopped", "error", err.Error())
 		}
 	}()
 	return func() {
@@ -63,20 +63,20 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 	case "acme":
 		cert, err := hosting.AutomaticCertificate(filepath.Join(dir, "acme"), os.Getenv("NEOSCO_ACME_HOSTS"), os.Getenv("NEOSCO_ACME_DIRECTORY"), os.Getenv("NEOSCO_ACME_EMAIL"), os.Getenv("NEOSCO_ACME_ACCEPT_TERMS"))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			slog.Error("public.configuration-failed", "error", err.Error())
 			return cancel
 		}
 		h.TLS = cert
 	case "on":
 		cert, err := hosting.LoadCertificate(filepath.Join(dir, "tls"))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			slog.Error("public.configuration-failed", "error", err.Error())
 			return cancel
 		}
 		h.TLS = cert
 		go cert.Watch(ctx)
 	default:
-		fmt.Fprintln(os.Stderr, "Set NEOSCO_PUBLIC_TLS to on, acme or off.")
+		slog.Error("public.tls-invalid", "reason", "Set NEOSCO_PUBLIC_TLS to on, acme or off.")
 		return cancel
 	}
 	publicPort := os.Getenv("NEOSCO_PUBLIC_PORT")
@@ -85,7 +85,7 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 	}
 	l, err := publicListener(publicPort, true)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Application listener unavailable. Check NEOSCO_PUBLIC_PORT.")
+		slog.Error("public.listener-unavailable", "reason", "Check NEOSCO_PUBLIC_PORT.")
 		return cancel
 	}
 	h.Address = l.Addr().String()
@@ -94,7 +94,7 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 	if port := os.Getenv("NEOSCO_REDIRECT_PORT"); port != "" && h.TLS != nil {
 		plain, err := publicListener(port, false)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "Redirect unavailable. Check NEOSCO_REDIRECT_PORT.")
+			slog.Error("public.redirect-unavailable", "reason", "Check NEOSCO_REDIRECT_PORT.")
 		} else {
 			redirect = runListener(plain, h.TLS.Redirect(plain.Addr().String(), h.Address), nil)
 		}

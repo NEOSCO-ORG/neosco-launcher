@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/launcherlog"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"github.com/NEOSCO-ORG/neosco-launcher/ui"
 	"golang.org/x/term"
@@ -184,17 +186,28 @@ func listen(preferred int, bind func(string, string) (net.Listener, error)) (net
 }
 
 func serve(ctx context.Context, dir, path string, out io.Writer) error {
-	db, err := state.Open(dir, os.Getenv("NEOSCO_ADMIN_PORT"))
+	closeLogs, err := launcherlog.Open(dir, "info")
 	if err != nil {
 		return err
 	}
+	defer closeLogs()
+	slog.Info("launcher.starting", "version", identity())
+	db, err := state.Open(dir, os.Getenv("NEOSCO_ADMIN_PORT"))
+	if err != nil {
+		slog.Error("launcher.startup-failed", "stage", "state", "error", err.Error())
+		return err
+	}
 	defer db.Close()
+	if level, err := db.LogLevel(); err == nil {
+		_ = launcherlog.SetLevel(level)
+	}
 	preferred, err := db.Port()
 	if err != nil {
 		return err
 	}
 	l, err := listen(preferred, net.Listen)
 	if err != nil {
+		slog.Error("launcher.startup-failed", "stage", "admin-listener", "error", err.Error())
 		return err
 	}
 	defer l.Close()
@@ -211,7 +224,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		rt.SetupCode = ""
 		if err := rt.publish(path); err != nil {
 			os.Remove(path)
-			fmt.Fprintln(os.Stderr, "Cannot refresh runtime discovery after setup.")
+			slog.Error("runtime.discovery-failed", "error", err.Error())
 		}
 	}
 	handler, err := admin.New(db, addr, identity(), rt.SetupCode, onClaim, ui.Assets())
@@ -251,6 +264,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	}
 	defer os.Remove(path)
 	fmt.Fprintln(out, "Neosco Launcher", identity(), rt.URL)
+	slog.Info("launcher.ready", "version", identity(), "address", addr, "url", rt.URL)
 	srv := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	// Shutdown normally waits for unclaimed connections until the header
@@ -277,6 +291,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+		slog.Info("launcher.stopping")
 		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(deadline); err != nil {
