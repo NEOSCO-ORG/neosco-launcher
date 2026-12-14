@@ -12,6 +12,8 @@ import (
 )
 
 func (s *Server) registerAlerts() {
+	s.handleAPI("GET "+api+"telegram", s.protect(s.telegram))
+	s.handleAPI("POST "+api+"telegram", s.protect(s.telegram))
 	s.handleAPI("GET "+api+"alerts", s.global(s.alerts))
 	s.handleAPI("POST "+api+"alerts", s.global(s.alerts))
 	s.handleAPI("GET "+api+"incidents", s.protect(s.incidents))
@@ -87,6 +89,9 @@ func (s *Server) incidents(w http.ResponseWriter, r *http.Request, v session) {
 	w.WriteHeader(204)
 }
 func (s *Server) RunAlerts(ctx context.Context) {
+	polling := make(chan struct{})
+	go func() { defer close(polling); alerts.RunTelegram(ctx, s.db, s.transport) }()
+	defer func() { <-polling }()
 	done := make(chan struct{})
 	go func() { defer close(done); alerts.Run(ctx, s.db, nil) }()
 	defer func() { <-done }()
@@ -134,4 +139,57 @@ func (s *Server) reportBackup(env, key string, scheduled, failed bool) {
 		reason = "Scheduled backup or retention failed"
 	}
 	s.db.Report(state.Incident{Environment: env, App: key, Reason: reason, Critical: scheduled}, failed, time.Now())
+}
+
+func (s *Server) telegram(w http.ResponseWriter, r *http.Request, v session) {
+	allowed := v.identity.Global
+	for _, role := range v.identity.Roles {
+		if role == "operator" || role == "admin" {
+			allowed = true
+		}
+	}
+	if !allowed {
+		denied(w)
+		return
+	}
+	if r.Method == "GET" {
+		status, err := s.db.TelegramStatus(v.identity)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		respond(w, 200, status)
+		return
+	}
+	var req struct{ Action, Target string }
+	if !decode(w, r, &req) {
+		return
+	}
+	var err error
+	var code string
+	switch req.Action {
+	case "enable", "disable":
+		if !v.identity.Global {
+			denied(w)
+			return
+		}
+		if req.Action == "enable" && !envPattern.MatchString(req.Target) || req.Action == "disable" && req.Target != "" {
+			err = state.ErrInvalid
+		} else {
+			err = s.db.SetReceiver(v.identity, req.Target)
+		}
+	case "code", "unlink":
+		code, err = s.db.TelegramCode(v.identity, req.Action == "unlink")
+	default:
+		err = state.ErrInvalid
+	}
+	if err == state.ErrInvalid {
+		fail(w, 400, "settings", "Select an eligible Telegram destination and check its connection and scope.")
+		return
+	}
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	respond(w, 200, map[string]string{"code": code})
 }

@@ -22,6 +22,12 @@ func TestRecoveryDrill(t *testing.T) {
 	if _, err = s.Enroll("owner", []byte("12345678901234567890"), "287082", time.Unix(59, 0)); err != nil {
 		t.Fatal(err)
 	}
+	if err = s.ConfigureAlert("owner", "save", AlertTarget{Name: "notify", Kind: "telegram"}, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetReceiver(Identity{Username: "owner", Global: true}, "notify"); err != nil {
+		t.Fatal(err)
+	}
 	file := filepath.Join(root, "recovery.age")
 	pass := rand.Text()
 	if _, err = s.CreateEnvironment("owner", "lab", "Lab"); err != nil {
@@ -58,6 +64,9 @@ func TestRecoveryDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.Close()
+	if result, err := recovered.TelegramStatus(Identity{Username: "owner", Global: true}); err != nil || result.Status != "off" {
+		t.Fatal("restored receiver", err)
+	}
 	apps, err := recovered.Applications("lab")
 	if err != nil || len(apps) != 1 || apps[0].Active != nil {
 		t.Fatal("restored application must be stopped")

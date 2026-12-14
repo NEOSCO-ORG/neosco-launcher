@@ -1,3 +1,4 @@
+import { Telegram } from "./Telegram";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -353,6 +354,7 @@ export function Alerts(props: Props) {
         ))}
       </section>
       {session.global && <Destinations {...props} />}
+      <Telegram session={props.session} />
     </>
   );
 }

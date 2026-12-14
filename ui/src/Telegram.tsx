@@ -1,0 +1,173 @@
+import { useEffect } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, type Session } from "./api";
+import { Feedback } from "./shared";
+
+type Status = {
+  status: string;
+  target?: string;
+  handle?: string;
+  paired: boolean;
+};
+type Action = {
+  action: "enable" | "disable" | "code" | "unlink";
+  target?: string;
+};
+
+export function Telegram({ session }: { session: Session }) {
+  const { data, error, refetch } = useQuery({
+    queryKey: ["telegram", session.username],
+    queryFn: () => api<Status>("telegram"),
+    refetchInterval: 5000,
+  });
+  const alerts = useQuery({
+    queryKey: ["alerts", session.username],
+    queryFn: () => api<{ name: string; kind: string }[]>("alerts"),
+    enabled: session.global,
+  });
+  const {
+    mutate,
+    data: result,
+    reset,
+    error: failure,
+    isPending,
+  } = useMutation({
+    gcTime: 0,
+    mutationFn: (action: Action) =>
+      api<{ code: string }>("telegram", action, session.csrf),
+    onSuccess: async () => {
+      await refetch();
+    },
+  });
+  const code = result?.code;
+  useEffect(() => {
+    if (!code) return;
+    const timer = setTimeout(reset, 300000);
+    return () => clearTimeout(timer);
+  }, [code, reset]);
+  const choices = alerts.data?.filter((a) => a.kind === "telegram") ?? [];
+  const active = data && data.status !== "off";
+  if (!session.global && !active && !error) return null;
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Telegram commands</h2>
+        <span>
+          {data?.status}
+          {data?.handle ? " · @" + data.handle : ""}
+        </span>
+      </div>
+      <Feedback error={error ?? failure} />
+      {session.global && (
+        <>
+          <p>
+            Use a dedicated bot with one polling receiver. Commands are limited
+            to the destination’s scope and the paired account’s permissions.
+            Changing or disabling the receiver removes all pairings.
+          </p>
+          {choices.length === 0 ? (
+            <p>Add a Telegram bot destination first.</p>
+          ) : (
+            <form
+              className="actions"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (
+                  active &&
+                  !window.confirm(
+                    "Restart polling and remove all Telegram pairings?",
+                  )
+                )
+                  return;
+                mutate({
+                  action: "enable",
+                  target: String(new FormData(e.currentTarget).get("target")),
+                });
+              }}
+            >
+              <label>
+                Bot destination
+                <select
+                  name="target"
+                  key={data?.target ?? ""}
+                  defaultValue={data?.target}
+                  required
+                >
+                  {choices.map((a) => (
+                    <option key={a.name}>{a.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button disabled={isPending || !data}>
+                {active ? "Restart polling" : "Enable polling"}
+              </button>
+              {active && (
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Stop polling and remove all Telegram pairings?",
+                      )
+                    )
+                      mutate({ action: "disable" });
+                  }}
+                >
+                  Disable polling
+                </button>
+              )}
+            </form>
+          )}
+          {data?.status === "conflict" && (
+            <p role="alert">
+              Polling stopped. Disconnect other receivers and webhooks before
+              restarting.
+            </p>
+          )}
+          {data?.status === "unauthorized" && (
+            <p role="alert">
+              Polling stopped. Check the bot token and replace the destination.
+            </p>
+          )}
+        </>
+      )}
+      {active && (
+        <>
+          <p>
+            In a private chat, use <code>/status</code> to list open incidents,{" "}
+            <code>/ack ID</code> to acknowledge one, or <code>/silence ID</code>{" "}
+            to mute reminders for one hour.
+          </p>
+          {data.paired ? (
+            <p role="status">Your account is paired.</p>
+          ) : (
+            data.status === "connected" &&
+            (code ? (
+              <p>
+                Send <code>/pair {code}</code> to{" "}
+                <strong>@{data.handle}</strong> in a private chat within five
+                minutes. Never post this code in a group.
+              </p>
+            ) : (
+              <button
+                disabled={isPending}
+                onClick={() => mutate({ action: "code" })}
+              >
+                Create pairing code
+              </button>
+            ))
+          )}
+          {(data.paired || code) && (
+            <button
+              disabled={isPending}
+              onClick={() => mutate({ action: "unlink" })}
+            >
+              {data.paired ? "Unlink my account" : "Cancel pairing"}
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

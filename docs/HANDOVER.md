@@ -426,8 +426,8 @@ The console lists up to 200 incidents with open items first.
 
 Tests exercise role isolation, deduplication, reminder timing, key rotation,
 mock HTTP delivery, HMAC, provider rejection, redirects and recovery. No
-external provider received a test. Interactive Telegram pairing and
-inbound bot commands remain pending.
+external provider received a test. See the private Telegram commands section for
+inbound bot commands.
 
 ## Public traffic policy
 
@@ -548,3 +548,19 @@ Loopback tests cover both TLS modes, authentication, envelope and message
 content, untrusted certificates, absent STARTTLS and rejection after DATA.
 The API test checks write-only settings and key rotation. No external email
 was sent.
+
+## Private Telegram commands
+
+Schema 27 stores one opt-in polling receiver, a cursor and account pairings.
+It reuses a Telegram destination's encrypted credential. A five-minute
+single-use code is stored as a digest and the sender ID as a keyed digest.
+Account revisions revoke links. The receiver ignores forwarded, stale, group,
+bot and mismatched sender messages. Each update advances the cursor in the
+same transaction as its incident action and audit entry. A conflict or token
+rejection pauses polling. Replacing the target and disaster recovery remove
+the receiver. No new listener is exposed.
+
+Mock provider and SQLite tests cover pairing, replay, expiry, revocation,
+private chat checks, permission and severity limits, acknowledgement, silence
+and polling conflicts. No real bot was contacted. Webhook reception and
+dashboard links remain pending.

@@ -518,3 +518,29 @@ Only an application can opt into replacing an upstream HTML error for a
 specific status. This discards the original body and headers except for
 Retry-After. Leave it off when the application handles its own errors.
 API responses in JSON and XML keep their structured content.
+
+### Pair a private Telegram chat
+
+An existing Telegram destination can also receive incident commands. Polling
+is off by default. As a global administrator, open **Alerts → Telegram
+commands**, choose a dedicated bot destination and enable polling. Keep a
+single receiver for that bot. A conflict stops polling until you resolve it
+and restart the receiver. See the [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
+for the polling and webhook constraints.
+
+Once connected, sign in to your own launcher account and choose **Create
+pairing code**. Send the displayed command privately to the displayed bot
+within five minutes. Never share the code. The receiver ignores group chats
+and forwarded messages. Each command is limited by the account's current
+operator or administrator permissions and by the destination scope and
+severity.
+
+- `/status` shows up to ten open incidents.
+- `/ack 42` acknowledges incident 42.
+- `/silence 42` silences its reminders for an hour.
+
+Use **Unlink my account** to revoke the pairing. Replacing the selected
+destination, disabling or restarting polling, or restoring a recovery bundle
+clears all pairings. After a normal launcher restart, polling resumes at the
+saved position. A reply can be lost after an action succeeds. Check incident
+state in the console before retrying.

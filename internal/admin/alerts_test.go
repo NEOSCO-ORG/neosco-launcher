@@ -3,6 +3,7 @@ package admin
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"strings"
@@ -105,5 +106,51 @@ func TestEmailDestination(t *testing.T) {
 	d, err := s.db.NextDelivery(time.Now())
 	if err != nil || d.Kind != "email" || !strings.Contains(string(d.Secret), secret) {
 		t.Fatal("lost SMTP settings")
+	}
+}
+
+func TestReceiverPermissions(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, csrf, 201)
+	token := "123:" + rand.Text()
+	request(t, s, "alerts", fmt.Sprintf(`{"action":"save","name":"notify","kind":"telegram","token":%q,"chat":"-1001"}`, token), owner, csrf, 204)
+	enable := `{"action":"enable","target":"notify"}`
+	request(t, s, "telegram", enable, owner, csrf, 200)
+	request(t, s, "telegram", `{"action":"code"}`, owner, csrf, 400)
+	receiver, err := s.db.Receiver()
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver.Handle = "fixture_bot"
+	if err = s.db.ReceiverStatus(receiver, "connected"); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"viewer", "operator"} {
+		pass := rand.Text()
+		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, csrf, 204)
+		user, auth := signIn(t, s, role, pass, "")
+		request(t, s, "telegram", enable, user, auth, 403)
+		request(t, s, "telegram", `{"action":"disable"}`, user, auth, 403)
+		if role == "viewer" {
+			request(t, s, "telegram", "", user, auth, 403)
+			request(t, s, "telegram", `{"action":"code"}`, user, auth, 403)
+			continue
+		}
+		var result struct{ Code string }
+		res := request(t, s, "telegram", `{"action":"code"}`, user, auth, 200)
+		if json.Unmarshal(res.Body.Bytes(), &result) != nil || len(result.Code) < 20 {
+			t.Fatal("missing pairing code")
+		}
+		view := request(t, s, "telegram", "", user, auth, 200).Body.String()
+		audit := request(t, s, "audit", "", owner, csrf, 200).Body.String()
+		if strings.Contains(view, "notify") || strings.Contains(view+audit, token) || strings.Contains(view+audit, result.Code) {
+			t.Fatal("sensitive settings exposed")
+		}
+		request(t, s, "telegram", `{"action":"unlink"}`, user, auth, 200)
+	}
+	request(t, s, "telegram", `{"action":"disable"}`, owner, csrf, 200)
+	if _, err = s.db.Receiver(); err != sql.ErrNoRows {
+		t.Fatal("still enabled")
 	}
 }

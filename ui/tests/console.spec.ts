@@ -114,6 +114,12 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Numeric chat ID").fill("-1001");
       await page.getByRole("button", { name: "Save destination" }).click();
       await expect(page.getByText("notify · Telegram bot")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Enable polling" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("combobox", { name: "Bot destination" }),
+      ).toHaveValue("notify");
       const fields = page.getByLabel("Telegram bot token");
       await expect(fields).toHaveCount(2);
       for (const field of await fields.all())

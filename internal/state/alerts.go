@@ -191,25 +191,29 @@ func (s *Store) ActOnIncident(u Identity, env string, id int64, action string) e
 		return ErrInvalid
 	}
 	return s.change(u.Username, "incident."+action, env+"/"+strconv.FormatInt(id, 10), func(tx *sql.Tx) error {
-		var res sql.Result
-		var err error
-		switch action {
-		case "acknowledge":
-			res, err = tx.Exec("UPDATE incidents SET acknowledged=? WHERE id=? AND environment=? AND resolved=0 AND acknowledged=''", u.Username, id, env)
-		case "silence":
-			res, err = tx.Exec("UPDATE incidents SET muted=? WHERE id=? AND environment=? AND resolved=0 AND acknowledged=''", time.Now().Add(time.Hour).Unix(), id, env)
-		default:
-			return ErrInvalid
-		}
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrMissing
-		}
-		_, err = tx.Exec("DELETE FROM deliveries WHERE incident=? AND event='reminder'", id)
-		return err
+		return incidentAction(tx, u.Username, env, id, action)
 	})
+}
+
+func incidentAction(tx *sql.Tx, actor, env string, id int64, action string) error {
+	var res sql.Result
+	var err error
+	switch action {
+	case "acknowledge":
+		res, err = tx.Exec("UPDATE incidents SET acknowledged=? WHERE id=? AND environment=? AND resolved=0 AND acknowledged=''", actor, id, env)
+	case "silence":
+		res, err = tx.Exec("UPDATE incidents SET muted=? WHERE id=? AND environment=? AND resolved=0 AND acknowledged=''", time.Now().Add(time.Hour).Unix(), id, env)
+	default:
+		return ErrInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrMissing
+	}
+	_, err = tx.Exec("DELETE FROM deliveries WHERE incident=? AND event='reminder'", id)
+	return err
 }
 
 type Delivery struct {
