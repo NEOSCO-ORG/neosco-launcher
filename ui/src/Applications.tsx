@@ -347,7 +347,8 @@ function Item({
   env,
   session,
   address,
-}: Props & { app: App; address: string }) {
+  secure,
+}: Props & { app: App; address: string; secure: boolean }) {
   const actions = useMutation({
     mutationFn: (action: string) =>
       api(endpoint(env) + "/" + app.key + "/" + action, {}, session.csrf),
@@ -382,7 +383,7 @@ function Item({
         <code>{app.prefix}</code>
         {app.running && address && (
           <a
-            href={"http://" + address + app.prefix}
+            href={(secure ? "https://" : "http://") + address + app.prefix}
             target="_blank"
             rel="noreferrer"
           >
@@ -428,7 +429,16 @@ export function Applications({
   const [sources, browse] = useState(false);
   const { data, error } = useQuery({
     queryKey: ["apps", env.key, session.username],
-    queryFn: () => api<{ apps: App[]; address: string }>(endpoint(env)),
+    queryFn: () =>
+      api<{
+        apps: App[];
+        address: string;
+        tls: {
+          expires: string;
+          expiring: boolean;
+          reloadFailed: boolean;
+        } | null;
+      }>(endpoint(env)),
     refetchInterval: 10000,
   });
   const canBrowse = session.global || session.roles[env.key] === "admin";
@@ -452,6 +462,18 @@ export function Applications({
       <p>
         Applications · {data?.address || "Application listener unavailable"}
       </p>
+      {data?.tls && (
+        <p
+          role={data.tls.expiring || data.tls.reloadFailed ? "alert" : "status"}
+        >
+          TLS certificate expires {new Date(data.tls.expires).toLocaleString()}.{" "}
+          {data.tls.reloadFailed
+            ? "Reload failed. Check the certificate and key."
+            : data.tls.expiring
+              ? "Renew the certificate soon."
+              : ""}
+        </p>
+      )}
       <Feedback error={error} />
       {data?.apps.length === 0 && (
         <div className="empty">
@@ -470,6 +492,7 @@ export function Applications({
           env={env}
           session={session}
           address={data.address}
+          secure={!!data.tls}
         />
       ))}
     </>

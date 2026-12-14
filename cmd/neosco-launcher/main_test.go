@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"net"
 	"net/http"
 	"os"
@@ -113,5 +114,30 @@ func TestServeRestart(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("runtime file not removed")
 		}
+	}
+}
+
+func TestPublicFallbackAndNoDowngrade(t *testing.T) {
+	occupied, err := publicListener("0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	_, port, err := net.SplitHostPort(occupied.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := publicListener(port, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallback.Close()
+	t.Setenv("NEOSCO_PUBLIC_TLS", "on")
+	t.Setenv("NEOSCO_PUBLIC_PORT", "0")
+	host := &hosting.Host{}
+	stop := startPublic(t.Context(), t.TempDir(), host)
+	defer stop()
+	if host.Address != "" {
+		t.Fatal("TLS failure exposed plaintext listener")
 	}
 }

@@ -97,7 +97,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with TLS, routing and shared secret delegation. Schema 2 migrates the original account and adds scoped roles.
+Continue [Milestone 1](ROADMAP.md) with routing and shared secret delegation. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 Database tooling and release deployments remain pending.
@@ -127,7 +127,10 @@ An ordinary restart preserves active routes. Disaster recovery clears them.
 
 Tests exercise the embedded UI and actual loopback HTTP, directory containment,
 SPA fallback, maintenance, revocation, permission checks and pending reload.
-Host aliases, dedicated ports, TLS and scheduled maintenance remain pending.
+The application listener supports an operator-provided certificate, hot
+reload, expiry status, optional redirects and port fallback. Tests perform TLS
+handshakes before and after a failed and a successful reload. Host aliases,
+dedicated ports, ACME and scheduled maintenance remain pending.
 
 ## Local process hosting
 

@@ -19,7 +19,7 @@ attempts and access boundaries for synthetic repositories.
 
 1. Add shared secret delegation and protected files.
 2. Extend process supervision with Windows process-tree control.
-3. Add TLS, host aliases and dedicated ports.
+3. Add ACME, host aliases and dedicated ports.
 4. Verify catalog discovery against a live read-only installation.
 
 **Exit test.** In an offline browser, complete setup, start a local app, reach

@@ -46,7 +46,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		result = append(result, row)
 	}
-	respond(w, 200, map[string]any{"apps": result, "address": s.host.Address})
+	respond(w, 200, map[string]any{"apps": result, "address": s.host.Address, "tls": s.host.TLS.Status()})
 }
 func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
 	var req struct {

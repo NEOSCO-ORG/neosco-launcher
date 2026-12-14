@@ -17,6 +17,7 @@ import (
 )
 
 type Host struct {
+	TLS      *Certificate
 	db       *state.Store
 	Address  string
 	mu       sync.Mutex

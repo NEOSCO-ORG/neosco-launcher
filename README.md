@@ -57,7 +57,21 @@ other ports in that block if needed. Use the address it prints.
 
 The application listener defaults to `127.0.0.1:8080`. Set `NEOSCO_PUBLIC_PORT`
 to override it or use `0` for an available port. Keep ports 20000–29999 free
-for launcher use. An occupied application port leaves local management available.
+for launcher use. When the application
+port is occupied the launcher requests a free loopback port for the session.
+Check **Applications** for the current address.
+
+### HTTPS for applications
+
+Place a PEM certificate chain in `tls/chain.pem` and its owner-only private
+key in `tls/private.key` inside the launcher data directory. Use a certificate
+valid for the address you open. Set `NEOSCO_PUBLIC_TLS=on` and restart.
+Optionally set `NEOSCO_REDIRECT_PORT` to a different port for HTTP redirects.
+
+Invalid credentials at startup keep the application listener closed. Replace
+both files to renew. The launcher checks every 30 seconds and keeps the last
+valid pair if reload fails. Check expiry and reload status under **Applications**.
+The management listener stays on its separate local address.
 
 ## Run a local HTTP process
 

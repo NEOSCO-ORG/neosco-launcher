@@ -1,0 +1,100 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
+)
+
+func publicListener(value string, fallback bool) (net.Listener, error) {
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 0 || port > 65535 || port >= 20000 && port < 30000 {
+		return nil, errors.New("choose a public port outside the launcher port range")
+	}
+	l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil && fallback && addressInUse(err) {
+		l, err = net.Listen("tcp4", "127.0.0.1:0")
+		if err == nil {
+			fmt.Fprintln(os.Stderr, "Preferred application port occupied. Using", l.Addr())
+		}
+	}
+	return l, err
+}
+
+func runListener(l net.Listener, handler http.Handler, cert *hosting.Certificate) func() {
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+	if cert != nil {
+		server.TLSConfig = cert.Config()
+	}
+	go func() {
+		var err error
+		if cert == nil {
+			err = server.Serve(l)
+		} else {
+			err = server.ServeTLS(l, "", "")
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(os.Stderr, "Application listener stopped.")
+		}
+	}()
+	return func() {
+		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if server.Shutdown(deadline) != nil {
+			server.Close()
+		}
+	}
+}
+
+func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	switch os.Getenv("NEOSCO_PUBLIC_TLS") {
+	case "", "off":
+	case "on":
+		cert, err := hosting.LoadCertificate(filepath.Join(dir, "tls"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return cancel
+		}
+		h.TLS = cert
+		go cert.Watch(ctx)
+	default:
+		fmt.Fprintln(os.Stderr, "Set NEOSCO_PUBLIC_TLS to on or off.")
+		return cancel
+	}
+	publicPort := os.Getenv("NEOSCO_PUBLIC_PORT")
+	if publicPort == "" {
+		publicPort = "8080"
+	}
+	l, err := publicListener(publicPort, true)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Application listener unavailable. Check NEOSCO_PUBLIC_PORT.")
+		return cancel
+	}
+	h.Address = l.Addr().String()
+	stop := runListener(l, h, h.TLS)
+	var redirect func()
+	if port := os.Getenv("NEOSCO_REDIRECT_PORT"); port != "" && h.TLS != nil {
+		plain, err := publicListener(port, false)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Redirect unavailable. Check NEOSCO_REDIRECT_PORT.")
+		} else {
+			redirect = runListener(plain, hosting.Redirect(plain.Addr().String(), h.Address), nil)
+		}
+	}
+	return func() {
+		cancel()
+		if redirect != nil {
+			redirect()
+		}
+		stop()
+	}
+}

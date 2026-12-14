@@ -625,6 +625,24 @@
                       "items": {
                         "$ref": "#/components/schemas/Application"
                       }
+                    },
+                    "tls": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "expires": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "expiring": {
+                          "type": "boolean"
+                        },
+                        "reloadFailed": {
+                          "type": "boolean"
+                        }
+                      }
                     }
                   },
                   "additionalProperties": false
