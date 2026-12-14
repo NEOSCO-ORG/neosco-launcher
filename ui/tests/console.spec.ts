@@ -121,6 +121,22 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Create environment" }).click();
       await expect(page.getByRole("alert")).toContainText("already in use");
       await page.keyboard.press("Escape");
+      await page
+        .getByRole("button", { name: "Shared secrets", exact: true })
+        .click();
+      await page.getByRole("button", { name: "New shared secret" }).click();
+      const shared = randomUUID();
+      await page.getByLabel("Variable name").fill("APP_SHARED");
+      await page.getByLabel("Secret value").fill(shared);
+      await page.getByLabel("Integration Lab").check();
+      await page.getByRole("button", { name: "Save shared secret" }).click();
+      await expect(
+        page.getByRole("heading", { name: "APP_SHARED" }),
+      ).toBeVisible();
+      await expect(page.locator("body")).not.toContainText(shared);
+      await page
+        .getByRole("button", { name: "Environments", exact: true })
+        .click();
       await page.getByRole("button", { name: "Applications" }).click();
       await page.getByRole("button", { name: "New application" }).click();
       await page.getByLabel("Application key").fill("site");
@@ -150,6 +166,12 @@ test("embedded console runs offline, protects setup and persists the environment
       const service = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
+      await service.getByRole("button", { name: "Shared grants" }).click();
+      await page.getByRole("button", { name: "Grant APP_SHARED" }).click();
+      await expect(
+        page.getByRole("button", { name: "Revoke APP_SHARED" }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
       await service.getByRole("button", { name: "Secrets (0)" }).click();
       const secret = randomUUID();
       await page.getByLabel("Variable name").fill("APP_SECRET");

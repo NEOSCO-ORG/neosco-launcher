@@ -290,3 +290,47 @@ func TestStableOnlyCannotBeBypassed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSharedPermissions(t *testing.T) {
+	s, code := newServer(t)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	owner, token := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, token, 201)
+	if err = s.db.ConfigureApp("owner", "lab", "worker", state.Config{Kind: "process"}, true); err != nil {
+		t.Fatal(err)
+	}
+	value := rand.Text()
+	request(t, s, "shared-secrets", fmt.Sprintf(`{"name":"APP_KEY","value":%q,"environments":["lab"]}`, value), owner, token, 204)
+	request(t, s, "shared-secrets", fmt.Sprintf(`{"name":"PRIVATE_KEY","value":%q}`, rand.Text()), owner, token, 204)
+	for _, role := range []string{"viewer", "operator", "admin"} {
+		pass := rand.Text()
+		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, token, 204)
+		user, csrf := signIn(t, s, role, pass, "")
+		request(t, s, "shared-secrets", "", user, csrf, 403)
+		request(t, s, "shared-secrets", "{}", user, csrf, 403)
+		request(t, s, "environments/hidden/shared-secrets", "", user, csrf, 403)
+		status := 403
+		if role == "admin" {
+			status = 204
+		}
+		request(t, s, "environments/lab/apps/worker/shared-secrets", `{"name":"APP_KEY"}`, user, csrf, status)
+		if role != "admin" {
+			request(t, s, "environments/lab/shared-secrets", "", user, csrf, 403)
+			continue
+		}
+		request(t, s, "environments/lab/apps/worker/shared-secrets", `{"name":"PRIVATE_KEY"}`, user, csrf, 404)
+		scoped := request(t, s, "environments/lab/shared-secrets", "", user, csrf, 200).Body.String()
+		if strings.Contains(scoped, "PRIVATE_KEY") || strings.Contains(scoped, "revision") || strings.Contains(scoped, value) || !strings.Contains(scoped, "worker") {
+			t.Fatal("incorrect scope")
+		}
+	}
+	for _, path := range []string{"shared-secrets", "audit", "environments/lab/apps"} {
+		if strings.Contains(request(t, s, path, "", owner, token, 200).Body.String(), value) {
+			t.Fatal("shared value disclosed")
+		}
+	}
+}

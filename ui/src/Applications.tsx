@@ -1,3 +1,4 @@
+import { Grants } from "./SharedSecrets";
 import { Deployment, type HistoryEntry, type Approval } from "./Deployment";
 import { Sources } from "./Sources";
 import { useRef, useState } from "react";
@@ -573,6 +574,10 @@ function Item({
         {session.global && (
           <RouteEditor session={session} env={env} route={app.route} />
         )}
+        {app.kind === "process" &&
+          (session.global || session.roles[env.key] === "admin") && (
+            <Grants session={session} env={env} app={app.key} />
+          )}
         {session.global && app.kind === "process" && (
           <Secrets env={env} app={app} session={session} />
         )}

@@ -9,8 +9,12 @@ import (
 var variable = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 var reserved = regexp.MustCompile(`^(NEOSCO_|LD_|DYLD_|PYTHON|NODE_|RUBY|PERL|BASH|GIT_|JAVA_|JDK_|GODEBUG|COMSPEC|SYSTEMROOT|WINDIR|TEMP$|TMP|PORT$|HOST$|PATH$|HOME$|LANG$|ENV$|SHELL$)`)
 
+func validVariable(name string) bool {
+	return variable.MatchString(name) && !reserved.MatchString(name)
+}
+
 func (s *Store) SetSecret(actor, env, key, name, value string, clear bool) error {
-	if !variable.MatchString(name) || reserved.MatchString(name) || strings.ContainsAny(value, "\r\n\x00") || clear && value != "" {
+	if !validVariable(name) || strings.ContainsAny(value, "\r\n\x00") || clear && value != "" {
 		return ErrInvalid
 	}
 	owner := env + "/" + key
@@ -22,8 +26,12 @@ func (s *Store) SetSecret(actor, env, key, name, value string, clear bool) error
 	defer s.vault.RUnlock()
 	return s.change(actor, action, owner+"/"+name, func(tx *sql.Tx) error {
 		var count int
-		if err := tx.QueryRow("SELECT count(*) FROM secrets WHERE scope='process' AND owner=?", owner).Scan(&count); err != nil {
+		var collision bool
+		if err := tx.QueryRow("SELECT count(*)+(SELECT count(*) FROM secrets WHERE scope='process' AND owner=?),coalesce(max(name=?),0) FROM secret_grants WHERE environment=? AND app=?", owner, name, env, key).Scan(&count, &collision); err != nil {
 			return err
+		}
+		if collision {
+			return ErrInvalid
 		}
 		if clear {
 			result, err := tx.Exec("DELETE FROM secrets WHERE scope='process' AND owner=? AND field=?", owner, name)
@@ -104,6 +112,29 @@ func (s *Store) ProcessSecrets(a Application) (map[string]string, error) {
 	values := map[string]string{}
 	for _, name := range names {
 		value, err := s.vault.get(tx, ref{"process", a.Environment + "/" + a.Key, name})
+		if err != nil {
+			return nil, err
+		}
+		values[name] = string(value)
+	}
+	rows, err := tx.Query("SELECT name FROM secret_grants WHERE environment=? AND app=?", a.Environment, a.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var shared []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		shared = append(shared, name)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, name := range shared {
+		value, err := s.vault.get(tx, ref{"shared", "global", name})
 		if err != nil {
 			return nil, err
 		}

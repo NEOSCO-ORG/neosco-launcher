@@ -1,3 +1,4 @@
+import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
 import { Security } from "./Security";
 import { useState, useRef } from "react";
@@ -171,6 +172,7 @@ export function Workspace({ session }: { session: Session }) {
     ...(session.global
       ? [
           { name: "Users", icon: Users },
+          { name: "Shared secrets", icon: KeyRound },
           { name: "Audit log", icon: History },
         ]
       : []),
@@ -235,6 +237,11 @@ export function Workspace({ session }: { session: Session }) {
                 env={current}
                 session={session}
                 back={() => select("")}
+              />
+            ) : tab === "Shared secrets" && session.global ? (
+              <SharedSecrets
+                session={session}
+                environments={data.environments}
               />
             ) : tab === "Users" && session.global ? (
               <Access session={session} environments={data.environments} />

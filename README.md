@@ -123,6 +123,18 @@ Reload or stop and start the process to apply changes. A running process retains
 previous environment until it exits. Literal values are redacted from captured
 output. Avoid logging credentials, including encoded or transformed values.
 
+### Delegate a shared secret
+
+A global administrator can add a variable in **Shared secrets** and select
+environments. In **Applications**, an administrator for a selected environment
+opens **Shared grants** on each intended process and grants the variable.
+Existing process-specific variables cannot be overwritten through delegation.
+
+Review the consumer list before replacing or deleting a value. Removing an
+environment revokes every grant there. Adding it back requires granting each
+process access again. Reload or restart affected processes to apply the change.
+Revoke compromised credentials at the issuing service as well.
+
 ## Browse releases
 
 In an environment, open **Applications → Release sources**. Administrators can

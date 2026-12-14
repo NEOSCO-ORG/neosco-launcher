@@ -97,7 +97,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with routing and shared secret delegation. Schema 2 migrates the original account and adds scoped roles.
+Continue [Milestone 1](ROADMAP.md) with protected files and dedicated listeners. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 Database tooling remains pending.
@@ -174,7 +174,13 @@ host and runtime controls. The separate log reader receives the exact values
 on a private pipe before the application starts. It redacts literal matches
 on each line. It cannot recognize transformed values. Tests cover isolation,
 an empty replacement, revocation, pending restart and captured output.
-Shared grants and protected-file injection are pending.
+Schema 14 adds encrypted shared values. Global administrators review
+`shared-secrets` and submit a full set of environments. The revision changes
+on edits and grant changes. Environment administrators can inspect local grants
+and grant individual variables through `apps/{app}/shared-secrets`. Revoking
+delegation removes grants in the same transaction. Affected processes show
+pending changes. Tests cover collision handling, rotation, stale submissions,
+API isolation, grant removal and browser setup. Protected files remain pending.
 
 ## Package staging
 

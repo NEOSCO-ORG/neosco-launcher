@@ -1,0 +1,258 @@
+import { useRef, useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { X } from "lucide-react";
+import { api, queries, type Session, type Environment } from "./api";
+import { Feedback } from "./shared";
+
+type Shared = {
+  name: string;
+  revision?: string;
+  environments?: string[];
+  consumers: string[];
+};
+type Props = { session: Session; environments: Environment[] };
+async function refresh() {
+  await Promise.all(
+    ["shared", "apps"].map((key) =>
+      queries.invalidateQueries({ queryKey: [key] }),
+    ),
+  );
+}
+
+function Editor({ session, environments, item }: Props & { item?: Shared }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [clear, remove] = useState(false);
+  const save = useMutation({
+    mutationFn: (f: FormData) =>
+      api(
+        "shared-secrets",
+        {
+          name: item?.name ?? f.get("name"),
+          revision: item?.revision,
+          clear,
+          value: clear ? "" : f.get("value"),
+          environments: clear ? [] : f.getAll("env"),
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await refresh();
+    },
+    onError: () => queries.invalidateQueries({ queryKey: ["shared"] }),
+  });
+  return (
+    <>
+      <button
+        className={item ? "" : "primary"}
+        onClick={() => {
+          remove(false);
+          save.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        {item ? "Manage" : "New shared secret"}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Shared secret"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>{item?.name ?? "New shared secret"}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          {!item && (
+            <label>
+              Variable name
+              <input
+                name="name"
+                required
+                maxLength={64}
+                pattern="[A-Z][A-Z0-9_]*"
+                placeholder="APP_TOKEN"
+              />
+            </label>
+          )}
+          {!clear && (
+            <>
+              <label>
+                {item ? "Replacement value" : "Secret value"}
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  name="value"
+                  required={!item}
+                  placeholder={
+                    item ? "Leave blank to keep the current value" : ""
+                  }
+                />
+              </label>
+              <fieldset>
+                <legend>Delegate to environments</legend>
+                {environments.length === 0 && <p>No environments available.</p>}
+                {environments.map((env) => (
+                  <label key={env.key} className="toggle">
+                    <input
+                      name="env"
+                      type="checkbox"
+                      value={env.key}
+                      defaultChecked={item?.environments?.includes(env.key)}
+                    />
+                    {env.name}
+                  </label>
+                ))}
+              </fieldset>
+            </>
+          )}
+          {item && (
+            <>
+              <p>Current consumers · {item.consumers.join(", ") || "None"}</p>
+              <p className="hint">
+                Removing an environment revokes all its grants. Running
+                processes keep their current values until reloaded or restarted.
+              </p>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={clear}
+                  onChange={(e) => remove(e.target.checked)}
+                />
+                Delete this secret and revoke all grants
+              </label>
+            </>
+          )}
+          <Feedback error={save.error} />
+          <button className="primary" disabled={save.isPending}>
+            {clear ? "Confirm deletion" : "Save shared secret"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
+export function SharedSecrets(props: Props) {
+  const { data, error } = useQuery({
+    queryKey: ["shared", "global", props.session.username],
+    queryFn: () => api<Shared[]>("shared-secrets"),
+  });
+  return (
+    <>
+      <div className="titlebar">
+        <h1>Shared secrets</h1>
+        <Editor {...props} />
+      </div>
+      <p>
+        Choose which environments can use a variable. An administrator must then
+        grant it to each process.
+      </p>
+      <Feedback error={error} />
+      {data?.length === 0 && (
+        <div className="empty">
+          <h2>No shared secrets</h2>
+        </div>
+      )}
+      {data?.map((item) => (
+        <article key={item.name}>
+          <div className="titlebar">
+            <h2>{item.name}</h2>
+            <Editor key={item.revision} item={item} {...props} />
+          </div>
+          <p>Environments · {item.environments?.join(", ") || "None"}</p>
+          <p>Consumers · {item.consumers.join(", ") || "None"}</p>
+        </article>
+      ))}
+    </>
+  );
+}
+
+export function Grants({
+  session,
+  env,
+  app,
+}: {
+  session: Session;
+  env: Environment;
+  app: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, toggle] = useState(false);
+  const base = "environments/" + env.key;
+  const { data, error, isFetching } = useQuery({
+    queryKey: ["shared", "env", env.key, session.username],
+    queryFn: () => api<Shared[]>(base + "/shared-secrets"),
+    enabled: open,
+  });
+  const save = useMutation({
+    mutationFn: ({ name, clear }: { name: string; clear: boolean }) =>
+      api(
+        base + "/apps/" + app + "/shared-secrets",
+        { name, clear },
+        session.csrf,
+      ),
+    onSuccess: refresh,
+  });
+  return (
+    <>
+      <button
+        onClick={() => {
+          save.reset();
+          toggle(true);
+          dialog.current?.showModal();
+        }}
+      >
+        Shared grants
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Shared grants"
+        onClose={() => toggle(false)}
+      >
+        <div className="titlebar">
+          <h2>
+            {env.key} / {app}
+          </h2>
+          <button aria-label="Close" onClick={() => dialog.current?.close()}>
+            <X size={18} />
+          </button>
+        </div>
+        <p>
+          Grant only the variables this process needs. Changes apply on reload
+          or restart.
+        </p>
+        <Feedback error={save.error ?? error} />
+        {data?.length === 0 && (
+          <p>No shared secrets delegated to this environment.</p>
+        )}
+        {!error &&
+          data?.map((item) => {
+            const clear = item.consumers.includes(app);
+            return (
+              <div className="titlebar" key={item.name}>
+                <code>{item.name}</code>
+                <button
+                  disabled={isFetching || save.isPending}
+                  onClick={() => save.mutate({ name: item.name, clear })}
+                >
+                  {clear ? "Revoke" : "Grant"} {item.name}
+                </button>
+              </div>
+            );
+          })}
+      </dialog>
+    </>
+  );
+}

@@ -14,6 +14,10 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("GET "+api+"shared-secrets", s.global(s.shared))
+	s.handleAPI("POST "+api+"shared-secrets", s.global(s.saveShared))
+	s.handleAPI("GET "+api+"environments/{key}/shared-secrets", s.protect(s.shared))
+	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/shared-secrets", s.protect(s.grantShared))
 	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	path := api + "environments/{key}/apps"

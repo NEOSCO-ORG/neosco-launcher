@@ -341,3 +341,18 @@ func (h *Host) reconcile(a state.Application) error {
 	}
 	return h.db.ClearPending("launcher", a, "retire")
 }
+
+func (h *Host) SaveShared(actor string, c state.SharedChange) error {
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	return h.db.SaveShared(actor, c)
+}
+func (h *Host) GrantShared(actor, env, app, name string, clear bool) error {
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	return h.db.GrantShared(actor, env, app, name, clear)
+}

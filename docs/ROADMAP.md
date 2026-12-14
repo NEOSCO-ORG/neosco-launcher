@@ -10,14 +10,15 @@ they run in the target environment.
 password sign-in, TOTP, encrypted storage, environment roles, audit, an authenticated management API, persistent SQLite state
 and environment creation with port allocation. Local static sites support
 manual start, stop, maintenance, runtime configuration and pending reload.
-Local HTTP processes support readiness, proxying, log inspection and adoption.
+Local HTTP processes support readiness, proxying, log inspection, adoption
+and delegated secret grants.
 Artifact Keeper discovery supports per-environment credentials and browsing.
 Tests cover a fresh start, a restart, occupied port fallback, rejected setup
 attempts and access boundaries for synthetic repositories.
 
 **Remaining work**
 
-1. Add shared secret delegation and protected files.
+1. Add protected files.
 2. Add ACME and dedicated ports.
 3. Verify catalog discovery against a live read-only installation.
 
