@@ -1,0 +1,93 @@
+# Applications and deployments
+
+## The smallest useful workflow
+
+1. Create an environment and supply any required database connection.
+2. Choose a local executable, a static directory or an authorized release.
+3. Review the resolved configuration and deploy explicitly.
+4. Check the active version, readiness and logs. Later changes require a new
+   operator action unless a configured recovery policy restarts the same version.
+
+A test environment uses this same workflow. An operator can test a single process
+without a frontend, staging snapshot or database copy. Environment names carry
+no special behavior. A channel restriction can limit an environment to approved
+stable builds. Branch creation and deletion have no effect on a running application.
+
+## Application sources
+
+Support named Artifact Keeper and generic HTTP sources, an optional default,
+and local unmanaged applications. Enter the base URL and credential at setup.
+Keep all endpoints and repository names in operator configuration. Test connection,
+authentication, authorization, repository availability and metadata validity
+separately. Prevent credentials from following a redirect to another origin.
+
+Discover only authorized repositories and releases. Bind each application to
+its selected source and repository. For a shared process with several required
+repositories, require the same release identity and SHA-256 in every one. A
+missing copy blocks that shared update. Independent applications can advance
+separately. Recheck permissions at deployment, including after credential changes.
+
+### Release index contract
+
+Use a versioned channel index with a sequence, generation time and artifact
+entries. Entries identify component, version, OS, architecture, relative path,
+byte size, SHA-256, provenance and compatibility. A branch channel uses a stable
+identifier derived from its full ref. Keep the human-readable ref for selection.
+
+- Record freshness separately per source, repository and channel. Reject lower
+  sequences and changed content at an equal sequence.
+- Respect version pins, prefer exact platform matches and otherwise choose the
+  highest compatible version. Only explicit prerelease channels admit prereleases.
+- Show the resolved commit, version and digest. Approval pins the exact bytes.
+  A refresh cannot silently replace the selected build. An unlisted version may
+  be reused only from a retained, authorized local copy.
+- Verify the archive against the trusted index. A digest alone cannot authenticate
+  a compromised publisher. Inspect and extract ZIP or compressed tar archives
+  in a staging directory with containment, link, expanded-size and file-count limits.
+
+## Configuration and runtimes
+
+Artifact metadata supplies defaults for runtime, command, arguments, health
+checks, parallel support and required variable names. Display changes before an
+update. Replace inherited defaults and preserve explicit overrides. Missing
+requirements block deployment. New permissions require administrator intervention.
+
+Discover installed Java and Node.js runtimes. Support custom executable paths.
+Offer explicit, integrity-verified downloads from official distributions.
+Install versions side by side. Each process selects its runtime. Protect versions
+referenced by active or retained deployments. Leave system installations alone.
+
+Static applications receive public configuration through `runtime-config.json`.
+Link a backend in the environment or supply an external URL. Resolve the API,
+base path and public assets at deployment. Never inject a secret into browser
+assets. Test deep links, refresh, asset loading and event streams under a prefix.
+
+## Switch and recover
+
+| Phase | Required behavior |
+|---|---|
+| Preflight | Serialize conflicting operations per application and environment. Check grants, platform, space, ports, dependencies, runtime and schema compatibility. Preserve the live route on failure. |
+| Prepare | Verify and stage the package. If a backup was requested, require it to succeed. Applications own schema migrations. Approved pre-deployment commands can abort the operation. |
+| Process switch | When compatible, start the candidate on a spare port, verify its identity and readiness, switch the route atomically, drain old traffic and stop the old instance. |
+| Static switch | Validate the entry point and assets, switch directories atomically and preserve older hashed assets for open sessions. |
+| Maintenance swap | If overlap is unsafe, require explicit downtime confirmation. Enter maintenance, stop, replace, start, verify and recover the previous compatible deployment on failure. |
+| Finish | Report each step and any post-deployment command failure. Record the active version and previous deployment. Retain three versions by default. |
+
+Readiness can use HTTP status and JSON checks, TCP connectivity, process state or
+static files. Timeouts, intervals and failure thresholds are configurable.
+The operator can disable parallel deployment. A candidate must never assume
+parallel safety from the mere availability of a second port.
+
+Explicit rollback restores the previous artifact, runtime, arguments, probes
+and deployment settings. Preserve current credentials, secret grants and data.
+Reject an incompatible schema rollback and explain the recovery required.
+Database restoration is a separate, explicitly confirmed operation.
+
+## Launcher distribution
+
+Keep launcher updates separate from application releases. Use GitHub Releases
+with asset SHA-256 verification and signed checksums verified against pinned
+public keys. Require an explicit installation action. No automatic installation
+or operator-maintained launcher manifest. Respect package ownership, verify
+the candidate and restore the previous engine if its startup watchdog fails.
+Preserve managed processes during engine replacement.
