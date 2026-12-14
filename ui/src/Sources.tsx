@@ -25,10 +25,12 @@ function Connect({
   session,
   path,
   source,
+  onReplace,
 }: {
   session: Session;
   path: string;
   source?: Source;
+  onReplace?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [interactive, setInteractive] = useState(false);
@@ -38,7 +40,9 @@ function Connect({
       api<Catalog[]>(path, Object.fromEntries(data), session.csrf),
     onSuccess: async () => {
       dialog.current?.close();
-      await queries.invalidateQueries({ queryKey: ["catalog", path] });
+      onReplace?.();
+      await queries.cancelQueries({ queryKey: ["catalog", path] });
+      queries.removeQueries({ queryKey: ["catalog", path] });
       await queries.invalidateQueries({ queryKey: ["sources", path] });
     },
   });
@@ -163,9 +167,14 @@ function Browser({
     queryFn: () => api<Catalog[]>(url),
     gcTime: 0,
   });
+  const selected =
+    !!selection &&
+    !!data?.some((c) =>
+      c.channels.some((ch) => c.repository + "/" + ch === selection),
+    );
   const release = useQuery({
     queryKey: ["catalog", path, name, selection],
-    enabled: !!selection && !error && !isFetching,
+    enabled: selected && !error && !isFetching,
     queryFn: () => api<Index>(url + "/" + selection),
     gcTime: 0,
   });
@@ -204,7 +213,7 @@ function Browser({
                 ))}
               </div>
             ))}
-            {selection && (
+            {selected && (
               <>
                 <Feedback error={release.error} />
                 {release.isFetching ? (
@@ -325,7 +334,12 @@ export function Sources({
         <section className="site" key={src.name}>
           <div className="titlebar">
             <h2>{src.name}</h2>
-            <Connect path={path} source={src} session={session} />
+            <Connect
+              path={path}
+              onReplace={() => show("")}
+              source={src}
+              session={session}
+            />
           </div>
           <code>{src.url}</code>
           <div>

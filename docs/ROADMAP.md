@@ -21,7 +21,8 @@ attempts and access boundaries for synthetic repositories.
 **Remaining work**
 
 1. Verify ACME issuance and renewal against a staging authority.
-2. Verify catalog discovery against a live read-only installation.
+2. Verify live channel discovery once the publisher supplies a catalog.
+   The live scoped repository listing check passed.
 
 **Exit test.** In an offline browser, complete setup, start a local app, reach
 it through the proxy, inspect a log, restart the engine and stop the app.

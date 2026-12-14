@@ -53,7 +53,8 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request, v session) {
 		}
 	}
 	catalogs, err := client.Discover(ctx)
-	if err != nil {
+	// A valid reader may be configured before the first catalog is published.
+	if err != nil && err != releases.ErrCatalogMissing && err != releases.ErrCatalogInvalid {
 		sourceError(w, err)
 		return
 	}
@@ -116,6 +117,8 @@ func sourceError(w http.ResponseWriter, err error) {
 		fail(w, 422, "redirect", err.Error())
 	case releases.ErrConnect:
 		fail(w, 502, "connect", err.Error())
+	case releases.ErrCatalogInvalid, releases.ErrCatalogMissing:
+		fail(w, 422, "catalog", err.Error())
 	case releases.ErrMetadata:
 		fail(w, 422, "metadata", err.Error())
 	case state.ErrStale:

@@ -161,7 +161,16 @@ The launcher accepts HTTPS only, refuses redirects, limits each response to
 
 Local tests use a synthetic TLS service. They exercise distinct grants,
 direct access checks, a replaced token, stale and conflicting indexes and a
-redirect to a separate server. A live reader and publisher were not exercised.
+redirect to a separate server. Read-only live checks confirmed single-repository listing for scoped
+readers. The repositories lacked the new catalog, so live channel discovery
+and publication remain unverified. No source was modified.
+
+To run metadata-only checks, supply `NEOSCO_LIVE_AK_URL` and
+`NEOSCO_LIVE_AK_TOKEN` through private runtime configuration. For a single
+repository reader set `NEOSCO_LIVE_AK_REPOSITORY` to the expected key.
+Run `go test -count=1 -run '^TestLive' ./internal/releases`. The scope check
+examines the repository listing. The discovery check independently requires
+a valid catalog and readable channel indexes. Never use a write credential.
 Inspecting a release leaves the running route unchanged.
 
 ## Process secrets

@@ -116,3 +116,40 @@ func TestScopedDiscoveryAndIndex(t *testing.T) {
 	request(t, s, base+path, "", viewer, token, 403)
 	request(t, s, base, body, viewer, token, 403)
 }
+
+func TestCatalogDiagnostics(t *testing.T) {
+	s, code := newServer(t)
+	cookie, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, cookie, csrf, 201)
+	var mode atomic.Int32
+	remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/repositories" {
+			fmt.Fprint(w, `{"items":[{"key":"hidden"}],"pagination":{"page":1,"total_pages":1}}`)
+			return
+		}
+		switch mode.Load() {
+		case 0:
+			w.WriteHeader(404)
+		case 1:
+			fmt.Fprint(w, `{"schemaVersion":1,"channels":[]}`)
+		case 2:
+			w.WriteHeader(403)
+		case 3:
+			fmt.Fprint(w, `{"schemaVersion":1,"channels":["stable"]}`)
+		}
+	}))
+	defer remote.Close()
+	s.transport = remote.Client().Transport
+	base := "environments/lab/sources"
+	request(t, s, base, fmt.Sprintf(`{"name":"builds","url":%q,"token":%q}`, remote.URL, rand.Text()), cookie, csrf, 200)
+	for i, test := range []struct {
+		status int
+		want   string
+	}{{422, "catalog.json at the repository root"}, {422, "schemaVersion"}, {403, "authorization"}, {200, "stable"}} {
+		mode.Store(int32(i))
+		response := request(t, s, base+"/builds", "", cookie, csrf, test.status).Body.String()
+		if !strings.Contains(response, test.want) || i < 3 && strings.Contains(response, "hidden") {
+			t.Fatal("unexpected catalog diagnostic", i)
+		}
+	}
+}

@@ -22,16 +22,18 @@ import (
 )
 
 var (
-	ErrURL      = errors.New("use an HTTPS base URL without credentials, query or fragment")
-	ErrConnect  = errors.New("release source is unreachable")
-	ErrAuth     = errors.New("release source rejected the credential")
-	ErrAccess   = errors.New("repository or channel unavailable to this credential")
-	ErrMissing  = errors.New("release metadata is missing")
-	ErrMetadata = errors.New("invalid release metadata")
-	ErrRedirect = errors.New("release source redirects are disabled")
-	ErrConflict = errors.New("required repositories disagree on release identity or digest")
-	name        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
-	digest      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ErrURL            = errors.New("use an HTTPS base URL without credentials, query or fragment")
+	ErrConnect        = errors.New("release source is unreachable")
+	ErrAuth           = errors.New("release source rejected the credential")
+	ErrAccess         = errors.New("repository or channel unavailable to this credential")
+	ErrMissing        = errors.New("release metadata is missing")
+	ErrCatalogMissing = errors.New("connected, but no readable catalog was found. Ask the publisher to add catalog.json at the repository root and verify read access")
+	ErrCatalogInvalid = errors.New("no valid catalog found. Check catalog.json for schemaVersion 1 and a nonempty list of unique channels")
+	ErrMetadata       = errors.New("invalid release metadata")
+	ErrRedirect       = errors.New("release source redirects are disabled")
+	ErrConflict       = errors.New("required repositories disagree on release identity or digest")
+	name              = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+	digest            = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 type Client struct {
@@ -170,15 +172,26 @@ func (c *Client) Discover(ctx context.Context) ([]Catalog, error) {
 		return nil, err
 	}
 	catalogs := []Catalog{}
+	var unavailable error
 	for _, key := range keys {
 		v, err := c.catalog(ctx, key)
 		if err == ErrAccess || err == ErrMissing || err == ErrMetadata {
+			if err == ErrMetadata {
+				unavailable = ErrCatalogInvalid
+			} else if err == ErrMissing && unavailable != ErrCatalogInvalid {
+				unavailable = ErrCatalogMissing
+			} else if unavailable == nil {
+				unavailable = ErrAccess
+			}
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
 		catalogs = append(catalogs, v)
+	}
+	if len(catalogs) == 0 && unavailable != nil {
+		return catalogs, unavailable
 	}
 	return catalogs, nil
 }
