@@ -80,7 +80,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		return ErrConfiguration
 	}
 	if c.Kind == "process" {
-		if err := checkProcess(c); err != nil {
+		if err := h.checkLaunch(c); err != nil {
 			return err
 		}
 		if err := h.db.ConfigureApp(actor, env, key, c, create); err != nil {
@@ -88,7 +88,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		}
 		return h.RefreshRoutes()
 	}
-	if c.Logging != nil || c.Probe != "" || c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
+	if c.DataDir != "" || c.WorkingDir != "" || c.Logging != nil || c.Probe != "" || c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
 	}
 	if err := validatePublic(c); err != nil {
@@ -240,25 +240,40 @@ func (h *Host) siteRoot(c state.Config) (*os.Root, error) {
 		}
 		return packages.OpenRoot(c.Path)
 	}
-	dir, err := filepath.EvalSymlinks(c.Path)
+	dir, err := h.externalDirectory(c.Path)
 	if err != nil {
 		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
+func (h *Host) externalDirectory(name string) (string, error) {
+	if !filepath.IsAbs(name) {
+		return "", ErrConfiguration
+	}
+	dir, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return "", err
 	}
 	stateDir, err := filepath.Abs(h.db.DataDir())
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	stateDir, err = filepath.EvalSymlinks(stateDir)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	for _, pair := range [][2]string{{dir, stateDir}, {stateDir, dir}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
 		if err == nil && filepath.IsLocal(rel) {
-			return nil, ErrConfiguration
+			return "", ErrConfiguration
 		}
 	}
-	return os.OpenRoot(dir)
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return "", ErrConfiguration
+	}
+	return dir, nil
 }
 func openFile(root *os.Root, name string) (*os.File, error) {
 	if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {

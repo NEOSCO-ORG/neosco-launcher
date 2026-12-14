@@ -95,6 +95,35 @@ func checkProcess(c state.Config) error {
 	}
 	return nil
 }
+func (h *Host) checkLaunch(c state.Config) error {
+	if err := checkProcess(c); err != nil {
+		return err
+	}
+	for _, dir := range []string{c.WorkingDir, c.DataDir} {
+		if dir != "" {
+			if _, err := h.externalDirectory(dir); err != nil {
+				return ErrDirectory
+			}
+		}
+	}
+	if c.DataDir == "" && strings.Contains(strings.Join(c.Args, " "), "{data}") {
+		return ErrDirectory
+	}
+	return nil
+}
+
+var ErrDirectory = errors.New("choose existing absolute directories outside launcher storage and supply a data directory for {data}")
+
+func (h *Host) arguments(a state.Application, port, releaseDir string) []string {
+	base := "/" + h.Route(a.Environment, "").Alias + "/" + h.Route(a.Environment, a.Key).Alias + "/"
+	replace := strings.NewReplacer("{port}", port, "{release}", releaseDir, "{environment}", a.Environment, "{app}", a.Key, "{data}", a.Desired.DataDir, "{basePath}", base)
+	args := make([]string, len(a.Desired.Args))
+	for i, arg := range a.Desired.Args {
+		args[i] = replace.Replace(arg)
+	}
+	return args
+}
+
 func (h *Host) logPath(a state.Application) string {
 	key := a.Key
 	if a.Process.Port != 0 && a.Process.Port != a.Port {
@@ -132,7 +161,7 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 	return h.launch(actor, a, pub, recheck, false)
 }
 func (h *Host) launch(actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) error {
-	if err := checkProcess(a.Desired); err != nil {
+	if err := h.checkLaunch(a.Desired); err != nil {
 		return err
 	}
 	old := a.Process
@@ -219,14 +248,14 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 	} else if strings.Contains(strings.Join(a.Desired.Args, " "), "{release}") {
 		return ErrApproval
 	}
-	args := make([]string, len(a.Desired.Args))
-	for i, arg := range a.Desired.Args {
-		args[i] = strings.NewReplacer("{port}", port, "{release}", releaseDir, "{environment}", a.Environment, "{app}", a.Key).Replace(arg)
-	}
+	args := h.arguments(*a, port, releaseDir)
 	cmd := exec.Command(a.Desired.Path, args...)
 	cmd.Dir = filepath.Dir(a.Desired.Path)
 	if releaseDir != "" {
 		cmd.Dir = releaseDir
+	}
+	if a.Desired.WorkingDir != "" {
+		cmd.Dir = a.Desired.WorkingDir
 	}
 	cmd.Stdout, cmd.Stderr = f, f
 	cmd.Env = []string{"PORT=" + port, "HOST=127.0.0.1"}

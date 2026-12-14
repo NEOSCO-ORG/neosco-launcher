@@ -13,6 +13,8 @@ import { Feedback } from "./shared";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
+  workingDir?: string;
+  dataDir?: string;
   logging?: LogPolicy;
   parallel?: boolean;
   release?: Approval;
@@ -194,6 +196,8 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   kind,
                   path: form.get("path"),
                   logging: app?.desired?.logging,
+                  workingDir: form.get("workingDir"),
+                  dataDir: form.get("dataDir"),
                   probe,
                   health: form.get("health") ?? "",
                   parallel: form.has("parallel"),
@@ -281,6 +285,22 @@ function Editor({ session, env, app }: Props & { app?: App }) {
             <>
               <Executable path={app?.desired?.path} />
               <label>
+                Working directory (optional)
+                <input
+                  name="workingDir"
+                  defaultValue={app?.desired?.workingDir}
+                  placeholder="Executable or package directory"
+                />
+              </label>
+              <label>
+                Data directory (optional)
+                <input
+                  name="dataDir"
+                  defaultValue={app?.desired?.dataDir}
+                  placeholder="Existing absolute path"
+                />
+              </label>
+              <label>
                 Arguments (one per line)
                 <textarea
                   rows={3}
@@ -289,8 +309,9 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                 />
               </label>
               <p className="hint">
-                Runs as the launcher user. Use HOST and PORT or pass {"{port}"}{" "}
-                in an argument. For a package, supply an argument like{" "}
+                Runs as the launcher user. Arguments support{" "}
+                <code>{"{port} {environment} {app} {data} {basePath}"}</code>.
+                For a package, supply an argument like{" "}
                 <code>{"{release}/server.js"}</code> and deploy from Release
                 sources. Do not include secrets.
               </p>
@@ -370,13 +391,15 @@ function Editor({ session, env, app }: Props & { app?: App }) {
             </>
           )}
           <p className="hint">
-            {app?.running
-              ? kind === "process"
-                ? app.parallel
-                  ? "Reload after saving to apply changes."
-                  : "Stop and start to apply these changes."
-                : "Changes take effect on reload."
-              : "This application stays stopped until you start it."}
+            {app?.version
+              ? "Review and deploy to apply changes to this package."
+              : app?.running
+                ? kind === "process"
+                  ? app.parallel
+                    ? "Reload after saving to apply changes."
+                    : "Stop and start to apply these changes."
+                  : "Changes take effect on reload."
+                : "This application stays stopped until you start it."}
           </p>
           <Feedback error={save.error} />
           <button className="primary" disabled={save.isPending}>
@@ -830,7 +853,7 @@ function Item({
               path={app.desired.path}
             />
           )}
-        {session.global && !app.version && (
+        {session.global && (!app.version || app.kind === "process") && (
           <Editor session={session} env={env} app={app} />
         )}
       </div>

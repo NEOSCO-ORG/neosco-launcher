@@ -188,7 +188,7 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 	if err := h.db.SaveRecovery(a, action); err != nil {
 		return err
 	}
-	if err := checkProcess(*a.Active); err != nil {
+	if err := h.checkLaunch(*a.Active); err != nil {
 		return err
 	}
 	if !crashed {

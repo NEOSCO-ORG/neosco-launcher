@@ -201,8 +201,21 @@ and forwards it as `X-Forwarded-Prefix`.
 
 Run the launcher under a dedicated unprivileged account. A global administrator
 can execute programs with that account's permissions. This is not a sandbox.
-The executable's parent directory is the working directory. Keep credentials
-out of arguments and application output. Operators can read the last 64 KiB of
+The default working directory is the executable's parent for local processes
+and the installed release directory for packages. Set **Working directory**
+to override it. **Data directory** supplies an optional path for persistent
+application files. Both must already exist outside launcher storage. Portable
+templates omit these host-specific paths.
+
+Each line is one argument. Substitution preserves spaces and does not run a
+shell. Use `{environment}` and `{app}` for keys, `{port}` for the assigned port,
+`{data}` for the data directory and `{basePath}` for the shared public path
+including both aliases and a trailing slash. Changing either alias marks
+processes using that path pending. A packaged process must keep an argument
+starting with `{release}/`. Editing settings leaves the current package
+running until an operator reviews and applies the deployment.
+
+Keep credentials out of arguments and application output. Operators can read the last 64 KiB of
 combined stdout and stderr. By default the launcher rotates the active
 log at 50 MiB and keeps five compressed archives.
 

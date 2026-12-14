@@ -4145,6 +4145,14 @@
           },
           "logging": {
             "$ref": "#/components/schemas/LogPolicy"
+          },
+          "workingDir": {
+            "type": "string",
+            "description": "Existing absolute path on the host. Omitted from portable definitions."
+          },
+          "dataDir": {
+            "type": "string",
+            "description": "Existing absolute path substituted for {data}. Omitted from portable definitions."
           }
         },
         "additionalProperties": false,

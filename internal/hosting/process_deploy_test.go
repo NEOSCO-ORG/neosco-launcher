@@ -122,6 +122,21 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("first")
+	withoutEntry := cfg
+	withoutEntry.Args = nil
+	if err = h.Configure("owner", "lab", "server", withoutEntry, false); err != state.ErrInvalid {
+		t.Fatal("erased package binding", err)
+	}
+	edited := cfg
+	edited.WorkingDir = t.TempDir()
+	if err = h.Configure("owner", "lab", "server", edited, false); err != nil {
+		t.Fatal(err)
+	}
+	apps, err := db.Applications("lab")
+	if err != nil || apps[0].Desired.Package == "" || apps[0].Desired.Release == nil || !apps[0].Desired.ReleaseParallel || apps[0].Active.WorkingDir != "" || apps[0].Desired.WorkingDir != edited.WorkingDir {
+		t.Fatal("did not preserve installed package", err)
+	}
+	check("first")
 	history, err := db.History("lab", "server")
 	if err != nil || len(history) != 1 {
 		t.Fatal("first record missing")

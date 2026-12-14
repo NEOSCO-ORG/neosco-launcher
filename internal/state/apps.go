@@ -8,6 +8,8 @@ import (
 )
 
 type Config struct {
+	WorkingDir      string     `json:"workingDir,omitempty"`
+	DataDir         string     `json:"dataDir,omitempty"`
 	Logging         *LogPolicy `json:"logging,omitempty"`
 	Package         string     `json:"package,omitempty"`
 	ReleaseParallel bool       `json:"releaseParallel,omitempty"`
@@ -88,7 +90,40 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 	}
 	return s.change(actor, action, env+"/"+key, func(tx *sql.Tx) error {
 		if !create {
-			result, err := tx.Exec("UPDATE applications SET desired=? WHERE environment=? AND key=? AND json_extract(desired,'$.kind')=? AND json_extract(desired,'$.release') IS NULL", string(data), env, key, c.Kind)
+			// Release identity and overlap approval come exclusively from the
+			// installed package. A settings edit cannot supply or erase them.
+			if c.Kind == "process" {
+				var raw string
+				err := tx.QueryRow("SELECT desired FROM applications WHERE environment=? AND key=?", env, key).Scan(&raw)
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrMissing
+				}
+				if err != nil {
+					return err
+				}
+				var stored Config
+				if err = json.Unmarshal([]byte(raw), &stored); err != nil {
+					return err
+				}
+				if stored.Release != nil {
+					found := false
+					for _, arg := range c.Args {
+						if strings.HasPrefix(arg, "{release}/") {
+							found = true
+							break
+						}
+					}
+					if !found {
+						return ErrInvalid
+					}
+				}
+				c.Package, c.Release, c.ReleaseParallel = stored.Package, stored.Release, stored.ReleaseParallel
+				data, err = json.Marshal(c)
+				if err != nil {
+					return err
+				}
+			}
+			result, err := tx.Exec("UPDATE applications SET desired=? WHERE environment=? AND key=? AND json_extract(desired,'$.kind')=? AND (json_extract(desired,'$.release') IS NULL OR json_extract(desired,'$.kind')='process')", string(data), env, key, c.Kind)
 			if err != nil {
 				return err
 			}

@@ -44,6 +44,7 @@ test("embedded console runs offline, protects setup and persists the environment
     fixture,
     `
     const http=require("node:http");
+    if(process.cwd()!==process.argv[2] || !process.argv[3].endsWith("/service/"))throw Error("Unexpected launch arguments");
     const fromFile=require("node:fs").readFileSync(process.env.APP_SHARED,"utf8");
     console.log("shared file",fromFile);
     console.log("fixture is ready",process.env.APP_SECRET);
@@ -370,7 +371,11 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(editor.getByText(/Workers do not serve/)).toBeVisible();
       await editor.getByLabel("Health check").selectOption("tcp");
       await expect(editor.getByLabel("Health path")).toHaveCount(0);
-      await editor.getByLabel("Arguments").fill(fixture);
+      await editor.getByLabel("Working directory").fill(site);
+      await editor.getByLabel("Data directory").fill(site);
+      await editor
+        .getByLabel("Arguments")
+        .fill(fixture + "\n{data}\n{basePath}");
       await editor.getByRole("button", { name: "Create application" }).click();
       const service = page
         .getByRole("article")

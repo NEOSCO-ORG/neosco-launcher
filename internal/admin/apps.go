@@ -146,6 +146,10 @@ func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	err := s.host.Configure(v.user, env, req.Key, req.Config, req.Create)
+	if errors.Is(err, state.ErrInvalid) {
+		fail(w, 400, "entry", "Keep a package entry argument beginning with {release}/.")
+		return
+	}
 	if err != nil {
 		appError(w, err)
 		return
@@ -199,6 +203,8 @@ func appError(w http.ResponseWriter, err error) {
 		fail(w, 409, "duplicate", "This key is already in use.")
 	case errors.Is(err, state.ErrMissing):
 		fail(w, 404, "missing", "Check the environment and application key.")
+	case errors.Is(err, hosting.ErrDirectory):
+		fail(w, 400, "directory", err.Error())
 	case errors.Is(err, hosting.ErrConfiguration):
 		fail(w, 400, "settings", "Check the application key and absolute path. Sites need an index.html outside launcher state. Processes need an executable and a valid health check.")
 	case errors.Is(err, state.ErrNoPorts):

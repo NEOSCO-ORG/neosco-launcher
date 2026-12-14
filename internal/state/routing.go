@@ -54,6 +54,15 @@ func (s *Store) SetRoute(actor string, r Route) error {
 				return ErrRoute
 			}
 		}
+		// Base-path arguments are materialized at launch. Mark only affected
+		// running applications pending when an alias changes.
+		if _, err := tx.Exec(`UPDATE applications SET secret_revision=secret_revision+1
+        WHERE environment=? AND (?='' OR key=?) AND active IS NOT NULL
+        AND EXISTS(SELECT 1 FROM json_each(active,'$.args') WHERE instr(value,'{basePath}')>0)
+        AND EXISTS(SELECT 1 FROM routing WHERE environment=? AND app=? AND alias<>?)`,
+			r.Environment, r.App, r.App, r.Environment, r.App, r.Alias); err != nil {
+			return err
+		}
 		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,fallback=?,dedicated_port=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Default, r.Port, r.Environment, r.App)
 		if err != nil {
 			return err

@@ -192,7 +192,7 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		if err = validateInputs(dir, a.Desired.Args); err != nil {
 			return err
 		}
-		if err = checkProcess(a.Desired); err != nil {
+		if err = h.checkLaunch(a.Desired); err != nil {
 			return err
 		}
 	} else {

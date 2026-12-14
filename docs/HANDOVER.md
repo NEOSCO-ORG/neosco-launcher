@@ -707,3 +707,17 @@ policy until a new process starts. The detached capture helper receives its
 policy and redaction values over the private pipe. Tests exercise mixed
 compressed and plain archives, smaller retention, oversized lines, access
 control, redaction and a browser edit followed by reload.
+
+## Process launch settings
+
+Local and packaged processes support existing absolute working and data
+directories. Neither is exported. The shared public path is resolved from
+aliases at launch. Changes to those aliases increment the applied-settings
+revision for processes with a base path argument. The active instance retains
+its original arguments until explicitly replaced.
+
+A package edit preserves release identity, the installed directory and the
+publisher's overlap approval. The operator still reviews the artifact when
+deploying. Tests check invalid directories, path arguments with spaces, alias
+changes, stopped clones and package identity. The browser fixture checks its
+actual current directory and received arguments.
