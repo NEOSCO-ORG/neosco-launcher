@@ -53,8 +53,9 @@ SQLite, PostgreSQL, MySQL and MariaDB. SQL Server and Oracle remain pending. Use
 
 ## 3. Protect traffic and investigate incidents
 
-Deliver [SecOps](SECOPS.md), error templates, diagnostics, metrics, opt-in
-telemetry and notification routing. Implement policy resolution before the
+Incident routing now includes Telegram, signed webhooks, Slack, Teams and
+Discord. Complete email and Telegram interactions. Deliver [SecOps](SECOPS.md),
+error templates, diagnostics, metrics and opt-in telemetry. Implement policy resolution before the
 traffic controls, then add WAF detection, response and optional integrations.
 
 **Exit test.** Demonstrate a scoped policy change, a false positive review,

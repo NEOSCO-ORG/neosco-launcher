@@ -102,6 +102,25 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Password", { exact: true }).fill(password);
       await page.getByRole("button", { name: "Create administrator" }).click();
       await expect(page.getByText("No environments yet")).toBeVisible();
+      await page.getByRole("button", { name: "Alerts", exact: true }).click();
+      await page.getByRole("button", { name: "Add destination" }).click();
+      await page.getByLabel("Destination key").fill("notify");
+      await page.getByLabel("Telegram bot token").fill("123:" + randomUUID());
+      await page.getByLabel("Numeric chat ID").fill("-1001");
+      await page.getByRole("button", { name: "Save destination" }).click();
+      await expect(page.getByText("notify · Telegram bot")).toBeVisible();
+      const fields = page.getByLabel("Telegram bot token");
+      await expect(fields).toHaveCount(2);
+      for (const field of await fields.all())
+        await expect(field).toHaveValue("");
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await expect(
+        page.getByText("No destinations configured.", { exact: false }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "Environments", exact: true })
+        .click();
       await page.getByRole("button", { name: "New environment" }).click();
       await page
         .getByRole("dialog")

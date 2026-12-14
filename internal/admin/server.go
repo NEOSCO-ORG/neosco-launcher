@@ -110,6 +110,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("POST "+api+"logout", s.protect(s.logout))
 	s.handleAPI("GET "+api+"overview", s.protect(s.overview))
 	s.registerDatabases()
+	s.registerAlerts()
 	sources := api + "environments/{key}/sources"
 	s.handleAPI("GET "+sources, s.protect(s.sources))
 	s.handleAPI("POST "+sources, s.protect(s.saveSource))

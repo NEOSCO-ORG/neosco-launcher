@@ -1,3 +1,4 @@
+import { Alerts } from "./Alerts";
 import { Transfer } from "./Transfer";
 import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
@@ -5,6 +6,7 @@ import { Security } from "./Security";
 import { useState, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
+  Bell,
   Box,
   Users,
   History,
@@ -177,6 +179,10 @@ export function Workspace({ session }: { session: Session }) {
           { name: "Audit log", icon: History },
         ]
       : []),
+    ...(session.global ||
+    Object.values(session.roles).some((r) => r === "admin" || r === "operator")
+      ? [{ name: "Alerts", icon: Bell }]
+      : []),
     { name: "Security", icon: KeyRound },
     { name: "Installation", icon: Server },
   ];
@@ -239,6 +245,8 @@ export function Workspace({ session }: { session: Session }) {
                 session={session}
                 back={() => select("")}
               />
+            ) : tab === "Alerts" ? (
+              <Alerts session={session} environments={data.environments} />
             ) : tab === "Shared secrets" && session.global ? (
               <SharedSecrets
                 session={session}

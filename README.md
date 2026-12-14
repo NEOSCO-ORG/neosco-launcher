@@ -351,3 +351,25 @@ that address. The launcher checks for existing tables before starting the
 import. PostgreSQL restores in a transaction. MySQL and MariaDB DDL may
 leave partial results on failure. Inspect and prepare a fresh empty target
 before retrying. Test a recovery plan before relying on any backup.
+
+### Route incidents to a Telegram bot or webhook
+
+Sign in as a global administrator and open **Alerts → Add destination**.
+Select a channel and choose the environment and severity. The all-environments
+option includes launcher disk and certificate alerts. Telegram takes a bot
+token and numeric chat ID. Slack, Discord and Teams take HTTPS webhook URLs.
+Credentials and destinations are write-only. Use **Replace** to change them.
+Saving a destination does not contact the provider. **Send test** queues a
+real message. Review the last attempt in the destination list.
+
+Signed HTTPS webhooks take a random signing secret of at least 32 characters.
+Verify the lowercase hexadecimal HMAC-SHA256 in `X-Neosco-Signature` after
+the `sha256=` prefix. Sign the ASCII `X-Neosco-Timestamp` value in Unix
+seconds, one period, then the exact JSON bytes. Reject stale timestamps and
+deduplicate by incident number and event where appropriate.
+
+Active incidents trigger hourly reminders. An operator can silence reminders
+for one hour or acknowledge the incident until recovery. Neither action stops
+a recovery notice. Outbound messages include the incident number, severity,
+event, environment and application keys and a fixed reason. Use destination
+scopes that match the recipients' access.

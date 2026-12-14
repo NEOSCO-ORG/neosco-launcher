@@ -229,8 +229,10 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	handler.WithHost(host)
 	jobs, cancelJobs := context.WithCancel(ctx)
 	jobsDone := make(chan struct{})
+	alertsDone := make(chan struct{})
+	go func() { defer close(alertsDone); handler.RunAlerts(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
-	defer func() { cancelJobs(); <-jobsDone }()
+	defer func() { cancelJobs(); <-jobsDone; <-alertsDone }()
 	if err = rt.publish(path); err != nil {
 		return err
 	}

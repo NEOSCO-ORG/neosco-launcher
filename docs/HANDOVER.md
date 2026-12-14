@@ -407,3 +407,24 @@ Remote TLS, complex schemas and native client tests on other platforms remain
 unverified. To repeat, set `NEOSCO_TEST_NATIVE_BACKUP=1` in the disposable
 database test environment described above. This test drops its fixture table
 and imports a dump. Use only a fresh, empty, isolated test database.
+
+## Incident routing
+
+Schema 22 adds encrypted destinations, persistent incidents and a delivery
+queue. One worker sends Telegram, Slack, Teams, Discord or signed HTTPS
+webhook messages. Redirects are refused. A failed delivery gets up to two
+retries at one-minute intervals. An interrupted send can be repeated. The
+latest attempt is visible to global admins. Replacement and removal discard
+pending deliveries. A request already in flight can still arrive.
+
+The launcher checks disk space (below 256 MiB free), certificate status and
+active app health each minute. It skips stopped apps and maintenance holds.
+Manual backup failures are warnings. Scheduled backup and retention failures
+are critical. A successful run of the same type resolves the incident.
+Scoped operators and administrators can acknowledge or silence reminders.
+The console lists up to 200 incidents with open items first.
+
+Tests exercise role isolation, deduplication, reminder timing, key rotation,
+mock HTTP delivery, HMAC, provider rejection, redirects and recovery. No
+external provider received a test. Email, interactive Telegram pairing and
+inbound bot commands remain pending.

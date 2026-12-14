@@ -126,5 +126,6 @@ func (s *Server) runScheduledBackup(ctx context.Context, now time.Time, env, key
 	}
 	if ctx.Err() == nil || outcome != "failed" {
 		s.db.FinishSchedule(p, now, outcome)
+		s.reportBackup(env, key, true, outcome != "success")
 	}
 }

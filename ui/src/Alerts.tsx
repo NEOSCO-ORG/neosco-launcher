@@ -1,0 +1,343 @@
+import { useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { X } from "lucide-react";
+import { api, queries, type Environment, type Session } from "./api";
+import { Feedback } from "./shared";
+
+type Destination = {
+  name: string;
+  kind: string;
+  environment: string;
+  critical: boolean;
+  status: string;
+  updated: number;
+};
+type Incident = {
+  id: number;
+  environment: string;
+  app: string;
+  reason: string;
+  critical: boolean;
+  opened: number;
+  resolved: number;
+  acknowledged: string;
+  muted: number;
+};
+type Props = { session: Session; environments: Environment[] };
+const date = (n: number) => new Date(n * 1000).toLocaleString();
+const names: Record<string, string> = {
+  telegram: "Telegram bot",
+  webhook: "Signed webhook",
+  slack: "Slack",
+  discord: "Discord",
+  teams: "Teams",
+};
+const refresh = () => queries.invalidateQueries({ queryKey: ["alerts"] });
+function Editor({
+  session,
+  environments,
+  item,
+}: Props & { item?: Destination }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [kind, choose] = useState(item?.kind ?? "telegram");
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (form: FormData) =>
+      api(
+        "alerts",
+        {
+          action: item ? "replace" : "save",
+          name: item?.name ?? form.get("name"),
+          kind,
+          environment: form.get("environment"),
+          critical: form.has("critical"),
+          chat: form.get("chat") ?? "",
+          url: form.get("url") ?? "",
+          token: form.get("token") ?? "",
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await refresh();
+    },
+  });
+  return (
+    <>
+      <button
+        className={item ? "" : "primary"}
+        onClick={() => {
+          save.reset();
+          choose(item?.kind ?? "telegram");
+          dialog.current?.showModal();
+        }}
+      >
+        {item ? "Replace" : "Add destination"}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Alert destination"
+        onClose={() => {
+          dialog.current?.querySelector("form")?.reset();
+          save.reset();
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>{item ? "Replace " + item.name : "New destination"}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          {!item && (
+            <label>
+              Destination key
+              <input
+                required
+                name="name"
+                pattern="[a-z][a-z0-9\-]{0,39}"
+                maxLength={40}
+              />
+            </label>
+          )}
+          <label>
+            Delivery method
+            <select value={kind} onChange={(e) => choose(e.target.value)}>
+              {Object.entries(names).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Alert scope
+            <select name="environment" defaultValue={item?.environment ?? ""}>
+              <option value="">All environments and launcher</option>
+              {environments.map((e) => (
+                <option key={e.key} value={e.key}>
+                  {e.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              name="critical"
+              defaultChecked={item?.critical}
+            />
+            Critical only
+          </label>
+          <div key={kind}>
+            {kind === "telegram" ? (
+              <>
+                <label>
+                  Telegram bot token
+                  <input
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    name="token"
+                  />
+                </label>
+                <label>
+                  Numeric chat ID
+                  <input
+                    name="chat"
+                    pattern="-?[1-9][0-9]*"
+                    required
+                    autoComplete="off"
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <label>
+                  HTTPS webhook URL
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    name="url"
+                    required
+                  />
+                </label>
+                {kind === "webhook" && (
+                  <label>
+                    Signing secret
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      name="token"
+                      minLength={32}
+                      required
+                    />
+                  </label>
+                )}
+              </>
+            )}
+          </div>
+          <p className="hint">
+            This destination receives incident numbers, environment and
+            application keys, severity, event and reason. Credentials are
+            encrypted and cannot be viewed after saving.
+          </p>
+          {item && <p>Replacing a destination cancels its queued messages.</p>}
+          <Feedback error={save.error} />
+          <button className="primary" disabled={save.isPending}>
+            Save destination
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+function Destinations(props: Props) {
+  const { session } = props;
+  const { data, error } = useQuery({
+    queryKey: ["alerts", session.username],
+    queryFn: () => api<Destination[]>("alerts"),
+    refetchInterval: 5000,
+  });
+  const action = useMutation({
+    mutationFn: (input: { name: string; action: string }) =>
+      api("alerts", input, session.csrf),
+    onSuccess: refresh,
+  });
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Destinations</h2>
+        <Editor {...props} />
+      </div>
+      <Feedback error={error ?? action.error} />
+      {action.isSuccess && action.variables.action === "test" && (
+        <p role="status">
+          Test queued for {action.variables.name}. Check the latest delivery
+          status below.
+        </p>
+      )}
+      {data?.length === 0 && (
+        <p>No destinations configured. Incidents stay local.</p>
+      )}
+      {data?.map((d) => (
+        <div className="release" key={d.name}>
+          <strong>
+            {d.name} · {names[d.kind]}
+          </strong>
+          <span>
+            {d.environment || "All environments and launcher"} ·{" "}
+            {d.critical ? "Critical only" : "All severities"}
+          </span>
+          <span>
+            {d.updated
+              ? `Last delivery ${d.status} · ${date(d.updated)}`
+              : "No delivery attempts"}
+          </span>
+          <div className="actions">
+            <button
+              disabled={action.isPending}
+              onClick={() => action.mutate({ name: d.name, action: "test" })}
+            >
+              Send test
+            </button>
+            <Editor {...props} item={d} />
+            <button
+              disabled={action.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Remove " + d.name + " and cancel queued messages?",
+                  )
+                )
+                  action.mutate({ name: d.name, action: "remove" });
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+export function Alerts(props: Props) {
+  const { session } = props;
+  const { data, error } = useQuery({
+    queryKey: ["incidents", session.username],
+    queryFn: () => api<Incident[]>("incidents"),
+    refetchInterval: 10000,
+  });
+  const act = useMutation({
+    mutationFn: (input: { id: number; environment: string; action: string }) =>
+      api("incidents", input, session.csrf),
+    onSuccess: () => queries.invalidateQueries({ queryKey: ["incidents"] }),
+  });
+  return (
+    <>
+      <h1>Alerts</h1>
+      <section className="site">
+        <h2>Incidents</h2>
+        <Feedback error={error ?? act.error} />
+        {data?.length === 0 && <p>No incidents recorded.</p>}
+        {data?.map((i) => (
+          <div key={i.id} className="release">
+            <strong>
+              #{i.id} · {i.reason}
+            </strong>
+            <span>
+              {i.environment ? i.environment + "/" + i.app : "Launcher"} ·{" "}
+              {i.critical ? "Critical" : "Warning"} · {date(i.opened)}
+            </span>
+            {i.resolved ? (
+              <span>Recovered {date(i.resolved)}</span>
+            ) : i.acknowledged ? (
+              <span>Acknowledged by {i.acknowledged}</span>
+            ) : (
+              <div className="actions">
+                <button
+                  disabled={act.isPending}
+                  onClick={() =>
+                    act.mutate({
+                      id: i.id,
+                      environment: i.environment,
+                      action: "acknowledge",
+                    })
+                  }
+                >
+                  Acknowledge
+                </button>
+                {i.muted > Date.now() / 1000 ? (
+                  <span>Silenced until {date(i.muted)}</span>
+                ) : (
+                  <button
+                    disabled={act.isPending}
+                    onClick={() =>
+                      act.mutate({
+                        id: i.id,
+                        environment: i.environment,
+                        action: "silence",
+                      })
+                    }
+                  >
+                    Silence for 1 hour
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+      {session.global && <Destinations {...props} />}
+    </>
+  );
+}

@@ -75,6 +75,7 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 		if err == nil {
 			err = s.db.SaveSnapshot(v.user, env, key, item)
 		}
+		s.reportBackup(env, key, false, err != nil)
 	} else {
 		if req.Confirm != env+"/"+key {
 			fail(w, 400, "confirmation", "Enter the exact environment and database key to confirm replacement.")
