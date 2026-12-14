@@ -36,12 +36,17 @@ func TestRecoveryAccessAndIncident(t *testing.T) {
 		t.Fatal("logging settings", err)
 	}
 	path := "environments/lab/apps/service/supervision"
-	body := `{"crash":true,"backoff":20,"failures":3,"limit":2}`
+	body := `{"startup":"always","crash":true,"backoff":20,"failures":3,"limit":2}`
 	request(t, s, path, body, scoped, token, 403)
 	request(t, s, path, `{"backoff":5,"failures":2,"limit":3,"stopSeconds":121}`, owner, csrf, 400)
 	request(t, s, path, `{"backoff":5,"failures":2,"limit":3,"stopSignal":"KILL"}`, owner, csrf, 400)
+	request(t, s, path, `{"backoff":5,"failures":2,"limit":3,"startup":"boot"}`, owner, csrf, 400)
 	request(t, s, path, `{"crash":true,"backoff":0,"failures":3,"limit":2}`, owner, csrf, 400)
 	request(t, s, path, body, owner, csrf, 204)
+	apps, err = s.db.Applications("lab")
+	if err != nil || apps[0].Supervision.StartupMode() != "always" {
+		t.Fatal("startup mode not saved", apps, err)
+	}
 	app := state.Application{Environment: "lab", Key: "service", Active: &cfg, Recovery: state.Recovery{Attempts: 2, Blocked: true}}
 	if err = s.db.Transition("owner", app, "start"); err != nil {
 		t.Fatal(err)

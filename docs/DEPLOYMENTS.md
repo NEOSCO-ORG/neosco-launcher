@@ -122,3 +122,22 @@ binary under the private update directory, watch readiness for the configured
 window (default 20 seconds), and restore and start the previous engine when the
 candidate fails. A service-managed update restarts through the service manager.
 Preserve managed processes during engine replacement.
+
+## Host service lifecycle
+
+The launcher installs one native background service named `neosco-launcher`
+that manages all applications; applications never receive separate OS
+services. Linux uses systemd with `KillMode=process`, macOS uses a LaunchDaemon
+with `AbandonProcessGroup=true`, and Windows uses the Service Control Manager
+with `service run`. Units set `NEOSCO_SERVICE_MANAGER` so confirmed launcher
+updates restart through the owning service manager and the new engine
+re-adopts surviving applications.
+
+Application startup state is configured per process as restore previous state
+(default), always start, or manual. Startup reconciliation verifies process
+identity before adoption and never starts a duplicate. A normal service stop
+or launcher shutdown leaves applied children running. An explicit stop-all
+operation stops every managed application through the console, API or CLI;
+service uninstall removes only the OS registration and preserves the data
+directory. Service and user mode expose the same management API and console
+capabilities, with the mode difference explained in the Installation panel.

@@ -729,6 +729,56 @@ maintenance, pending configuration or credential changes, unresolved process
 cleanup and uncertain identities. The executable and installed files must
 remain available locally. It never downloads a release.
 
+### Startup behavior
+
+In **Recovery settings**, choose a process startup behavior. **Restore
+previous state** is the default: a process that was running is adopted when
+its verified child survived, or started again when the child exited while the
+launcher was down. **Always start** starts the process on every launcher or
+host-service start even when it was stopped before. **Manual** never starts a
+process automatically. Surviving verified processes are always adopted without
+creating duplicates. Automatic startup is skipped for a paused environment,
+maintenance holds, pending configuration or credential changes, pending stops
+and uncertain process identities. Static applications start automatically only
+with **Always start**.
+
+### Host service and stop-all
+
+Install the single `neosco-launcher` background service so it starts at boot
+and re-adopts managed applications after restarts and launcher upgrades. Use
+an administrator or root terminal:
+
+```sh
+sudo ./bin/neosco-launcher service install --data-dir /var/lib/neosco-launcher
+./bin/neosco-launcher service status
+./bin/neosco-launcher service stop --stop-all
+./bin/neosco-launcher service start
+sudo ./bin/neosco-launcher service uninstall
+```
+
+Linux installs a systemd unit at `/etc/systemd/system/neosco-launcher.service`
+with `NEOSCO_SERVICE_MANAGER=systemd` and `KillMode=process`; macOS installs
+a LaunchDaemon plist at `/Library/LaunchDaemons/com.neosco.launcher.plist`
+with `AbandonProcessGroup=true`; Windows creates the `neosco-launcher` service
+through the Service Control Manager and runs `service run`. One service
+manages every application; the launcher never registers per-application OS
+services. `service uninstall` removes only the service registration and
+preserves the data directory and its state. The service unit also sets the
+manager expected by the launcher update helper for service-managed restart and
+rollback.
+
+A normal launcher exit or service stop leaves managed applications running.
+The explicit **Stop all applications** action in **Installation → Host
+service**, `POST /api/v1/stop-all`, and `neosco-launcher stop-all --data-dir
+DIR` stop every managed application while leaving the launcher itself active.
+`service stop --stop-all` invokes the same local-credential operation before
+stopping the service. The local-credential route is `POST
+/api/v1/service/stop-all`. The Installation panel also reports whether the
+engine is in user mode or under systemd, launchd or the Windows service
+manager, explains the mode difference, and summarizes process startup
+policies. User mode and service mode expose the same application management
+capabilities.
+
 ### Resident memory alerts
 
 In **Recovery settings**, enable **Monitor resident memory** and choose a
@@ -1037,6 +1087,7 @@ reason. Managed application processes remain running and are re-adopted.
 **Restarting**, **succeeded**, **rolled-back** and **failed** are persisted in
 the update status; a failure never claims that restart succeeded. Engine
 ownership checks refuse desktop-managed or `.app` bundle engines and direct
-the operator to the desktop update path. `NEOSCO_SERVICE_MANAGER=systemd`
-routes confirmed updates through `systemctl restart neosco-launcher` instead
-of starting a detached child.
+the operator to the desktop update path. When
+`NEOSCO_SERVICE_MANAGER` is `systemd`, `launchd` or `windows`, confirmed
+updates restart through that native service manager instead of starting a
+detached child, and the restarted engine re-adopts surviving applications.

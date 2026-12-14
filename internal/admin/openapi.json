@@ -952,6 +952,151 @@
         "operationId": "getUpdates"
       }
     },
+    "/service": {
+      "get": {
+        "summary": "Read launcher ownership mode, service manager and application startup-policy counts as a global administrator",
+        "responses": {
+          "200": {
+            "description": "Host service and mode information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "getService"
+      }
+    },
+    "/stop-all": {
+      "post": {
+        "summary": "Explicitly stop every managed application without stopping the launcher",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "Confirm stopping every managed application."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Applications stopped or reported with their failure status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAllSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "stopAllApplications"
+      }
+    },
+    "/service/stop-all": {
+      "post": {
+        "summary": "Explicitly stop every managed application through the local launcher credential",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-Neosco-Local-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "writeOnly": true
+            },
+            "description": "Owner-only credential from runtime discovery"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "Confirm stopping every managed application."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Applications stopped or reported with their failure status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAllSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "localStopAllApplications"
+      }
+    },
     "/updates/configure": {
       "post": {
         "summary": "Configure the signed update metadata URL and scheduled check interval as a global administrator",
@@ -5466,6 +5611,115 @@
           },
           "updatedAt": {
             "type": "integer"
+          }
+        }
+      },
+      "ServiceInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "manager",
+          "serviceName",
+          "executable",
+          "dataDir",
+          "desktopManaged",
+          "startup",
+          "installCommand",
+          "applicationCount"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ]
+          },
+          "manager": {
+            "type": "string",
+            "enum": [
+              "",
+              "systemd",
+              "launchd",
+              "windows"
+            ]
+          },
+          "serviceName": {
+            "type": "string"
+          },
+          "executable": {
+            "type": "string"
+          },
+          "dataDir": {
+            "type": "string"
+          },
+          "desktopManaged": {
+            "type": "boolean"
+          },
+          "startup": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "restore": {
+                "type": "integer"
+              },
+              "always": {
+                "type": "integer"
+              },
+              "manual": {
+                "type": "integer"
+              }
+            }
+          },
+          "installCommand": {
+            "type": "string"
+          },
+          "applicationCount": {
+            "type": "integer"
+          }
+        }
+      },
+      "StopAllResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "environment",
+          "app",
+          "status"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "StopAllSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stopped",
+          "failed",
+          "results"
+        ],
+        "properties": {
+          "stopped": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StopAllResult"
+            }
           }
         }
       },

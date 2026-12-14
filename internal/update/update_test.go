@@ -432,3 +432,40 @@ func TestPlanValidationAndTamper(t *testing.T) {
 		t.Fatal("tamper status", status, err)
 	}
 }
+
+func TestApplyPlanServiceManagerKinds(t *testing.T) {
+	for _, kind := range []string{"systemd", "launchd", "windows"} {
+		if !ValidServiceManager(kind) {
+			t.Fatal("valid service manager rejected", kind)
+		}
+		plan, dataDir := planFixture(t)
+		plan.ServiceManager = kind
+		sys := &fakeSystem{}
+		if err := ApplyPlan(plan, sys); err != nil {
+			t.Fatal(kind, err)
+		}
+		if strings.Join(sys.calls, ",") != "shutdown,wait,replace,service,ready" || strings.Join(sys.restarts, ",") != kind {
+			t.Fatal("service manager calls", kind, sys.calls, sys.restarts)
+		}
+		status, err := LoadStatus(StatusPath(dataDir))
+		if err != nil || status.State != "succeeded" {
+			t.Fatal("service manager status", kind, status, err)
+		}
+	}
+	if ValidServiceManager("") || ValidServiceManager("upstart") {
+		t.Fatal("invalid service manager accepted")
+	}
+	plan, _ := planFixture(t)
+	plan.ServiceManager = "upstart"
+	if err := ApplyPlan(plan, &fakeSystem{}); !errors.Is(err, ErrMetadata) {
+		t.Fatal("invalid service manager plan accepted", err)
+	}
+	if err := (DefaultSystem{}).RestartService("upstart"); err == nil {
+		t.Fatal("default restart accepted unknown service manager")
+	}
+	if runtime.GOOS != "windows" {
+		if err := (DefaultSystem{}).RestartService("windows"); err == nil {
+			t.Fatal("platform mismatch accepted")
+		}
+	}
+}

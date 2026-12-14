@@ -26,6 +26,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/launcherlog"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/service"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/update"
 	"github.com/NEOSCO-ORG/neosco-launcher/ui"
@@ -99,11 +100,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		args = args[1:]
 	}
 	switch command {
+	case "service":
+		return serviceCommand(ctx, args, out)
+	case "stop-all":
+		return stopAllCommand(args, out)
+	}
+	switch command {
 	case "--version", "version":
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|recover --username NAME|backup --file FILE|restore --file FILE] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|recover --username NAME|backup --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
 		return nil
 	case "serve", "setup-code", "login-url", "rotate-key", "recover", "backup", "restore":
 	default:
@@ -126,13 +133,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected arguments, see --help")
 	}
-	if *dir == "" {
-		config, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		*dir = filepath.Join(config, "neosco-launcher", "v1")
+	resolvedDir, err := dataDirDefault(*dir)
+	if err != nil {
+		return err
 	}
+	*dir = resolvedDir
 	if command == "backup" || command == "restore" {
 		return bundle(command, *dir, file, out)
 	}
@@ -278,6 +283,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		exe = resolved
 	}
 	handler.WithUpdates(loadUpdateKey(), exe, stopRun)
+	handler.WithService(service.DetectManager(), exe, dir)
 	host, err := hosting.New(db, "")
 	if err != nil {
 		return err
@@ -299,6 +305,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(alertsDone); handler.RunAlerts(jobs) }()
 	updatesDone := make(chan struct{})
 	go func() { defer close(updatesDone); handler.RunUpdates(jobs) }()
+	startupDone := make(chan struct{})
+	go func() { defer close(startupDone); host.ReconcileStartup(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
 	defer func() {
 		cancelJobs()
@@ -308,6 +316,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-supervisionDone
 		<-telemetryDone
 		<-updatesDone
+		<-startupDone
 	}()
 	if err = rt.publish(path); err != nil {
 		return err

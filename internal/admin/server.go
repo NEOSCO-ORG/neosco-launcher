@@ -60,6 +60,9 @@ type Server struct {
 	updateSelfCheck       func(ctx context.Context, staged, version string) error
 	updateServiceManager  string
 	updateWatchdogSeconds int
+	serviceManager        string
+	serviceExe            string
+	serviceDataDir        string
 	host                  *hosting.Host
 	db                    *state.Store
 	addr                  string

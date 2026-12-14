@@ -428,6 +428,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
       await service.getByRole("button", { name: "Recovery settings" }).click();
+      await editor.getByLabel("Startup behavior").selectOption("always");
       await expect(
         editor.getByLabel("Restart after a confirmed exit"),
       ).not.toBeChecked();
@@ -832,6 +833,22 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Host service" }),
+      ).toBeVisible();
+      await expect(page.getByText("User mode", { exact: true })).toBeVisible();
+      await expect(
+        page.getByText(/Application management capabilities are the same/),
+      ).toBeVisible();
+      await expect(
+        page.getByText(/1 restore previous state · 1 always start · 0 manual/),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Stop all applications" }).click();
+      const stopAll = page.getByRole("dialog", {
+        name: "Stop all applications",
+      });
+      await expect(stopAll).toBeVisible();
+      await stopAll.getByRole("button", { name: "Close" }).click();
       await page.getByRole("button", { name: "Run local checks" }).click();
       await expect(page.getByText(/SQLite quick check passed/)).toBeVisible();
       await expect(

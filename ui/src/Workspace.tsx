@@ -1,5 +1,6 @@
 import { Metrics } from "./Metrics";
 import { Diagnostics, LauncherLogs } from "./Diagnostics";
+import { HostService } from "./HostService";
 import { RuntimeList } from "./Runtimes";
 import { Updates } from "./Updates";
 import { Traffic } from "./Traffic";
@@ -490,6 +491,7 @@ export function Workspace({ session }: { session: Session }) {
                 </dl>
                 {session.global && <Diagnostics session={session} />}
                 {session.global && <LauncherLogs session={session} />}
+                {session.global && <HostService session={session} />}
                 {session.global && <Updates session={session} />}
                 {session.global && <RuntimeList session={session} />}
               </>

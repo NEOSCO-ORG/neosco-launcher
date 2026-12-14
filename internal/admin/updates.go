@@ -174,7 +174,7 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 		fail(w, 422, "update", "Configure an update metadata URL first.")
 		return
 	}
-	if s.updateServiceManager != "" && s.updateServiceManager != "systemd" {
+	if s.updateServiceManager != "" && !update.ValidServiceManager(s.updateServiceManager) {
 		recordFailure()
 		fail(w, 422, "service", "Unsupported service manager ownership for launcher updates.")
 		return

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/service"
 	ps "github.com/shirou/gopsutil/v4/process"
 	"golang.org/x/mod/semver"
 )
@@ -170,20 +171,25 @@ func (DefaultSystem) Ready(runtimePath, adminURL, version string, timeout time.D
 	}
 }
 
+// ValidServiceManager reports the host service managers that can own and
+// restart a managed launcher installation.
+func ValidServiceManager(kind string) bool { return service.SupportedManager(kind) }
+
 func (DefaultSystem) RestartService(kind string) error {
-	switch kind {
-	case "systemd":
-		return exec.Command("systemctl", "restart", "neosco-launcher").Run()
-	default:
+	if !service.SupportedManager(kind) {
 		return fmt.Errorf("unsupported service manager %q", kind)
 	}
+	if kind != service.PlatformManager() {
+		return fmt.Errorf("service manager %q does not match this platform", kind)
+	}
+	return service.Restart()
 }
 
 func (p Plan) validate() (Plan, error) {
 	if p.WatchdogSeconds == 0 {
 		p.WatchdogSeconds = DefaultWatchdogSeconds
 	}
-	if p.ParentPID <= 0 || !filepath.IsAbs(p.Executable) || !filepath.IsAbs(p.DataDir) || p.Version == "" || strings.HasPrefix(p.Version, "v") || !semver.IsValid("v"+p.Version) || !digestPattern.MatchString(p.SHA256) || p.Size < 1 || p.Size > 256<<20 || p.Version == p.PreviousVersion || p.AdminURL == "" || p.RuntimePath == "" || p.WatchdogSeconds < 1 || p.WatchdogSeconds > 120 || p.ServiceManager != "" && p.ServiceManager != "systemd" {
+	if p.ParentPID <= 0 || !filepath.IsAbs(p.Executable) || !filepath.IsAbs(p.DataDir) || p.Version == "" || strings.HasPrefix(p.Version, "v") || !semver.IsValid("v"+p.Version) || !digestPattern.MatchString(p.SHA256) || p.Size < 1 || p.Size > 256<<20 || p.Version == p.PreviousVersion || p.AdminURL == "" || p.RuntimePath == "" || p.WatchdogSeconds < 1 || p.WatchdogSeconds > 120 || p.ServiceManager != "" && !ValidServiceManager(p.ServiceManager) {
 		return p, ErrMetadata
 	}
 	updatesDir, err := filepath.Abs(Dir(p.DataDir))

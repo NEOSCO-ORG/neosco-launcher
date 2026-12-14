@@ -54,7 +54,13 @@ for recovery. Preserve access to older backups with their original passphrases.
 
 - Choose always start, restore previous state (default) or manual. On startup
   verify process identity before adoption. Never start a second copy merely
-  because the engine restarted.
+  because the engine restarted. Paused environments, maintenance holds,
+  pending changes, pending stops and uncertain identities block automatic
+  startup.
+- Install the single native host service with `neosco-launcher service
+  install`; uninstall preserves the data directory. A normal launcher or
+  service stop leaves application children alive; an explicit stop-all stops
+  them through the console, API or CLI.
 - Applications start independently unless a dependency is declared. Reject
   cycles and wait for configured readiness. A stop request shows dependents
   and offers stop only, reverse-order stop or cancel.

@@ -5,6 +5,7 @@ import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
 export type Policy = {
+  startup?: string;
   stopSignal: string;
   stopSeconds: number;
   memoryMiB: number;
@@ -38,6 +39,7 @@ export function Supervision({
       api(
         "environments/" + environment + "/apps/" + app + "/supervision",
         {
+          startup: String(data.get("startup") ?? "restore"),
           stopSignal: data.get("stopSignal") ?? "",
           stopSeconds: Number(data.get("stopSeconds")),
           memoryMiB: Number(data.get("memoryMiB")),
@@ -89,6 +91,20 @@ export function Supervision({
             Restart the active version on its current port. Maintenance, pending
             changes and unverified process identity pause recovery.
           </p>
+          <label>
+            Startup behavior
+            <select name="startup" defaultValue={policy.startup || "restore"}>
+              <option value="restore">Restore previous state</option>
+              <option value="always">Always start</option>
+              <option value="manual">Manual</option>
+            </select>
+          </label>
+          <small>
+            Controls what happens to this process when the launcher starts.
+            Surviving verified processes are always adopted without duplicates;
+            pending edits, maintenance, an environment stop and manual mode
+            prevent automatic startup.
+          </small>
           {stopSignals ? (
             <>
               <label>

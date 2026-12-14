@@ -1000,8 +1000,9 @@ the current executable under `updates/previous/`, persists a private plan and
 status, and starts a detached `update-helper` command. The helper verifies
 the staged file again, requests graceful shutdown through the private local
 credential endpoint `POST update-shutdown`, waits for the old engine to exit,
-replaces the executable atomically, starts it (or restarts through systemd),
-and watches `/readyz` with the target version for the configurable watchdog
+replaces the executable atomically, starts it (or restarts through systemd,
+launchd or the Windows service manager), and watches `/readyz` with the target
+version for the configurable watchdog
 window (default 20 seconds). Startup or readiness failure stops the candidate,
 restores the previous binary, starts it, waits for old-version readiness, and
 records rolled-back or failed status. Desktop-managed engines and `.app`
@@ -1012,3 +1013,45 @@ rejection, URL and path containment, digest/size failures, self-check,
 backup, fake-process success and rollback, service-manager restart and
 rollback, schedule gating, authorization, ownership refusal, helper plan
 contents, shutdown credential, status persistence and browser configuration.
+
+## Host service lifecycle and startup reconciliation
+
+The single native service is named `neosco-launcher`; no per-application OS
+service is registered. `service install` writes a Linux systemd unit
+(`KillMode=process`, `NEOSCO_SERVICE_MANAGER=systemd`, `Restart=on-failure`),
+a macOS LaunchDaemon plist (`com.neosco.launcher`,
+`AbandonProcessGroup=true`, `NEOSCO_SERVICE_MANAGER=launchd`), or a Windows
+Service Control Manager entry with automatic startup invoking `service run`
+(`NEOSCO_SERVICE_MANAGER=windows`). Install/start/stop/restart/uninstall are
+available through `neosco-launcher service ...`; uninstall removes only the
+service registration and preserves the data directory. Windows service mode
+implements a native SCM handler that cancels the serve context on Stop or
+Shutdown.
+
+Process supervision JSON now carries an optional `startup` mode (`restore`
+default, `always`, or `manual`) shown as **Startup behavior** in Recovery
+settings. Engine startup adopts a verified surviving child using its recorded
+PID, start time and executable, never starting a duplicate. `restore` starts a
+previously active process when its child is gone; `always` starts even a
+previously stopped application; `manual` leaves it stopped. Reconciliation
+skips paused environments, maintenance holds, pending configuration or
+credential changes, pending stops and uncertain identities, and records
+`process.startup-failed` on failures. Static applications honor `always`.
+Normal launcher shutdown never stops application children; the explicit
+`Host.StopAll` operation stops every active managed application, records
+`applications.stop-all`, and is exposed through global-admin `POST stop-all`,
+local-credential `POST service/stop-all`, `Installation → Host service`, and
+the `stop-all` / `service stop --stop-all` CLI commands. The Installation panel
+also reports user versus service mode, the active manager, desktop ownership,
+and startup-policy counts through GET `service`.
+
+Verification: Go tests cover the systemd unit install/status/action/uninstall
+lifecycle with a fake root and command runner, unit escaping and rollback,
+preservation of the data directory on uninstall, real child adoption, restore,
+always and manual startup, pending/paused startup refusal, stop-all and its
+audit, local credential authorization, CLI parsing and local stop-all exchange,
+service-manager plan validation for systemd, launchd and Windows, and the
+browser Host service panel and startup selector. Linux cross-checks also
+compile the Windows and macOS service files. Real systemd, launchd and Windows
+SCM host-service installation remains a platform-specific manual acceptance
+check; no claim is made that those managers were exercised in this container.

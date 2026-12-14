@@ -72,8 +72,10 @@ sensitive values. Test the full UI with keyboard-only navigation.
 
 ## 4. Operate a fleet and distribute verified releases
 
-Add host-service lifecycle, tray integration, fleet management, signed updates
-and release automation. Maintain a single version identity across packages.
+Host-service lifecycle is delivered with systemd, launchd and Windows service
+installation, startup policies, stop-all and update-manager restart. Tray
+integration, fleet management, release packaging/automation and desktop shell
+remain in progress. Maintain a single version identity across packages.
 
 | Target | Deliverables |
 |---|---|

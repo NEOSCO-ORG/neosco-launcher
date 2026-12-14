@@ -16,6 +16,9 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("GET "+api+"service", s.global(s.hostService))
+	s.handleAPI("POST "+api+"stop-all", s.global(s.stopAll))
+	s.handleAPI("POST "+api+"service/stop-all", s.localStopAll)
 	s.handleAPI("GET "+api+"telemetry", s.global(s.telemetry))
 	s.handleAPI("POST "+api+"telemetry", s.global(s.telemetry))
 	s.routes.HandleFunc("GET "+Base+"metrics", s.scrape)
