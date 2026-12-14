@@ -21,24 +21,27 @@ import (
 )
 
 type Host struct {
-	paused      map[string]bool
-	samples     map[string]healthSample
-	Telemetry   telemetry.Exporter
-	metrics     counters
-	windows     []state.Window
-	Traffic     *traffic.Engine
-	dedicatedMu sync.Mutex
-	dedicated   map[int]*http.Server
-	closed      bool
-	routingMu   sync.Mutex
-	mapping     routing
-	TLS         *Certificate
-	db          *state.Store
-	Address     string
-	mu          sync.Mutex
-	routesMu    sync.RWMutex
-	routes      map[string]state.Application
-	requests    map[string]*sync.WaitGroup
+	failures     sync.Map
+	starting     sync.Map
+	failedStarts sync.Map
+	paused       map[string]bool
+	samples      map[string]healthSample
+	Telemetry    telemetry.Exporter
+	metrics      counters
+	windows      []state.Window
+	Traffic      *traffic.Engine
+	dedicatedMu  sync.Mutex
+	dedicated    map[int]*http.Server
+	closed       bool
+	routingMu    sync.Mutex
+	mapping      routing
+	TLS          *Certificate
+	db           *state.Store
+	Address      string
+	mu           sync.Mutex
+	routesMu     sync.RWMutex
+	routes       map[string]state.Application
+	requests     map[string]*sync.WaitGroup
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
@@ -512,6 +515,8 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 	prefix := a.Prefix()
 	prior := h.requests[prefix]
 	if a.Active == nil {
+		h.failures.Delete(prefix)
+		h.failedStarts.Delete(prefix)
 		if a.Maintenance {
 			h.routes[prefix] = a
 		} else {

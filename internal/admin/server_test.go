@@ -256,8 +256,19 @@ func TestApplicationPermissions(t *testing.T) {
 		c, csrf := signIn(t, s, role, pass, "")
 		request(t, s, path, body, c, csrf, 403)
 		request(t, s, "environments/hidden/apps", "", c, csrf, 403)
-		if strings.Contains(request(t, s, path, "", c, csrf, 200).Body.String(), "desired") {
-			t.Fatal("host configuration leaked")
+		var listing struct{ Apps []map[string]any }
+		raw := request(t, s, path, "", c, csrf, 200).Body.Bytes()
+		if err = json.Unmarshal(raw, &listing); err != nil || len(listing.Apps) != 1 {
+			t.Fatal("invalid application response", err)
+		}
+		row := listing.Apps[0]
+		for _, field := range []string{"desired", "secrets", "fileVariables", "history", "supervision"} {
+			if _, ok := row[field]; ok {
+				t.Fatalf("host configuration leaked through %s", field)
+			}
+		}
+		if row["desiredState"] != "stopped" || row["observedState"] != "stopped" || strings.Contains(string(raw), "index.html") {
+			t.Fatal("unexpected public state")
 		}
 		status := 204
 		if role == "viewer" {

@@ -785,3 +785,14 @@ credential changed, review and start or deploy that application separately.
 **Retry environment start** retries outstanding starts without replacing
 healthy processes. **Restart environment** combines stop and start and
 requires confirmation. None of these actions download a release.
+
+### Read application status
+
+**Desired** shows whether the application should run when its environment
+is active. **Observed** shows its current state. An application waiting for
+the environment to start can show **Desired running · Observed stopped**.
+
+A live process with a failed probe shows **Checking readiness** until it
+reaches the configured number of consecutive scheduled failures. Refreshing
+the console does not increase that count. Startup, switching traffic and
+leaving maintenance still require an immediate successful check.

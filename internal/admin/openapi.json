@@ -4277,7 +4277,8 @@
             "type": "string"
           },
           "running": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "An active configuration exists. Use observedState for current process state."
           },
           "pending": {
             "type": "boolean"
@@ -4386,6 +4387,26 @@
           },
           "resumeRequested": {
             "type": "boolean"
+          },
+          "desiredState": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopped"
+            ]
+          },
+          "observedState": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "running",
+              "checking",
+              "unhealthy",
+              "crash-loop",
+              "stopping",
+              "stopped",
+              "failed"
+            ]
           }
         },
         "additionalProperties": false

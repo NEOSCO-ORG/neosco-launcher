@@ -357,6 +357,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("I accept the environment interruption").check();
       await page.getByRole("button", { name: "Confirm stop" }).click();
       await expect(page.getByText("Awaiting environment start")).toBeVisible();
+      await expect(
+        page.getByText(/Desired running · Observed stopped/),
+      ).toBeVisible();
       expect((await page.request.get(target)).status()).toBe(503);
       await page
         .getByRole("button", { name: "Start environment", exact: true })
@@ -428,6 +431,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(service.getByText("Healthy", { exact: true })).toBeVisible();
       await expect(
         service.getByText(/MiB resident · Alert above 768 MiB/),
+      ).toBeVisible();
+      await expect(
+        service.getByText(/Desired running · Observed running/),
       ).toBeVisible();
       const processURL = await service.getByRole("link").getAttribute("href");
       pid = await (await page.request.get(processURL!)).text();

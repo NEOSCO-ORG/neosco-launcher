@@ -762,3 +762,12 @@ Tests cover per-environment authorization, downtime confirmation, individual
 stops, partial failure, idempotent retry, interruption, retained holds, an
 installed process package, a credential change and public HTTP responses
 through a stop and start in the browser.
+
+## Desired and observed state
+
+The application API adds desiredState and observedState. The existing
+running flag still means a saved active configuration exists. In-progress
+starts, failed initial starts and probe streaks are transient. Scheduled
+probes alone count toward the unhealthy threshold. An unverifiable process
+is reported as failed immediately. Tests cover all observed states, repeated
+reads during a transient failure and desired state across an environment stop.

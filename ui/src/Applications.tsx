@@ -36,6 +36,8 @@ type Route = {
   default: boolean;
 };
 type App = {
+  desiredState: string;
+  observedState: string;
   probe?: string;
   stopSignals?: boolean;
   supervision?: Policy;
@@ -718,6 +720,33 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
     </>
   );
 }
+function applicationStatus(app: App, paused: boolean) {
+  if (app.stopping) return "Stop pending";
+  if (paused) {
+    if (app.running) return "Stop incomplete";
+    return app.resumeRequested ? "Awaiting environment start" : "Stopped";
+  }
+  if (app.waiting) return "Waiting for readiness";
+  if (app.scheduled) return "Scheduled maintenance";
+  if (app.maintenance) return "Maintenance";
+  switch (app.observedState) {
+    case "starting":
+      return "Starting";
+    case "checking":
+      return "Checking readiness";
+    case "failed":
+      return "Failed";
+    case "crash-loop":
+      return "Crash loop";
+    case "stopped":
+      return "Stopped";
+    case "running":
+      return "Healthy";
+    default:
+      return "Unavailable";
+  }
+}
+
 function Item({
   app,
   env,
@@ -767,30 +796,23 @@ function Item({
         </h2>
         <strong
           className={
-            app.healthy && !app.maintenance && !app.scheduled ? "healthy" : ""
+            app.healthy && !paused && !app.maintenance && !app.scheduled
+              ? "healthy"
+              : ""
           }
         >
-          {paused && !app.stopping
-            ? app.running
-              ? "Stop incomplete"
-              : app.resumeRequested
-                ? "Awaiting environment start"
-                : "Stopped"
-            : app.stopping
-              ? "Stop pending"
-              : app.waiting
-                ? "Waiting for readiness"
-                : app.scheduled
-                  ? "Scheduled maintenance"
-                  : !app.running
-                    ? "Stopped"
-                    : app.maintenance
-                      ? "Maintenance"
-                      : app.healthy
-                        ? "Healthy"
-                        : "Unavailable"}
+          {applicationStatus(app, paused)}
         </strong>
       </div>
+      <small>
+        {app.version ? "Package" : "Local"} ·{" "}
+        {app.kind === "static"
+          ? "Static site"
+          : app.probe === "process"
+            ? "Worker"
+            : "HTTP process"}{" "}
+        · Desired {app.desiredState} · Observed {app.observedState}
+      </small>
       {paused ? (
         <small>Environment traffic is paused</small>
       ) : app.stopping ? (

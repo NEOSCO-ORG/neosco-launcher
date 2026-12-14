@@ -160,7 +160,18 @@ func (h *Host) Logs(env, key string) (string, error) {
 func (h *Host) start(actor string, a *state.Application, pub *state.Publication, recheck func() error) error {
 	return h.launch(actor, a, pub, recheck, false)
 }
-func (h *Host) launch(actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) error {
+func (h *Host) launch(actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) (result error) {
+	key := a.Prefix()
+	initial := a.Active == nil
+	h.starting.Store(key, true)
+	defer func() {
+		if result != nil && initial {
+			h.failedStarts.Store(key, true)
+		} else {
+			h.failedStarts.Delete(key)
+		}
+		h.starting.Delete(key)
+	}()
 	if err := h.checkLaunch(a.Desired); err != nil {
 		return err
 	}

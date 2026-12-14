@@ -137,6 +137,9 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 			span := s.observe("application.health", app.Environment, app.Key)
 			unhealthy := !s.host.Healthy(app)
 			span.End(0, unhealthy)
+			if unhealthy && s.host.Observed(app, false) == "checking" {
+				continue
+			}
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, unhealthy, now)
 		}
 	}
