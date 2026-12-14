@@ -567,6 +567,17 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await (await page.request.get(deployed)).text()).toBe(
         "verified 1.0.0",
       );
+      const packageCard = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: /package/ }) });
+      await packageCard.getByText("Version retention · 3 versions").click();
+      await packageCard.getByLabel("Installed versions to retain").fill("4");
+      await packageCard
+        .getByRole("button", { name: "Save version retention" })
+        .click();
+      await expect(
+        packageCard.getByText("Version retention · 4 versions"),
+      ).toBeVisible();
       const siteCard = page.getByRole("article").filter({
         has: page.getByRole("heading", { name: "site", exact: true }),
       });

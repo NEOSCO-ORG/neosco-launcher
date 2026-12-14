@@ -61,10 +61,13 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		if a.Key != "" {
 			return state.ErrDuplicate
 		}
-		a = state.Application{Environment: env, Key: req.App, Desired: state.Config{Kind: "static", SPA: req.SPA, API: req.API}}
+		a = state.Application{Environment: env, Key: req.App, RetainArtifacts: 3, Desired: state.Config{Kind: "static", SPA: req.SPA, API: req.API}}
 		if err = validatePublic(a.Desired); err != nil {
 			return err
 		}
+	}
+	if a.RetainArtifacts < 1 {
+		a.RetainArtifacts = 3
 	}
 	if a.Key == "" || (a.Desired.Kind != "static" && a.Desired.Kind != "process") {
 		return state.ErrMissing
@@ -239,16 +242,76 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		h.routes[a.Prefix()] = a
 		h.routesMu.Unlock()
 	}
-	if len(history) == 3 {
-		old := history[2].Config
-		if old.Kind == "process" {
-			old.Path = old.Package
+	protect := map[string]bool{}
+	for _, current := range []*state.Config{&a.Desired, a.Active} {
+		if current != nil {
+			protect[artifactName(*current)] = true
 		}
-		if old.Release != nil && filepath.IsLocal(old.Path) && filepath.Base(old.Path) == old.Path && strings.HasPrefix(old.Path, "release-") {
-			os.RemoveAll(filepath.Join(parent, old.Path))
+	}
+	if len(history) > 0 {
+		kept := min(a.RetainArtifacts-1, len(history))
+		for _, entry := range history[:kept] {
+			protect[artifactName(entry.Config)] = true
+		}
+	}
+	if len(history) >= a.RetainArtifacts {
+		for _, entry := range history[a.RetainArtifacts-1:] {
+			h.removeArtifact(entry.Config, protect)
 		}
 	}
 	return err
+}
+
+func artifactName(c state.Config) string {
+	if c.Kind == "process" {
+		return c.Package
+	}
+	return c.Path
+}
+
+func (h *Host) removeArtifact(c state.Config, protect map[string]bool) {
+	name := artifactName(c)
+	if c.Release == nil || name == "" || protect[name] || !filepath.IsLocal(name) || filepath.Base(name) != name || !strings.HasPrefix(name, "release-") {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(h.db.DataDir(), "packages", name)); err != nil {
+		h.db.Record("launcher", "deployment.cleanup-failed", name)
+	}
+}
+
+// SetRetention applies a new installed-version limit and removes older
+// deployment records and their release directories immediately.
+func (h *Host) SetRetention(actor, env, key string, retain int) error {
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	removed, err := h.db.SetRetention(actor, env, key, retain)
+	if err != nil {
+		return err
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	protect := map[string]bool{}
+	apps, err := h.db.Applications(env)
+	if err != nil {
+		h.db.Record("launcher", "deployment.cleanup-failed", env+"/"+key)
+		return nil
+	}
+	for _, a := range apps {
+		if a.Key != key {
+			continue
+		}
+		protect[artifactName(a.Desired)] = true
+		if a.Active != nil {
+			protect[artifactName(*a.Active)] = true
+		}
+	}
+	for _, old := range removed {
+		h.removeArtifact(old.Config, protect)
+	}
+	return nil
 }
 
 // deployProcess only runs an executable explicitly configured by the operator.

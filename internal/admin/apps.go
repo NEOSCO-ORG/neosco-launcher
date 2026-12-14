@@ -24,6 +24,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"runtimes", s.global(s.installRuntime))
 	s.handleAPI("GET "+api+"runtimes", s.global(s.runtimes))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/runtime", s.global(s.setRuntime))
+	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/retention", s.global(s.retention))
 	s.handleAPI("POST "+api+"environments/{key}/maintenance", s.protect(s.maintenanceWindow))
 	s.handleAPI("GET "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("POST "+api+"traffic/bans", s.protect(s.trafficBans))
@@ -113,6 +114,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 				row["history"] = history
 			}
 			row["desired"] = a.Desired
+			row["retainArtifacts"] = a.RetainArtifacts
 			if a.Desired.Kind == "process" {
 				names, err := s.db.SecretNames(env, a.Key)
 				if err != nil {
@@ -350,6 +352,22 @@ func (s *Server) logging(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	if err := s.host.SetLogging(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) retention(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct{ Retain int }
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Retain < 1 || req.Retain > 50 {
+		fail(w, 400, "retention", "Choose 1–50 retained installed versions.")
+		return
+	}
+	if err := s.host.SetRetention(v.user, r.PathValue("key"), r.PathValue("app"), req.Retain); err != nil {
 		appError(w, err)
 		return
 	}

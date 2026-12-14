@@ -96,7 +96,7 @@ assets. Test deep links, refresh, asset loading and event streams under a prefix
 | Process switch | When compatible, start the candidate on a spare port, verify its identity and readiness, switch the route atomically, drain old traffic and stop the old instance. |
 | Static switch | Validate the entry point and assets, switch directories atomically and preserve older hashed assets for open sessions. |
 | Maintenance swap | If overlap is unsafe, require explicit downtime confirmation. Enter maintenance, stop, replace, start, verify and recover the previous compatible deployment on failure. |
-| Finish | Report each step and any post-deployment command failure. Record the active version and previous deployment. Retain three versions by default. |
+| Finish | Report each step and any post-deployment command failure. Record the active version and previous deployment. Retain a configurable number of versions per application, three by default. |
 
 Readiness can use HTTP status and JSON checks, TCP connectivity, process state or
 static files. Timeouts, intervals and failure thresholds are configurable.

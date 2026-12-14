@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func TestStaticDeployment(t *testing.T) {
 	}
 	packages := map[string][]byte{}
 	index := releases.Index{Schema: 1, Channel: "stable", Generated: time.Now().UTC(), Sequence: 1}
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= 5; i++ {
 		var b bytes.Buffer
 		z := zip.NewWriter(&b)
 		for _, file := range []string{"index.html", fmt.Sprintf("app.%08d.js", i)} {
@@ -187,5 +188,35 @@ loop:
 	history, err = db.History("lab", "site")
 	if err != nil || len(history) != 3 {
 		t.Fatal("retention failed")
+	}
+	if err = host.SetRetention("owner", "lab", "site", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err = deploy(4, false, 0); err != nil || get("") != "site 4" {
+		t.Fatal("fourth release failed", err)
+	}
+	if err = deploy(5, false, 0); err != nil || get("") != "site 5" {
+		t.Fatal("fifth release failed", err)
+	}
+	history, err = db.History("lab", "site")
+	if err != nil || len(history) != 5 {
+		t.Fatal("raised retention failed", len(history), err)
+	}
+	if err = host.SetRetention("owner", "lab", "site", 2); err != nil {
+		t.Fatal(err)
+	}
+	history, err = db.History("lab", "site")
+	if err != nil || len(history) != 2 || history[0].Release.Version != "1.0.5" || history[1].Release.Version != "1.0.4" {
+		t.Fatal("lowered retention history", history, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(db.DataDir(), "packages"))
+	if err != nil || len(entries) != 2 {
+		t.Fatal("old installed versions were not removed", entries, err)
+	}
+	kept := map[string]bool{history[0].Config.Path: true, history[1].Config.Path: true}
+	for _, entry := range entries {
+		if !kept[entry.Name()] {
+			t.Fatal("unexpected installed version remained", entry.Name())
+		}
 	}
 }

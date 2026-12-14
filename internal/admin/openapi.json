@@ -4134,6 +4134,77 @@
         "operationId": "setLogging"
       }
     },
+    "/environments/{key}/apps/{app}/retention": {
+      "post": {
+        "summary": "Set retained installed versions and prune older deployments as a global administrator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "retain"
+                ],
+                "properties": {
+                  "retain": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Retention updated and older versions pruned"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "setArtifactRetention"
+      }
+    },
     "/environments/{key}/lifecycle": {
       "post": {
         "summary": "Start, stop or restart an environment as an assigned operator or administrator",
@@ -4684,6 +4755,12 @@
               "stopped",
               "failed"
             ]
+          },
+          "retainArtifacts": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Installed versions retained for explicit rollback. Defaults to 3."
           }
         },
         "additionalProperties": false

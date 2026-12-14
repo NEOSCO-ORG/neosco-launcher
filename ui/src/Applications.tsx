@@ -49,6 +49,7 @@ type App = {
   parallel: boolean;
   version?: string;
   history?: HistoryEntry[];
+  retainArtifacts?: number;
   secrets?: string[];
   fileVariables?: string[];
   key: string;
@@ -612,6 +613,51 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
     </details>
   );
 }
+function Retention({ env, app, session }: Props & { app: App }) {
+  const retain = app.retainArtifacts ?? 3;
+  const save = useMutation({
+    mutationFn: (keep: number) =>
+      api(
+        endpoint(env) + "/" + app.key + "/retention",
+        { retain: keep },
+        session.csrf,
+      ),
+    onSuccess: () => refresh(env),
+  });
+  return (
+    <details>
+      <summary>Version retention · {retain} versions</summary>
+      <form
+        key={retain}
+        onChange={() => save.reset()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(Number(new FormData(e.currentTarget).get("retain")));
+        }}
+      >
+        <label>
+          Installed versions to retain
+          <input
+            type="number"
+            name="retain"
+            min={1}
+            max={50}
+            required
+            defaultValue={retain}
+          />
+        </label>
+        <p className="hint">
+          Applies immediately to retained records and installed release
+          directories. The active version always remains. Older versions beyond
+          this count can no longer be selected for rollback.
+        </p>
+        <Feedback error={save.error} />
+        <button disabled={save.isPending}>Save version retention</button>
+        {save.isSuccess && <small role="status">Version retention saved</small>}
+      </form>
+    </details>
+  );
+}
 function Logs({ env, app, session }: Props & { app: App }) {
   const [open, toggle] = useState(false);
   const { data, error } = useQuery({
@@ -998,6 +1044,9 @@ function Item({
         )}
       </div>
       <Feedback error={actions.error} />
+      {session.global && app.retainArtifacts && (
+        <Retention env={env} app={app} session={session} />
+      )}
       {session.global && app.history && (
         <details>
           <summary>Deployment history</summary>

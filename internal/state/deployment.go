@@ -36,7 +36,12 @@ type Deployment struct {
 }
 
 func (s *Store) History(env, app string) ([]Deployment, error) {
-	rows, err := s.db.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC LIMIT 3", env, app)
+	limit := 3
+	err := s.db.QueryRow("SELECT retain_artifacts FROM applications WHERE environment=? AND key=?", env, app).Scan(&limit)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	rows, err := s.db.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC LIMIT ?", env, app, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +60,62 @@ func (s *Store) History(env, app string) ([]Deployment, error) {
 		items = append(items, d)
 	}
 	return items, rows.Err()
+}
+
+// SetRetention updates the retained version count and returns deployment
+// records removed from history so installed directories can be cleaned up.
+func (s *Store) SetRetention(actor, env, key string, retain int) ([]Deployment, error) {
+	if retain < 1 || retain > 50 {
+		return nil, ErrInvalid
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE applications SET retain_artifacts=? WHERE environment=? AND key=?", retain, env, key)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrMissing
+	}
+	rows, err := tx.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC", env, key)
+	if err != nil {
+		return nil, err
+	}
+	var items []Deployment
+	for rows.Next() {
+		var d Deployment
+		var data string
+		if err = rows.Scan(&d.ID, &d.Actor, &d.Installed, &data); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(data), &d.Config); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.Release = d.Config.Release
+		items = append(items, d)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var removed []Deployment
+	if len(items) > retain {
+		removed = items[retain:]
+		if _, err = tx.Exec("DELETE FROM deployments WHERE environment=? AND app=? AND id<=?", env, key, removed[0].ID); err != nil {
+			return nil, err
+		}
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'application.retention',?)", actor, env+"/"+key); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // Publish verifies that the authenticated account and the source revision are
@@ -113,6 +174,14 @@ func publish(tx *sql.Tx, actor Identity, a Application, src Source, payload stri
 		}
 	}
 	if err := insert(string(payload)); err != nil {
+		return err
+	}
+	var retain int
+	if err := tx.QueryRow("SELECT retain_artifacts FROM applications WHERE environment=? AND key=?", a.Environment, a.Key).Scan(&retain); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM deployments WHERE environment=? AND app=? AND id NOT IN (
+ SELECT id FROM deployments WHERE environment=? AND app=? ORDER BY id DESC LIMIT ?)`, a.Environment, a.Key, a.Environment, a.Key, retain); err != nil {
 		return err
 	}
 	result, err := tx.Exec("UPDATE applications SET resume_config=NULL,desired=?,active=? WHERE environment=? AND key=?", string(payload), string(payload), a.Environment, a.Key)

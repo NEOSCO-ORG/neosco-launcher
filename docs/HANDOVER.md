@@ -210,7 +210,7 @@ Schema 9 records deployment history. Global administrators can POST
 The source, repository, component, variant and channel remain bound.
 Rollback checks a historical ID and the same release identity. Both paths
 require a currently authorized index entry and a successful download.
-The last three deployments are available. The launcher checks for index.html,
+The retained deployments are available (three by default, configurable per application). The launcher checks for index.html,
 retains older versioned assets and stores the active reference transactionally.
 Static packages must be standalone. Use the
 [release contract](DEPLOYMENTS.md#release-index-contract) for metadata.
@@ -809,3 +809,16 @@ status setting. Dedicated application ports keep returning 404 for reserved
 paths. Tests cover schema 32 upgrade, default opt-in, title escaping, role
 authorization, database exclusion, maintenance and lifecycle state, opt-out,
 probes, headers and the browser workflow.
+
+## Artifact retention
+
+Schema 34 adds a per-application retained-version count, three by default and
+configurable from 1 to 50. Global administrators update it at POST
+`environments/{key}/apps/{app}/retention`. The change prunes deployment records
+older than the retained count and removes their installed release directories
+outside the active version. Publishing a deployment applies the same limit
+transactionally to deployment records and afterwards to old package
+directories. Rollback lists and accepts only retained deployments. Tests cover
+default limits, invalid counts, audit records, raising and lowering the limit,
+immediate directory cleanup, publishing with a larger limit, process and static
+packages and the console form.

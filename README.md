@@ -839,3 +839,12 @@ Readiness checks launcher state access and returns JSON status. These routes
 stay available when the status page is disabled and are separate from local
 administration. Dedicated application ports do not expose them. Management
 changes are audited and require a global administrator.
+
+### Retain installed versions
+
+As a global administrator, open an application's **Version retention** section.
+Choose 1–50 installed versions to retain. The default is 3. Saving updates the
+deployment history and removes older installed release directories immediately.
+The active version always remains, and older versions beyond the limit can no
+longer be selected for rollback. Lowering the limit applies now, not only on
+the next deployment.
