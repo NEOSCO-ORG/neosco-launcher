@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
@@ -59,6 +60,15 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if a.Key == "" || a.Desired.Kind != "static" {
 		return state.ErrMissing
 	}
+	if len(req.Required) > 31 {
+		return ErrApproval
+	}
+	slices.Sort(req.Required)
+	for i, k := range req.Required {
+		if k == "" || k == req.Repository || i > 0 && k == req.Required[i-1] {
+			return ErrApproval
+		}
+	}
 	if a.Desired.Release != nil && !a.Desired.Release.SameBinding(req.Release) {
 		return ErrApproval
 	}
@@ -70,12 +80,12 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if err != nil {
 		return err
 	}
-	read := func() (releases.Artifact, error) {
-		idx, err := client.Read(ctx, req.Repository, req.Channel)
+	readRepo := func(repo string) (releases.Artifact, error) {
+		idx, err := client.Read(ctx, repo, req.Channel)
 		if err != nil {
 			return releases.Artifact{}, err
 		}
-		if err = h.db.Remember(env, src, req.Repository, req.Channel, idx.Sequence, idx.Digest); err != nil {
+		if err = h.db.Remember(env, src, repo, req.Channel, idx.Sequence, idx.Digest); err != nil {
 			return releases.Artifact{}, err
 		}
 		item, err := releases.Select(idx.Artifacts, req.Component, req.Variant, runtime.GOOS, runtime.GOARCH, req.Version, req.Channel != "stable")
@@ -92,9 +102,30 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 			return item, ErrApproval
 		}
 		if item.Source.Commit != req.Commit || item.SHA != req.SHA || item.Version != req.Version {
+			if repo != req.Repository {
+				return item, releases.ErrConflict
+			}
 			return item, ErrApproval
 		}
 		return item, nil
+	}
+	read := func() (releases.Artifact, error) {
+		first, err := readRepo(req.Repository)
+		if err != nil {
+			return first, err
+		}
+		for _, key := range req.Required {
+			item, err := readRepo(key)
+			if err != nil {
+				return first, err
+			}
+			// The storage layout may differ but the resolved release must agree.
+			item.Path = first.Path
+			if item != first {
+				return first, releases.ErrConflict
+			}
+		}
+		return first, nil
 	}
 	artifact, err := read()
 	if err != nil {
@@ -108,7 +139,7 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if req.Rollback != 0 {
 		var previous *state.Config
 		for _, d := range history {
-			if d.ID == req.Rollback && d.Release != nil && *d.Release == req.Release {
+			if d.ID == req.Rollback && d.Release != nil && d.Release.Equal(req.Release) {
 				config := d.Config
 				previous = &config
 			}

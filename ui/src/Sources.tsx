@@ -238,6 +238,18 @@ function Browser({
                           item.compatibility?.standalone &&
                           item.source?.commit ? (
                             <Deployment
+                              available={
+                                data
+                                  ?.filter(
+                                    (c) =>
+                                      c.repository !==
+                                        selection.split("/")[0] &&
+                                      c.channels.includes(
+                                        release.data!.channel,
+                                      ),
+                                  )
+                                  .map((c) => c.repository) ?? []
+                              }
                               env={env}
                               session={session}
                               release={{

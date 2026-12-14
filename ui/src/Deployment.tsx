@@ -5,6 +5,7 @@ import { api, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
 export type Approval = {
+  required?: string[];
   source: string;
   repository: string;
   channel: string;
@@ -27,12 +28,14 @@ export function Deployment({
   release,
   app,
   rollback,
+  available = [],
 }: {
   session: Session;
   env: Environment;
   release: Approval;
   app?: string;
   rollback?: number;
+  available?: string[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
@@ -43,12 +46,18 @@ export function Deployment({
     queryFn: () => api<{ apps: Target[] }>(base + "/apps"),
     enabled: open && !app,
   });
+  const binding = app
+    ? release
+    : targets.data?.apps.find((a) => a.key === existing)?.desired?.release;
   const deploy = useMutation({
     mutationFn: (form: FormData) =>
       api(
         base + "/deploy",
         {
           ...release,
+          required: binding
+            ? (binding.required ?? [])
+            : form.getAll("required"),
           app: existing || form.get("app"),
           create: !existing,
           rollback: rollback ?? 0,
@@ -145,6 +154,27 @@ export function Deployment({
             </label>
           ) : (
             <p>Application · {app}</p>
+          )}
+          {binding ? (
+            binding.required?.length ? (
+              <p>Also required · {binding.required.join(", ")}</p>
+            ) : null
+          ) : (
+            available.length > 0 && (
+              <fieldset>
+                <legend>Also require matching releases in</legend>
+                <p className="hint">
+                  Optional. A missing grant, version or checksum match will
+                  block deployment.
+                </p>
+                {available.map((repo) => (
+                  <label className="toggle" key={repo}>
+                    <input type="checkbox" name="required" value={repo} />
+                    {repo}
+                  </label>
+                ))}
+              </fieldset>
+            )
           )}
           {!existing ? (
             <>

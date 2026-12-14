@@ -119,7 +119,9 @@ For a trusted standalone site, choose **Review deployment**, check the exact
 commit and SHA-256, then select a new or existing static site. **Deploy site**
 publishes the selected version after verification. This binds the target to
 the selected source, repository, component, variant and channel. Use a separate
-target for a different channel. Global administrators can reopen **Deployment
+target for a different channel. On the first deployment you may require matching
+releases in additional repositories. Every required copy must remain readable
+and match the approved release, including its checksum. Global administrators can reopen **Deployment
 history** to roll back to a listed release. A rollback rechecks access and
 downloads the approved bytes again. It never restores a database.
 

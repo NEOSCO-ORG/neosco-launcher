@@ -60,7 +60,7 @@ func TestStaticDeployment(t *testing.T) {
 		index.Artifacts = append(index.Artifacts, a)
 		packages[file] = b.Bytes()
 	}
-	var corrupt, deny, revoke atomic.Bool
+	var corrupt, deny, revoke, conflict, missing, recovered atomic.Bool
 	token := rand.Text()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token || deny.Load() {
@@ -69,8 +69,22 @@ func TestStaticDeployment(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/repositories":
-			fmt.Fprint(w, `{"items":[{"key":"test"}],"pagination":{"page":1,"total_pages":1}}`)
-		case "/api/v1/repositories/test/download/catalog.json":
+			fmt.Fprint(w, `{"items":[{"key":"test"},{"key":"second"}],"pagination":{"page":1,"total_pages":1}}`)
+		case "/api/v1/repositories/second/download/stable/index.json":
+			if missing.Load() {
+				w.WriteHeader(403)
+				return
+			}
+			other := index
+			other.Artifacts = append([]releases.Artifact(nil), index.Artifacts...)
+			if conflict.Load() {
+				other.Sequence = 2
+				other.Artifacts[1].SHA = strings.Repeat("b", 64)
+			} else if recovered.Load() {
+				other.Sequence = 3
+			}
+			json.NewEncoder(w).Encode(other)
+		case "/api/v1/repositories/test/download/catalog.json", "/api/v1/repositories/second/download/catalog.json":
 			fmt.Fprint(w, `{"schemaVersion":1,"channels":["stable"]}`)
 		case "/api/v1/repositories/test/download/stable/index.json":
 			json.NewEncoder(w).Encode(index)
@@ -98,9 +112,10 @@ func TestStaticDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	required := []string{"second"}
 	deploy := func(i int, create bool, rollback int64) error {
 		a := index.Artifacts[i-1]
-		return host.Deploy(t.Context(), owner, "lab", Approval{App: "site", Create: create, Rollback: rollback, Release: state.Release{Source: "store", Repository: "test", Channel: "stable", Component: "site", Version: a.Version, SHA: a.SHA, Commit: a.Source.Commit}}, server.Client().Transport)
+		return host.Deploy(t.Context(), owner, "lab", Approval{App: "site", Create: create, Rollback: rollback, Release: state.Release{Required: required, Source: "store", Repository: "test", Channel: "stable", Component: "site", Version: a.Version, SHA: a.SHA, Commit: a.Source.Commit}}, server.Client().Transport)
 	}
 	get := func(path string) string {
 		w := httptest.NewRecorder()
@@ -117,6 +132,22 @@ func TestStaticDeployment(t *testing.T) {
 	if err != nil || len(history) != 1 {
 		t.Fatal("missing history")
 	}
+	required = nil
+	if err = deploy(2, false, 0); !errors.Is(err, ErrApproval) {
+		t.Fatal("removed shared requirement", err)
+	}
+	required = []string{"second"}
+	missing.Store(true)
+	if err = deploy(2, false, 0); !errors.Is(err, releases.ErrAccess) || get("") != "site 1" {
+		t.Fatal("missing grant", err)
+	}
+	missing.Store(false)
+	conflict.Store(true)
+	if err = deploy(2, false, 0); !errors.Is(err, releases.ErrConflict) || get("") != "site 1" {
+		t.Fatal("mismatched digest", err)
+	}
+	conflict.Store(false)
+	recovered.Store(true)
 	corrupt.Store(true)
 	if err = deploy(2, false, 0); !errors.Is(err, releases.ErrIntegrity) || get("") != "site 1" {
 		t.Fatal("corruption changed route", err)

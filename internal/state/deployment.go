@@ -4,21 +4,27 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 type Release struct {
-	Source     string `json:"source"`
-	Repository string `json:"repository"`
-	Channel    string `json:"channel"`
-	Component  string `json:"component"`
-	Variant    string `json:"variant"`
-	Version    string `json:"version"`
-	SHA        string `json:"sha256"`
-	Commit     string `json:"commit"`
+	Required   []string `json:"required,omitempty"`
+	Source     string   `json:"source"`
+	Repository string   `json:"repository"`
+	Channel    string   `json:"channel"`
+	Component  string   `json:"component"`
+	Variant    string   `json:"variant"`
+	Version    string   `json:"version"`
+	SHA        string   `json:"sha256"`
+	Commit     string   `json:"commit"`
 }
 
 func (r Release) SameBinding(other Release) bool {
-	return r.Source == other.Source && r.Repository == other.Repository && r.Component == other.Component && r.Variant == other.Variant && r.Channel == other.Channel
+	return slices.Equal(r.Required, other.Required) && r.Source == other.Source && r.Repository == other.Repository && r.Component == other.Component && r.Variant == other.Variant && r.Channel == other.Channel
+}
+
+func (r Release) Equal(other Release) bool {
+	return r.SameBinding(other) && r.Version == other.Version && r.SHA == other.SHA && r.Commit == other.Commit
 }
 
 type Deployment struct {

@@ -1215,6 +1215,15 @@
                   },
                   "api": {
                     "type": "string"
+                  },
+                  "required": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "uniqueItems": true,
+                    "maxItems": 31,
+                    "description": "Additional repository keys that must agree on this exact release."
                   }
                 },
                 "required": [
@@ -1620,6 +1629,15 @@
           },
           "commit": {
             "type": "string"
+          },
+          "required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true,
+            "maxItems": 31,
+            "description": "Additional repository keys that must agree on this exact release."
           }
         }
       }

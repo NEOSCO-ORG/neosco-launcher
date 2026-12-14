@@ -201,3 +201,10 @@ Chromium uses an isolated HTTPS fixture to install two releases, fetch their
 content, roll back and restart. Go tests send traffic through cutover and
 verify that digest failure or lost access leaves the active site intact.
 No live publisher or production service participated.
+
+Shared installations can bind an additional set of repositories during the
+first site deployment. The server verifies grants, freshness, release identity,
+compatibility, size and digest in every repository before staging and again
+before cutover. The repository list stays fixed on subsequent versions and
+rollback. Tests reject a dropped requirement, a missing grant and a divergent
+digest with the original site still available.
