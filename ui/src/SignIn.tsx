@@ -119,6 +119,17 @@ export function SignIn({ session }: { session: Session }) {
                 </button>
               </span>
             </label>
+            {!setup && (
+              <label>
+                Authenticator or recovery code
+                <input
+                  name="code"
+                  autoComplete="one-time-code"
+                  placeholder="Only if two-step sign-in is on"
+                  spellCheck={false}
+                />
+              </label>
+            )}
             <Feedback error={auth.error} />
             <button className="primary" disabled={auth.isPending}>
               {auth.isPending

@@ -6,6 +6,7 @@ import (
 )
 
 type Identity struct {
+	TOTP     bool              `json:"totp"`
 	Username string            `json:"username"`
 	Global   bool              `json:"global"`
 	Disabled bool              `json:"disabled"`
@@ -27,7 +28,7 @@ func (s *Store) Lookup(username string) (Account, Identity, error) {
 	var a Account
 	var u Identity
 	u.Roles = map[string]string{}
-	err := s.db.QueryRow("SELECT username,salt,hash,global_admin,disabled,revision FROM users WHERE username=?", username).Scan(&a.Username, &a.Salt, &a.Hash, &u.Global, &u.Disabled, &u.Revision)
+	err := s.db.QueryRow("SELECT username,salt,hash,global_admin,disabled,revision,last_step IS NOT NULL FROM users WHERE username=?", username).Scan(&a.Username, &a.Salt, &a.Hash, &u.Global, &u.Disabled, &u.Revision, &u.TOTP)
 	if err != nil {
 		return a, u, err
 	}

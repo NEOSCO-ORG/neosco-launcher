@@ -1,3 +1,4 @@
+import { Security } from "./Security";
 import { useState, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -147,6 +148,7 @@ export function Workspace({ session }: { session: Session }) {
           { name: "Audit log", icon: History },
         ]
       : []),
+    { name: "Security", icon: KeyRound },
     { name: "Installation", icon: Server },
   ];
   const logout = useMutation({
@@ -202,6 +204,8 @@ export function Workspace({ session }: { session: Session }) {
               <Access session={session} environments={data.environments} />
             ) : tab === "Audit log" && session.global ? (
               <Audit />
+            ) : tab === "Security" ? (
+              <Security session={session} />
             ) : tab === "Installation" ? (
               <>
                 <h1>Installation</h1>

@@ -74,6 +74,16 @@ by this command. Keep the matching key protected with any offline state copy.
 Losing it makes that copy unusable. A failed rotation may leave an unused key
 file. Windows installations must restrict the data directory ACL separately.
 
+## Two-step sign-in
+
+Schema 4 adds optional TOTP. POST `totp/start` with the current password to
+get a temporary setup key and locally generated QR image. POST `totp/confirm`
+with a fresh six-digit code within five minutes. Save the ten returned codes.
+Only their hashes persist. Supply `code` at login. POST `totp/disable` requires
+the password and a fresh code. Both changes end other sessions. Accepted time
+steps cannot be reused, including the enrollment step. The offline `recover`
+command resets an enabled global administrator through an interactive prompt.
+
 ## Verification record
 
 Linux x86_64 local checks exercised the Go tests with the race detector, the
@@ -84,10 +94,10 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with TOTP, secret assignment, recovery and API
+Continue [Milestone 1](ROADMAP.md) with secret assignment, recovery bundles and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
-authorization checks and a viewer signing in after restart in Chromium.
+authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 No public routing, process management,
 database tooling or release deployment is implemented yet.
 

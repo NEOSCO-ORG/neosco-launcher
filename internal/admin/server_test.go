@@ -1,7 +1,10 @@
 package admin
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -184,5 +187,44 @@ func TestPermissionsAndRevocation(t *testing.T) {
 		if strings.Contains(text, pass) || strings.Contains(text, "hash") || strings.Contains(text, "salt") {
 			t.Fatal("credentials disclosed")
 		}
+	}
+}
+
+func TestEnrollmentAndRecovery(t *testing.T) {
+	s, code := newServer(t)
+	pass := rand.Text()
+	cookie, csrf := signIn(t, s, "owner", pass, code)
+	other, _ := signIn(t, s, "owner", pass, "")
+	request(t, s, "totp/start", "{}", cookie, csrf, 400)
+	request(t, s, "totp/start", fmt.Sprintf(`{"password":%q}`, pass), cookie, csrf, 200)
+	request(t, s, "totp/confirm", `{"code":"bad"}`, cookie, csrf, 400)
+	c, _ := http.ParseCookie(cookie)
+	v := s.sessions[c[0].Value]
+	v.seed = []byte("12345678901234567890")
+	// Use the same clock as the session while verifying an independently generated code.
+	mac := hmac.New(sha1.New, v.seed)
+	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30)))
+	sum := mac.Sum(nil)
+	n := binary.BigEndian.Uint32(sum[sum[19]&15:]) & 0x7fffffff
+	s.sessions[c[0].Value] = v
+	w := request(t, s, "totp/confirm", fmt.Sprintf(`{"code":"%06d"}`, n%1000000), cookie, csrf, 200)
+	var reply struct{ Codes []string }
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || len(reply.Codes) != 10 {
+		t.Fatal("missing recovery codes")
+	}
+	request(t, s, "overview", "", other, "", 401)
+	request(t, s, "overview", "", cookie, "", 200)
+	credentials := fmt.Sprintf(`{"username":"owner","password":%q}`, pass)
+	request(t, s, "login", credentials, "", "", 401)
+	login := fmt.Sprintf(`{"username":"owner","password":%q,"code":%q}`, pass, reply.Codes[0])
+	request(t, s, "login", login, "", "", 204)
+	request(t, s, "login", login, "", "", 401)
+	if err := Recover(s.db, "owner", rand.Text()); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "overview", "", cookie, "", 401)
+	_, u, err := s.db.Lookup("owner")
+	if err != nil || u.TOTP {
+		t.Fatal("local recovery failed")
 	}
 }

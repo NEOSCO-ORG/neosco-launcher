@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 export type Session = {
+  totp: boolean;
   username: string;
   global: boolean;
   roles: Record<string, string>;

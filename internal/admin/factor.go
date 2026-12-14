@@ -1,0 +1,118 @@
+package admin
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base32"
+	"errors"
+	"net/http"
+	"net/url"
+	"time"
+	"unicode/utf8"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/skip2/go-qrcode"
+)
+
+func Recover(db *state.Store, user, password string) error {
+	if utf8.RuneCountInString(password) < 12 || len(password) > 512 {
+		return errors.New("use at least 12 characters and at most 512 bytes")
+	}
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	return db.Recover(state.Account{Username: user, Salt: salt, Hash: passwordHash(password, salt)})
+}
+
+func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct{ Password, Code string }
+	if !decode(w, r, &req) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cookie, _ := r.Cookie(s.cookie)
+	live, ok := s.sessions[cookie.Value]
+	a, user, err := s.db.Lookup(v.user)
+	if !ok || err != nil || user.Disabled || user.Revision != live.identity.Revision {
+		denied(w)
+		return
+	}
+	now := time.Now()
+	limiter := s.attempts[v.user]
+	if limiter == nil {
+		limiter = new(attempts)
+		s.attempts[v.user] = limiter
+	}
+	if now.Before(limiter.blockedUntil) {
+		fail(w, 429, "locked", "Try again in one minute.")
+		return
+	}
+	reject := func() {
+		limiter.reject(now)
+		s.db.Record(v.user, "totp.rejected", v.user)
+		fail(w, 400, "credentials", "Check your password and use a fresh code.")
+	}
+	if r.PathValue("action") != "confirm" && subtle.ConstantTimeCompare(a.Hash, passwordHash(req.Password, a.Salt)) != 1 {
+		reject()
+		return
+	}
+	var codes []string
+	switch r.PathValue("action") {
+	case "start":
+		if user.TOTP {
+			fail(w, 409, "enabled", "Two-step sign-in is already active.")
+			return
+		}
+		live.seed = make([]byte, 20)
+		rand.Read(live.seed)
+		live.expires = now.Add(5 * time.Minute)
+		seed := base32.StdEncoding.EncodeToString(live.seed)
+		uri := "otpauth://totp/Neosco%20Launcher:" + url.PathEscape(v.user) + "?secret=" + seed + "&issuer=Neosco%20Launcher"
+		image, e := qrcode.Encode(uri, qrcode.Medium, 240)
+		if e != nil {
+			fail(w, 500, "qr", "Could not create QR code.")
+			return
+		}
+		s.sessions[cookie.Value] = live
+		respond(w, 200, map[string]any{"seed": seed, "image": image})
+		return
+	case "confirm":
+		if !now.Before(live.expires) || user.TOTP {
+			fail(w, 409, "expired", "Start enrollment again.")
+			return
+		}
+		codes, err = s.db.Enroll(v.user, live.seed, req.Code, now)
+	case "disable":
+		if !user.TOTP {
+			fail(w, 409, "disabled", "Two-step sign-in is already off.")
+			return
+		}
+		err = s.db.ConsumeFactor(v.user, req.Code, now, true)
+	default:
+		fail(w, 404, "action", "Unknown action.")
+		return
+	}
+	if errors.Is(err, state.ErrInvalid) {
+		reject()
+		return
+	}
+	if err != nil {
+		fail(w, 500, "state", "Could not change sign-in settings.")
+		return
+	}
+	limiter.failures = 0
+	live.seed = nil
+	live.expires = time.Time{}
+	live.identity.Revision++
+	live.identity.TOTP = !user.TOTP
+	s.sessions[cookie.Value] = live
+	respond(w, 200, map[string]any{"codes": codes})
+}
+
+func (a *attempts) reject(now time.Time) {
+	a.failures++
+	if a.failures >= 5 {
+		a.blockedUntil = now.Add(time.Minute)
+		a.failures = 0
+	}
+}

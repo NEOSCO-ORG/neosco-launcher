@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"github.com/NEOSCO-ORG/neosco-launcher/ui"
+	"golang.org/x/term"
 )
 
 var version = "dev"
@@ -56,13 +58,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|rotate-key] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|rotate-key|recover --username NAME] [--data-dir DIRECTORY] | version")
 		return nil
-	case "serve", "setup-code", "rotate-key":
+	case "serve", "setup-code", "rotate-key", "recover":
 	default:
 		return errors.New("unknown command, see --help")
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	var username string
+	if command == "recover" {
+		flags.StringVar(&username, "username", "", "global administrator to recover")
+	}
 	dir := flags.String("data-dir", os.Getenv("NEOSCO_DATA_DIR"), "private launcher data directory")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -79,7 +85,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		*dir = filepath.Join(config, "neosco-launcher", "v1")
 	}
-	if command == "rotate-key" {
+	if command == "rotate-key" || command == "recover" {
 		if _, err := os.Stat(filepath.Join(*dir, "state.db")); err != nil {
 			return errors.New("choose an existing data directory")
 		}
@@ -88,6 +94,24 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		defer db.Close()
+		if command == "recover" {
+			if username == "" || !term.IsTerminal(int(os.Stdin.Fd())) {
+				return errors.New("use --username and an interactive terminal")
+			}
+			fmt.Fprint(out, "New password (also removes two-step sign-in) ")
+			first, e := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(out)
+			if e != nil {
+				return e
+			}
+			fmt.Fprint(out, "Confirm new password ")
+			second, e := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(out)
+			if e != nil || !bytes.Equal(first, second) {
+				return errors.New("passwords do not match")
+			}
+			return admin.Recover(db, username, string(first))
+		}
 		if db.ExternalKey() {
 			return errors.New("an external master key is configured")
 		}

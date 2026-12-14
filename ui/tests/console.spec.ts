@@ -2,9 +2,22 @@ import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
+
+function authenticator(seed: string) {
+  const bits = Array.from(seed, (c) =>
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0"),
+  ).join("");
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const digest = createHmac("sha1", key).update(step).digest();
+  return String(
+    (digest.readUInt32BE(digest[19]! & 15) & 0x7fffffff) % 1000000,
+  ).padStart(6, "0");
+}
 
 test("embedded console runs offline, protects setup and persists the environment", async ({
   page,
@@ -96,6 +109,24 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("user.create")).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
+      await page.getByRole("button", { name: "Security" }).click();
+      await page.getByLabel("Current password").fill(password);
+      await page.getByRole("button", { name: "Set up authenticator" }).click();
+      await expect(
+        page.getByRole("img", { name: "Authenticator setup QR code" }),
+      ).toBeVisible();
+      const seed = await page.locator(".security code").innerText();
+      await page.getByLabel("Authenticator code").fill(authenticator(seed));
+      await page.getByRole("button", { name: "Confirm code" }).click();
+      await expect(page.locator(".recovery code")).toHaveCount(10);
+      const oneTime = await page.locator(".recovery code").first().innerText();
+      await page.getByRole("button", { name: "I saved my codes" }).click();
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await page.getByLabel("Username").fill("alex");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByLabel("Authenticator or recovery code").fill(oneTime);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await expect(page.getByText("Ports 20016–20031")).toBeVisible();
       await page.getByRole("button", { name: "Sign out" }).click();
       await expect(
         page.getByRole("heading", { name: "Welcome back" }),

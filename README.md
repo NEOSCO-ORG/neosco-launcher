@@ -22,9 +22,16 @@ a second terminal on the same machine. Keep it private.
 ./bin/neosco-launcher setup-code
 ```
 
-Choose an administrator name and a password of at least 12 characters. There is
-no password recovery command yet. Create an environment, then stop the engine
-with Ctrl+C. Start it again and sign in to see the same environment.
+Choose an administrator name and a password of at least 12 characters. Open
+**Security** to enable two-step sign-in. Save the ten single-use recovery codes
+offline. If locked out, stop the engine and run the following command from an
+interactive terminal with the same private data directory. Replace `alex` with
+an enabled global administrator. This resets the password and removes that
+account's second factor. Set up the authenticator again after signing in.
+
+```sh
+./bin/neosco-launcher recover --username alex
+```
 
 The default state location is `neosco-launcher/v1` inside the OS user
 configuration directory. To use a different location, supply the same

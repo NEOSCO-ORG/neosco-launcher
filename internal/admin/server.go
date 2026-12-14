@@ -29,6 +29,8 @@ const (
 )
 
 type session struct {
+	seed       []byte
+	expires    time.Time
 	identity   state.Identity
 	user, csrf string
 	until      time.Time
@@ -95,6 +97,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.routes.HandleFunc("GET "+api+"session", s.sessionInfo)
 	s.routes.HandleFunc("POST "+api+"setup", s.authenticate)
 	s.routes.HandleFunc("POST "+api+"login", s.authenticate)
+	s.routes.HandleFunc("POST "+api+"totp/{action}", s.protect(s.factor))
 	s.routes.HandleFunc("POST "+api+"logout", s.protect(s.logout))
 	s.routes.HandleFunc("GET "+api+"overview", s.protect(s.overview))
 	s.routes.HandleFunc("POST "+api+"environments", s.global(s.createEnvironment))
@@ -108,7 +111,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	if r.Host != s.addr {
@@ -194,7 +197,7 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	setup := s.setupCode != ""
 	s.mu.Unlock()
-	respond(w, 200, map[string]any{"global": v.identity.Global, "roles": v.identity.Roles, "setupRequired": setup, "username": v.user, "csrf": v.csrf, "version": s.version})
+	respond(w, 200, map[string]any{"totp": v.identity.TOTP, "global": v.identity.Global, "roles": v.identity.Roles, "setupRequired": setup, "username": v.user, "csrf": v.csrf, "version": s.version})
 }
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
@@ -204,7 +207,7 @@ func passwordHash(password string, salt []byte) []byte {
 }
 
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Username, Password, SetupCode string }
+	var req struct{ Username, Password, SetupCode, Code string }
 	if !decode(w, r, &req) {
 		return
 	}
@@ -236,11 +239,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 	}
 	reject := func() {
 		s.db.Record("anonymous", "login.rejected", "launcher")
-		limiter.failures++
-		if limiter.failures >= 5 {
-			limiter.blockedUntil = now.Add(time.Minute)
-			limiter.failures = 0
-		}
+		limiter.reject(now)
 		fail(w, 401, "credentials", "Check your credentials and try again.")
 	}
 	if r.URL.Path == api+"setup" {
@@ -266,6 +265,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		s.onClaim()
 	} else {
 		if subtle.ConstantTimeCompare(account.Hash, passwordHash(req.Password, account.Salt)) != 1 || identity.Disabled || err != nil {
+			reject()
+			return
+		}
+		if identity.TOTP && s.db.ConsumeFactor(req.Username, req.Code, now, false) != nil {
 			reject()
 			return
 		}
