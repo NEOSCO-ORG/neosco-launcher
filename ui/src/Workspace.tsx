@@ -3,6 +3,7 @@ import { Diagnostics } from "./Diagnostics";
 import { RuntimeList } from "./Runtimes";
 import { Traffic } from "./Traffic";
 import { Alerts } from "./Alerts";
+import { PublicStatus } from "./Status";
 import { Transfer } from "./Transfer";
 import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
@@ -16,6 +17,7 @@ import {
   Box,
   Users,
   History,
+  Globe,
   Pencil,
   ChevronRight,
   KeyRound,
@@ -183,6 +185,7 @@ export function Workspace({ session }: { session: Session }) {
           { name: "Users", icon: Users },
           { name: "Shared secrets", icon: KeyRound },
           { name: "Audit log", icon: History },
+          { name: "Public status", icon: Globe },
         ]
       : []),
     ...(session.global ||
@@ -272,6 +275,8 @@ export function Workspace({ session }: { session: Session }) {
               <Access session={session} environments={data.environments} />
             ) : tab === "Audit log" && session.global ? (
               <Audit session={session} />
+            ) : tab === "Public status" && session.global ? (
+              <PublicStatus session={session} />
             ) : tab === "Security" ? (
               <Security session={session} />
             ) : tab === "Installation" ? (

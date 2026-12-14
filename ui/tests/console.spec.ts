@@ -649,6 +649,41 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await expect(page.getByText("30 days · archive")).toBeVisible();
       await expect(page.getByText("audit.retention")).toBeVisible();
+      await page.getByRole("button", { name: "Public status" }).click();
+      await expect(page.getByLabel("Public title")).toHaveValue(
+        "Service status",
+      );
+      const publicOrigin = new URL(target).origin;
+      const statusURL = publicOrigin + "/neosco-launcher/status";
+      expect((await page.request.get(statusURL)).status()).toBe(404);
+      expect(
+        (
+          await page.request.get(publicOrigin + "/neosco-launcher/livez")
+        ).status(),
+      ).toBe(204);
+      expect(
+        (
+          await page.request.get(publicOrigin + "/neosco-launcher/readyz")
+        ).status(),
+      ).toBe(200);
+      await page.getByLabel("Public title").fill("Service availability");
+      await page
+        .getByLabel("Show Integration Lab on the public status page")
+        .check();
+      await page.getByLabel("Show site (static)").check();
+      await page.getByLabel("Enable public status page").check();
+      await page.getByRole("button", { name: "Save public status" }).click();
+      await expect(page.getByRole("status")).toContainText(
+        "Public status saved",
+      );
+      const statusResponse = await page.request.get(statusURL);
+      expect(statusResponse.status()).toBe(200);
+      const statusPage = await statusResponse.text();
+      expect(statusPage).toContain("Service availability");
+      expect(statusPage).toContain("Integration Lab");
+      expect(statusPage).toContain("Operational");
+      expect(statusPage).not.toContain("store");
+      expect(statusPage).not.toContain(site);
       await page.getByRole("button", { name: "Metrics", exact: true }).click();
       await page.getByLabel("Collector base URL").fill(source.url);
       await page.getByLabel("Collector bearer token").fill(randomUUID());
@@ -739,7 +774,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Integration Lab" }),
       ).toBeVisible();
-      for (const name of ["Users", "Audit log", "Rename", "New environment"])
+      for (const name of [
+        "Users",
+        "Audit log",
+        "Public status",
+        "Rename",
+        "New environment",
+      ])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
       await page.getByRole("button", { name: "Applications" }).click();
       await expect(page.getByText("Healthy", { exact: true })).toHaveCount(3);

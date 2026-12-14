@@ -815,3 +815,27 @@ a state recovery bundle. Copy them separately if needed. Failures keep the
 original events and open a critical incident until a later run succeeds.
 Restoring a state bundle resets automatic removal to **Keep all events** while
 keeping the saved window.
+
+### Publish public status
+
+As a global administrator, open **Public status**. The page is disabled by
+default. Set a title of up to 80 characters, select **Enable public status
+page**, and choose each environment and application that should appear. Both
+the environment and the application must be selected. Database applications
+never appear. Save to publish.
+
+The public listener serves the unauthenticated HTML page at
+`/neosco-launcher/status` and `/neosco-launcher/status/`. It shares the
+application TLS configuration. It shows escaped display names, application
+keys and only **Operational**, **Maintenance**, **Degraded** or **Unavailable**.
+Environment names are shown only when they have a visible application. A
+stopped or failed application is unavailable, a maintenance hold or scheduled
+window is maintenance, and a failed health check is degraded. No paths,
+addresses, credentials, diagnostics or database names are included.
+
+The same public listener exposes `GET /neosco-launcher/livez` and
+`GET /neosco-launcher/readyz` without authentication. Liveness returns 204.
+Readiness checks launcher state access and returns JSON status. These routes
+stay available when the status page is disabled and are separate from local
+administration. Dedicated application ports do not expose them. Management
+changes are audited and require a global administrator.

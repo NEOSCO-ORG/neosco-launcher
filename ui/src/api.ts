@@ -11,6 +11,7 @@ export type Session = {
 export type Environment = {
   paused?: boolean;
   stableOnly: boolean;
+  statusVisible?: boolean;
   name: string;
   key: string;
   port: number;

@@ -790,3 +790,22 @@ window. Archives are separate from state backups. Tests cover schema 31
 upgrade, boundary timestamps, keep mode, batched backlog clearing, archive
 contents and permissions, failure rollback, incident recovery, authorization
 and the browser form.
+
+## Public status
+
+Schema 33 adds a global public-status switch and title plus per-environment and
+per-application visibility flags. Database profiles have no application rows
+and cannot be selected. Global administrators read and save settings at GET and
+POST `status`; visibility changes and the page configuration are audited. New
+environments and applications start hidden, and the page starts disabled.
+
+The public listener serves `/neosco-launcher/status` and its trailing-slash
+form with a strict no-script policy and fixed safe status labels. It requires
+an environment and application to both be visible, skips empty environments
+and never exposes paths, hosts, diagnostics or credentials. The same listener
+serves unauthenticated liveness and readiness probes at
+`/neosco-launcher/livez` and `/neosco-launcher/readyz`, independent of the
+status setting. Dedicated application ports keep returning 404 for reserved
+paths. Tests cover schema 32 upgrade, default opt-in, title escaping, role
+authorization, database exclusion, maintenance and lifecycle state, opt-out,
+probes, headers and the browser workflow.

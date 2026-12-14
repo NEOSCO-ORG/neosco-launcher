@@ -355,6 +355,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if fixed == "" && h.servePublicStatus(w, r) {
+		return
+	}
 	if r.URL.Path == "/neosco-launcher" || strings.HasPrefix(r.URL.Path, "/neosco-launcher/") || strings.ContainsAny(r.URL.Path, "\\\x00") {
 		h.Traffic.Pages.Write(w, r, "", "", 404, false)
 		return

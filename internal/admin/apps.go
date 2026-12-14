@@ -72,7 +72,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			desiredState = "running"
 		}
 		healthy := s.host.Healthy(a)
-		row := map[string]any{"observedState": s.host.Observed(a, healthy), "desiredState": desiredState, "scheduled": scheduled, "waiting": waiting, "route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": healthy, "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
+		row := map[string]any{"observedState": s.host.Observed(a, healthy), "desiredState": desiredState, "scheduled": scheduled, "waiting": waiting, "statusVisible": a.StatusVisible, "route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": healthy, "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
 		if s.host.TLS.Allows(appRoute.Domain) {
 			row["tlsDomain"] = appRoute.Domain
 		} else if s.host.TLS.Allows(environmentRoute.Domain) {

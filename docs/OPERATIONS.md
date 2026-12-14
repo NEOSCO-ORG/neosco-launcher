@@ -82,7 +82,9 @@ cannot remove application authentication or other access policies.
 Allow escaped HTML error templates for 403, 404, 429, 502, 503 and 504 at
 app, environment and global level. Preserve structured API errors. Intercept
 upstream HTML only by explicit opt-in. Public status is opt-in and excludes
-databases, internal paths, credentials and private diagnostics.
+databases, internal paths, credentials and private diagnostics. The public
+listener exposes `/neosco-launcher/livez`, `/neosco-launcher/readyz` and the
+optional `/neosco-launcher/status` page without authentication.
 
 ## Diagnostics, incidents and fleet
 
