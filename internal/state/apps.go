@@ -50,6 +50,89 @@ type Application struct {
 func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key + "/" }
 func (s *Store) DataDir() string     { return s.vault.dir }
 
+var ErrActive = errors.New("stop the application before deleting it")
+
+// DeleteApplication removes an inactive application and all launcher-owned
+// records for it in one transaction. The returned deployments identify release
+// directories that can be removed after the transaction commits.
+func (s *Store) DeleteApplication(actor, env, key string) ([]Deployment, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var active sql.NullString
+	var stopping bool
+	var pid int
+	err = tx.QueryRow("SELECT active,stopping,pid FROM applications WHERE environment=? AND key=?", env, key).Scan(&active, &stopping, &pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	var pending int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM process_cleanup WHERE environment=? AND app=?", env, key).Scan(&pending); err != nil {
+		return nil, err
+	}
+	if active.Valid || stopping || pid != 0 || pending != 0 {
+		return nil, ErrActive
+	}
+	rows, err := tx.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC", env, key)
+	if err != nil {
+		return nil, err
+	}
+	var deployments []Deployment
+	for rows.Next() {
+		var d Deployment
+		var data string
+		if err = rows.Scan(&d.ID, &d.Actor, &d.Installed, &data); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(data), &d.Config); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.Release = d.Config.Release
+		deployments = append(deployments, d)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	owner := env + "/" + key
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{query: "DELETE FROM deliveries WHERE incident IN (SELECT id FROM incidents WHERE environment=? AND app=?)", args: []any{env, key}},
+		{query: "DELETE FROM incidents WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM temporary_bans WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM secret_grants WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM process_cleanup WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM deployments WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM maintenance_windows WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM routing WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM secrets WHERE scope='process' AND owner=?", args: []any{owner}},
+		{query: "DELETE FROM traffic_policy WHERE scope=?", args: []any{owner}},
+		{query: "DELETE FROM error_pages WHERE scope=?", args: []any{owner}},
+		{query: "DELETE FROM placeholders WHERE environment=? AND app=?", args: []any{env, key}},
+		{query: "DELETE FROM applications WHERE environment=? AND key=?", args: []any{env, key}},
+	}
+	for _, stmt := range statements {
+		if _, err = tx.Exec(stmt.query, stmt.args...); err != nil {
+			return nil, err
+		}
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'application.delete',?)", actor, owner); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deployments, nil
+}
+
 func (s *Store) Applications(env string) ([]Application, error) {
 	rows, err := s.db.Query("SELECT environment,key,port,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'') FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {

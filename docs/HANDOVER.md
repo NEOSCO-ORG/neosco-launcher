@@ -833,3 +833,19 @@ explicit outcome method. The audit API and console expose the outcome, and
 retention archives preserve it. Tests cover schema 31 upgrade defaults, valid
 and invalid outcomes, stored ordering, rejected login records and the console
 display.
+
+## Application deletion
+
+POST `environments/{key}/apps/{app}/delete` requires an explicit confirmation
+and an environment administrator or global administrator. The host stops an
+active process through the normal verified stop and pending-cleanup checks.
+Only after a confirmed stop does one transaction remove the application row,
+routes, deployment history, process secret assignments, shared-secret grants,
+app-scoped policies, error pages, windows, bans, placeholders and incidents.
+Launcher-managed release packages, log files and process file slots are then
+removed. Operator-owned site/executable/working/data paths, database data,
+backups, audit rows and remote database data stay untouched.
+
+Tests cover active-application refusal, confirmation, role rejection, cleanup
+of every related table, process termination and log removal, route removal,
+retained operator files, audit recording and the browser dialog.

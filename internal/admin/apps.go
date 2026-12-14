@@ -25,6 +25,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("GET "+api+"runtimes", s.global(s.runtimes))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/runtime", s.global(s.setRuntime))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/retention", s.global(s.retention))
+	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/delete", s.protect(s.deleteApplication))
 	s.handleAPI("POST "+api+"environments/{key}/maintenance", s.protect(s.maintenanceWindow))
 	s.handleAPI("GET "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("POST "+api+"traffic/bans", s.protect(s.trafficBans))
@@ -240,6 +241,10 @@ func appError(w http.ResponseWriter, err error) {
 		fail(w, 409, "downtime", "Confirm the service interruption before restarting.")
 	case errors.Is(err, hosting.ErrAction):
 		fail(w, 409, "transition", "Check the application status and listener before trying again.")
+	case errors.Is(err, hosting.ErrConfirmation):
+		fail(w, 409, "confirmation", "Confirm that the application will be stopped and its launcher-managed records removed.")
+	case errors.Is(err, state.ErrActive):
+		fail(w, 409, "transition", "Stop the application before deleting it.")
 	default:
 		fail(w, 500, "state", "Could not save application state.")
 	}
@@ -352,6 +357,23 @@ func (s *Server) logging(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	if err := s.host.SetLogging(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) deleteApplication(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	if v.identity.Role(env) != "admin" {
+		denied(w)
+		return
+	}
+	var req struct{ Confirm bool }
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := s.host.DeleteApplication(v.user, env, r.PathValue("app"), req.Confirm); err != nil {
 		appError(w, err)
 		return
 	}

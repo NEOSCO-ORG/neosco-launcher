@@ -613,6 +613,78 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
     </details>
   );
 }
+function DeleteApplication({ env, app, session }: Props & { app: App }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const remove = useMutation({
+    mutationFn: (confirm: boolean) =>
+      api(endpoint(env) + "/" + app.key + "/delete", { confirm }, session.csrf),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await Promise.all([
+        refresh(env),
+        queries.invalidateQueries({ queryKey: ["overview"] }),
+      ]);
+    },
+  });
+  return (
+    <>
+      <button
+        onClick={() => {
+          remove.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        Delete
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Delete application"
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            remove.mutate(new FormData(e.currentTarget).has("confirm"));
+          }}
+        >
+          <div className="titlebar">
+            <h2>Delete {app.key}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <p>
+            This stops any running process and removes this application's
+            configuration, public and dedicated routes, retained version
+            records, launcher-managed release packages, log files, process
+            secret assignments and shared-secret grants.
+          </p>
+          <p className="hint">
+            Operator-owned site directories, executables, working and data
+            directories, database files, backups, audit records and external
+            database data are retained. This action cannot be undone.
+          </p>
+          <label className="toggle">
+            <input type="checkbox" name="confirm" required />I understand these
+            launcher-managed records will be removed
+          </label>
+          <Feedback error={remove.error} />
+          <button
+            className="primary"
+            disabled={remove.isPending}
+            aria-label="Confirm deletion"
+          >
+            {remove.isPending ? "Deleting…" : "Confirm deletion"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
 function Retention({ env, app, session }: Props & { app: App }) {
   const retain = app.retainArtifacts ?? 3;
   const save = useMutation({
@@ -1011,6 +1083,9 @@ function Item({
           ))}
         {session.global && (
           <RouteEditor session={session} env={env} route={app.route} />
+        )}
+        {(session.global || session.roles[env.key] === "admin") && (
+          <DeleteApplication session={session} env={env} app={app} />
         )}
         {app.kind === "process" &&
           (session.global || session.roles[env.key] === "admin") && (

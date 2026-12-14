@@ -851,3 +851,21 @@ deployment history and removes older installed release directories immediately.
 The active version always remains, and older versions beyond the limit can no
 longer be selected for rollback. Lowering the limit applies now, not only on
 the next deployment.
+
+### Delete an application
+
+Environment administrators and global administrators can choose **Delete** on
+an application. Confirm the effect in the dialog before the button becomes
+active. Deleting stops a running process using the normal verified stop path.
+It then removes the application configuration, public and dedicated routes,
+deployment history, launcher-managed release packages, log files, process
+secret assignments, shared-secret grants, app-scoped security policies, error
+pages, maintenance windows, bans, placeholders and incidents for that
+application.
+
+Operator-owned site directories, executables, working and data directories,
+database files, backups, audit records and external database data are
+retained. Deleting an application cannot be undone. The deletion is audited as
+`application.delete`. If process identity or pending cleanup cannot be verified,
+deletion stops with an error and leaves the application records available for
+inspection.

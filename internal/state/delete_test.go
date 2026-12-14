@@ -1,0 +1,129 @@
+package state
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestDeleteApplicationState(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureApp("owner", "lab", "api", Config{Kind: "process", Path: "/bin/true"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureApp("owner", "lab", "keep", Config{Kind: "static", Path: "/srv/keep"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfigureApp("owner", "lab", "site", Config{Kind: "static", Path: "/srv/site"}, true); err != nil {
+		t.Fatal(err)
+	}
+	active, err := json.Marshal(Config{Kind: "static", Path: "/srv/site"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE applications SET active=? WHERE environment='lab' AND key='site'", string(active)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DeleteApplication("owner", "lab", "site"); !errors.Is(err, ErrActive) {
+		t.Fatal("deleted active application", err)
+	}
+	if _, err = s.db.Exec("UPDATE applications SET active=NULL WHERE environment='lab' AND key='site'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveSecret("owner", "lab", "api", "APP_KEY", "secret", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveShared("owner", SharedChange{Name: "SHARED_KEY", Value: "shared", Environments: []string{"lab"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.GrantShared("owner", "lab", "api", "SHARED_KEY", false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetRoute("owner", Route{Environment: "lab", App: "api", Alias: "api-public", Domain: "api.example.test", Default: true, Port: 8101}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SavePolicy("owner", "lab/api", `{"deny":["192.0.2.2"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SavePage("owner", PageKey{Scope: "lab/api", Status: 404}, Page{Template: "<h1>missing</h1>"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	if err = s.ScheduleWindows("owner", "lab", []string{"api"}, now+60, now+3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO temporary_bans(id,environment,app,address,expires,level) VALUES('ban1','lab','api','192.0.2.5',?,1)", now+60); err != nil {
+		t.Fatal(err)
+	}
+	incident, err := s.db.Exec("INSERT INTO incidents(environment,app,reason,critical,opened,reminder) VALUES('lab','api','test',0,?,?)", now, now+3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incidentID, _ := incident.LastInsertId()
+	if _, err = s.db.Exec("INSERT INTO alert_targets(name,kind,critical) VALUES('notify','webhook',1); INSERT INTO deliveries(target,event,incident) VALUES('notify','opened',?)", incidentID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Kind: "static", Path: "release-old", Release: &Release{Version: "1.0.0", Source: "store"}}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO deployments(environment,app,actor,config) VALUES('lab','api','owner',?)", string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT INTO placeholders(environment,app,name) VALUES('lab','api','GONE')"); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.DeleteApplication("owner", "lab", "api")
+	if err != nil || len(removed) != 1 || removed[0].Config.Path != "release-old" {
+		t.Fatal("delete result", removed, err)
+	}
+	if _, err = s.DeleteApplication("owner", "lab", "api"); !errors.Is(err, ErrMissing) {
+		t.Fatal("missing application deletion", err)
+	}
+	apps, err := s.Applications("lab")
+	if err != nil || len(apps) != 2 {
+		t.Fatal("remaining applications", apps, err)
+	}
+	for _, app := range apps {
+		if app.Key == "api" {
+			t.Fatal("deleted application remained")
+		}
+	}
+	checks := []struct {
+		query string
+		args  []any
+	}{
+		{"SELECT COUNT(*) FROM routing WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM secrets WHERE scope='process' AND owner='lab/api'", nil},
+		{"SELECT COUNT(*) FROM secret_grants WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM traffic_policy WHERE scope='lab/api'", nil},
+		{"SELECT COUNT(*) FROM error_pages WHERE scope='lab/api'", nil},
+		{"SELECT COUNT(*) FROM maintenance_windows WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM temporary_bans WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM deployments WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM placeholders WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM process_cleanup WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM incidents WHERE environment='lab' AND app='api'", nil},
+		{"SELECT COUNT(*) FROM deliveries WHERE incident=?", []any{incidentID}},
+	}
+	for _, check := range checks {
+		var count int
+		if err = s.db.QueryRow(check.query, check.args...).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s left %d rows: %v", check.query, count, err)
+		}
+	}
+	events, err := s.Audit()
+	if err != nil || len(events) == 0 || events[0].Action != "application.delete" || events[0].Target != "lab/api" || events[0].Outcome != OutcomeSuccess {
+		t.Fatal("delete audit", events, err)
+	}
+}

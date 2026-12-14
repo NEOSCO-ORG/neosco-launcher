@@ -209,6 +209,34 @@ switching:
 	if _, err = os.Stat(h.fileSlot(p.Port)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("credential remained after stop")
 	}
+	if err = change("start"); err != nil {
+		t.Fatal(err)
+	}
+	apps, err = db.Applications(envKey)
+	if err != nil || len(apps) != 1 {
+		t.Fatal("restart before deletion", apps, err)
+	}
+	p = apps[0].Process
+	if err = h.DeleteApplication("tester", envKey, "api", false); !errors.Is(err, ErrConfirmation) {
+		t.Fatal("deletion without confirmation", err)
+	}
+	if err = h.DeleteApplication("tester", envKey, "api", true); err != nil {
+		t.Fatal(err)
+	}
+	if alive(p) {
+		t.Fatal("deleted process remained alive")
+	}
+	if apps, err = db.Applications(envKey); err != nil || len(apps) != 0 {
+		t.Fatal("application remained after deletion", apps, err)
+	}
+	if _, err = os.Stat(filepath.Join(dir, "logs", envKey, "api.log")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("application log remained after deletion")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test/"+envKey+"/api/", nil))
+	if w.Code != 404 {
+		t.Fatal("deleted route still served", w.Code)
+	}
 }
 
 func TestInterruptedCandidateCleanup(t *testing.T) {

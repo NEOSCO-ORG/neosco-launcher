@@ -578,6 +578,43 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         packageCard.getByText("Version retention · 4 versions"),
       ).toBeVisible();
+      await page.getByRole("button", { name: "New application" }).click();
+      const addDialog = page.getByRole("dialog");
+      await addDialog.getByLabel("Application key").fill("disposable");
+      await addDialog.getByLabel("Site directory").fill(site);
+      await addDialog
+        .getByRole("button", { name: "Create application" })
+        .click();
+      const disposable = page.getByRole("article").filter({
+        has: page.getByRole("heading", { name: "disposable", exact: true }),
+      });
+      await disposable
+        .getByRole("button", { name: "Start", exact: true })
+        .click();
+      const disposableURL = target.replace("/site/", "/disposable/");
+      expect(await (await page.request.get(disposableURL)).text()).toBe(
+        "local fixture",
+      );
+      await disposable.getByRole("button", { name: "Delete" }).click();
+      const deleteDialog = page.getByRole("dialog", {
+        name: "Delete application",
+      });
+      await expect(deleteDialog).toContainText(
+        "launcher-managed release packages",
+      );
+      await expect(deleteDialog).toContainText("data directories");
+      await deleteDialog
+        .getByLabel(
+          "I understand these launcher-managed records will be removed",
+        )
+        .check();
+      await deleteDialog
+        .getByRole("button", { name: "Confirm deletion" })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "disposable", exact: true }),
+      ).toHaveCount(0);
+      expect((await page.request.get(disposableURL)).status()).toBe(404);
       const siteCard = page.getByRole("article").filter({
         has: page.getByRole("heading", { name: "site", exact: true }),
       });
