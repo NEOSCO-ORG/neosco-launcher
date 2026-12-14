@@ -8,7 +8,7 @@ import (
 
 func (s *Store) Pending(env, app string) (Process, error) {
 	var p Process
-	err := s.db.QueryRow("SELECT port,pid,started,executable FROM process_cleanup WHERE environment=? AND app=?", env, app).Scan(&p.Port, &p.PID, &p.Started, &p.Executable)
+	err := s.db.QueryRow("SELECT port,pid,started,executable,job FROM process_cleanup WHERE environment=? AND app=?", env, app).Scan(&p.Port, &p.PID, &p.Started, &p.Executable, &p.Job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Process{}, nil
 	}
@@ -18,10 +18,10 @@ func (s *Store) StageProcess(actor string, a Application, action string) error {
 	return s.change(actor, "process."+action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
 		p := a.Process
 		if action == "starting" {
-			_, err := tx.Exec("INSERT INTO process_cleanup VALUES(?,?,?,?,?,?)", a.Environment, a.Key, p.Port, 0, 0, "")
+			_, err := tx.Exec("INSERT INTO process_cleanup(environment,app,port,pid,started,executable) VALUES(?,?,?,?,?,?)", a.Environment, a.Key, p.Port, 0, 0, "")
 			return err
 		}
-		result, err := tx.Exec("UPDATE process_cleanup SET pid=?,started=?,executable=? WHERE environment=? AND app=? AND port=? AND pid=0", p.PID, p.Started, p.Executable, a.Environment, a.Key, p.Port)
+		result, err := tx.Exec("UPDATE process_cleanup SET pid=?,started=?,executable=?,job=? WHERE environment=? AND app=? AND port=? AND pid=0", p.PID, p.Started, p.Executable, p.Job, a.Environment, a.Key, p.Port)
 		if err != nil {
 			return err
 		}
@@ -47,7 +47,7 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process) error {
 	}
 	return s.change(actor, "process.switch", a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
 		p := a.Process
-		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,applied_revision=? WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, a.AppliedRevision, a.Environment, a.Key, old.PID, a.AppliedRevision)
+		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=? WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Environment, a.Key, old.PID, a.AppliedRevision)
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process) error {
 		if old.PID == 0 {
 			_, err = tx.Exec("DELETE FROM process_cleanup WHERE environment=? AND app=?", a.Environment, a.Key)
 		} else {
-			_, err = tx.Exec("UPDATE process_cleanup SET port=?,pid=?,started=?,executable=? WHERE environment=? AND app=?", old.Port, old.PID, old.Started, old.Executable, a.Environment, a.Key)
+			_, err = tx.Exec("UPDATE process_cleanup SET port=?,pid=?,started=?,executable=?,job=? WHERE environment=? AND app=?", old.Port, old.PID, old.Started, old.Executable, old.Job, a.Environment, a.Key)
 		}
 		return err
 	})

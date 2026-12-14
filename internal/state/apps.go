@@ -17,6 +17,7 @@ type Config struct {
 	SPA      bool     `json:"spa,omitempty"`
 }
 type Process struct {
+	Job        string
 	Port       int
 	PID        int
 	Started    int64
@@ -37,7 +38,7 @@ func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key 
 func (s *Store) DataDir() string     { return s.vault.dir }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +47,7 @@ func (s *Store) Applications(env string) ([]Application, error) {
 	for rows.Next() {
 		var a Application
 		var desired, active string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port); err != nil {
+		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(desired), &a.Desired); err != nil {
@@ -134,7 +135,7 @@ func (s *Store) Transition(actor string, a Application, action string) error {
 			}
 			active = string(b)
 		}
-		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=? WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Environment, a.Key)
+		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=?,job=? WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Process.Job, a.Environment, a.Key)
 		if err != nil {
 			return err
 		}

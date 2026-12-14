@@ -142,7 +142,7 @@ admins can control lifecycle and read GET `environments/{key}/apps/{app}/logs`.
 The log view polls the last 64 KiB. A separate
 reader inherits a private pipe, survives engine restarts and rotates output
 at 50 MiB with five gzip archives. It replaces lines over 1 MiB with a notice. Linux and macOS use process groups.
-Windows currently stops the leader only. Job Objects, policy
+Windows uses Job Objects for new processes. Policy
 for crash recovery and longer stream draining are outstanding.
 
 Linux tests verify that a live process survives state reopen and that a changed
@@ -239,3 +239,12 @@ environment. One default is allowed per scope. Tests exercise changed URLs,
 domain precedence, defaults, scoped fallback, collision handling, deep links,
 reserved paths and persistence. Path changes require the operator to ensure
 that static asset URLs still work at the new prefix.
+
+## Windows process groups
+
+Schema 13 records named Windows Job Objects across restart. Stop verifies
+the process identity and membership in the recorded job. Existing processes
+started by older versions only have a leader identity. Windows tests exercise
+a descendant started after assignment. Assignment follows process creation,
+so children spawned before assignment may need separate cleanup. The local
+Linux build only cross-compiles this test. Check hosted Windows results.

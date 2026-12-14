@@ -47,6 +47,7 @@ func alive(p state.Process) bool {
 	}
 	got, err := identify(p.PID)
 	got.Port = p.Port
+	got.Job = p.Job
 	return err == nil && p == got
 }
 func available(a state.Application) bool {
@@ -195,13 +196,15 @@ func (h *Host) start(actor string, a *state.Application) error {
 			h.db.ClearPending(actor, *a, "failed")
 		}
 	}()
-	if err = cmd.Start(); err != nil {
+	job, err := startGroup(cmd)
+	if err != nil {
 		return ErrStart
 	}
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	a.Process, err = identify(cmd.Process.Pid)
 	a.Process.Port = portNumber
+	a.Process.Job = job
 	if err != nil {
 		cmd.Process.Kill()
 		return ErrStart
@@ -246,7 +249,7 @@ func terminate(p state.Process) error {
 	if !alive(p) {
 		return ErrIdentity
 	}
-	if err = stopGroup(p.PID, false); err != nil {
+	if err = stopGroup(p, false); err != nil {
 		return err
 	}
 	for i := 0; i < 50; i++ {
@@ -254,7 +257,7 @@ func terminate(p state.Process) error {
 			return nil
 		}
 		if i == 29 {
-			if err = stopGroup(p.PID, true); err != nil {
+			if err = stopGroup(p, true); err != nil {
 				return err
 			}
 		}

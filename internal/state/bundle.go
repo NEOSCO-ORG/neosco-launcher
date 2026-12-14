@@ -149,7 +149,7 @@ func Restore(dir, path, password string) error {
 		return err
 	}
 	err = store.change("local-console", "state.restore", "launcher", func(tx *sql.Tx) error {
-		_, err := tx.Exec("DELETE FROM process_cleanup; UPDATE applications SET active=NULL,active_port=0,pid=0,started=0,executable=''")
+		_, err := tx.Exec("DELETE FROM process_cleanup; UPDATE applications SET active=NULL,active_port=0,job='',pid=0,started=0,executable=''")
 		return err
 	})
 	if err = errors.Join(err, store.Close()); err != nil {

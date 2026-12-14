@@ -1,21 +1,88 @@
 package hosting
 
 import (
+	"crypto/rand"
 	"os"
 	"os/exec"
 	"syscall"
+	"unsafe"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"golang.org/x/sys/windows"
 )
 
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
 }
-func stopGroup(pid int, force bool) error {
-	p, err := os.FindProcess(pid)
+
+// Keep a handle in the child so a replacement engine can reopen the job by
+// name. Closing the engine's handle must not stop the application.
+func startGroup(cmd *exec.Cmd) (string, error) {
+	name := "Local\\Neosco-" + rand.Text()
+	ptr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return "", err
+	}
+	job, err := windows.CreateJobObject(nil, ptr)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(job)
+	if err = windows.SetHandleInformation(job, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		return "", err
+	}
+	cmd.SysProcAttr.AdditionalInheritedHandles = []syscall.Handle{syscall.Handle(job)}
+	if err = cmd.Start(); err != nil {
+		return "", err
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err == nil {
+		defer windows.CloseHandle(proc)
+		err = windows.AssignProcessToJobObject(job, proc)
+	}
+	if err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return "", err
+	}
+	return name, nil
+}
+
+func stopGroup(p state.Process, force bool) error {
+	if p.Job == "" {
+		// Processes started before job support only have a recorded leader.
+		proc, err := os.FindProcess(p.PID)
+		if err != nil {
+			return err
+		}
+		defer proc.Release()
+		return proc.Kill()
+	}
+	ptr, err := windows.UTF16PtrFromString(p.Job)
 	if err != nil {
 		return err
 	}
-	defer p.Release()
-	return p.Kill()
+	job, err := windows.CreateJobObject(nil, ptr)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(job)
+	// CreateJobObject can open an existing name or return a fresh empty job.
+	// Require membership of the already verified process before termination.
+	var members struct {
+		Assigned, Count uint32
+		PIDs            [4096]uintptr
+	}
+	if err = windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&members)), uint32(unsafe.Sizeof(members)), nil); err != nil {
+		return err
+	}
+	if members.Count > uint32(len(members.PIDs)) {
+		return ErrIdentity
+	}
+	for _, pid := range members.PIDs[:members.Count] {
+		if int(pid) == p.PID {
+			return windows.TerminateJobObject(job, 1)
+		}
+	}
+	return ErrIdentity
 }

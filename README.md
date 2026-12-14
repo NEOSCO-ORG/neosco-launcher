@@ -110,7 +110,9 @@ run two instances at once** before starting. Use **Reload** for pending changes.
 The launcher checks the candidate on a spare port before switching and lets
 old requests drain for up to three seconds. A failed candidate keeps the old
 route. For other applications use **Stop** and **Start**, which interrupts traffic.
-On Windows use single-process applications until process-tree control is available.
+Windows uses a named Job Object for new processes. Children started before
+the launcher attaches the job can escape group cleanup. Use foreground
+processes and avoid spawning workers until initialization has completed.
 
 ### Assign a process secret
 
