@@ -144,6 +144,7 @@ func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) 
 	ctx, cancel := context.WithTimeout(r.Context(), 125*time.Second)
 	defer cancel()
 	var result database.Result
+	span := s.observe("database."+op, env, "")
 	switch op {
 	case "query":
 		result, err = t.Run(ctx, q)
@@ -152,6 +153,7 @@ func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) 
 	case "check":
 		err = t.Check(ctx, false)
 	}
+	span.End(0, err != nil)
 	if err != nil {
 		s.db.Record(v.user, action+".failed", env+"/"+key)
 		databaseError(w, err)

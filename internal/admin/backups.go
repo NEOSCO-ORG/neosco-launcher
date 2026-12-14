@@ -71,10 +71,12 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 			return
 		}
 		var item state.Snapshot
+		span := s.observe("database.backup", env, "")
 		item, err = t.Backup(ctx, req.Password)
 		if err == nil {
 			err = s.db.SaveSnapshot(v.user, env, key, item)
 		}
+		span.End(0, err != nil)
 		s.reportBackup(env, key, false, err != nil)
 	} else {
 		if req.Confirm != env+"/"+key {
@@ -96,7 +98,9 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 			appError(w, err)
 			return
 		}
+		span := s.observe("database.restore", env, "")
 		err = t.Restore(ctx, selected, req.Password)
+		span.End(0, err != nil)
 		if err == nil {
 			err = s.db.Record(v.user, "database.restore", env+"/"+key+"/"+selected.ID)
 		}

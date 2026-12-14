@@ -111,6 +111,7 @@ func (s *Server) runScheduledBackup(ctx context.Context, now time.Time, env, key
 		return
 	}
 	d, password, err := s.db.DatabaseCredential(env, key)
+	span := s.observe("database.scheduled-backup", env, "")
 	outcome := "failed"
 	if err == nil {
 		job, cancel := context.WithTimeout(ctx, 30*time.Minute)
@@ -124,6 +125,7 @@ func (s *Server) runScheduledBackup(ctx context.Context, now time.Time, env, key
 			}
 		}
 	}
+	span.End(0, outcome != "success")
 	if ctx.Err() == nil || outcome != "failed" {
 		s.db.FinishSchedule(p, now, outcome)
 		s.reportBackup(env, key, true, outcome != "success")

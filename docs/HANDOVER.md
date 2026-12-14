@@ -594,3 +594,20 @@ Process identity checks do not contact application health endpoints.
 Tests cover role boundaries, redaction of request data, streaming flush,
 rotation, revocation and recovery. OTLP export and broader operation timing
 remain pending.
+
+## Collector export
+
+OTLP export defaults to off and uses an encrypted record in the existing
+vault. A single background worker posts bounded batches every 15 seconds.
+The queue holds at most 1,024 sampled events. Counters and gauges share
+the Prometheus snapshot. A collector failure is visible in Diagnostics.
+The worker does not retry or persist batches. The launcher cancels in-flight
+requests when configuration changes. Already accepted data stays with the
+collector.
+
+Traces cover routed requests, health checks, process actions, deployment,
+rollback, release discovery and index reads, SQL operations, backups and
+restores. Logs contain fixed operation names, severity, identifiers and
+status. Tests use a local TLS endpoint and decode all three protobuf signal
+types. No external collector was contacted. Application-side exporter
+injection and instrumentation for future update operations remain pending.

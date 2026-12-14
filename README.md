@@ -577,3 +577,26 @@ disables scraping.
 On the same listener, `GET /neosco-launcher/livez` returns 204 while the
 server is responsive. `GET /neosco-launcher/readyz` also checks launcher
 state access. Neither probe reports application readiness.
+
+### Optional OpenTelemetry export
+
+A global administrator can open **Metrics → OpenTelemetry** and enter an
+HTTPS collector base URL and optional bearer token. Both values are encrypted
+and write-only. The launcher adds `/v1/metrics`, `/v1/traces` and `/v1/logs`
+and uses [OTLP/HTTP binary protobuf](https://opentelemetry.io/docs/specs/otlp/#otlphttp).
+Use a collector that accepts all three signals. A change takes effect without
+restarting applications. Replacing or disabling the collector discards queued
+events and cancels delivery. Recovery restores leave export disabled.
+
+The request percentage controls successful HTTP and health check spans.
+Failures and lifecycle events bypass sampling. Choose **Errors** to export
+only failure logs or **Info and errors** for logs about all recorded spans.
+Logs contain operation names and selected attributes. Application output,
+SQL, request URLs and credentials are excluded. Environment and application
+keys leave the installation when you enable export.
+
+While export is enabled the proxy starts new traces by default and strips
+baggage and trace state. Enable incoming trace ID trust only behind a gateway
+that controls the incoming headers. The previous batch result and queue
+overflow count appear on the Metrics page. Check collector connectivity and
+signal support if the result is failed. Delivery is best effort.

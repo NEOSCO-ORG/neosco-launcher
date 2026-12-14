@@ -1,3 +1,4 @@
+import { Telemetry } from "./Telemetry";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, type Session } from "./api";
@@ -196,6 +197,7 @@ export function Metrics({ session }: { session: Session }) {
           </form>
         </section>
       )}
+      {engine && <Telemetry session={session} />}
     </>
   );
 }

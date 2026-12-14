@@ -3485,6 +3485,169 @@
         },
         "operationId": "setMetricsAccess"
       }
+    },
+    "/telemetry": {
+      "get": {
+        "summary": "Inspect OTLP export status",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Current status without credentials or destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "dropped": {
+                      "type": "integer"
+                    },
+                    "sample": {
+                      "type": "integer"
+                    },
+                    "level": {
+                      "type": "string"
+                    },
+                    "trustParent": {
+                      "type": "boolean"
+                    },
+                    "lastAttempt": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getTelemetry"
+      },
+      "post": {
+        "summary": "Replace or disable encrypted collector settings as global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "enable",
+                      "disable"
+                    ]
+                  },
+                  "settings": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "endpoint",
+                      "level"
+                    ],
+                    "properties": {
+                      "endpoint": {
+                        "type": "string",
+                        "format": "uri",
+                        "writeOnly": true
+                      },
+                      "token": {
+                        "type": "string",
+                        "writeOnly": true
+                      },
+                      "sample": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100
+                      },
+                      "trustParent": {
+                        "type": "boolean"
+                      },
+                      "level": {
+                        "type": "string",
+                        "enum": [
+                          "info",
+                          "error"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Current status without credentials or destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "dropped": {
+                      "type": "integer"
+                    },
+                    "sample": {
+                      "type": "integer"
+                    },
+                    "level": {
+                      "type": "string"
+                    },
+                    "trustParent": {
+                      "type": "boolean"
+                    },
+                    "lastAttempt": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "postTelemetry"
+      }
     }
   },
   "components": {

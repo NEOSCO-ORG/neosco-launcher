@@ -143,6 +143,13 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 	} else if bot.Status != "off" {
 		checks = append(checks, check("Telegram receiver", bot.Status == "connected", "Most recent poll succeeded.", "Review polling status in Alerts. Check connectivity and resolve any receiver conflict."))
 	}
+	if export := s.host.Telemetry.Status(); export.State != "off" {
+		if export.State == "pending" {
+			checks = append(checks, diagnostic{Name: "OTLP collector", Status: "unchecked", Detail: "Waiting for the first export."})
+		} else {
+			checks = append(checks, check("OTLP collector", export.State == "accepted", "Last export accepted.", "Check the HTTPS collector, bearer token and OTLP/HTTP signal support."))
+		}
+	}
 	return append(checks, s.profileChecks()...)
 }
 func inventoryFailure(name string) diagnostic {

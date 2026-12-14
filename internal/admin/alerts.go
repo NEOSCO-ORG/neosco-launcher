@@ -128,7 +128,10 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 			if app.Maintenance || scheduled || app.Active == nil {
 				continue
 			}
-			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, !s.host.Healthy(app), now)
+			span := s.observe("application.health", app.Environment, app.Key)
+			unhealthy := !s.host.Healthy(app)
+			span.End(0, unhealthy)
+			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, unhealthy, now)
 		}
 	}
 	s.db.Remind(now)

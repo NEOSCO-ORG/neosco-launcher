@@ -85,7 +85,9 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request, v session) {
 	defer cancel()
 	repo, ch := r.PathValue("repo"), r.PathValue("channel")
 	if repo == "" {
+		span := s.observe("release.discovery", env, "")
 		catalogs, err := client.Discover(ctx)
+		span.End(0, err != nil)
 		if err != nil {
 			sourceError(w, err)
 			return
@@ -93,7 +95,9 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request, v session) {
 		respond(w, 200, catalogs)
 		return
 	}
+	span := s.observe("release.index", env, "")
 	idx, err := client.Read(ctx, repo, ch)
+	span.End(0, err != nil)
 	if err == nil {
 		err = s.db.Remember(env, src, repo, ch, idx.Sequence, idx.Digest)
 	}

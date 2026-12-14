@@ -231,10 +231,12 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	jobsDone := make(chan struct{})
 	windowsDone := make(chan struct{})
 	go func() { defer close(windowsDone); host.RunWindows(jobs) }()
+	telemetryDone := make(chan struct{})
+	go func() { defer close(telemetryDone); handler.RunTelemetry(jobs) }()
 	alertsDone := make(chan struct{})
 	go func() { defer close(alertsDone); handler.RunAlerts(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
-	defer func() { cancelJobs(); <-jobsDone; <-alertsDone; <-windowsDone }()
+	defer func() { cancelJobs(); <-jobsDone; <-alertsDone; <-windowsDone; <-telemetryDone }()
 	if err = rt.publish(path); err != nil {
 		return err
 	}

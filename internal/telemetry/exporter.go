@@ -1,0 +1,299 @@
+// Package telemetry sends bounded, allowlisted OTLP signals. Collecting an
+// event never waits for network access or stores a request or error message.
+package telemetry
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+)
+
+type Settings struct {
+	Endpoint    string `json:"endpoint"`
+	Token       string `json:"token"`
+	Sample      int    `json:"sample"`
+	TrustParent bool   `json:"trustParent"`
+	Level       string `json:"level"`
+}
+
+func (c Settings) Valid() bool {
+	u, err := url.Parse(c.Endpoint)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && len(c.Endpoint) <= 2048 && len(c.Token) <= 4096 && !strings.ContainsAny(c.Token, "\n\r\x00") && c.Sample >= 0 && c.Sample <= 100 && (c.Level == "info" || c.Level == "error")
+}
+
+type Status struct {
+	Enabled     bool   `json:"enabled"`
+	State       string `json:"state"`
+	Dropped     uint64 `json:"dropped"`
+	Sample      int    `json:"sample"`
+	TrustParent bool   `json:"trustParent"`
+	Level       string `json:"level"`
+	LastAttempt int64  `json:"lastAttempt"`
+}
+type session struct {
+	config Settings
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+type Exporter struct {
+	edit    sync.Mutex
+	mu      sync.Mutex
+	current *session
+	queue   []event
+	status  Status
+}
+
+var ErrSettings = errors.New("check the HTTPS collector URL, sampling percentage and log level")
+
+func (e *Exporter) Status() Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	result := e.status
+	if result.State == "" {
+		result.State = "off"
+	}
+	return result
+}
+func (e *Exporter) apply(c *Settings) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current != nil {
+		e.current.cancel()
+	}
+	e.current = nil
+	e.queue = nil
+	e.status = Status{}
+	if c != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		e.current = &session{*c, ctx, cancel}
+		e.status = Status{Enabled: true, State: "pending", Sample: c.Sample, TrustParent: c.TrustParent, Level: c.Level}
+	}
+}
+func (e *Exporter) Load(db *state.Store) {
+	e.edit.Lock()
+	defer e.edit.Unlock()
+	e.apply(nil)
+	raw, err := db.Telemetry()
+	var c Settings
+	if err != nil || len(raw) != 0 && (json.Unmarshal(raw, &c) != nil || !c.Valid()) {
+		e.mu.Lock()
+		e.status = Status{State: "invalid"}
+		e.mu.Unlock()
+		return
+	}
+	if len(raw) > 0 {
+		e.apply(&c)
+	}
+}
+func (e *Exporter) Configure(db *state.Store, actor string, c *Settings) error {
+	e.edit.Lock()
+	defer e.edit.Unlock()
+	var data []byte
+	if c != nil {
+		if !c.Valid() {
+			return ErrSettings
+		}
+		data, _ = json.Marshal(c)
+	}
+	if err := db.SetTelemetry(actor, data); err != nil {
+		return err
+	}
+	e.apply(c)
+	return nil
+}
+
+type event struct {
+	name, env, app      string
+	trace, span, parent []byte
+	start, end          uint64
+	failed, sampled     bool
+	status              int
+}
+type Span struct {
+	owner      *Exporter
+	generation *session
+	record     event
+}
+
+var parentPattern = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$`)
+var stableKey = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+func (e *Exporter) Start(name, env, app string, headers http.Header) *Span {
+	e.mu.Lock()
+	current := e.current
+	e.mu.Unlock()
+	if current == nil {
+		return nil
+	}
+	switch name {
+	case "http.request", "application.start", "application.stop", "application.reload", "application.hold", "application.resume", "application.health", "deployment", "rollback", "release.discovery", "release.index", "database.query", "database.schema", "database.check", "database.backup", "database.restore", "database.scheduled-backup":
+	default:
+		return nil
+	}
+	if !stableKey.MatchString(env) {
+		env = ""
+	}
+	if !stableKey.MatchString(app) {
+		app = ""
+	}
+	v := event{name: name, env: env, app: app, trace: make([]byte, 16), span: make([]byte, 8), start: uint64(time.Now().UnixNano())}
+	rand.Read(v.trace)
+	rand.Read(v.span)
+	v.sampled = name != "http.request" && name != "application.health" || int(v.span[0])*100 < current.config.Sample*256
+	if headers != nil {
+		if current.config.TrustParent && len(headers.Values("Traceparent")) == 1 {
+			parts := parentPattern.FindStringSubmatch(headers.Get("Traceparent"))
+			if len(parts) > 0 && strings.Trim(parts[1], "0") != "" && strings.Trim(parts[2], "0") != "" {
+				v.trace, _ = hex.DecodeString(parts[1])
+				v.parent, _ = hex.DecodeString(parts[2])
+			}
+		}
+		flags := "00"
+		if v.sampled {
+			flags = "01"
+		}
+		headers.Set("Traceparent", "00-"+hex.EncodeToString(v.trace)+"-"+hex.EncodeToString(v.span)+"-"+flags)
+		headers.Del("Tracestate")
+		headers.Del("Baggage")
+	}
+	return &Span{owner: e, generation: current, record: v}
+}
+func (s *Span) End(status int, failed bool) {
+	if s == nil || !s.record.sampled && !failed {
+		return
+	}
+	v := s.record
+	v.end = uint64(time.Now().UnixNano())
+	v.status, v.failed = status, failed
+	e := s.owner
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current != s.generation {
+		return
+	}
+	if len(e.queue) >= 1024 {
+		e.status.Dropped++
+		return
+	}
+	e.queue = append(e.queue, v)
+}
+
+type Point struct {
+	Name, Environment, App string
+	Value                  float64
+	Counter                bool
+}
+
+func (e *Exporter) Run(ctx context.Context, transport http.RoundTripper, collect func() []Point) {
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			e.flush(ctx, transport, collect)
+		}
+	}
+}
+func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, collect func() []Point) {
+	e.mu.Lock()
+	current, batch := e.current, e.queue
+	e.queue = nil
+	e.mu.Unlock()
+	if current == nil {
+		return
+	}
+	job, cancel := context.WithTimeout(current.ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	client := http.Client{Transport: transport, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	send := func(signal string, data proto.Message) bool {
+		raw, err := proto.Marshal(data)
+		if err != nil || len(raw) > 4<<20 {
+			return false
+		}
+		req, err := http.NewRequestWithContext(job, "POST", strings.TrimRight(current.config.Endpoint, "/")+"/v1/"+signal, bytes.NewReader(raw))
+		if err != nil {
+			return false
+		}
+		req.Header.Set("Content-Type", "application/x-protobuf")
+		if current.config.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+current.config.Token)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if res.StatusCode != 200 || kind != "application/x-protobuf" {
+			return false
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+		return err == nil && len(body) <= 65536 && accepted(body)
+	}
+	points := collect()
+	ok := len(points) > 0 && send("metrics", metricsData(points))
+	if len(batch) > 0 {
+		ok = send("traces", traceData(batch)) && ok
+		if logs := logData(batch, current.config.Level); logs != nil {
+			ok = send("logs", logs) && ok
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if current != e.current {
+		return
+	}
+	e.status.State = "accepted"
+	if !ok {
+		e.status.State = "failed"
+	}
+	e.status.LastAttempt = time.Now().Unix()
+}
+
+// All OTLP export responses use field 1 for the optional partial success
+// message. Surface even a warning there for the operator to investigate.
+func accepted(data []byte) bool {
+	for len(data) > 0 {
+		n, typ, size := protowire.ConsumeTag(data)
+		if size < 0 {
+			return false
+		}
+		data = data[size:]
+		if n == 1 {
+			if typ != protowire.BytesType {
+				return false
+			}
+			b, k := protowire.ConsumeBytes(data)
+			if k < 0 || len(b) != 0 {
+				return false
+			}
+			data = data[k:]
+		} else {
+			k := protowire.ConsumeFieldValue(n, typ, data)
+			if k < 0 {
+				return false
+			}
+			data = data[k:]
+		}
+	}
+	return true
+}

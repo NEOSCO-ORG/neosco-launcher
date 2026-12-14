@@ -49,7 +49,7 @@ func (w *measuredWriter) Write(b []byte) (int, error) {
 
 // Only stable keys from resolved routes enter this map. No URL, method,
 // request body or header becomes a label.
-func (c *counters) begin(w http.ResponseWriter, key string) (http.ResponseWriter, func()) {
+func (c *counters) begin(w http.ResponseWriter, key string) (*measuredWriter, func()) {
 	start := time.Now()
 	mw := &measuredWriter{ResponseWriter: w}
 	c.mu.Lock()

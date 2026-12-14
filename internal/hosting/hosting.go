@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/telemetry"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
 )
 
 type Host struct {
+	Telemetry   telemetry.Exporter
 	metrics     counters
 	windows     []state.Window
 	Traffic     *traffic.Engine
@@ -47,6 +49,7 @@ func New(db *state.Store, addr string) (*Host, error) {
 		return nil, err
 	}
 	h.Traffic = policy
+	h.Telemetry.Load(db)
 	apps, err := db.Applications("")
 	if err != nil {
 		return nil, err
@@ -318,6 +321,16 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	if prefix != "" {
 		measured, finish := h.metrics.begin(w, prefix)
 		defer finish()
+		span := h.Telemetry.Start("http.request", a.Environment, a.Key, r.Header)
+		if span != nil {
+			defer func() {
+				status := measured.status
+				if status == 0 {
+					status = 200
+				}
+				span.End(status, status >= 400)
+			}()
+		}
 		w = measured
 	}
 	if !ok && (!scheduled || a.Key == "") {

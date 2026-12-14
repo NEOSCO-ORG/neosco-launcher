@@ -10,6 +10,7 @@ import (
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/telemetry"
 )
 
 type resources struct {
@@ -96,9 +97,29 @@ func flag(value bool) float64 {
 }
 
 func (m metricsSnapshot) write(out io.Writer) {
-	fmt.Fprintf(out, "# TYPE neosco_launcher_uptime_seconds gauge\nneosco_launcher_uptime_seconds %g\n", m.Launcher.Uptime)
-	fmt.Fprintf(out, "# TYPE neosco_launcher_heap_bytes gauge\nneosco_launcher_heap_bytes %d\n", m.Launcher.Heap)
-	fmt.Fprintf(out, "# TYPE neosco_launcher_goroutines gauge\nneosco_launcher_goroutines %d\n", m.Launcher.Goroutines)
+	last := ""
+	for _, p := range m.points() {
+		if p.Name != last {
+			kind := "gauge"
+			if p.Counter {
+				kind = "counter"
+			}
+			fmt.Fprintf(out, "# TYPE %s %s\n", p.Name, kind)
+			last = p.Name
+		}
+		fmt.Fprint(out, p.Name)
+		if p.Environment != "" {
+			fmt.Fprintf(out, "{environment=%q,application=%q}", p.Environment, p.App)
+		}
+		fmt.Fprintf(out, " %g\n", p.Value)
+	}
+}
+func (m metricsSnapshot) points() []telemetry.Point {
+	points := []telemetry.Point{
+		{Name: "neosco_launcher_uptime_seconds", Value: m.Launcher.Uptime},
+		{Name: "neosco_launcher_heap_bytes", Value: float64(m.Launcher.Heap)},
+		{Name: "neosco_launcher_goroutines", Value: float64(m.Launcher.Goroutines)},
+	}
 	type app = hosting.ApplicationMetrics
 	for _, family := range []struct {
 		name, kind string
@@ -114,14 +135,14 @@ func (m metricsSnapshot) write(out io.Writer) {
 		{"http_duration_seconds_total", "counter", func(a app) float64 { return a.Seconds }},
 	} {
 		name := "neosco_application_" + family.name
-		fmt.Fprintf(out, "# TYPE %s %s\n", name, family.kind)
 		for _, a := range m.Apps {
 			v := family.value(a)
 			if v >= 0 {
-				fmt.Fprintf(out, "%s{environment=%q,application=%q} %g\n", name, a.Environment, a.App, v)
+				points = append(points, telemetry.Point{Name: name, Environment: a.Environment, App: a.App, Value: v, Counter: family.kind == "counter"})
 			}
 		}
 	}
+	return points
 }
 func processGauge(alive *bool) float64 {
 	if alive == nil {

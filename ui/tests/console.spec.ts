@@ -526,6 +526,18 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Audit log" }).click();
       await expect(page.getByText("user.create")).toBeVisible();
       await page.getByRole("button", { name: "Metrics", exact: true }).click();
+      await page.getByLabel("Collector base URL").fill(source.url);
+      await page.getByLabel("Collector bearer token").fill(randomUUID());
+      await page.getByRole("button", { name: "Enable export" }).click();
+      await expect(
+        page.getByRole("button", { name: "Replace collector" }),
+      ).toBeVisible();
+      await expect(page.getByLabel("Collector bearer token")).toHaveValue("");
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Disable export" }).click();
+      await expect(
+        page.getByRole("button", { name: "Enable export" }),
+      ).toBeVisible();
       const scrapeToken = randomUUID();
       await page.getByLabel("New scrape token").fill(scrapeToken);
       await page.getByRole("button", { name: "Enable scraping" }).click();

@@ -14,6 +14,8 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("GET "+api+"telemetry", s.global(s.telemetry))
+	s.handleAPI("POST "+api+"telemetry", s.global(s.telemetry))
 	s.routes.HandleFunc("GET "+Base+"metrics", s.scrape)
 	s.handleAPI("GET "+api+"metrics", s.protect(s.metrics))
 	s.handleAPI("POST "+api+"metrics", s.protect(s.metrics))
@@ -139,7 +141,9 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
 	if !decode(w, r, &struct{}{}) {
 		return
 	}
+	span := s.observe("application."+r.PathValue("action"), env, r.PathValue("app"))
 	err := s.host.Change(v.user, env, r.PathValue("app"), r.PathValue("action"))
+	span.End(0, err != nil)
 	if err != nil {
 		appError(w, err)
 		return
@@ -222,7 +226,13 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 500, "deadline", "Could not begin deployment.")
 		return
 	}
+	operation := "deployment"
+	if req.Rollback != 0 {
+		operation = "rollback"
+	}
+	span := s.observe(operation, env, req.App)
 	err := s.host.Deploy(ctx, v.identity, env, req, s.transport)
+	span.End(0, err != nil)
 	if err != nil {
 		s.db.Record(v.user, "deployment.failed", env+"/"+req.App)
 		switch err {
