@@ -1,0 +1,58 @@
+name: Launcher checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Check public source and formatting
+        shell: bash
+        run: |
+          test -z "$(gofmt -l cmd internal ui/embed.go)"
+          test -z "$(git ls-files '*.key' '*.pem' '*.db' '.env' '*/.env' 'runtime.json')"
+          if git grep -IlE '(/root/|/Users/|BEGIN [A-Z ]*PRIVATE KEY-----)' -- . ':!.github/workflows/checks.yml'; then
+            echo "Remove machine paths or private keys from public files."
+            exit 1
+          else
+            test "$?" = 1
+          fi
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - run: npm --prefix ui run check
+      - run: npm --prefix ui run lint
+      - run: npm --prefix ui run build
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Build engine
+        run: go build -trimpath -o bin/ ./cmd/neosco-launcher
+        env:
+          CGO_ENABLED: '0'
+      - name: Race checks
+        if: runner.os == 'Linux'
+        run: go test -race ./...
+      - name: Verify production console without external requests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: CHROMIUM_PATH="$(command -v google-chrome)" npm --prefix ui test
