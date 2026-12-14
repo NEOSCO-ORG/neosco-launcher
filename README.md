@@ -161,6 +161,14 @@ Operators can create and inspect backups. Administrators can restore them.
 For encryption, supply a unique passphrase of at least 16 characters and
 keep it separately. Losing it makes the encrypted copy unusable.
 
+Administrators can open **Backup schedule** to set an hourly interval and a
+retention count. The first run is due one interval after saving. After
+downtime, a single catch-up run covers any missed intervals. Only successful
+runs prune scheduled copies. Disabling the schedule keeps existing copies.
+When rotating a schedule passphrase, retain earlier passphrases and back up
+launcher state after each change. Scheduled copies need the sealed key saved
+in that state as well as the original passphrase.
+
 Backups are stored in `backups` next to the database file. Keep the payload
 and SHA-256 sidecar together with a matching launcher state backup. A backup
 on the same disk cannot protect you from disk loss. Private staging files

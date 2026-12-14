@@ -5,6 +5,7 @@ import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type Snapshot = {
+  scheduled: boolean;
   id: string;
   actor: string;
   created: string;
@@ -156,6 +157,7 @@ function Action({
 export function Backups({ session, path, target, admin }: Props) {
   const { data, error } = useQuery({
     queryKey: ["backups", path, session.username],
+    refetchInterval: 60000,
     queryFn: () => api<Snapshot[]>(path + "/backups"),
   });
   return (
@@ -164,6 +166,7 @@ export function Backups({ session, path, target, admin }: Props) {
         <h2>Backups</h2>
         <Action session={session} path={path} target={target} />
       </div>
+      {admin && <Schedule session={session} path={path} />}
       <Feedback error={error} />
       {data?.length === 0 && <p>No backups yet.</p>}
       {data?.map((item) => (
@@ -173,7 +176,8 @@ export function Backups({ session, path, target, admin }: Props) {
             {item.encrypted ? "Encrypted" : "Unencrypted"}
           </strong>
           <span>
-            {item.actor} · {item.size.toLocaleString()} bytes
+            {item.scheduled ? "Scheduled" : "Manual"} · {item.actor} ·{" "}
+            {item.size.toLocaleString()} bytes
           </span>
           <code>SHA-256 {item.digest}</code>
           {admin && (
@@ -187,5 +191,144 @@ export function Backups({ session, path, target, admin }: Props) {
         </div>
       ))}
     </section>
+  );
+}
+
+type Plan = {
+  hours: number;
+  keep: number;
+  next: number;
+  outcome: string;
+  encrypted: boolean;
+};
+function Schedule({ session, path }: Pick<Props, "session" | "path">) {
+  const { data, error } = useQuery({
+    queryKey: ["schedule", path, session.username],
+    queryFn: () => api<Plan>(path + "/schedule"),
+    refetchInterval: 60000,
+  });
+  return (
+    <details>
+      <summary>Backup schedule</summary>
+      <Feedback error={error} />
+      {data && (
+        <>
+          <p role="status">
+            {data.hours
+              ? `Every ${data.hours} h · Next backup ${new Date(data.next * 1000).toLocaleString()} · ${data.encrypted ? "Encrypted" : "Unencrypted"} · Last run ${data.outcome || "pending"}`
+              : "Schedule disabled"}
+          </p>
+          <ScheduleForm
+            session={session}
+            path={path}
+            plan={data}
+            key={JSON.stringify([path, data.hours, data.keep, data.encrypted])}
+          />
+        </>
+      )}
+    </details>
+  );
+}
+function ScheduleForm({
+  session,
+  path,
+  plan,
+}: Pick<Props, "session" | "path"> & { plan: Plan }) {
+  const [encrypt, set] = useState(plan.encrypted);
+  const password = useRef<HTMLInputElement>(null);
+  const change = useMutation({
+    gcTime: 0,
+    mutationFn: (fields: FormData | null) =>
+      api(
+        path + "/schedule",
+        fields
+          ? {
+              hours: Number(fields.get("hours")),
+              keep: Number(fields.get("keep")),
+              encrypt,
+              password: fields.get("password") ?? "",
+            }
+          : { hours: 0 },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      if (password.current) password.current.value = "";
+      await queries.invalidateQueries({ queryKey: ["schedule", path] });
+    },
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        change.mutate(new FormData(e.currentTarget));
+      }}
+    >
+      <label>
+        Interval in hours
+        <input
+          type="number"
+          name="hours"
+          min={1}
+          max={8760}
+          defaultValue={plan.hours || 24}
+          required
+        />
+      </label>
+      <label>
+        Scheduled copies to keep
+        <input
+          type="number"
+          name="keep"
+          min={1}
+          max={365}
+          defaultValue={plan.keep || 7}
+          required
+        />
+      </label>
+      <p className="hint">
+        Each successful run removes older scheduled copies beyond this limit.
+        Manual backups are always kept.
+      </p>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={encrypt}
+          onChange={(e) => set(e.target.checked)}
+        />
+        Encrypt scheduled backups
+      </label>
+      {encrypt && (
+        <>
+          <label>
+            Schedule passphrase
+            <input
+              ref={password}
+              name="password"
+              type="password"
+              minLength={16}
+              autoComplete="new-password"
+              required={!plan.encrypted}
+            />
+          </label>
+          <p className="hint">
+            {plan.encrypted && "Leave blank to keep the current key. "}Use at
+            least 16 characters. Keep the original passphrase for each backup.
+          </p>
+        </>
+      )}
+      <Feedback error={change.error} />
+      <button className="primary" disabled={change.isPending}>
+        Save schedule
+      </button>
+      {plan.hours > 0 && (
+        <button
+          type="button"
+          disabled={change.isPending}
+          onClick={() => change.mutate(null)}
+        >
+          Disable schedule
+        </button>
+      )}
+    </form>
   );
 }

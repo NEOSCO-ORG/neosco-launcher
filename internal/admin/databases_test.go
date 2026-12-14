@@ -71,7 +71,9 @@ func TestDatabasePermissions(t *testing.T) {
 			t.Fatal("operator saw connection settings")
 		}
 		request(t, s, base+"/store/backups", "", user, token, listCode)
+		request(t, s, base+"/store/schedule", "", user, token, code)
 		if role != "admin" {
+			request(t, s, base+"/store/schedule", `{"hours":0}`, user, token, 403)
 			request(t, s, base+"/store/restore", "{}", user, token, 403)
 		}
 		if role == "operator" {

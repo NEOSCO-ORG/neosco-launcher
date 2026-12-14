@@ -160,6 +160,16 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("cell", { name: "label", exact: true }),
       ).toBeVisible();
+      await page.getByText("Backup schedule", { exact: true }).click();
+      await expect(page.getByText("Schedule disabled")).toBeVisible();
+      await page.getByLabel("Interval in hours").fill("12");
+      await page.getByLabel("Encrypt scheduled backups").check();
+      await page.getByLabel("Schedule passphrase").fill(randomUUID());
+      await page.getByRole("button", { name: "Save schedule" }).click();
+      await expect(page.getByText(/Every 12 h.*Encrypted/)).toBeVisible();
+      await page.getByRole("button", { name: "Disable schedule" }).click();
+      await expect(page.getByText("Schedule disabled")).toBeVisible();
+      await page.getByText("Backup schedule", { exact: true }).click();
       await page.getByRole("button", { name: "Create backup" }).click();
       const backupKey = randomUUID();
       await page.getByLabel("Encrypt backup").check();

@@ -49,6 +49,13 @@ func (t Target) Backup(ctx context.Context, password string) (state.Snapshot, er
 		key.SetWorkFactor(16)
 		recipient = key
 	}
+	return t.backup(ctx, recipient)
+}
+func (t Target) backup(ctx context.Context, recipient age.Recipient) (state.Snapshot, error) {
+	var item state.Snapshot
+	if t.Profile.Engine != "sqlite" || !t.valid() {
+		return item, state.ErrInvalid
+	}
 	parent := filepath.Join(filepath.Dir(t.Path), "backups")
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return item, ErrStorage
@@ -149,7 +156,11 @@ func (t Target) Restore(ctx context.Context, item state.Snapshot, password strin
 			return ErrVerify
 		}
 		key.SetMaxWorkFactor(16)
-		reader, err = age.Decrypt(reader, key)
+		identity, err := unseal(key, item.Wrapped)
+		if err != nil {
+			return ErrVerify
+		}
+		reader, err = age.Decrypt(reader, identity)
 		if err != nil {
 			return ErrVerify
 		}

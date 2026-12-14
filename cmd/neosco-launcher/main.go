@@ -227,6 +227,10 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	host.RestorePorts()
 	defer host.ClosePorts()
 	handler.WithHost(host)
+	jobs, cancelJobs := context.WithCancel(ctx)
+	jobsDone := make(chan struct{})
+	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
+	defer func() { cancelJobs(); <-jobsDone }()
 	if err = rt.publish(path); err != nil {
 		return err
 	}

@@ -13,6 +13,8 @@ import (
 
 func (s *Server) registerDatabases() {
 	path := api + "environments/{key}/databases"
+	s.handleAPI("GET "+path+"/{database}/schedule", s.protect(s.schedule))
+	s.handleAPI("POST "+path+"/{database}/schedule", s.protect(s.schedule))
 	s.handleAPI("GET "+path+"/{database}/backups", s.protect(s.backups))
 	s.handleAPI("GET "+path, s.protect(s.listDatabases))
 	s.handleAPI("POST "+path, s.global(s.saveDatabase))

@@ -375,3 +375,17 @@ Tests restore plaintext and encrypted copies and reject wrong passphrases,
 broken ciphertext, mismatched sidecars and a wrong confirmation. Operators
 can see database keys, engines and backup history. Only administrators can
 query or restore. No retention policy or scheduler is active yet.
+
+## Scheduled SQLite backups
+
+Schema 20 records intervals, retention, due times and the latest outcome.
+The engine checks at startup and once per minute. A busy database stays due.
+A missed interval triggers one catch-up attempt. Shutdown cancels outstanding
+work. A successful snapshot is indexed before pruning scheduled copies by
+insertion order. Manual copies are exempt. The audit covers configuration,
+success, failure and pruning.
+
+For encrypted jobs the scheduler uses an age public recipient. The private
+identity is sealed with the operator's passphrase. Each snapshot record keeps
+its own sealed identity. Back up launcher state and keep the original passphrase
+for each generation. The API excludes both keys and the passphrase.

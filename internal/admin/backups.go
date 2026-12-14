@@ -27,6 +27,13 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
+	if r.Method == "POST" {
+		release := s.reserveDB(w, env, key)
+		if release == nil {
+			return
+		}
+		defer release()
+	}
 	d, pass, err := s.db.DatabaseCredential(env, key)
 	if err != nil {
 		appError(w, err)
@@ -54,11 +61,6 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 	if !decode(w, r, &req) {
 		return
 	}
-	release := s.reserveDB(w, env, key)
-	if release == nil {
-		return
-	}
-	defer release()
 	if err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(31 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		databaseError(w, database.ErrBackup)
 		return
