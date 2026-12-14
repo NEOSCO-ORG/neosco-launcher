@@ -326,3 +326,28 @@ and configuration before switching directories. Restored applications start stop
 The bundle includes launcher state and its local key. External key users must
 provide the original key file separately. Back up application files, databases
 and logs independently.
+
+### Back up a network database
+
+Use the same manual or scheduled workflow with a compatible vendor client
+installed on the launcher host. Open **Backup schedule** to check for missing
+tools. An absolute executable path in the engine environment overrides PATH.
+
+| Engine | Backup override | Restore override |
+|---|---|---|
+| PostgreSQL | `NEOSCO_PG_DUMP` | `NEOSCO_PG_RESTORE` |
+| MySQL | `NEOSCO_MYSQLDUMP` | `NEOSCO_MYSQL` |
+| MariaDB | `NEOSCO_MARIADB_DUMP` | `NEOSCO_MARIADB` |
+
+These are logical copies of one application database. Use compatible client
+and server versions, a dedicated account, and trusted server certificates.
+PostgreSQL uses system roots with a compatible libpq. For MySQL and MariaDB,
+use transactional tables and pause schema changes. Back up accounts, grants,
+events, stored routines and server configuration separately.
+
+Restore requires the original engine, host, port and database name. Stop
+writers and have the database administrator provide a clean, empty target at
+that address. The launcher checks for existing tables before starting the
+import. PostgreSQL restores in a transaction. MySQL and MariaDB DDL may
+leave partial results on failure. Inspect and prepare a fresh empty target
+before retrying. Test a recovery plan before relying on any backup.

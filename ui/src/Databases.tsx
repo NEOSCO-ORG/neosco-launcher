@@ -472,17 +472,14 @@ export function Databases({
               session={session}
             />
           )}
-          {profile.engine === "sqlite" ? (
-            <Backups
-              key={profile.key}
-              session={session}
-              path={path + "/" + profile.key}
-              target={env.key + "/" + profile.key}
-              admin={admin}
-            />
-          ) : (
-            !admin && <p>Backups are unavailable for this engine.</p>
-          )}
+          <Backups
+            network={profile.engine !== "sqlite"}
+            key={profile.key}
+            session={session}
+            path={path + "/" + profile.key}
+            target={env.key + "/" + profile.key}
+            admin={admin}
+          />
         </>
       )}
     </>

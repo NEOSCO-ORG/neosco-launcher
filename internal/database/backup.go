@@ -34,7 +34,7 @@ func space(dir string, needed int64) error {
 
 func (t Target) Backup(ctx context.Context, password string) (state.Snapshot, error) {
 	var item state.Snapshot
-	if t.Profile.Engine != "sqlite" || !t.valid() {
+	if t.Path == "" || !t.valid() {
 		return item, state.ErrInvalid
 	}
 	var recipient age.Recipient
@@ -53,15 +53,18 @@ func (t Target) Backup(ctx context.Context, password string) (state.Snapshot, er
 }
 func (t Target) backup(ctx context.Context, recipient age.Recipient) (state.Snapshot, error) {
 	var item state.Snapshot
-	if t.Profile.Engine != "sqlite" || !t.valid() {
+	if t.Path == "" || !t.valid() {
 		return item, state.ErrInvalid
 	}
 	parent := filepath.Join(filepath.Dir(t.Path), "backups")
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return item, ErrStorage
 	}
-	st, err := os.Stat(t.Path)
-	if err != nil || space(parent, 2*st.Size()) != nil {
+	needed, err := t.estimate(ctx)
+	if err != nil {
+		return item, err
+	}
+	if needed > 1<<61 || space(parent, 2*needed) != nil {
 		return item, ErrStorage
 	}
 	stage, err := os.MkdirTemp(parent, ".staging-")
@@ -70,11 +73,28 @@ func (t Target) backup(ctx context.Context, recipient age.Recipient) (state.Snap
 	}
 	defer os.RemoveAll(stage)
 	raw := filepath.Join(stage, "snapshot.db")
-	if err = t.copySQLite(ctx, raw, false); err != nil {
-		return item, ErrBackup
-	}
-	if err = t.integrity(ctx, raw); err != nil {
-		return item, ErrVerify
+	if t.Profile.Engine == "sqlite" {
+		if err = t.copySQLite(ctx, raw, false); err != nil {
+			return item, ErrBackup
+		}
+		if err = t.integrity(ctx, raw); err != nil {
+			return item, ErrVerify
+		}
+
+	} else {
+		f, err := os.OpenFile(raw, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return item, ErrStorage
+		}
+		err = t.native(ctx, stage, nil, f)
+		closeErr := f.Close()
+		if err != nil {
+			return item, err
+		}
+		info, err := os.Stat(raw)
+		if err != nil || closeErr != nil || info.Size() == 0 || space(stage, info.Size()) != nil {
+			return item, ErrStorage
+		}
 	}
 	file, err := os.Open(raw)
 	if err != nil {
@@ -108,7 +128,7 @@ func (t Target) backup(ctx context.Context, recipient age.Recipient) (state.Snap
 	if err != nil || size == 0 || output.Sync() != nil || output.Close() != nil || file.Close() != nil || os.Remove(raw) != nil {
 		return item, ErrStorage
 	}
-	item = state.Snapshot{ID: rand.Text(), Created: time.Now().UTC(), Digest: fmt.Sprintf("%x", hash.Sum(nil)), Size: size, Encrypted: recipient != nil}
+	item = state.Snapshot{Destination: t.destination(), ID: rand.Text(), Created: time.Now().UTC(), Digest: fmt.Sprintf("%x", hash.Sum(nil)), Size: size, Encrypted: recipient != nil}
 	if err = os.WriteFile(filepath.Join(stage, "payload.sha256"), []byte(item.Digest+"\n"), 0600); err != nil {
 		return item, ErrStorage
 	}
@@ -124,8 +144,11 @@ func (t Target) backup(ctx context.Context, recipient age.Recipient) (state.Snap
 // Restore authenticates and checks a complete private copy before opening
 // the destination for writes. The SQLite backup API owns the write transaction.
 func (t Target) Restore(ctx context.Context, item state.Snapshot, password string) error {
-	if t.Profile.Engine != "sqlite" || !t.valid() || !filepath.IsLocal(item.ID) || filepath.Base(item.ID) != item.ID || item.Size < 1 {
+	if t.Path == "" || !t.valid() || !filepath.IsLocal(item.ID) || filepath.Base(item.ID) != item.ID || item.Size < 1 {
 		return state.ErrInvalid
+	}
+	if item.Destination != t.destination() {
+		return ErrDestination
 	}
 	parent := filepath.Join(filepath.Dir(t.Path), "backups")
 	dir := filepath.Join(parent, item.ID)
@@ -180,6 +203,17 @@ func (t Target) Restore(ctx context.Context, item state.Snapshot, password strin
 	n, err := io.Copy(out, reader)
 	if errors.Join(err, out.Sync(), out.Close()) != nil || n == 0 || fmt.Sprintf("%x", hash.Sum(nil)) != item.Digest {
 		return ErrVerify
+	}
+	if t.Profile.Engine != "sqlite" {
+		if err = t.empty(ctx); err != nil {
+			return err
+		}
+		f, err := os.Open(raw)
+		if err != nil {
+			return ErrStorage
+		}
+		defer f.Close()
+		return t.native(ctx, stage, f, nil)
 	}
 	if err = t.integrity(ctx, raw); err != nil {
 		return ErrVerify

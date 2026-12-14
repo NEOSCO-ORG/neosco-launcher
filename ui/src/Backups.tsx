@@ -13,18 +13,26 @@ type Snapshot = {
   digest: string;
   encrypted: boolean;
 };
-type Props = { session: Session; path: string; target: string; admin: boolean };
+type Props = {
+  session: Session;
+  path: string;
+  target: string;
+  admin: boolean;
+  network: boolean;
+};
 
 function Action({
   session,
   path,
   target,
   entry,
+  network,
 }: {
   session: Session;
   path: string;
   target: string;
   entry?: Snapshot;
+  network: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [encrypt, set] = useState(false);
@@ -93,9 +101,14 @@ function Action({
           {entry ? (
             <>
               <p>
-                This replaces all data in <strong>{target}</strong> with the
-                snapshot from {new Date(entry.created).toLocaleString()}. Pause
-                external writers and take a current backup first.
+                {network
+                  ? "Restore to the original empty database"
+                  : "Replace all data"}{" "}
+                in <strong>{target}</strong> using the snapshot from{" "}
+                {new Date(entry.created).toLocaleString()}. Pause external
+                writers and take a current backup first.{" "}
+                {network &&
+                  "MySQL and MariaDB may leave partial data if an import fails."}
               </p>
               <label>
                 Type {target} to confirm
@@ -154,7 +167,7 @@ function Action({
     </>
   );
 }
-export function Backups({ session, path, target, admin }: Props) {
+export function Backups({ session, path, target, admin, network }: Props) {
   const { data, error } = useQuery({
     queryKey: ["backups", path, session.username],
     refetchInterval: 60000,
@@ -164,7 +177,12 @@ export function Backups({ session, path, target, admin }: Props) {
     <section className="site">
       <div className="titlebar">
         <h2>Backups</h2>
-        <Action session={session} path={path} target={target} />
+        <Action
+          network={network}
+          session={session}
+          path={path}
+          target={target}
+        />
       </div>
       {admin && <Schedule session={session} path={path} />}
       <Feedback error={error} />
@@ -182,6 +200,7 @@ export function Backups({ session, path, target, admin }: Props) {
           <code>SHA-256 {item.digest}</code>
           {admin && (
             <Action
+              network={network}
               session={session}
               path={path}
               target={target}
@@ -195,6 +214,7 @@ export function Backups({ session, path, target, admin }: Props) {
 }
 
 type Plan = {
+  missing?: string[];
   hours: number;
   keep: number;
   next: number;
@@ -218,6 +238,11 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
               ? `Every ${data.hours} h · Next backup ${new Date(data.next * 1000).toLocaleString()} · ${data.encrypted ? "Encrypted" : "Unencrypted"} · Last run ${data.outcome || "pending"}`
               : "Schedule disabled"}
           </p>
+          {data.missing?.map((issue) => (
+            <p role="alert" key={issue}>
+              {issue}
+            </p>
+          ))}
           <ScheduleForm
             session={session}
             path={path}

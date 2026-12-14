@@ -1,0 +1,1 @@
+ALTER TABLE snapshots ADD COLUMN destination TEXT NOT NULL DEFAULT '';

@@ -27,17 +27,17 @@ func (s *Server) schedule(w http.ResponseWriter, r *http.Request, v session) {
 		appError(w, err)
 		return
 	}
-	if d.Engine != "sqlite" {
-		databaseError(w, state.ErrInvalid)
-		return
-	}
+
 	p, err := s.db.Schedule(env, key)
 	if err != nil {
 		appError(w, err)
 		return
 	}
 	if r.Method == "GET" {
-		respond(w, 200, p)
+		respond(w, 200, struct {
+			state.Schedule
+			Missing []string `json:"missing,omitempty"`
+		}{p, database.MissingTools(d.Engine)})
 		return
 	}
 	var req struct {

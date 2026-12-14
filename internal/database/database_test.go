@@ -42,7 +42,7 @@ func TestDisposableDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal("missing port")
 	}
-	exercise(t, Target{Profile: state.Database{Engine: engine, Key: "test", Host: "127.0.0.1", LocalPlaintext: true, Port: port, Database: "testdb", User: "tester"}, Password: os.Getenv("NEOSCO_TEST_DATABASE_PASSWORD")})
+	exercise(t, Target{Path: filepath.Join(t.TempDir(), "data.db"), Profile: state.Database{Engine: engine, Key: "test", Host: "127.0.0.1", LocalPlaintext: true, Port: port, Database: "testdb", User: "tester"}, Password: os.Getenv("NEOSCO_TEST_DATABASE_PASSWORD")})
 }
 
 func exercise(t *testing.T, target Target) {
@@ -78,5 +78,24 @@ func exercise(t *testing.T, target Target) {
 	}
 	if schema, err := target.Schema(ctx); err != nil || len(schema.Rows) < 2 {
 		t.Fatal("schema inspection", err)
+	}
+
+	if target.Profile.Engine != "sqlite" && os.Getenv("NEOSCO_TEST_NATIVE_BACKUP") == "1" {
+		pass := rand.Text()
+		item, err := target.Backup(ctx, pass)
+		if err != nil {
+			t.Fatal("native backup", err)
+		}
+		if err = target.Restore(ctx, item, pass); err != ErrDestination {
+			t.Fatal("nonempty destination", err)
+		}
+		run("DROP TABLE example", true)
+		if err = target.Restore(ctx, item, pass); err != nil {
+			t.Fatal("native restore", err)
+		}
+		rows := run("SELECT label FROM example WHERE id=1", false)
+		if len(rows.Rows) != 1 || *rows.Rows[0][0] != label {
+			t.Fatal("restored data mismatch")
+		}
 	}
 }

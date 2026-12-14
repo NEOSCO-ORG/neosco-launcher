@@ -2015,6 +2015,12 @@
                     },
                     "outcome": {
                       "type": "string"
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }

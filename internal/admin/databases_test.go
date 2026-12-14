@@ -37,6 +37,10 @@ func TestDatabasePermissions(t *testing.T) {
 	if err = s.db.SaveDatabase("owner", "lab", d, secret, true); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("NEOSCO_PG_DUMP", "relative")
+	if info := request(t, s, base+"/remote/schedule", "", owner, csrf, 200).Body.String(); !strings.Contains(info, "NEOSCO_PG_DUMP") || strings.Contains(info, secret) {
+		t.Fatal("missing tool diagnostics")
+	}
 	if err = s.db.RotateKey("owner"); err != nil {
 		t.Fatal(err)
 	}

@@ -165,7 +165,13 @@ func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) 
 }
 
 func databaseError(w http.ResponseWriter, err error) {
+	if _, ok := err.(database.ToolError); ok {
+		fail(w, 422, "tool", err.Error())
+		return
+	}
 	switch err {
+	case database.ErrNative, database.ErrDestination:
+		fail(w, 422, "database", err.Error())
 	case context.Canceled, context.DeadlineExceeded:
 		fail(w, 408, "cancelled", "The query was cancelled or reached its timeout.")
 	case database.ErrStorage, database.ErrVerify, database.ErrBackup, database.ErrPassword, database.ErrQuery, database.ErrConnect, database.ErrLimit:

@@ -39,10 +39,7 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 		appError(w, err)
 		return
 	}
-	if d.Engine != "sqlite" {
-		fail(w, 400, "engine", "Backups for this engine are unavailable.")
-		return
-	}
+
 	history, err := s.db.Snapshots(env, key)
 	if err != nil {
 		appError(w, err)

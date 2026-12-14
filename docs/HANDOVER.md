@@ -100,7 +100,7 @@ occupied port fallback. Native account permissions still need verification. No r
 Continue [Milestone 1](ROADMAP.md) with integration checks. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-Network database backups remain pending.
+See the native backup drill below for database coverage.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -389,3 +389,21 @@ For encrypted jobs the scheduler uses an age public recipient. The private
 identity is sealed with the operator's passphrase. Each snapshot record keeps
 its own sealed identity. Back up launcher state and keep the original passphrase
 for each generation. The API excludes both keys and the passphrase.
+
+## Native database backups
+
+Schema 21 binds network snapshots to their source address and database.
+Compatible native tools run directly with private temporary credential files.
+The API omits tool output and lists missing executables and override names.
+Manual and scheduled copies share disk checks, retention rules, encryption
+and integrity verification. Network imports require empty targets.
+
+Local Linux drills with PostgreSQL 17, MySQL 8.4 and MariaDB 11.4 in isolated
+containers exercised real vendor tools, encryption, nonempty destination
+rejection and a successful import of synthetic rows. The initial MySQL and
+MariaDB clients rejected a timeout option. Removing it fixed both drills.
+The parent job still bounds runtime. These checks used plaintext loopback.
+Remote TLS, complex schemas and native client tests on other platforms remain
+unverified. To repeat, set `NEOSCO_TEST_NATIVE_BACKUP=1` in the disposable
+database test environment described above. This test drops its fixture table
+and imports a dump. Use only a fresh, empty, isolated test database.
