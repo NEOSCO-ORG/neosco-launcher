@@ -33,6 +33,18 @@ test("embedded console runs offline, protects setup and persists the environment
   const site = join(dir, "site");
   await mkdir(site);
   await writeFile(join(site, "index.html"), "local fixture");
+  let pid = "";
+  let spare = "";
+  const fixture = join(dir, "fixture.cjs");
+  await writeFile(
+    fixture,
+    `
+    const http=require("node:http");
+    console.log("fixture is ready");
+    http.createServer((_req,res)=>res.end(String(process.pid))).listen(Number(process.env.PORT),process.env.HOST);
+    setTimeout(()=>process.exit(),90000).unref();
+  `,
+  );
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (e) => {
@@ -119,6 +131,23 @@ test("embedded console runs offline, protects setup and persists the environment
       expect((await page.request.get(target)).status()).toBe(503);
       await page.getByRole("button", { name: "Resume" }).click();
       await expect(page.getByText("Healthy")).toBeVisible();
+      await page.getByRole("button", { name: "New application" }).click();
+      const editor = page.getByRole("dialog");
+      await editor.getByLabel("Application key").fill("service");
+      await editor.getByLabel("Application type").selectOption("process");
+      await editor.getByLabel("Executable").fill(process.execPath);
+      await editor.getByLabel("Arguments").fill(fixture);
+      await editor.getByRole("button", { name: "Create application" }).click();
+      const service = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: "service" }) });
+      await service.getByRole("button", { name: "Start", exact: true }).click();
+      await expect(service.getByText("Healthy")).toBeVisible();
+      const processURL = await service.getByRole("link").getAttribute("href");
+      pid = await (await page.request.get(processURL!)).text();
+      expect(pid).toMatch(/^\d+$/);
+      await service.getByRole("button", { name: "View logs" }).click();
+      await expect(service.getByText("fixture is ready")).toBeVisible();
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");
@@ -141,6 +170,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Authenticator code").fill(authenticator(seed));
       await page.getByRole("button", { name: "Confirm code" }).click();
       await expect(page.locator(".recovery code")).toHaveCount(10);
+      spare = await page.locator(".recovery code").nth(1).innerText();
       const oneTime = await page.locator(".recovery code").first().innerText();
       await page.getByRole("button", { name: "I saved my codes" }).click();
       await page.getByRole("button", { name: "Sign out" }).click();
@@ -168,13 +198,32 @@ test("embedded console runs offline, protects setup and persists the environment
       for (const name of ["Users", "Audit log", "Rename", "New environment"])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
       await page.getByRole("button", { name: "Applications" }).click();
-      await expect(page.getByText("Healthy")).toBeVisible();
+      await expect(page.getByText("Healthy")).toHaveCount(2);
       await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "View logs" })).toHaveCount(
+        0,
+      );
+      const continued = await page
+        .getByRole("link", { name: "Open application" })
+        .getAttribute("href");
+      expect(await (await page.request.get(continued!)).text()).toBe(pid);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,
         ),
       ).toBe(true);
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await page.getByLabel("Username").fill("alex");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByLabel("Authenticator or recovery code").fill(spare);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await page.getByRole("button", { name: "Applications" }).click();
+      const service = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: "service" }) });
+      await service.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect(service.getByText("Stopped", { exact: true })).toBeVisible();
+      expect((await page.request.get(continued!)).status()).toBe(404);
     });
     expect(errors).toEqual([]);
   } finally {

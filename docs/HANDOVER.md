@@ -94,11 +94,11 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with process hosting, secret assignment and API
+Continue [Milestone 1](ROADMAP.md) with release discovery, secret assignment and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-Process management, database tooling and release deployments remain pending.
+Database tooling and release deployments remain pending.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -126,3 +126,19 @@ An ordinary restart preserves active routes. Disaster recovery clears them.
 Tests exercise the embedded UI and actual loopback HTTP, directory containment,
 SPA fallback, maintenance, revocation, permission checks and pending reload.
 Host aliases, dedicated ports, TLS and scheduled maintenance remain pending.
+
+## Local process hosting
+
+Schema 6 stores process ID, creation time and executable. The engine starts
+foreground HTTP processes directly, waits up to eight seconds for readiness
+and preserves inherited log handles. It checks identity again on requests
+and before stop. No automatic replacement is attempted if identity is unknown.
+Only global administrators can configure local executables. Operators and
+admins can control lifecycle and read GET `environments/{key}/apps/{app}/logs`.
+The log view polls the last 64 KiB. Linux and macOS use process groups.
+Windows currently stops the leader only. Job Objects, log rotation, policy
+for crash recovery, and uninterrupted process reload are outstanding.
+
+Linux tests verify that a live process survives state reopen and that a changed
+creation time prevents termination. Chromium exercises creation, log inspection,
+restart with the same upstream PID, viewer restrictions and explicit stop.

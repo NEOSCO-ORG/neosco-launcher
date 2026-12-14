@@ -12,6 +12,7 @@ import (
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
 	path := api + "environments/{key}/apps"
+	s.routes.HandleFunc("GET "+path+"/{app}/logs", s.protect(s.logs))
 	s.routes.HandleFunc("GET "+path, s.protect(s.applications))
 	s.routes.HandleFunc("POST "+path, s.global(s.saveApp))
 	s.routes.HandleFunc("POST "+path+"/{app}/{action}", s.protect(s.control))
@@ -76,14 +77,32 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	w.WriteHeader(204)
 }
+func (s *Server) logs(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	role := v.identity.Role(env)
+	if role != "admin" && role != "operator" {
+		denied(w)
+		return
+	}
+	content, err := s.host.Logs(env, r.PathValue("app"))
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	respond(w, 200, map[string]string{"text": content})
+}
 func appError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, hosting.ErrIdentity):
+		fail(w, 409, "identity", "Process identity could not be confirmed. Check the host before continuing.")
+	case errors.Is(err, hosting.ErrStart):
+		fail(w, 409, "startup", "Check the executable, reserved port, health endpoint and logs.")
 	case errors.Is(err, state.ErrDuplicate):
 		fail(w, 409, "duplicate", "This key is already in use.")
 	case errors.Is(err, state.ErrMissing):
 		fail(w, 404, "missing", "Check the environment and application key.")
 	case errors.Is(err, hosting.ErrConfiguration):
-		fail(w, 400, "settings", "Check the application key, public API URL and site directory. Choose an absolute path outside launcher state with a readable index.html.")
+		fail(w, 400, "settings", "Check the application key and absolute path. Sites need an index.html outside launcher state. Processes need an executable and health path.")
 	case errors.Is(err, state.ErrNoPorts):
 		fail(w, 409, "ports", "Environment port block is full.")
 	case errors.Is(err, hosting.ErrAction):

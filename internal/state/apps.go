@@ -7,12 +7,20 @@ import (
 )
 
 type Config struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
-	API  string `json:"api,omitempty"`
-	SPA  bool   `json:"spa,omitempty"`
+	Args   []string `json:"args,omitempty"`
+	Health string   `json:"health,omitempty"`
+	Kind   string   `json:"kind"`
+	Path   string   `json:"path"`
+	API    string   `json:"api,omitempty"`
+	SPA    bool     `json:"spa,omitempty"`
+}
+type Process struct {
+	PID        int
+	Started    int64
+	Executable string
 }
 type Application struct {
+	Process     Process `json:"-"`
 	Environment string  `json:"environment"`
 	Key         string  `json:"key"`
 	Port        int     `json:"port"`
@@ -25,7 +33,7 @@ func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key 
 func (s *Store) DataDir() string     { return s.vault.dir }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +42,7 @@ func (s *Store) Applications(env string) ([]Application, error) {
 	for rows.Next() {
 		var a Application
 		var desired, active string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance); err != nil {
+		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(desired), &a.Desired); err != nil {
@@ -102,7 +110,7 @@ func (s *Store) Transition(actor string, a Application, action string) error {
 			}
 			active = string(b)
 		}
-		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=? WHERE environment=? AND key=?", active, a.Maintenance, a.Environment, a.Key)
+		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=? WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.Environment, a.Key)
 		if err != nil {
 			return err
 		}

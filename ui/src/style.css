@@ -522,3 +522,20 @@ nav {
 .healthy {
   color: #087755;
 }
+textarea {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  resize: vertical;
+}
+.output {
+  background: #111e37;
+  color: #ebf2ff;
+  padding: 15px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 22rem;
+  overflow: auto;
+  border-radius: 8px;
+}

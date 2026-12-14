@@ -17,10 +17,11 @@ import (
 )
 
 type Host struct {
-	db      *state.Store
-	Address string
-	mu      sync.Mutex
-	routes  map[string]state.Application
+	db       *state.Store
+	Address  string
+	mu       sync.Mutex
+	routesMu sync.RWMutex
+	routes   map[string]state.Application
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
@@ -42,7 +43,13 @@ func New(db *state.Store, addr string) (*Host, error) {
 func (h *Host) Configure(actor, env, key string, c state.Config, create bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if c.Kind != "static" || !filepath.IsAbs(c.Path) {
+	if c.Kind == "process" {
+		if err := checkProcess(c); err != nil {
+			return err
+		}
+		return h.db.ConfigureApp(actor, env, key, c, create)
+	}
+	if len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
 	}
 	if c.API != "" {
@@ -68,37 +75,73 @@ func (h *Host) Change(actor, env, key, action string) error {
 		if a.Key != key {
 			continue
 		}
-		switch action {
-		case "start", "reload":
-			if (action == "start") != (a.Active == nil) {
+		if a.Desired.Kind == "process" {
+			switch action {
+			case "start":
+				if a.Active != nil || h.Address == "" {
+					return ErrAction
+				}
+				if err = h.start(actor, &a); err != nil {
+					return err
+				}
+			case "stop":
+				if a.Active == nil {
+					return ErrAction
+				}
+				if err = terminate(a.Process); err != nil {
+					return err
+				}
+				a.Process = state.Process{}
+				a.Active = nil
+				if err = h.db.Transition(actor, a, action); err != nil {
+					return err
+				}
+			case "hold", "resume":
+				if a.Active == nil || a.Maintenance == (action == "hold") || action == "resume" && !available(a) {
+					return ErrAction
+				}
+				a.Maintenance = action == "hold"
+				if err = h.db.Transition(actor, a, action); err != nil {
+					return err
+				}
+			default:
 				return ErrAction
 			}
-			if h.Address == "" {
+		} else {
+			switch action {
+			case "start", "reload":
+				if (action == "start") != (a.Active == nil) {
+					return ErrAction
+				}
+				if h.Address == "" {
+					return ErrAction
+				}
+				if err = h.ready(a.Desired); err != nil {
+					return err
+				}
+				a.Active = &a.Desired
+			case "stop":
+				if a.Active == nil {
+					return ErrAction
+				}
+				a.Active = nil
+			case "hold", "resume":
+				if a.Active == nil || a.Maintenance == (action == "hold") {
+					return ErrAction
+				}
+				if action == "resume" && h.ready(*a.Active) != nil {
+					return ErrConfiguration
+				}
+				a.Maintenance = action == "hold"
+			default:
 				return ErrAction
 			}
-			if err = h.ready(a.Desired); err != nil {
+			if err = h.db.Transition(actor, a, action); err != nil {
 				return err
 			}
-			a.Active = &a.Desired
-		case "stop":
-			if a.Active == nil {
-				return ErrAction
-			}
-			a.Active = nil
-		case "hold", "resume":
-			if a.Active == nil || a.Maintenance == (action == "hold") {
-				return ErrAction
-			}
-			if action == "resume" && h.ready(*a.Active) != nil {
-				return ErrConfiguration
-			}
-			a.Maintenance = action == "hold"
-		default:
-			return ErrAction
 		}
-		if err = h.db.Transition(actor, a, action); err != nil {
-			return err
-		}
+		h.routesMu.Lock()
+		defer h.routesMu.Unlock()
 		if a.Active == nil {
 			delete(h.routes, a.Prefix())
 		} else {
@@ -123,6 +166,9 @@ func (h *Host) ready(c state.Config) error {
 }
 
 func (h *Host) Healthy(a state.Application) bool {
+	if a.Active != nil && a.Active.Kind == "process" {
+		return h.Address != "" && available(a)
+	}
 	return a.Active != nil && h.Address != "" && h.ready(*a.Active) == nil
 }
 
@@ -183,9 +229,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefix := "/" + segments[0] + "/" + segments[1] + "/"
-	h.mu.Lock()
+	h.routesMu.RLock()
 	a, ok := h.routes[prefix]
-	h.mu.Unlock()
+	h.routesMu.RUnlock()
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -196,6 +242,10 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(segments) == 2 {
 		http.Redirect(w, r, prefix, http.StatusPermanentRedirect)
+		return
+	}
+	if a.Active.Kind == "process" {
+		proxy(w, r, a, segments[2])
 		return
 	}
 	if r.Method != "GET" && r.Method != "HEAD" {

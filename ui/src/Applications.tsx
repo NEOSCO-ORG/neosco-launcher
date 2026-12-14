@@ -1,10 +1,17 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
-type Config = { kind: string; path: string; api?: string; spa?: boolean };
+type Config = {
+  args?: string[];
+  health?: string;
+  kind: string;
+  path: string;
+  api?: string;
+  spa?: boolean;
+};
 type App = {
   key: string;
   prefix: string;
@@ -20,6 +27,7 @@ const endpoint = (env: Environment) => "environments/" + env.key + "/apps";
 const refresh = (env: Environment) =>
   queries.invalidateQueries({ queryKey: ["apps", env.key] });
 function Editor({ session, env, app }: Props & { app?: App }) {
+  const [kind, setKind] = useState(app?.kind ?? "static");
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useMutation({
     mutationFn: (form: FormData) =>
@@ -28,12 +36,22 @@ function Editor({ session, env, app }: Props & { app?: App }) {
         {
           create: !app,
           key: app?.key ?? form.get("key"),
-          config: {
-            kind: "static",
-            path: form.get("path"),
-            api: form.get("api"),
-            spa: form.has("spa"),
-          },
+          config:
+            kind === "process"
+              ? {
+                  kind,
+                  path: form.get("path"),
+                  health: form.get("health"),
+                  args: String(form.get("args") ?? "")
+                    .split(/\r?\n/)
+                    .filter(Boolean),
+                }
+              : {
+                  kind,
+                  path: form.get("path"),
+                  api: form.get("api"),
+                  spa: form.has("spa"),
+                },
         },
         session.csrf,
       ),
@@ -47,6 +65,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
       <button
         className={app ? "" : "primary"}
         onClick={() => {
+          setKind(app?.kind ?? "static");
           save.reset();
           dialog.current?.showModal();
         }}
@@ -72,7 +91,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
           }}
         >
           <div className="titlebar">
-            <h2>{app ? app.key : "New static site"}</h2>
+            <h2>{app ? app.key : "New application"}</h2>
             <button
               aria-label="Close"
               type="button"
@@ -93,37 +112,86 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               />
             </label>
           )}
-          <label>
-            Site directory
-            <input
-              required
-              name="path"
-              defaultValue={app?.desired?.path}
-              placeholder="Absolute path to the built site"
-            />
-          </label>
-          <p className="hint">
-            Choose a directory containing only public files and an index.html.
-          </p>
-          <label>
-            Public API URL (optional)
-            <input
-              name="api"
-              defaultValue={app?.desired?.api}
-              placeholder="/example/api/"
-            />
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              name="spa"
-              defaultChecked={app?.desired?.spa}
-            />
-            Serve index.html for deep links
-          </label>
+          {!app && (
+            <label>
+              Application type
+              <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="static">Static site</option>
+                <option value="process">HTTP process</option>
+              </select>
+            </label>
+          )}
+          {kind === "process" ? (
+            <>
+              <label>
+                Executable
+                <input
+                  required
+                  name="path"
+                  defaultValue={app?.desired?.path}
+                  placeholder="Absolute path to a trusted executable"
+                />
+              </label>
+              <label>
+                Arguments (one per line)
+                <textarea
+                  rows={3}
+                  name="args"
+                  defaultValue={app?.desired?.args?.join("\n")}
+                />
+              </label>
+              <p className="hint">
+                Runs as the launcher user. Use HOST and PORT or pass {"{port}"}{" "}
+                in an argument. Do not include secrets.
+              </p>
+              <label>
+                Health path
+                <input
+                  required
+                  name="health"
+                  defaultValue={app?.desired?.health ?? "/"}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              {" "}
+              <label>
+                Site directory
+                <input
+                  required
+                  name="path"
+                  defaultValue={app?.desired?.path}
+                  placeholder="Absolute path to the built site"
+                />
+              </label>
+              <p className="hint">
+                Choose a directory containing only public files and an
+                index.html.
+              </p>
+              <label>
+                Public API URL (optional)
+                <input
+                  name="api"
+                  defaultValue={app?.desired?.api}
+                  placeholder="/example/api/"
+                />
+              </label>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  name="spa"
+                  defaultChecked={app?.desired?.spa}
+                />
+                Serve index.html for deep links
+              </label>
+            </>
+          )}
           <p className="hint">
             {app?.running
-              ? "Changes take effect on reload."
+              ? kind === "process"
+                ? "Stop and start to apply these changes."
+                : "Changes take effect on reload."
               : "This application stays stopped until you start it."}
           </p>
           <Feedback error={save.error} />
@@ -136,6 +204,31 @@ function Editor({ session, env, app }: Props & { app?: App }) {
   );
 }
 
+function Logs({ env, app }: { env: Environment; app: App }) {
+  const [open, toggle] = useState(false);
+  const { data, error } = useQuery({
+    queryKey: ["logs", env.key, app.key],
+    queryFn: () =>
+      api<{ text: string }>(endpoint(env) + "/" + app.key + "/logs"),
+    enabled: open,
+    refetchInterval: open ? 3000 : false,
+    gcTime: 0,
+  });
+  return (
+    <div>
+      <button aria-expanded={open} onClick={() => toggle(!open)}>
+        {open ? "Hide logs" : "View logs"}
+      </button>
+      {open && (
+        <>
+          <p className="hint">Latest 64 KiB of standard output and errors</p>
+          <Feedback error={error} />
+          <pre className="output">{data?.text || "No output yet"}</pre>
+        </>
+      )}
+    </div>
+  );
+}
 function Item({
   app,
   env,
@@ -180,16 +273,21 @@ function Item({
             target="_blank"
             rel="noreferrer"
           >
-            Open site <ExternalLink size={14} />
+            {app.kind === "static" ? "Open site" : "Open application"}{" "}
+            <ExternalLink size={14} />
           </a>
         )}
       </div>
-      {app.pending && <p>Pending reload</p>}
+      {app.pending && (
+        <p>{app.kind === "process" ? "Pending restart" : "Pending reload"}</p>
+      )}
       <div className="flex gap-2 flex-wrap">
         {canControl &&
           (app.running ? (
             <>
-              {app.pending && change("reload", "Reload")}
+              {app.kind === "static" &&
+                app.pending &&
+                change("reload", "Reload")}
               {app.maintenance
                 ? change("resume", "Resume")
                 : change("hold", "Maintenance")}
@@ -201,6 +299,7 @@ function Item({
         {session.global && <Editor session={session} env={env} app={app} />}
       </div>
       <Feedback error={actions.error} />
+      {app.kind === "process" && canControl && <Logs env={env} app={app} />}
     </article>
   );
 }
@@ -234,8 +333,8 @@ export function Applications({
           <h2>No applications yet</h2>
           <p>
             {session.global
-              ? "Add a local site to publish it under this environment."
-              : "Ask a global administrator to add a site."}
+              ? "Add a local application to publish it under this environment."
+              : "Ask a global administrator to add an application."}
           </p>
         </div>
       )}

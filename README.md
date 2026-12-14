@@ -3,8 +3,8 @@
 Neosco Launcher is a self-hosted console for independent application environments.
 The first development build supports local administrator setup, sign-in, creating
 environments, assigning roles to users and reviewing the audit log. You can also serve
-local static applications, inspect health and enable maintenance. Process
-hosting, release deployment, remote access and installers are still on the roadmap.
+static applications and HTTP processes, inspect health and enable maintenance.
+Release deployment, remote access and installers are still on the roadmap.
 
 ## Run locally
 
@@ -58,6 +58,26 @@ other ports in that block if needed. Use the address it prints.
 The application listener defaults to `127.0.0.1:8080`. Set `NEOSCO_PUBLIC_PORT`
 to override it or use `0` for an available port. Keep ports 20000–29999 free
 for launcher use. An occupied application port leaves local management available.
+
+## Run a local HTTP process
+
+Select **HTTP process** when adding an application. Use an absolute executable
+path, one argument per line and a health path that returns a 2xx response.
+Use a trusted foreground application that listens on `HOST` and `PORT`.
+The launcher supplies `127.0.0.1` and an allocated port. The placeholder
+`{port}` also works inside arguments. The route strips the application prefix
+and forwards it as `X-Forwarded-Prefix`.
+
+Run the launcher under a dedicated unprivileged account. A global administrator
+can execute programs with that account's permissions. This is not a sandbox.
+The executable's parent directory is the working directory. Keep credentials
+out of arguments and application output. Operators can read the last 64 KiB of
+combined stdout and stderr. Check disk usage as these logs are not yet rotated.
+
+Use **Start** to run a process. A normal launcher restart leaves it running.
+The launcher checks process identity before proxying or stopping. Apply edited
+settings with **Stop** followed by **Start**, which interrupts traffic.
+On Windows use single-process applications until process-tree control is available.
 
 ## Development checks
 
