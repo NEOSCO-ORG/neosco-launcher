@@ -932,3 +932,14 @@ rejected. Portable exports include the group and imports validate and restore
 it. The console groups environment rows under headings and leaves ungrouped
 environments last. Tests cover validation, storage, rename preservation,
 permissions, audit, portable transfer round trips and the grouped console.
+
+## Application display names
+
+Schema 39 adds an optional presentation-only display name to applications,
+trimmed and limited to 80 characters with no control characters. Global
+administrators set or clear it at POST `environments/{key}/apps/{app}/label`;
+changes are audited as `application.label`. The application listing includes
+the name for authorized viewers, cards show it separately from the stable key
+heading, and portable export/import validates and preserves it. Tests cover
+validation, persistence, listing, audit, role checks, clearing, transfer round
+trips and the browser form.

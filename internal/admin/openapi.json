@@ -4507,6 +4507,76 @@
         "operationId": "setArtifactRetention"
       }
     },
+    "/environments/{key}/apps/{app}/label": {
+      "post": {
+        "summary": "Set or clear an application display name as a global administrator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 80
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Display name updated"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "labelApplication"
+      }
+    },
     "/environments/{key}/apps/{app}/delete": {
       "post": {
         "summary": "Stop and delete an application and its launcher-managed records as an environment administrator",
@@ -5146,6 +5216,11 @@
             "minimum": 1,
             "maximum": 50,
             "description": "Installed versions retained for explicit rollback. Defaults to 3."
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Optional presentation-only application display name. The internal key stays stable."
           }
         },
         "additionalProperties": false

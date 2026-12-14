@@ -946,3 +946,12 @@ last. The group is presentation-only and does not affect routing, ports,
 permissions or runtime behavior. Cloned, exported and imported environments
 keep the label. Environment administrators can rename an environment without
 changing its group.
+
+### Name an application for operators
+
+A global administrator can set an optional display name of up to 80
+characters in an application's **Display name** section. It appears on the
+application card and in portable environment exports and imports. The name is
+presentation-only: the internal key, public route, ports, permissions, secret
+references and deployment history remain unchanged. Leave the field empty to
+clear it.

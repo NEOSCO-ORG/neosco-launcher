@@ -6,17 +6,21 @@ import (
 	"unicode/utf8"
 )
 
-func ValidGroup(group string) bool {
-	if utf8.RuneCountInString(group) > 40 {
+func validLabel(label string, max int) bool {
+	if utf8.RuneCountInString(label) > max {
 		return false
 	}
-	for _, r := range group {
+	for _, r := range label {
 		if r < 32 || r == 127 {
 			return false
 		}
 	}
 	return true
 }
+
+func ValidGroup(group string) bool { return validLabel(group, 40) }
+
+func ValidDisplayName(name string) bool { return validLabel(name, 80) }
 
 type Identity struct {
 	TOTP     bool              `json:"totp"`

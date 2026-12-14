@@ -618,6 +618,16 @@ test("embedded console runs offline, protects setup and persists the environment
       const disposable = page.getByRole("article").filter({
         has: page.getByRole("heading", { name: "disposable", exact: true }),
       });
+      await disposable.getByText(/Display name · Not set/).click();
+      await disposable
+        .getByLabel("Display name (never used in routes)")
+        .fill("Disposable service");
+      await disposable
+        .getByRole("button", { name: "Save display name" })
+        .click();
+      await expect(
+        disposable.getByText("Disposable service", { exact: true }),
+      ).toBeVisible();
       await disposable
         .getByRole("button", { name: "Start", exact: true })
         .click();

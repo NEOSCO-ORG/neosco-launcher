@@ -37,6 +37,7 @@ type Route = {
   default: boolean;
 };
 type App = {
+  displayName?: string;
   desiredState: string;
   observedState: string;
   probe?: string;
@@ -700,6 +701,42 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
     </>
   );
 }
+function DisplayName({ env, app, session }: Props & { app: App }) {
+  const save = useMutation({
+    mutationFn: (name: string) =>
+      api(endpoint(env) + "/" + app.key + "/label", { name }, session.csrf),
+    onSuccess: () => refresh(env),
+  });
+  const name = app.displayName ?? "";
+  return (
+    <details>
+      <summary>Display name · {name || "Not set"}</summary>
+      <form
+        key={name}
+        onChange={() => save.reset()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(
+            String(new FormData(e.currentTarget).get("name") ?? "").trim(),
+          );
+        }}
+      >
+        <label>
+          Display name (never used in routes)
+          <input name="name" maxLength={80} defaultValue={name} />
+        </label>
+        <p className="hint">
+          Presentation only. The internal key {app.key}, routes, ports,
+          permissions and retained releases stay unchanged. Leave empty to
+          clear.
+        </p>
+        <Feedback error={save.error} />
+        <button disabled={save.isPending}>Save display name</button>
+        {save.isSuccess && <small role="status">Display name saved</small>}
+      </form>
+    </details>
+  );
+}
 function Retention({ env, app, session }: Props & { app: App }) {
   const retain = app.retainArtifacts ?? 3;
   const save = useMutation({
@@ -937,6 +974,7 @@ function Item({
           {applicationStatus(app, paused)}
         </strong>
       </div>
+      {app.displayName && <p className="hint">{app.displayName}</p>}
       <small>
         {app.version ? "Package" : "Local"} ·{" "}
         {app.kind === "static"
@@ -1137,6 +1175,7 @@ function Item({
       {session.global && app.retainArtifacts && (
         <Retention env={env} app={app} session={session} />
       )}
+      {session.global && <DisplayName env={env} app={app} session={session} />}
       {session.global && app.history && (
         <details>
           <summary>Deployment history</summary>

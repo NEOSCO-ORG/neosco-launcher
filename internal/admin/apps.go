@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
@@ -26,6 +27,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/runtime", s.global(s.setRuntime))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/retention", s.global(s.retention))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/delete", s.protect(s.deleteApplication))
+	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/label", s.global(s.labelApplication))
 	s.handleAPI("POST "+api+"environments/{key}/maintenance", s.protect(s.maintenanceWindow))
 	s.handleAPI("GET "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("POST "+api+"traffic/bans", s.protect(s.trafficBans))
@@ -76,7 +78,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			desiredState = "running"
 		}
 		healthy := s.host.Healthy(a)
-		row := map[string]any{"observedState": s.host.Observed(a, healthy), "desiredState": desiredState, "scheduled": scheduled, "waiting": waiting, "statusVisible": a.StatusVisible, "route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": healthy, "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
+		row := map[string]any{"observedState": s.host.Observed(a, healthy), "desiredState": desiredState, "scheduled": scheduled, "waiting": waiting, "statusVisible": a.StatusVisible, "route": appRoute, "key": a.Key, "displayName": a.DisplayName, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": healthy, "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
 		if s.host.TLS.Allows(appRoute.Domain) {
 			row["tlsDomain"] = appRoute.Domain
 		} else if s.host.TLS.Allows(environmentRoute.Domain) {
@@ -435,6 +437,23 @@ func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request, v ses
 		}
 	}()
 	if err = s.host.DeleteEnvironment(v.user, env, req.Confirm); err != nil {
+		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) labelApplication(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct{ Name string }
+	if !decode(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if !state.ValidDisplayName(name) {
+		fail(w, 400, "label", "Enter an optional display name of up to 80 characters.")
+		return
+	}
+	if err := s.db.SetDisplayName(v.user, r.PathValue("key"), r.PathValue("app"), name); err != nil {
 		appError(w, err)
 		return
 	}

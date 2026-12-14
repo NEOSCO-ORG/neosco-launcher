@@ -21,17 +21,18 @@ type Portable struct {
 	Apps       []Definition `json:"apps"`
 }
 type Definition struct {
-	Logging  *LogPolicy `json:"logging,omitempty"`
-	Key      string     `json:"key"`
-	Alias    string     `json:"alias"`
-	Default  bool       `json:"default"`
-	Kind     string     `json:"kind"`
-	SPA      bool       `json:"spa,omitempty"`
-	Args     []string   `json:"args,omitempty"`
-	Probe    string     `json:"probe,omitempty"`
-	Health   string     `json:"health,omitempty"`
-	Parallel bool       `json:"parallel,omitempty"`
-	Secrets  []string   `json:"secrets,omitempty"`
+	Logging     *LogPolicy `json:"logging,omitempty"`
+	Key         string     `json:"key"`
+	DisplayName string     `json:"displayName,omitempty"`
+	Alias       string     `json:"alias"`
+	Default     bool       `json:"default"`
+	Kind        string     `json:"kind"`
+	SPA         bool       `json:"spa,omitempty"`
+	Args        []string   `json:"args,omitempty"`
+	Probe       string     `json:"probe,omitempty"`
+	Health      string     `json:"health,omitempty"`
+	Parallel    bool       `json:"parallel,omitempty"`
+	Secrets     []string   `json:"secrets,omitempty"`
 }
 type Placeholder struct {
 	App  string `json:"app"`
@@ -95,7 +96,7 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 				secrets[f.App] = append(secrets[f.App], f.Name)
 			}
 		}
-		rows, err := tx.Query(`SELECT a.key,r.alias,r.fallback,a.desired FROM applications a JOIN routing r ON r.environment=a.environment AND r.app=a.key WHERE a.environment=? ORDER BY a.key`, key)
+		rows, err := tx.Query(`SELECT a.key,a.display_name,r.alias,r.fallback,a.desired FROM applications a JOIN routing r ON r.environment=a.environment AND r.app=a.key WHERE a.environment=? ORDER BY a.key`, key)
 		if err != nil {
 			return err
 		}
@@ -103,7 +104,7 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 		for rows.Next() {
 			var item Definition
 			var raw string
-			if err = rows.Scan(&item.Key, &item.Alias, &item.Default, &raw); err != nil {
+			if err = rows.Scan(&item.Key, &item.DisplayName, &item.Alias, &item.Default, &raw); err != nil {
 				return err
 			}
 			var c Config
@@ -135,7 +136,7 @@ func (p Portable) validate() error {
 	}
 	fallback := false
 	for _, d := range p.Apps {
-		if !portableKey.MatchString(d.Key) || !portableKey.MatchString(d.Alias) || d.Alias == "neosco-launcher" || fallback && d.Default {
+		if !portableKey.MatchString(d.Key) || !portableKey.MatchString(d.Alias) || d.Alias == "neosco-launcher" || fallback && d.Default || !ValidDisplayName(d.DisplayName) {
 			return ErrInvalid
 		}
 		if reserved[d.Key] != "" || reserved[d.Alias] != "" {
@@ -203,6 +204,9 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 				return ErrInvalid
 			}
 			if err = insertApp(tx, p.Key, item.Key, string(raw)); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("UPDATE applications SET display_name=? WHERE environment=? AND key=?", item.DisplayName, p.Key, item.Key); err != nil {
 				return err
 			}
 			if _, err = tx.Exec("UPDATE routing SET alias=?,fallback=? WHERE environment=? AND app=?", item.Alias, item.Default, p.Key, item.Key); err != nil {
