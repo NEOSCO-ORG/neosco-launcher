@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/netip"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +19,9 @@ import (
 )
 
 type Settings struct {
+	AllowedPaths   []string `json:"allowedPaths"`
+	AllowCountries []string `json:"allowCountries"`
+	DenyCountries  []string `json:"denyCountries"`
 	PathLimits     []string `json:"pathLimits"`
 	Bypass         []string `json:"maintenanceBypass"`
 	InFlight       int      `json:"inFlight"`
@@ -60,6 +62,8 @@ type Sample struct {
 	Path      string `json:"path"`
 }
 type View struct {
+	Country      CountryStatus `json:"country"`
+	CountryMatch string        `json:"countryMatch,omitempty"`
 	MatchedLimit string        `json:"matchedLimit,omitempty"`
 	Settings     Patch         `json:"settings"`
 	Inherited    Settings      `json:"inherited"`
@@ -72,6 +76,7 @@ type View struct {
 }
 
 type Engine struct {
+	countries  countries
 	Pages      Pages
 	concurrent concurrency
 	bans       bans
@@ -89,16 +94,17 @@ type policy struct {
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
-	paths                        []func(string) bool
+	paths                        []pathMatcher
+	allowedPaths                 []pathMatcher
 	rateScope                    string
 }
 
 var ErrRevision = errors.New("policy changed, inspect it again")
-var ErrPolicy = errors.New("check the address ranges, methods, path rules and limits")
+var ErrPolicy = errors.New("check the address ranges, country codes, methods, path rules and limits")
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -109,6 +115,7 @@ func New(db *state.Store) (*Engine, error) {
 	if err = e.Pages.load(db); err != nil {
 		return nil, err
 	}
+	e.loadCountries()
 	return e, e.loadBans(time.Now())
 }
 func scope(env, app string) string {
@@ -170,30 +177,17 @@ func compile(s Settings) (*policy, error) {
 			return nil, ErrPolicy
 		}
 	}
-	for _, rule := range s.Paths {
-		kind, expr, ok := strings.Cut(rule, ":")
-		if !ok || len(expr) == 0 || len(expr) > 256 {
-			return nil, ErrPolicy
-		}
-		switch kind {
-		case "prefix":
-			if expr[0] != '/' {
+	if p.paths, err = compilePaths(s.Paths); err != nil {
+		return nil, err
+	}
+	if p.allowedPaths, err = compilePaths(s.AllowedPaths); err != nil {
+		return nil, err
+	}
+	for _, list := range [][]string{s.AllowCountries, s.DenyCountries} {
+		for _, code := range list {
+			if !countryCode(code) {
 				return nil, ErrPolicy
 			}
-			p.paths = append(p.paths, func(v string) bool { return strings.HasPrefix(v, expr) })
-		case "glob":
-			if _, err = path.Match(expr, ""); err != nil || expr[0] != '/' {
-				return nil, ErrPolicy
-			}
-			p.paths = append(p.paths, func(v string) bool { ok, _ := path.Match(expr, v); return ok })
-		case "regex":
-			re, err := regexp.Compile(expr)
-			if err != nil {
-				return nil, ErrPolicy
-			}
-			p.paths = append(p.paths, re.MatchString)
-		default:
-			return nil, ErrPolicy
 		}
 	}
 	return p, nil
@@ -265,6 +259,9 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return p, v
 }
 func weaker(old, next Settings) bool {
+	if len(old.AllowedPaths) > 0 && !slices.Equal(old.AllowedPaths, next.AllowedPaths) || len(old.AllowCountries) > 0 && !slices.Equal(old.AllowCountries, next.AllowCountries) {
+		return true
+	}
 	if !slices.Equal(old.Bypass, next.Bypass) || len(old.PathLimits) > 0 && !slices.Equal(old.PathLimits, next.PathLimits) {
 		return true
 	}
@@ -277,7 +274,7 @@ func weaker(old, next Settings) bool {
 	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
 		return true
 	}
-	for _, entry := range []struct{ a, b []string }{{old.Deny, next.Deny}, {old.Paths, next.Paths}, {next.Trusted, old.Trusted}} {
+	for _, entry := range []struct{ a, b []string }{{old.DenyCountries, next.DenyCountries}, {old.Deny, next.Deny}, {old.Paths, next.Paths}, {next.Trusted, old.Trusted}} {
 		for _, v := range entry.a {
 			if !slices.Contains(entry.b, v) {
 				return true
@@ -360,12 +357,14 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		}
 	}
 	v.Routes = affected
+	v.Country = e.CountryStatus()
 	if sample := input.Sample; sample != nil {
 		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
 		}
 		var ip netip.Addr
 		ip, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
+		v.Decision, v.CountryMatch = e.countryDecision(p, ip, v.Decision)
 		if e.blocked(banKey{input.Environment, input.App, ip.String()}, time.Now()) > 0 {
 			v.Decision = "temporary ban"
 		}

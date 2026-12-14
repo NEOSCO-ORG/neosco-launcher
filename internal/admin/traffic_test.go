@@ -23,6 +23,7 @@ func TestPolicyAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.WithHost(host)
+	request(t, s, "traffic/countries", "{}", owner, csrf, 200)
 	var view traffic.View
 	inspect := `{"action":"inspect"}`
 	body := request(t, s, "traffic", inspect, owner, csrf, 200)
@@ -34,6 +35,7 @@ func TestPolicyAuthorization(t *testing.T) {
 		pass := rand.Text()
 		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, csrf, 204)
 		user, token := signIn(t, s, role, pass, "")
+		request(t, s, "traffic/countries", "{}", user, token, 403)
 		request(t, s, "traffic", inspect, user, token, 403)
 		request(t, s, "traffic", `{"action":"inspect","environment":"other"}`, user, token, 403)
 		want := 403

@@ -119,3 +119,14 @@ func (s *Server) errorPages(w http.ResponseWriter, r *http.Request, v session) {
 		appError(w, err)
 	}
 }
+
+func (s *Server) reloadCountries(w http.ResponseWriter, r *http.Request, v session) {
+	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	if err := s.host.Traffic.ReloadCountries(v.user); err != nil {
+		appError(w, err)
+		return
+	}
+	respond(w, 200, s.host.Traffic.CountryStatus())
+}

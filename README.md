@@ -619,3 +619,33 @@ counts addresses separately. The overall requests-per-minute policy still
 applies, including when shared across an environment. Preview a sample path
 before applying a change. An explicit empty list disables inherited path
 limits. Counters reset on minute boundaries and on engine restart.
+
+### Restrict paths and countries
+
+In **SecOps → Security rules**, enter one rule per line under **Allowed
+paths** or **Denied paths**. Prefix, glob and regular expression rules accept
+an optional uppercase method, for example `GET prefix:/reports/` or
+`POST regex:^/submit$`. An empty allow list permits any path. With a nonempty
+list, each request must match an entry, including its method when specified.
+Denials take precedence. Preview with the method, path and peer address.
+
+Country filtering is optional and local. Supply your own unquoted
+`geoip.csv` in the launcher's private data directory. The optional header
+and sample below use documentation networks and illustrative assignments.
+
+```csv
+network,country
+192.0.2.0/24,CA
+2001:db8::/32,DE
+```
+
+Use canonical CIDRs and uppercase two-letter country codes. More specific
+networks win. Limit the file to 64 MiB and one million unique networks.
+A global administrator can reload it from SecOps. A failed reload keeps
+the previous data in memory. If no valid file is available at startup,
+country checks are skipped and the other rules stay active.
+
+Choose allowed or denied countries per policy. With data loaded, an allow
+list rejects unmapped addresses. Denials take priority. Configure trusted
+proxies before relying on geographic decisions. No client address leaves
+the launcher for this lookup.

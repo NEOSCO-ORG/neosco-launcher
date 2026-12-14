@@ -49,13 +49,25 @@ const fields = {
     "Denied addresses",
     "One IP or CIDR per line. Denials take precedence.",
   ],
+  allowCountries: [
+    "Allowed countries",
+    "One uppercase two-letter country code per line. A nonempty list also denies unmapped addresses when local data is loaded.",
+  ],
+  denyCountries: [
+    "Denied countries",
+    "One uppercase two-letter country code per line. Denials take priority.",
+  ],
+  allowedPaths: [
+    "Allowed paths",
+    "If set, every request must match one entry. Use prefix:/assets/, GET glob:/files/* or POST regex:^/submit$. Denied paths take priority.",
+  ],
   methods: [
     "Allowed methods",
     "One uppercase method per line. An empty list permits all methods.",
   ],
   paths: [
     "Denied paths",
-    "One rule per line, relative to the app root. Use prefix:/private, glob:/*.tmp or regex:^/draft$.",
+    "One rule per line, relative to the app root. Use prefix:/private, glob:/*.tmp or DELETE regex:^/draft$.",
   ],
   maintenanceBypass: [
     "Scheduled maintenance exceptions",
@@ -113,6 +125,8 @@ type View = {
   warning: string;
   decision: string;
   matchedLimit?: string;
+  country: { networks: number; failed: boolean };
+  countryMatch?: string;
   routes: Route[];
 };
 type Props = { session: Session; environments: Environment[] };
@@ -149,6 +163,13 @@ function Editor({
     view: View;
   }>();
   const [saved, mark] = useState(false);
+  const reload = useMutation({
+    mutationFn: () => api("traffic/countries", {}, session.csrf),
+    onSuccess: async () => {
+      stage(undefined);
+      await queries.invalidateQueries({ queryKey: ["traffic"] });
+    },
+  });
   const edit = useMutation({
     mutationFn: async (form: FormData | null) => {
       if (!form && draft) {
@@ -221,6 +242,37 @@ function Editor({
         Only checked settings override the parent policy. Clear a checkbox to
         restore inheritance.
       </p>
+      <div className="release">
+        <strong>Local country data</strong>
+        <span>
+          {current.country.networks
+            ? current.country.networks.toLocaleString() +
+              (current.country.networks === 1
+                ? " network loaded."
+                : " networks loaded.")
+            : "No networks loaded. Only country checks are skipped."}
+        </span>
+        {current.country.failed && (
+          <p role="alert">
+            Could not load geoip.csv.{" "}
+            {current.country.networks
+              ? "The previous data remains active."
+              : "Check the file format and permissions."}
+          </p>
+        )}
+        {session.global && (
+          <div>
+            <button
+              type="button"
+              disabled={reload.isPending || edit.isPending}
+              onClick={() => reload.mutate()}
+            >
+              Reload country data
+            </button>
+          </div>
+        )}
+        <Feedback error={reload.error} />
+      </div>
       {current.invalid && <p role="alert">{current.warning}</p>}
       <fieldset disabled={edit.isPending} className="policy-fields">
         {(Object.keys(fields) as Key[])
@@ -328,6 +380,7 @@ function Editor({
       {draft && (
         <section className="release">
           <strong role="status">Sample decision · {draft.view.decision}</strong>
+          {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
           {draft.view.matchedLimit && (
             <span>Path limit · {draft.view.matchedLimit}</span>
           )}

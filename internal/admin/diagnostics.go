@@ -143,6 +143,12 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 	} else if bot.Status != "off" {
 		checks = append(checks, check("Telegram receiver", bot.Status == "connected", "Most recent poll succeeded.", "Review polling status in Alerts. Check connectivity and resolve any receiver conflict."))
 	}
+	country := s.host.Traffic.CountryStatus()
+	if country.Networks == 0 && !country.Failed {
+		checks = append(checks, diagnostic{Name: "Country data", Status: "inactive", Detail: "No geoip.csv loaded. Country checks are skipped."})
+	} else {
+		checks = append(checks, check("Country data", !country.Failed, fmt.Sprintf("%d local networks loaded.", country.Networks), "Check geoip.csv for duplicate CIDRs or invalid country codes and reload it in SecOps."))
+	}
 	if export := s.host.Telemetry.Status(); export.State != "off" {
 		if export.State == "pending" {
 			checks = append(checks, diagnostic{Name: "OTLP collector", Status: "unchecked", Detail: "Waiting for the first export."})

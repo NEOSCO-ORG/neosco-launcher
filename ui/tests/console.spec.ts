@@ -169,6 +169,13 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       await expect(page.getByText("Ports 20016–20031")).toBeVisible();
       await page.getByRole("button", { name: "SecOps" }).click();
+      await expect(page.getByText(/No networks loaded/)).toBeVisible();
+      await writeFile(
+        join(env.NEOSCO_DATA_DIR, "geoip.csv"),
+        "192.0.2.0/24,CA\n",
+      );
+      await page.getByRole("button", { name: "Reload country data" }).click();
+      await expect(page.getByText(/1 network loaded/)).toBeVisible();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await page.getByRole("button", { name: "Error pages" }).click();
       await page.getByLabel("HTML template").fill("é".repeat(4097));
@@ -211,8 +218,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Apply policy" }).click();
       await expect(page.getByText("Policy saved")).toBeVisible();
       await page.getByRole("checkbox", { name: "Denied addresses" }).uncheck();
+      await page.getByRole("checkbox", { name: "Allowed countries" }).check();
+      await page.getByLabel("Allowed countries override").fill("CA");
       await page.getByRole("button", { name: "Preview rules" }).click();
       await expect(page.getByText("Sample decision · allowed")).toBeVisible();
+      await expect(page.getByText("Local country match · CA")).toBeVisible();
+      await page.getByRole("checkbox", { name: "Allowed countries" }).uncheck();
+      await page.getByRole("button", { name: "Preview rules" }).click();
       await page.getByRole("button", { name: "Apply policy" }).click();
       await expect(page.getByText("Policy saved")).toBeVisible();
       await page

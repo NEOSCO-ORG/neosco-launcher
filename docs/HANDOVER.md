@@ -628,3 +628,14 @@ for sign-in, setup and authenticator operations independently of public policy.
 
 Tests cover prefix specificity, isolation, combined quotas, reset, invalid
 rules, inherited overrides and a console preview without consuming budget.
+
+## Path admission and local country data
+
+Path allow and deny lists support optional HTTP methods. Country filtering
+uses local IPv4 and IPv6 CIDRs with longest-prefix matching. A global reload
+publishes a validated snapshot atomically. Diagnostics and SecOps report
+missing or invalid data and whether a previous snapshot remains active.
+The operator supplies the data file. It is outside the SQLite recovery
+bundle. Tests cover method and path combinations, trusted proxy resolution,
+unmapped addresses, overlapping networks, corrupt reloads and startup
+without data.

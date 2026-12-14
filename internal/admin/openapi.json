@@ -2554,6 +2554,20 @@
                     },
                     "matchedLimit": {
                       "type": "string"
+                    },
+                    "countryMatch": {
+                      "type": "string"
+                    },
+                    "country": {
+                      "type": "object",
+                      "properties": {
+                        "networks": {
+                          "type": "integer"
+                        },
+                        "failed": {
+                          "type": "boolean"
+                        }
+                      }
                     }
                   }
                 }
@@ -3651,6 +3665,66 @@
         },
         "operationId": "postTelemetry"
       }
+    },
+    "/traffic/countries": {
+      "post": {
+        "summary": "Reload local country data as global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Current country data and reload result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "networks": {
+                      "type": "integer"
+                    },
+                    "failed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "reloadCountries"
+      }
     }
   },
   "components": {
@@ -4424,6 +4498,24 @@
               "type": "string"
             },
             "description": "One count and canonical application path per item. Longest path segment match per application and address each minute."
+          },
+          "allowedPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "denyCountries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowCountries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

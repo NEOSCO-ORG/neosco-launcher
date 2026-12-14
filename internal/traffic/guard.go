@@ -63,10 +63,8 @@ func (p *policy) admit(peer, forwarded, method, path string, urlSize int, bodySi
 	case len(p.Methods) > 0 && !slices.Contains(p.Methods, method):
 		return ip, "method restriction"
 	}
-	for _, match := range p.paths {
-		if match(path) {
-			return ip, "path restriction"
-		}
+	if !p.permits(method, path) {
+		return ip, "path restriction"
 	}
 	return ip, "allowed"
 }
@@ -89,6 +87,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			w.Header().Set("Retry-After", strconv.FormatInt(remaining, 10))
 		}
 	}
+	decision, _ = e.countryDecision(p, ip, decision)
 	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
 	defer func() { e.history.record(event, ip, time.Now()) }()
 	reject := func(code int, reason string) *Admission {
