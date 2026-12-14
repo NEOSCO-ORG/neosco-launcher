@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 type Config struct {
@@ -12,6 +13,7 @@ type Config struct {
 	Parallel        bool     `json:"parallel,omitempty"`
 	Release         *Release `json:"release,omitempty"`
 	Args            []string `json:"args,omitempty"`
+	Probe           string   `json:"probe,omitempty"`
 	Health          string   `json:"health,omitempty"`
 	Kind            string   `json:"kind"`
 	Path            string   `json:"path"`
@@ -172,4 +174,16 @@ func (s *Store) SetExecutable(actor, env, key, path string) error {
 		}
 		return nil
 	})
+}
+
+// ValidProbe keeps older path-only application definitions on HTTP.
+func ValidProbe(mode, path string) bool {
+	switch mode {
+	case "", "http":
+		return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && !strings.ContainsAny(path, "\\?#\r\n ")
+	case "tcp", "process":
+		return path == ""
+	default:
+		return false
+	}
 }

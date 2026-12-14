@@ -52,7 +52,21 @@ func alive(p state.Process) bool {
 	return err == nil && p == got
 }
 func available(a state.Application) bool {
-	if !alive(a.Process) {
+	if a.Active == nil || !alive(a.Process) {
+		return false
+	}
+	switch a.Active.Probe {
+	case "process":
+		return true
+	case "tcp":
+		conn, err := net.DialTimeout("tcp4", target(a.Process.Port), 500*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		conn.Close()
+		return true
+	case "", "http":
+	default:
 		return false
 	}
 	r, err := probe.Get("http://" + target(a.Process.Port) + a.Active.Health)
@@ -71,7 +85,7 @@ func checkProcess(c state.Config) error {
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
 		return ErrConfiguration
 	}
-	if !strings.HasPrefix(c.Health, "/") || strings.HasPrefix(c.Health, "//") || strings.ContainsAny(c.Health, "\\?#\r\n ") {
+	if !state.ValidProbe(c.Probe, c.Health) {
 		return ErrConfiguration
 	}
 	for _, arg := range c.Args {
@@ -263,6 +277,15 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 	if err = h.db.StageProcess(actor, *a, "spawn"); err != nil {
 		cmd.Process.Kill()
 		return err
+	}
+	// A worker has no listening socket to signal startup. Reject fast exits
+	// before replacing an existing worker or marking this one active.
+	if a.Active.Probe == "process" {
+		select {
+		case <-done:
+			return ErrStart
+		case <-time.After(time.Second):
+		}
 	}
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {

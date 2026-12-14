@@ -15,6 +15,7 @@ type Config = {
   parallel?: boolean;
   release?: Approval;
   args?: string[];
+  probe?: string;
   health?: string;
   kind: string;
   path: string;
@@ -30,6 +31,7 @@ type Route = {
   default: boolean;
 };
 type App = {
+  probe?: string;
   supervision?: Policy;
   recovery?: Recovery;
   portReady: boolean;
@@ -173,6 +175,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
   );
 }
 function Editor({ session, env, app }: Props & { app?: App }) {
+  const [probe, setProbe] = useState(app?.desired?.probe || "http");
   const [kind, setKind] = useState(app?.kind ?? "static");
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useMutation({
@@ -187,7 +190,8 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               ? {
                   kind,
                   path: form.get("path"),
-                  health: form.get("health"),
+                  probe,
+                  health: form.get("health") ?? "",
                   parallel: form.has("parallel"),
                   args: String(form.get("args") ?? "")
                     .split(/\r?\n/)
@@ -213,6 +217,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
         className={app ? "" : "primary"}
         onClick={() => {
           setKind(app?.kind ?? "static");
+          setProbe(app?.desired?.probe || "http");
           save.reset();
           dialog.current?.showModal();
         }}
@@ -264,7 +269,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               Application type
               <select value={kind} onChange={(e) => setKind(e.target.value)}>
                 <option value="static">Static site</option>
-                <option value="process">HTTP process</option>
+                <option value="process">Process</option>
               </select>
             </label>
           )}
@@ -286,13 +291,34 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                 sources. Do not include secrets.
               </p>
               <label>
-                Health path
-                <input
-                  required
-                  name="health"
-                  defaultValue={app?.desired?.health ?? "/"}
-                />
+                Health check
+                <select
+                  value={probe}
+                  onChange={(e) => setProbe(e.target.value)}
+                >
+                  <option value="http">HTTP response</option>
+                  <option value="tcp">TCP connection</option>
+                  <option value="process">
+                    Process only · background worker
+                  </option>
+                </select>
               </label>
+              {probe === "http" ? (
+                <label>
+                  Health path
+                  <input
+                    required
+                    name="health"
+                    defaultValue={app?.desired?.health || "/"}
+                  />
+                </label>
+              ) : (
+                <p className="hint">
+                  {probe === "tcp"
+                    ? "Checks that the port accepts connections. Public requests still use HTTP."
+                    : "Checks process identity only. Workers do not serve public requests."}
+                </p>
+              )}
               <label className="toggle">
                 <input
                   type="checkbox"
@@ -562,51 +588,56 @@ function Item({
                     : "Unavailable"}
         </strong>
       </div>
-      <div className="flex gap-2 items-center">
-        <code>{app.prefix}</code>
-        {app.route.domain && <code>{app.route.domain}</code>}
-        {app.route.default && <small>Default</small>}
-        {app.route.port > 0 &&
-          (app.portReady ? (
-            app.running && (!automatic || appDomain) ? (
-              <a
-                href={
-                  (secure ? "https://" : "http://") +
-                  (automatic ? app.tlsDomain + ":" : "127.0.0.1:") +
-                  app.route.port +
-                  "/"
-                }
-                target="_blank"
-                rel="noreferrer"
-              >
-                Port {app.route.port}
-                <ExternalLink size={14} />
-              </a>
+      {app.probe === "process" ? (
+        <small>Background worker · No public route</small>
+      ) : (
+        <div className="flex gap-2 items-center">
+          <code>{app.prefix}</code>
+          {app.route.domain && <code>{app.route.domain}</code>}
+          {app.route.default && <small>Default</small>}
+          {app.route.port > 0 &&
+            (app.portReady ? (
+              app.running && (!automatic || appDomain) ? (
+                <a
+                  href={
+                    (secure ? "https://" : "http://") +
+                    (automatic ? app.tlsDomain + ":" : "127.0.0.1:") +
+                    app.route.port +
+                    "/"
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Port {app.route.port}
+                  <ExternalLink size={14} />
+                </a>
+              ) : (
+                <small>Port {app.route.port}</small>
+              )
             ) : (
-              <small>Port {app.route.port}</small>
-            )
-          ) : (
+              <span role="alert">
+                Port {app.route.port} unavailable. Save the route to retry.
+              </span>
+            ))}
+          {automatic && !publicURL && (
             <span role="alert">
-              Port {app.route.port} unavailable. Save the route to retry.
+              Assign an approved TLS hostname to this application or
+              environment.
             </span>
-          ))}
-        {automatic && !publicURL && (
-          <span role="alert">
-            Assign an approved TLS hostname to this application or environment.
-          </span>
-        )}
-        {automatic && app.route.port > 0 && !appDomain && (
-          <span role="alert">
-            The dedicated port needs an approved application hostname.
-          </span>
-        )}
-        {app.running && address && publicURL && (
-          <a href={publicURL} target="_blank" rel="noreferrer">
-            {app.kind === "static" ? "Open site" : "Open application"}{" "}
-            <ExternalLink size={14} />
-          </a>
-        )}
-      </div>
+          )}
+          {automatic && app.route.port > 0 && !appDomain && (
+            <span role="alert">
+              The dedicated port needs an approved application hostname.
+            </span>
+          )}
+          {app.running && address && publicURL && (
+            <a href={publicURL} target="_blank" rel="noreferrer">
+              {app.kind === "static" ? "Open site" : "Open application"}{" "}
+              <ExternalLink size={14} />
+            </a>
+          )}
+        </div>
+      )}{" "}
       {app.recovery?.blocked ? (
         <p role="alert">
           Crash loop · Automatic restarts paused after {app.recovery.attempts}{" "}

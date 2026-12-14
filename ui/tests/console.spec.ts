@@ -366,6 +366,10 @@ test("embedded console runs offline, protects setup and persists the environment
         editor.getByLabel("Executable", { exact: true }),
       ).toHaveValue(process.execPath);
       await editor.getByLabel("Safe to run two instances at once").check();
+      await editor.getByLabel("Health check").selectOption("process");
+      await expect(editor.getByText(/Workers do not serve/)).toBeVisible();
+      await editor.getByLabel("Health check").selectOption("tcp");
+      await expect(editor.getByLabel("Health path")).toHaveCount(0);
       await editor.getByLabel("Arguments").fill(fixture);
       await editor.getByRole("button", { name: "Create application" }).click();
       const service = page

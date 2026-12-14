@@ -67,7 +67,7 @@ integers inside `compatibility`. The operator supplies the data schema version
 and confirms connection setup for each operation, including rollback.
 Set `compatibility.parallel` to true only if concurrent instances are safe.
 A process package must contain each file named by a `{release}/` argument.
-The operator controls the executable, arguments and HTTP readiness path.
+The operator controls the executable, arguments and health check. Choose HTTP for response checks, TCP for listener readiness or process identity for a background worker.
 See the [operator workflow](../README.md#deploy-a-process-package).
 
 ## Configuration and runtimes

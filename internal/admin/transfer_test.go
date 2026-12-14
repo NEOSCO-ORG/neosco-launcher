@@ -26,7 +26,7 @@ func TestEnvironmentTransfer(t *testing.T) {
 	request(t, s, "environments", `{"key":"lab","name":"Lab","stableOnly":true}`, owner, csrf, 201)
 	token, secret, shared := rand.Text(), rand.Text(), rand.Text()
 	check(s.db.SetSource("owner", "lab", "builds", "https://source.example.test", token))
-	cfg := state.Config{Kind: "process", Path: "local-path", Parallel: true, Health: "/ready", Args: []string{"{release}/start"}, Package: "release-test", Release: &state.Release{Source: "builds", Repository: "restricted"}}
+	cfg := state.Config{Kind: "process", Path: "local-path", Parallel: true, Probe: "tcp", Args: []string{"{release}/start"}, Package: "release-test", Release: &state.Release{Source: "builds", Repository: "restricted"}}
 	check(s.db.ConfigureApp("owner", "lab", "api", cfg, true))
 	check(s.db.SetSecret("owner", "lab", "api", "APP_DB", secret, false))
 	check(s.db.SaveShared("owner", state.SharedChange{Name: "API_KEY", Value: shared, Environments: []string{"lab"}}))
@@ -55,10 +55,12 @@ func TestEnvironmentTransfer(t *testing.T) {
 	request(t, s, dest, strings.Replace(serialize(), `"kind":"process"`, `"kind":"process","path":"unsafe"`, 1), owner, csrf, 400)
 	request(t, s, dest, strings.Replace(serialize(), "APP_DB", "PATH", 1), owner, csrf, 400)
 	request(t, s, dest, strings.Replace(serialize(), "portal", "api", 1), owner, csrf, 409)
+	request(t, s, dest, strings.Replace(serialize(), `"probe":"tcp"`, `"probe":"tcp","health":"/"`, 1), owner, csrf, 400)
+	request(t, s, dest, strings.Replace(serialize(), `"probe":"tcp"`, `"probe":"unknown"`, 1), owner, csrf, 400)
 	request(t, s, dest, serialize(), owner, csrf, 201)
 	apps, err := s.db.Applications("copy")
 	check(err)
-	if len(apps) != 2 || apps[0].Port != 20032 || apps[1].Port != 20033 || !apps[0].Desired.Parallel || !apps[1].Desired.SPA {
+	if len(apps) != 2 || apps[0].Port != 20032 || apps[1].Port != 20033 || apps[0].Desired.Probe != "tcp" || !apps[0].Desired.Parallel || !apps[1].Desired.SPA {
 		t.Fatal("invalid copy")
 	}
 	for _, app := range apps {

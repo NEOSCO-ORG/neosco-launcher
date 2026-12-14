@@ -75,11 +75,11 @@ export function Supervision({
             Restart the active version on its current port. Maintenance, pending
             changes and unverified process identity pause recovery.
           </p>
-          <label className="check">
+          <label className="toggle">
             <input type="checkbox" name="crash" defaultChecked={policy.crash} />
             Restart after a confirmed exit
           </label>
-          <label className="check">
+          <label className="toggle">
             <input
               type="checkbox"
               name="unhealthy"

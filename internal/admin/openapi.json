@@ -4073,6 +4073,15 @@
           "releaseParallel": {
             "type": "boolean",
             "readOnly": true
+          },
+          "probe": {
+            "type": "string",
+            "enum": [
+              "http",
+              "tcp",
+              "process"
+            ],
+            "description": "Defaults to HTTP for processes. Only HTTP uses a health path. Process-only workers have no public endpoint."
           }
         },
         "additionalProperties": false,
@@ -4180,6 +4189,15 @@
                 "type": "boolean"
               }
             }
+          },
+          "probe": {
+            "type": "string",
+            "enum": [
+              "http",
+              "tcp",
+              "process"
+            ],
+            "description": "Defaults to HTTP for processes. Only HTTP uses a health path. Process-only workers have no public endpoint."
           }
         },
         "additionalProperties": false
@@ -4443,6 +4461,15 @@
                 },
                 "default": {
                   "type": "boolean"
+                },
+                "probe": {
+                  "type": "string",
+                  "enum": [
+                    "http",
+                    "tcp",
+                    "process"
+                  ],
+                  "description": "Defaults to HTTP for processes. Only HTTP uses a health path. Process-only workers have no public endpoint."
                 }
               },
               "required": [

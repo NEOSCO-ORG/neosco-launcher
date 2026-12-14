@@ -180,11 +180,21 @@ passphrase for an encrypted copy. The launcher checks the digest and database
 integrity before replacing data. Deployments and rollbacks never trigger this
 operation. Manual copies remain until removed by an administrator offline.
 
-## Run a local HTTP process
+## Run a local process
 
-Select **HTTP process** when adding an application. Use an absolute executable
-path, one argument per line and a health path that returns a 2xx response.
-Use a trusted foreground application that listens on `HOST` and `PORT`.
+Select **Process** when adding an application. Use an absolute executable
+path and one argument per line. Choose the check used for startup,
+maintenance, health reporting and recovery.
+
+- **HTTP response** requires a 2xx response at the configured path.
+- **TCP connection** checks the assigned port accepts connections. The
+  public route still forwards HTTP. A successful connection does not verify
+  the response or the availability of dependencies.
+- **Process only** checks a background worker's identity after a one-second
+  startup interval. This mode never forwards public requests to the worker.
+  A running process can still be stuck or unable to perform its work.
+
+For HTTP applications, use a trusted foreground application that listens on `HOST` and `PORT`.
 The launcher supplies `127.0.0.1` and an allocated port. The placeholder
 `{port}` also works inside arguments. The route strips the application prefix
 and forwards it as `X-Forwarded-Prefix`.
@@ -265,9 +275,9 @@ downloads the approved bytes again. It never restores a database.
 
 ### Deploy a process package
 
-Create a stopped **HTTP process** first. Choose a trusted local runtime such
+Create a stopped **Process** first. Choose a trusted local runtime such
 as an absolute path to Node.js. Give it a package entry point as a separate
-argument, for example `{release}/server.js`. Set its readiness path and assign
+argument, for example `{release}/server.js`. Choose its health check and assign
 the database connection or other secrets it needs. The runtime executes
 package code as the launcher user. Only install releases from trusted publishers.
 

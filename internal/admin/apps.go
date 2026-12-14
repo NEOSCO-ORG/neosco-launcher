@@ -71,6 +71,14 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			row["tlsDomain"] = environmentRoute.Domain
 		}
 		if a.Desired.Kind == "process" {
+			mode := a.Desired.Probe
+			if a.Active != nil {
+				mode = a.Active.Probe
+			}
+			if mode == "" {
+				mode = "http"
+			}
+			row["probe"] = mode
 			row["recovery"] = a.Recovery
 			if v.identity.Global {
 				row["supervision"] = a.Supervision
@@ -188,7 +196,7 @@ func appError(w http.ResponseWriter, err error) {
 	case errors.Is(err, state.ErrMissing):
 		fail(w, 404, "missing", "Check the environment and application key.")
 	case errors.Is(err, hosting.ErrConfiguration):
-		fail(w, 400, "settings", "Check the application key and absolute path. Sites need an index.html outside launcher state. Processes need an executable and health path.")
+		fail(w, 400, "settings", "Check the application key and absolute path. Sites need an index.html outside launcher state. Processes need an executable and a valid health check.")
 	case errors.Is(err, state.ErrNoPorts):
 		fail(w, 409, "ports", "Environment port block is full.")
 	case errors.Is(err, hosting.ErrAction):

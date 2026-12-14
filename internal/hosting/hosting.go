@@ -88,7 +88,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		}
 		return h.RefreshRoutes()
 	}
-	if c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
+	if c.Probe != "" || c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
 	}
 	if err := validatePublic(c); err != nil {
@@ -347,7 +347,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
 		return
 	}
-	if a.Active == nil {
+	if a.Active == nil || a.Active.Probe == "process" {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return
 	}

@@ -675,3 +675,15 @@ replacement, exit, adoption, delay and budget persistence, pending settings,
 manual hold, stop and incident recovery. The browser checks the global
 administrator form. A test caught the interval between executable loss and
 OS process reaping. Recovery now waits up to two seconds for verified exit.
+
+## Process health checks
+
+Existing configurations use HTTP. TCP checks only the assigned loopback
+port. Process-only workers require a verified live process after one second
+and return 404 on the public listener. Choosing a probe affects future starts
+and deployments. The active check remains unchanged while edits are pending.
+Export and import preserve the check and reject conflicting paths.
+
+Tests compare an HTTP failure to a live TCP listener, check port closure and
+identity mismatch and ensure a worker cannot expose a service on its port.
+The browser selects a TCP check for a real process and exercises reload.
