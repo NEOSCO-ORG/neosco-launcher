@@ -11,13 +11,16 @@ import (
 
 func detach(cmd *exec.Cmd)                     { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 func startGroup(cmd *exec.Cmd) (string, error) { return "", cmd.Start() }
-func stopGroup(process state.Process, force bool) error {
+func stopGroup(process state.Process, force bool, initial string) error {
 	pid := process.PID
 	group, err := syscall.Getpgid(pid)
 	if err != nil || group != pid {
 		return ErrIdentity
 	}
 	signal := syscall.SIGTERM
+	if initial == "INT" {
+		signal = syscall.SIGINT
+	}
 	if force {
 		signal = syscall.SIGKILL
 	}

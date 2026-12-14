@@ -48,7 +48,7 @@ func startGroup(cmd *exec.Cmd) (string, error) {
 	return name, nil
 }
 
-func stopGroup(p state.Process, force bool) error {
+func stopGroup(p state.Process, force bool, _ string) error {
 	if p.Job == "" {
 		// Processes started before job support only have a recorded leader.
 		proc, err := os.FindProcess(p.PID)

@@ -4273,6 +4273,10 @@
           "residentBytes": {
             "type": "integer",
             "description": "Main process resident bytes or zero if unavailable"
+          },
+          "stopSignals": {
+            "type": "boolean",
+            "description": "Host supports Unix process group signals."
           }
         },
         "additionalProperties": false
@@ -4869,6 +4873,21 @@
           "memoryRestart": {
             "type": "boolean",
             "default": false
+          },
+          "stopSignal": {
+            "type": "string",
+            "enum": [
+              "",
+              "TERM",
+              "INT"
+            ],
+            "description": "Unix process group signal. Defaults to TERM."
+          },
+          "stopSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 120,
+            "description": "Seconds before force. Zero selects the three second default."
           }
         }
       },

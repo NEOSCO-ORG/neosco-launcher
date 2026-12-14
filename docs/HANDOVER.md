@@ -721,3 +721,13 @@ publisher's overlap approval. The operator still reviews the artifact when
 deploying. Tests check invalid directories, path arguments with spaces, alias
 changes, stopped clones and package identity. The browser fixture checks its
 actual current directory and received arguments.
+
+## Graceful stop
+
+The supervision policy now includes a Unix signal and timeout independent
+of automatic restarts. The same stop logic is used for manual operations,
+failed candidates, interrupted cleanup, maintenance swaps and recovery.
+Termination checks for group exit before clearing protected files. The
+console limits these controls to Unix hosts. Tests observe a real SIGINT
+handler and a child that ignores SIGTERM until the timeout. Windows retains
+direct Job Object termination.

@@ -5,6 +5,8 @@ import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
 export type Policy = {
+  stopSignal: string;
+  stopSeconds: number;
   memoryMiB: number;
   memorySeconds: number;
   memoryRestart: boolean;
@@ -21,11 +23,13 @@ export function Supervision({
   environment,
   app,
   policy,
+  stopSignals,
 }: {
   session: Session;
   environment: string;
   app: string;
   policy: Policy;
+  stopSignals: boolean;
 }) {
   const [memory, setMemory] = useState(policy.memoryMiB > 0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -34,6 +38,8 @@ export function Supervision({
       api(
         "environments/" + environment + "/apps/" + app + "/supervision",
         {
+          stopSignal: data.get("stopSignal") ?? "",
+          stopSeconds: Number(data.get("stopSeconds")),
           memoryMiB: Number(data.get("memoryMiB")),
           memorySeconds: Number(data.get("memorySeconds")),
           memoryRestart: data.has("memoryRestart"),
@@ -83,6 +89,37 @@ export function Supervision({
             Restart the active version on its current port. Maintenance, pending
             changes and unverified process identity pause recovery.
           </p>
+          {stopSignals ? (
+            <>
+              <label>
+                Stop signal
+                <select
+                  name="stopSignal"
+                  defaultValue={policy.stopSignal || "TERM"}
+                >
+                  <option value="TERM">SIGTERM</option>
+                  <option value="INT">SIGINT</option>
+                </select>
+              </label>
+              <label>
+                Graceful stop timeout (seconds)
+                <input
+                  name="stopSeconds"
+                  type="number"
+                  min={1}
+                  max={120}
+                  defaultValue={policy.stopSeconds || 3}
+                  required
+                />
+              </label>
+              <small>
+                Applies to manual stops, replacements and recovery. A process
+                still running after the timeout is stopped forcibly.
+              </small>
+            </>
+          ) : (
+            <small>Windows stops the verified process job directly.</small>
+          )}
           <label className="toggle">
             <input type="checkbox" name="crash" defaultChecked={policy.crash} />
             Restart after a confirmed exit

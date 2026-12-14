@@ -73,8 +73,8 @@ func (h *Host) materialize(port int, names []string, values map[string]string) (
 	}
 	return dir, nil
 }
-func (h *Host) retire(p state.Process) error {
-	if err := terminate(p); err != nil {
+func (h *Host) retire(p state.Process, policy state.Supervision) error {
+	if err := terminateWith(p, policy); err != nil {
 		return err
 	}
 	if err := h.clearSlot(p.Port); err != nil {

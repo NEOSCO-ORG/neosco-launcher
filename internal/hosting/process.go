@@ -329,7 +329,7 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 				err = h.db.SwitchProcess(actor, *a, old, pub, recovering)
 			}
 			if err != nil {
-				if h.retire(a.Process) != nil {
+				if h.retire(a.Process, a.Supervision) != nil {
 					failed = false
 				}
 				return err
@@ -343,7 +343,7 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if err = h.retire(a.Process); err != nil {
+	if err = h.retire(a.Process, a.Supervision); err != nil {
 		failed = false
 		return err
 	}
@@ -351,32 +351,61 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 }
 
 func terminate(p state.Process) error {
-	if p.PID <= 0 {
+	return terminateWith(p, state.Supervision{})
+}
+
+func terminateWith(p state.Process, policy state.Supervision) error {
+	if p.PID <= 1 {
 		return ErrIdentity
 	}
-	exists, err := process.PidExists(int32(p.PID))
-	if err == nil && !exists {
+	wait := policy.StopSeconds
+	if wait == 0 {
+		wait = 3
+	}
+	if wait < 1 || wait > 120 {
+		return ErrConfiguration
+	}
+	// A verified leader may disappear before its group exits. Do not signal
+	// a reused PID or clear protected files while descendants still exist.
+	gone := func() bool {
+		exists, err := process.PidExists(int32(p.PID))
+		return err == nil && !exists && (runtime.GOOS == "windows" && p.Job == "" || groupGone(p))
+	}
+	if gone() {
 		return nil
 	}
 	if !alive(p) {
 		return ErrIdentity
 	}
-	if err = stopGroup(p, false); err != nil {
+	if err := stopGroup(p, false, policy.StopSignal); err != nil {
 		return err
 	}
-	for i := 0; i < 50; i++ {
-		if !alive(p) {
+	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	forced := false
+	for {
+		if gone() {
 			return nil
 		}
-		if i == 29 {
-			if err = stopGroup(p, true); err != nil {
+		if !time.Now().Before(deadline) {
+			if forced {
+				return ErrAction
+			}
+			if !alive(p) {
+				if gone() {
+					return nil
+				}
+				return ErrIdentity
+			}
+			if err := stopGroup(p, true, policy.StopSignal); err != nil {
 				return err
 			}
+			forced = true
+			deadline = time.Now().Add(2 * time.Second)
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
-	return ErrAction
 }
+
 func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string, modify func(*http.Response) error) {
 	if !alive(a.Process) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
@@ -424,7 +453,7 @@ func (h *Host) reconcile(a state.Application) error {
 	if p.PID <= 0 {
 		return ErrIdentity
 	}
-	if err = h.retire(p); err != nil {
+	if err = h.retire(p, a.Supervision); err != nil {
 		return err
 	}
 	return h.db.ClearPending("launcher", a, "retire")

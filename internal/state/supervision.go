@@ -6,20 +6,23 @@ import (
 )
 
 type Supervision struct {
-	MemoryMiB     int  `json:"memoryMiB"`
-	MemorySeconds int  `json:"memorySeconds"`
-	MemoryRestart bool `json:"memoryRestart"`
-	Crash         bool `json:"crash"`
-	Unhealthy     bool `json:"unhealthy"`
-	Failures      int  `json:"failures"`
-	Backoff       int  `json:"backoff"`
-	Limit         int  `json:"limit"`
+	StopSignal    string `json:"stopSignal"`
+	StopSeconds   int    `json:"stopSeconds"`
+	MemoryMiB     int    `json:"memoryMiB"`
+	MemorySeconds int    `json:"memorySeconds"`
+	MemoryRestart bool   `json:"memoryRestart"`
+	Crash         bool   `json:"crash"`
+	Unhealthy     bool   `json:"unhealthy"`
+	Failures      int    `json:"failures"`
+	Backoff       int    `json:"backoff"`
+	Limit         int    `json:"limit"`
 }
 
 func (p Supervision) Valid() bool {
 	memoryValid := p.MemoryMiB == 0 && p.MemorySeconds == 0 && !p.MemoryRestart ||
 		p.MemoryMiB >= 1 && p.MemoryMiB <= 1048576 && p.MemorySeconds >= 10 && p.MemorySeconds <= 3600
-	return memoryValid && p.Failures >= 2 && p.Failures <= 30 && p.Backoff >= 5 && p.Backoff <= 300 && p.Limit >= 1 && p.Limit <= 10
+	stopValid := (p.StopSignal == "" || p.StopSignal == "TERM" || p.StopSignal == "INT") && p.StopSeconds >= 0 && p.StopSeconds <= 120
+	return stopValid && memoryValid && p.Failures >= 2 && p.Failures <= 30 && p.Backoff >= 5 && p.Backoff <= 300 && p.Limit >= 1 && p.Limit <= 10
 }
 
 type Recovery struct {

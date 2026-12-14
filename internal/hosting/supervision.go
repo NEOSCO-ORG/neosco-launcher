@@ -192,14 +192,10 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		return err
 	}
 	if !crashed {
-		if err := h.retire(a.Process); err != nil {
+		if err := h.retire(a.Process, a.Supervision); err != nil {
 			return err
 		}
-		// The leader can lose its executable before the OS reaps it.
-		deadline := time.Now().Add(2 * time.Second)
-		for !exited(a.Process) && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-		}
+
 	}
 	if !exited(a.Process) {
 		return ErrIdentity

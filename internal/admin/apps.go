@@ -6,6 +6,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
 	"net/http"
 	"reflect"
+	"runtime"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
@@ -83,6 +84,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			row["recovery"] = a.Recovery
 			if v.identity.Global {
 				row["supervision"] = a.Supervision
+				row["stopSignals"] = runtime.GOOS != "windows"
 				if a.Active != nil && a.Supervision.MemoryMiB > 0 {
 					row["residentBytes"] = hosting.ResidentBytes(a.Process)
 				}
@@ -164,6 +166,10 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, 500, "deadline", "Could not begin the application action.")
 		return
 	}
 	span := s.observe("application."+r.PathValue("action"), env, r.PathValue("app"))
@@ -249,7 +255,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		fail(w, 500, "deadline", "Could not begin deployment.")
 		return
 	}
@@ -303,7 +309,7 @@ func (s *Server) supervision(w http.ResponseWriter, r *http.Request, v session) 
 		return
 	}
 	if !p.Valid() {
-		fail(w, 400, "supervision", "Check the retry settings and memory threshold. Memory monitoring requires 1–1048576 MiB for 10–3600 seconds.")
+		fail(w, 400, "supervision", "Check the stop signal, timeout, retry settings and memory threshold.")
 		return
 	}
 	if err := s.host.SetSupervision(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {

@@ -386,6 +386,8 @@ test("embedded console runs offline, protects setup and persists the environment
       ).not.toBeChecked();
       await editor.getByLabel("Restart after a confirmed exit").check();
       await editor.getByLabel("Maximum attempts").fill("4");
+      await editor.getByLabel("Stop signal").selectOption("INT");
+      await editor.getByLabel("Graceful stop timeout").fill("5");
       await editor.getByLabel("Monitor resident memory").check();
       await expect(
         editor.getByLabel("Restart on sustained high memory"),

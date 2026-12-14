@@ -36,6 +36,7 @@ type Route = {
 };
 type App = {
   probe?: string;
+  stopSignals?: boolean;
   supervision?: Policy;
   residentBytes?: number;
   recovery?: Recovery;
@@ -839,6 +840,7 @@ function Item({
             session={session}
             environment={env.key}
             app={app.key}
+            stopSignals={!!app.stopSignals}
             policy={app.supervision}
           />
         )}

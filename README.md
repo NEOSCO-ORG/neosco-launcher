@@ -741,3 +741,13 @@ The default action opens a critical incident. Select **Restart on sustained
 high memory** to also use the recovery delay and attempt limit. The
 launcher rechecks memory before stopping a process. This is a sampled
 watchdog and cannot enforce a hard allocation limit.
+
+### Graceful stop on Linux and macOS
+
+In **Recovery settings** select SIGTERM (default) or SIGINT and set a
+timeout of 1–120 seconds (default 3). Changes take effect on the next stop,
+including replacement and recovery. The launcher signals the verified
+process group, then forces termination if its verified leader is still
+running at the deadline. If descendants outlive a missing leader, inspect
+the group before retrying. Protected files remain until exit is confirmed.
+Windows stops the verified Job Object directly and has no Unix signal setting.

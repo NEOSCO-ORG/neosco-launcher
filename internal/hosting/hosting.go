@@ -145,7 +145,7 @@ func (h *Host) Change(actor, env, key, action string) error {
 				if a.Active == nil {
 					return ErrAction
 				}
-				if err = h.retire(a.Process); err != nil {
+				if err = h.retire(a.Process, a.Supervision); err != nil {
 					return err
 				}
 				a.Process = state.Process{}
