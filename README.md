@@ -4,7 +4,8 @@ Neosco Launcher is a self-hosted console for independent application environment
 The first development build supports local administrator setup, sign-in, creating
 environments, assigning roles to users and reviewing the audit log. You can also serve
 static applications and HTTP processes, inspect health and enable maintenance.
-Release deployment, remote access and installers are still on the roadmap.
+Verified standalone sites support explicit deployment and rollback. Managed
+process releases, remote access and installers remain on the roadmap.
 
 ## Run locally
 
@@ -111,8 +112,16 @@ password for an access token. Reconnect when a token expires. Only the encrypted
 token persists. Use a different source key for a new URL.
 
 **Browse releases** lists readable catalogs. Choose a channel to inspect versions,
-platforms and checksums. This workflow never deploys software. Repositories
-need a [channel catalog](docs/DEPLOYMENTS.md#release-index-contract).
+platforms and checksums. Browsing leaves running applications unchanged.
+Repositories need a [channel catalog](docs/DEPLOYMENTS.md#release-index-contract).
+
+For a trusted standalone site, choose **Review deployment**, check the exact
+commit and SHA-256, then select a new or existing static site. **Deploy site**
+publishes the selected version after verification. This binds the target to
+the selected source, repository, component, variant and channel. Use a separate
+target for a different channel. Global administrators can reopen **Deployment
+history** to roll back to a listed release. A rollback rechecks access and
+downloads the approved bytes again. It never restores a database.
 
 ## Development checks
 
@@ -120,7 +129,8 @@ need a [channel catalog](docs/DEPLOYMENTS.md#release-index-contract).
 CHROMIUM_PATH=/usr/bin/chromium make check
 ```
 
-Adjust the browser path for your system. The check builds the production UI,
+Adjust the browser path for your system. Browser integration tests require
+OpenSSL and tar to create a disposable HTTPS source and package. The check builds the production UI,
 embeds it in the binary, runs Go tests and race checks, verifies formatting,
 types and lint, and exercises setup and restart in Chromium with external
 requests blocked. Use the [handover](docs/HANDOVER.md) for individual commands

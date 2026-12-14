@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -42,8 +43,13 @@ func New(db *state.Store, addr string) (*Host, error) {
 	return h, nil
 }
 func (h *Host) Configure(actor, env, key string, c state.Config, create bool) error {
-	h.mu.Lock()
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
 	defer h.mu.Unlock()
+	if c.Release != nil {
+		return ErrConfiguration
+	}
 	if c.Kind == "process" {
 		if err := checkProcess(c); err != nil {
 			return err
@@ -53,11 +59,8 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 	if len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
 	}
-	if c.API != "" {
-		u, err := url.Parse(c.API)
-		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(c.API, "\\\r\n") || !((u.Scheme == "https" && u.Hostname() != "") || (strings.HasPrefix(c.API, "/") && !strings.HasPrefix(c.API, "//"))) {
-			return ErrConfiguration
-		}
+	if err := validatePublic(c); err != nil {
+		return err
 	}
 	if err := h.ready(c); err != nil {
 		return err
@@ -66,7 +69,9 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 }
 
 func (h *Host) Change(actor, env, key, action string) error {
-	h.mu.Lock()
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
 	defer h.mu.Unlock()
 	apps, err := h.db.Applications(env)
 	if err != nil {
@@ -75,6 +80,9 @@ func (h *Host) Change(actor, env, key, action string) error {
 	for _, a := range apps {
 		if a.Key != key {
 			continue
+		}
+		if a.Desired.Release != nil && (action == "start" || action == "reload") {
+			return ErrAction
 		}
 		if a.Desired.Kind == "process" {
 			switch action {
@@ -175,6 +183,21 @@ func (h *Host) Healthy(a state.Application) bool {
 
 // Avoid serving the state directory or an ancestor containing it.
 func (h *Host) siteRoot(c state.Config) (*os.Root, error) {
+	if c.Release != nil {
+		if !filepath.IsLocal(c.Path) || filepath.Base(c.Path) != c.Path || !strings.HasPrefix(c.Path, "release-") {
+			return nil, ErrConfiguration
+		}
+		packages, err := os.OpenRoot(filepath.Join(h.db.DataDir(), "packages"))
+		if err != nil {
+			return nil, err
+		}
+		defer packages.Close()
+		st, err := packages.Lstat(c.Path)
+		if err != nil || !st.IsDir() {
+			return nil, ErrConfiguration
+		}
+		return packages.OpenRoot(c.Path)
+	}
 	dir, err := filepath.EvalSymlinks(c.Path)
 	if err != nil {
 		return nil, err
@@ -256,6 +279,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.static(w, r, a, segments[2])
 }
+
+var versionedAsset = regexp.MustCompile(`(?i)[.-][a-z0-9_-]{8,64}\.(js|css|woff2|png|svg|webp)$`)
+
 func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, name string) {
 	root, err := h.siteRoot(*a.Active)
 	if err != nil {
@@ -275,6 +301,23 @@ func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Applicatio
 		name = "index.html"
 	}
 	f, err := openFile(root, name)
+	if errors.Is(err, fs.ErrNotExist) && a.Active.Release != nil && versionedAsset.MatchString(name) {
+		history, _ := h.db.History(a.Environment, a.Key)
+		for _, d := range history {
+			if d.Release == nil || d.Config.Path == a.Active.Path {
+				continue
+			}
+			old, e := h.siteRoot(d.Config)
+			if e != nil {
+				continue
+			}
+			f, err = openFile(old, name)
+			old.Close()
+			if err == nil {
+				break
+			}
+		}
+	}
 	if errors.Is(err, fs.ErrNotExist) && a.Active.SPA && path.Ext(name) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
 		name = "index.html"
 		f, err = openFile(root, name)
@@ -311,4 +354,14 @@ func maintenance(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "HEAD" {
 		w.Write([]byte(body))
 	}
+}
+
+func validatePublic(c state.Config) error {
+	if c.API != "" {
+		u, err := url.Parse(c.API)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(c.API, "\\\r\n") || !((u.Scheme == "https" && u.Hostname() != "") || (strings.HasPrefix(c.API, "/") && !strings.HasPrefix(c.API, "//"))) {
+			return ErrConfiguration
+		}
+	}
+	return nil
 }

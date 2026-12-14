@@ -184,6 +184,10 @@ func (c *Client) Discover(ctx context.Context) ([]Catalog, error) {
 }
 
 type Artifact struct {
+	Kind          string `json:"kind"`
+	Compatibility struct {
+		Standalone bool `json:"standalone"`
+	} `json:"compatibility"`
 	Component string `json:"component"`
 	Variant   string `json:"variant"`
 	Version   string `json:"version"`

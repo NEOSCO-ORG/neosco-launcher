@@ -1,3 +1,4 @@
+import { Deployment, type HistoryEntry, type Approval } from "./Deployment";
 import { Sources } from "./Sources";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -6,6 +7,7 @@ import { api, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type Config = {
+  release?: Approval;
   args?: string[];
   health?: string;
   kind: string;
@@ -14,6 +16,8 @@ type Config = {
   spa?: boolean;
 };
 type App = {
+  version?: string;
+  history?: HistoryEntry[];
   secrets?: string[];
   key: string;
   prefix: string;
@@ -368,7 +372,9 @@ function Item({
   return (
     <article className="site">
       <div className="titlebar">
-        <h2>{app.key}</h2>
+        <h2>
+          {app.key} {app.version && <small>· {app.version}</small>}
+        </h2>
         <strong className={app.healthy && !app.maintenance ? "healthy" : ""}>
           {!app.running
             ? "Stopped"
@@ -407,15 +413,50 @@ function Item({
                 : change("hold", "Maintenance")}
               {change("stop", "Stop")}
             </>
+          ) : app.version ? (
+            session.global &&
+            app.desired?.release && (
+              <Deployment
+                env={env}
+                session={session}
+                release={app.desired.release}
+                app={app.key}
+              />
+            )
           ) : (
             change("start", "Start")
           ))}
         {session.global && app.kind === "process" && (
           <Secrets env={env} app={app} session={session} />
         )}
-        {session.global && <Editor session={session} env={env} app={app} />}
+        {session.global && !app.version && (
+          <Editor session={session} env={env} app={app} />
+        )}
       </div>
       <Feedback error={actions.error} />
+      {session.global && app.history && (
+        <details>
+          <summary>Deployment history</summary>
+          {app.history.map((entry, i) => (
+            <div key={entry.id} className="release">
+              <strong>
+                {entry.release?.version ?? "Local site"} · {entry.actor}
+              </strong>
+              <small>{entry.installed} UTC</small>
+              <code>{entry.release?.sha256}</code>
+              {i > 0 && entry.release && (
+                <Deployment
+                  session={session}
+                  env={env}
+                  app={app.key}
+                  rollback={entry.id}
+                  release={entry.release}
+                />
+              )}
+            </div>
+          ))}
+        </details>
+      )}
       {app.kind === "process" && canControl && <Logs env={env} app={app} />}
     </article>
   );

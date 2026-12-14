@@ -52,6 +52,16 @@ identifier derived from its full ref. Keep the human-readable ref for selection.
   a compromised publisher. Inspect and extract ZIP or compressed tar archives
   in a staging directory with containment, link, expanded-size and file-count limits.
 
+### Standalone site installation
+
+The implemented workflow requires `kind` set to `static`, a boolean
+`compatibility.standalone` set to true, and `source.id`, `source.ref` and
+`source.commit` on the entry. Use a full lowercase Git commit hash. Stable
+releases require `refs/heads/main` and a non-prerelease version. Use `*` for
+both `os` and `arch` when the package works everywhere. Package the contents
+of the site with `index.html` at the archive root. Do not include private files.
+The console can inspect older entries without offering deployment.
+
 ## Configuration and runtimes
 
 Artifact metadata supplies defaults for runtime, command, arguments, health

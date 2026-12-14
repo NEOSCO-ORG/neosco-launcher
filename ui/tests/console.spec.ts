@@ -1,3 +1,4 @@
+import { sourceFixture } from "./source";
 import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -24,8 +25,10 @@ test("embedded console runs offline, protects setup and persists the environment
 }) => {
   const binary = resolve("../bin/neosco-launcher");
   const dir = await mkdtemp(join(tmpdir(), "neosco-test-"));
+  const source = await sourceFixture(dir);
   const env = {
     ...process.env,
+    SSL_CERT_FILE: source.cert,
     NEOSCO_DATA_DIR: join(dir, "data"),
     NEOSCO_PUBLIC_PORT: "0",
     NEOSCO_ADMIN_PORT: "20004",
@@ -175,7 +178,46 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("textbox", { name: "Username" }),
       ).toBeVisible();
-      await page.keyboard.press("Escape");
+      await page.getByLabel("Source key").fill("builds");
+      await page.getByLabel("Base URL").fill(source.url);
+      await page.getByRole("textbox", { name: "Username" }).fill("reader");
+      await page.getByLabel("Password", { exact: true }).fill(randomUUID());
+      await page.getByRole("button", { name: "Test and save" }).click();
+      await page.getByRole("button", { name: "Browse releases" }).click();
+      await page.getByRole("button", { name: "stable", exact: true }).click();
+      const deployed =
+        origin.replace(new URL(origin).host, new URL(target).host) +
+        "/integration-lab/package/";
+      expect((await page.request.get(deployed)).status()).toBe(404);
+      for (const [i, version] of ["1.0.0", "1.1.0"].entries()) {
+        await page
+          .getByRole("button", { name: "Review deployment" })
+          .nth(i)
+          .click();
+        const dialog = page.getByRole("dialog");
+        if (!i) await dialog.getByLabel("Application key").fill("package");
+        else
+          await dialog
+            .getByRole("combobox", { name: "Destination" })
+            .selectOption("package");
+        await dialog.getByRole("button", { name: "Deploy site" }).click();
+        await expect(page.getByText("Deployed " + version)).toBeVisible();
+        expect(await (await page.request.get(deployed)).text()).toBe(
+          "verified " + version,
+        );
+      }
+      await page
+        .getByRole("button", { name: "Applications", exact: true })
+        .click();
+      await page.getByText("Deployment history").click();
+      await page.getByRole("button", { name: "Roll back" }).click();
+      await page.getByRole("button", { name: "Confirm rollback" }).click();
+      await expect(
+        page.getByRole("heading", { name: /package.*1.0.0/ }),
+      ).toBeVisible();
+      expect(await (await page.request.get(deployed)).text()).toBe(
+        "verified 1.0.0",
+      );
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");
@@ -226,7 +268,7 @@ test("embedded console runs offline, protects setup and persists the environment
       for (const name of ["Users", "Audit log", "Rename", "New environment"])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
       await page.getByRole("button", { name: "Applications" }).click();
-      await expect(page.getByText("Healthy")).toHaveCount(2);
+      await expect(page.getByText("Healthy")).toHaveCount(3);
       await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "View logs" })).toHaveCount(
         0,
@@ -255,6 +297,7 @@ test("embedded console runs offline, protects setup and persists the environment
     });
     expect(errors).toEqual([]);
   } finally {
+    source.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

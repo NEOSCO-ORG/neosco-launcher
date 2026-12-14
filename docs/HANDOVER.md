@@ -100,7 +100,7 @@ occupied port fallback. Native account permissions still need verification. No r
 Continue [Milestone 1](ROADMAP.md) with routing and shared secret delegation. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-Database tooling and release deployments remain pending.
+Database tooling and process release deployments remain pending.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -163,8 +163,7 @@ The launcher accepts HTTPS only, refuses redirects, limits each response to
 Local tests use a synthetic TLS service. They exercise distinct grants,
 direct access checks, a replaced token, stale and conflicting indexes and a
 redirect to a separate server. A live reader and publisher were not exercised.
-This browser only inspects metadata. Verification of downloaded files,
-provenance and compatibility is required before deployment.
+Inspecting a release leaves the running route unchanged.
 
 ## Process secrets
 
@@ -185,3 +184,20 @@ or compressed tar files into a fresh private directory. The default limits
 are 512 MiB downloaded, 2 GiB expanded and 20,000 entries. Tests use HTTPS
 and both formats to check path traversal, links, duplicate paths, corruption
 and limits. Staging alone does not authorize installation or switch a route.
+
+## Static release workflow
+
+Schema 9 records deployment history. Global administrators can POST
+`environments/{key}/deploy` to create a site or switch an existing site.
+The source, repository, component, variant and channel remain bound.
+Rollback checks a historical ID and the same release identity. Both paths
+require a currently authorized index entry and a successful download.
+The last three deployments are available. The launcher checks for index.html,
+retains older versioned assets and stores the active reference transactionally.
+This workflow supports only standalone static packages. Use the
+[release contract](DEPLOYMENTS.md#release-index-contract) for metadata.
+
+Chromium uses an isolated HTTPS fixture to install two releases, fetch their
+content, roll back and restart. Go tests send traffic through cutover and
+verify that digest failure or lost access leaves the active site intact.
+No live publisher or production service participated.

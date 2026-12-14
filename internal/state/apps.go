@@ -7,12 +7,13 @@ import (
 )
 
 type Config struct {
-	Args   []string `json:"args,omitempty"`
-	Health string   `json:"health,omitempty"`
-	Kind   string   `json:"kind"`
-	Path   string   `json:"path"`
-	API    string   `json:"api,omitempty"`
-	SPA    bool     `json:"spa,omitempty"`
+	Release *Release `json:"release,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	Health  string   `json:"health,omitempty"`
+	Kind    string   `json:"kind"`
+	Path    string   `json:"path"`
+	API     string   `json:"api,omitempty"`
+	SPA     bool     `json:"spa,omitempty"`
 }
 type Process struct {
 	PID        int
@@ -70,7 +71,7 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 	}
 	return s.change(actor, action, env+"/"+key, func(tx *sql.Tx) error {
 		if !create {
-			result, err := tx.Exec("UPDATE applications SET desired=? WHERE environment=? AND key=? AND json_extract(desired,'$.kind')=?", string(data), env, key, c.Kind)
+			result, err := tx.Exec("UPDATE applications SET desired=? WHERE environment=? AND key=? AND json_extract(desired,'$.kind')=? AND json_extract(desired,'$.release') IS NULL", string(data), env, key, c.Kind)
 			if err != nil {
 				return err
 			}
@@ -79,26 +80,29 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 			}
 			return nil
 		}
-		var base, count int
-		err := tx.QueryRow("SELECT port,(SELECT count(*) FROM applications WHERE environment=?) FROM environments WHERE key=?", env, env).Scan(&base, &count)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrMissing
-		}
-		if err != nil {
-			return err
-		}
-		if count >= BlockSize {
-			return ErrNoPorts
-		}
-		result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, base+count, string(data))
-		if err != nil {
-			return err
-		}
-		if n, _ := result.RowsAffected(); n == 0 {
-			return ErrDuplicate
-		}
-		return nil
+		return insertApp(tx, env, key, string(data))
 	})
+}
+func insertApp(tx *sql.Tx, env, key, data string) error {
+	var base, count int
+	err := tx.QueryRow("SELECT port,(SELECT count(*) FROM applications WHERE environment=?) FROM environments WHERE key=?", env, env).Scan(&base, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrMissing
+	}
+	if err != nil {
+		return err
+	}
+	if count >= BlockSize {
+		return ErrNoPorts
+	}
+	result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, base+count, data)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrDuplicate
+	}
+	return nil
 }
 
 func (s *Store) Transition(actor string, a Application, action string) error {

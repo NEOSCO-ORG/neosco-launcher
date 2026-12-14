@@ -1,9 +1,12 @@
 package admin
 
 import (
+	"context"
 	"errors"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -11,6 +14,7 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	path := api + "environments/{key}/apps"
 	s.handleAPI("POST "+path+"/{app}/secrets", s.global(s.secret))
 	s.handleAPI("GET "+path+"/{app}/logs", s.protect(s.logs))
@@ -33,7 +37,18 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	result := []map[string]any{}
 	for _, a := range apps {
 		row := map[string]any{"key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": a.Prefix()}
+		if a.Desired.Release != nil {
+			row["version"] = a.Desired.Release.Version
+		}
 		if v.identity.Global {
+			if a.Desired.Release != nil {
+				history, e := s.db.History(env, a.Key)
+				if e != nil {
+					appError(w, e)
+					return
+				}
+				row["history"] = history
+			}
 			row["desired"] = a.Desired
 			if a.Desired.Kind == "process" {
 				names, err := s.db.SecretNames(env, a.Key)
@@ -102,6 +117,8 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request, v session) {
 }
 func appError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, hosting.ErrBusy):
+		fail(w, 409, "busy", err.Error())
 	case errors.Is(err, hosting.ErrIdentity):
 		fail(w, 409, "identity", "Process identity could not be confirmed. Check the host before continuing.")
 	case errors.Is(err, hosting.ErrStart):
@@ -136,6 +153,38 @@ func (s *Server) secret(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	if err != nil {
 		appError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
+	var req hosting.Approval
+	if !decode(w, r, &req) {
+		return
+	}
+	env := r.PathValue("key")
+	if !envPattern.MatchString(env) || env == "neosco-launcher" || !envPattern.MatchString(req.App) {
+		appError(w, hosting.ErrConfiguration)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, 500, "deadline", "Could not begin deployment.")
+		return
+	}
+	err := s.host.Deploy(ctx, v.identity, env, req, s.transport)
+	if err != nil {
+		s.db.Record(v.user, "deployment.failed", env+"/"+req.App)
+		switch err {
+		case hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
+			fail(w, 422, "package", err.Error())
+		case hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
+			appError(w, err)
+		default:
+			sourceError(w, err)
+		}
 		return
 	}
 	w.WriteHeader(204)

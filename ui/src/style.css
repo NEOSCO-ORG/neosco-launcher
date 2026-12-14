@@ -554,3 +554,13 @@ textarea {
   color: white;
   background: var(--blue);
 }
+.release code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.release {
+  grid-template-columns: minmax(0, 1fr);
+}
+details summary {
+  cursor: pointer;
+}

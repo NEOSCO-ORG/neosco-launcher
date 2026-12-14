@@ -1,3 +1,4 @@
+import { Deployment } from "./Deployment";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
@@ -7,6 +8,8 @@ import { Feedback } from "./shared";
 type Source = { name: string; url: string };
 type Catalog = { repository: string; channels: string[] };
 type Release = {
+  kind: string;
+  compatibility?: { standalone?: boolean };
   component: string;
   variant: string;
   version: string;
@@ -142,7 +145,17 @@ function Connect({
   );
 }
 
-function Browser({ path, name }: { path: string; name: string }) {
+function Browser({
+  path,
+  name,
+  session,
+  env,
+}: {
+  path: string;
+  name: string;
+  session: Session;
+  env: Environment;
+}) {
   const [selection, choose] = useState("");
   const url = path + "/" + name;
   const { data, error, isFetching, refetch } = useQuery({
@@ -220,6 +233,27 @@ function Browser({ path, name }: { path: string; name: string }) {
                             {item.source?.commit || "Commit unavailable"}
                           </code>
                           <code>SHA-256 {item.sha256}</code>
+                          {session.global &&
+                          item.kind === "static" &&
+                          item.compatibility?.standalone &&
+                          item.source?.commit ? (
+                            <Deployment
+                              env={env}
+                              session={session}
+                              release={{
+                                source: name,
+                                repository: selection.split("/")[0]!,
+                                channel: release.data!.channel,
+                                component: item.component,
+                                variant: item.variant,
+                                version: item.version,
+                                sha256: item.sha256,
+                                commit: item.source.commit,
+                              }}
+                            />
+                          ) : (
+                            <small>Inspection only</small>
+                          )}
                         </div>
                       ))}
                     </>
@@ -285,7 +319,9 @@ export function Sources({
               {open === src.name ? "Close catalogs" : "Browse releases"}
             </button>
           </div>
-          {open === src.name && <Browser path={path} name={src.name} />}
+          {open === src.name && (
+            <Browser path={path} name={src.name} session={session} env={env} />
+          )}
         </section>
       ))}
     </>

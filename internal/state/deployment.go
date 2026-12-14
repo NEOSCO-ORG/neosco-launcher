@@ -1,0 +1,103 @@
+package state
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
+
+type Release struct {
+	Source     string `json:"source"`
+	Repository string `json:"repository"`
+	Channel    string `json:"channel"`
+	Component  string `json:"component"`
+	Variant    string `json:"variant"`
+	Version    string `json:"version"`
+	SHA        string `json:"sha256"`
+	Commit     string `json:"commit"`
+}
+
+func (r Release) SameBinding(other Release) bool {
+	return r.Source == other.Source && r.Repository == other.Repository && r.Component == other.Component && r.Variant == other.Variant && r.Channel == other.Channel
+}
+
+type Deployment struct {
+	ID        int64    `json:"id"`
+	Actor     string   `json:"actor"`
+	Installed string   `json:"installed"`
+	Release   *Release `json:"release,omitempty"`
+	Config    Config   `json:"-"`
+}
+
+func (s *Store) History(env, app string) ([]Deployment, error) {
+	rows, err := s.db.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC LIMIT 3", env, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Deployment{}
+	for rows.Next() {
+		var d Deployment
+		var data string
+		if err = rows.Scan(&d.ID, &d.Actor, &d.Installed, &data); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(data), &d.Config); err != nil {
+			return nil, err
+		}
+		d.Release = d.Config.Release
+		items = append(items, d)
+	}
+	return items, rows.Err()
+}
+
+// Publish verifies that the authenticated account and the source revision are
+// still current in the same transaction that moves the active pointer.
+func (s *Store) Publish(actor Identity, a Application, src Source, action string, create bool) error {
+	payload, err := json.Marshal(a.Desired)
+	if err != nil {
+		return err
+	}
+	return s.change(actor.Username, "deployment."+action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
+		var current bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users,sources WHERE users.username=? AND users.revision=? AND users.disabled=0 AND sources.environment=? AND sources.name=? AND sources.revision=?)`, actor.Username, actor.Revision, a.Environment, src.Name, src.Revision).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return ErrStale
+		}
+		if create {
+			if err := insertApp(tx, a.Environment, a.Key, string(payload)); err != nil {
+				return err
+			}
+		}
+		var previous sql.NullString
+		if err := tx.QueryRow("SELECT active FROM applications WHERE environment=? AND key=?", a.Environment, a.Key).Scan(&previous); err != nil {
+			return err
+		}
+		var total int
+		if err := tx.QueryRow("SELECT count(*) FROM deployments WHERE environment=? AND app=?", a.Environment, a.Key).Scan(&total); err != nil {
+			return err
+		}
+		insert := func(data string) error {
+			_, err := tx.Exec("INSERT INTO deployments(environment,app,actor,config) VALUES(?,?,?,?)", a.Environment, a.Key, actor.Username, data)
+			return err
+		}
+		if total == 0 && previous.Valid {
+			if err := insert(previous.String); err != nil {
+				return err
+			}
+		}
+		if err := insert(string(payload)); err != nil {
+			return err
+		}
+		result, err := tx.Exec("UPDATE applications SET desired=?,active=? WHERE environment=? AND key=?", string(payload), string(payload), a.Environment, a.Key)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return errors.New("application missing at publication")
+		}
+		return nil
+	})
+}
