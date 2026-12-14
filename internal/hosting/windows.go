@@ -92,7 +92,7 @@ func (h *Host) RunWindows(ctx context.Context) {
 	defer tick.Stop()
 	for ctx.Err() == nil {
 		if err := h.finishDue(ctx, time.Now()); err != nil {
-			h.db.Record("launcher", "maintenance.check-failed", "launcher")
+			h.db.RecordOutcome("launcher", "maintenance.check-failed", "launcher", state.OutcomeFailure)
 		}
 		select {
 		case <-ctx.Done():

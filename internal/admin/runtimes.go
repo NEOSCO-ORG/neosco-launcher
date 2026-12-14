@@ -8,6 +8,7 @@ import (
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/runtimes"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
 func (s *Server) runtimes(w http.ResponseWriter, _ *http.Request, _ session) {
@@ -60,7 +61,7 @@ func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request, v sessio
 	}
 	item, err := runtimes.Install(ctx, s.transport, s.db.DataDir(), req.Name, req.Version, req.Digest)
 	if err != nil {
-		s.db.Record(v.user, "runtime.failed", "launcher")
+		s.db.RecordOutcome(v.user, "runtime.failed", "launcher", state.OutcomeFailure)
 		switch err {
 		case runtimes.ErrStorage, runtimes.ErrInstalled, releases.ErrArchive, releases.ErrLimit, releases.ErrIntegrity:
 			fail(w, 422, "runtime", err.Error())

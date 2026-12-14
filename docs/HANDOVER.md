@@ -822,3 +822,14 @@ directories. Rollback lists and accepts only retained deployments. Tests cover
 default limits, invalid counts, audit records, raising and lowering the limit,
 immediate directory cleanup, publishing with a larger limit, process and static
 packages and the console form.
+
+## Audit outcomes
+
+Schema 35 adds a required success or failure outcome to every audit record,
+defaulting older rows and successful changes to success. Rejected sign-in and
+authenticator attempts, failed deployments, database operations, runtime
+installs, recovery attempts and cleanup failures record failure through the
+explicit outcome method. The audit API and console expose the outcome, and
+retention archives preserve it. Tests cover schema 31 upgrade defaults, valid
+and invalid outcomes, stored ordering, rejected login records and the console
+display.

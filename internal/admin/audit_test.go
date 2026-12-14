@@ -76,3 +76,20 @@ func TestAuditRetentionFailureOpensAndResolvesIncident(t *testing.T) {
 		t.Fatal("retention incident not resolved", incidents, err)
 	}
 }
+
+func TestAuditFailureOutcomeAPI(t *testing.T) {
+	s, code := newServer(t)
+	request(t, s, "login", `{"username":"nobody","password":"wrong"}`, "", "", 401)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	var events []state.Event
+	if err := json.Unmarshal(request(t, s, "audit", "", owner, csrf, 200).Body.Bytes(), &events); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, event := range events {
+		seen[event.Action] = event.Outcome
+	}
+	if seen["login.rejected"] != state.OutcomeFailure || seen["login"] != state.OutcomeSuccess || seen["setup"] != state.OutcomeSuccess {
+		t.Fatal("missing audit outcomes", seen)
+	}
+}

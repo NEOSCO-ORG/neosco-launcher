@@ -275,7 +275,7 @@ func (h *Host) removeArtifact(c state.Config, protect map[string]bool) {
 		return
 	}
 	if err := os.RemoveAll(filepath.Join(h.db.DataDir(), "packages", name)); err != nil {
-		h.db.Record("launcher", "deployment.cleanup-failed", name)
+		h.db.RecordOutcome("launcher", "deployment.cleanup-failed", name, state.OutcomeFailure)
 	}
 }
 
@@ -296,7 +296,7 @@ func (h *Host) SetRetention(actor, env, key string, retain int) error {
 	protect := map[string]bool{}
 	apps, err := h.db.Applications(env)
 	if err != nil {
-		h.db.Record("launcher", "deployment.cleanup-failed", env+"/"+key)
+		h.db.RecordOutcome("launcher", "deployment.cleanup-failed", env+"/"+key, state.OutcomeFailure)
 		return nil
 	}
 	for _, a := range apps {
@@ -367,7 +367,7 @@ func (h *Host) swap(a *state.Application, pub *state.Publication, recheck func()
 	prior.Active = nil
 	prior.Process = state.Process{}
 	if recoveryErr := h.start(actor, &prior, nil, nil); recoveryErr != nil {
-		h.db.Record(actor, "deployment.recovery-failed", a.Environment+"/"+a.Key)
+		h.db.RecordOutcome(actor, "deployment.recovery-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
 		return ErrStart
 	}
 	if recoveryErr := h.activate(actor, prior, "start"); recoveryErr != nil {

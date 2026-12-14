@@ -106,7 +106,7 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 		}
 	}
 	if err != nil {
-		s.db.Record(v.user, "database."+op+".failed", env+"/"+key)
+		s.db.RecordOutcome(v.user, "database."+op+".failed", env+"/"+key, state.OutcomeFailure)
 		databaseError(w, err)
 		return
 	}

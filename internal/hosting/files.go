@@ -78,7 +78,7 @@ func (h *Host) retire(p state.Process, policy state.Supervision) error {
 		return err
 	}
 	if err := h.clearSlot(p.Port); err != nil {
-		h.db.Record("launcher", "process.files-cleanup-failed", strconv.Itoa(p.Port))
+		h.db.RecordOutcome("launcher", "process.files-cleanup-failed", strconv.Itoa(p.Port), state.OutcomeFailure)
 	}
 	return nil
 }

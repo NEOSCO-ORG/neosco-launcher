@@ -290,7 +290,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 	err := s.host.Deploy(ctx, v.identity, env, req, s.transport)
 	span.End(0, err != nil)
 	if err != nil {
-		s.db.Record(v.user, "deployment.failed", env+"/"+req.App)
+		s.db.RecordOutcome(v.user, "deployment.failed", env+"/"+req.App, state.OutcomeFailure)
 		switch err {
 		case hosting.ErrDowntime, hosting.ErrSchema, state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
 			fail(w, 422, "package", err.Error())

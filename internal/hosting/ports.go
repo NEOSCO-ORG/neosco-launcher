@@ -109,7 +109,7 @@ func (h *Host) RestorePorts() {
 		}
 		l, err := h.bindPort(r)
 		if err != nil {
-			h.db.Record("launcher", "route.port-unavailable", r.Environment+"/"+r.App)
+			h.db.RecordOutcome("launcher", "route.port-unavailable", r.Environment+"/"+r.App, state.OutcomeFailure)
 			continue
 		}
 		h.servePort(r, l)

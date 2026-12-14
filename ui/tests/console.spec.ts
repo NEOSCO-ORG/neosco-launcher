@@ -646,6 +646,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("integration-lab · viewer")).toBeVisible();
       await page.getByRole("button", { name: "Audit log" }).click();
       await expect(page.getByText("user.create")).toBeVisible();
+      await expect(
+        page.locator(".rows").getByText("success", { exact: true }).first(),
+      ).toBeVisible();
       await expect(page.getByLabel("Retention days")).toHaveValue("90");
       await page.getByLabel("Retention days").fill("30");
       await page.getByLabel("Expired-event handling").selectOption("archive");

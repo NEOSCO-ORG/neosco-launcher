@@ -198,7 +198,13 @@ export function Access(props: Props) {
   );
 }
 
-type Event = { time: string; actor: string; action: string; target: string };
+type Event = {
+  time: string;
+  actor: string;
+  action: string;
+  target: string;
+  outcome: string;
+};
 type AuditPolicy = { days: number; mode: "keep" | "archive" | "prune" };
 function AuditRetention({
   session,
@@ -309,6 +315,7 @@ export function Audit({ session }: { session: Session }) {
               <strong>{e.actor}</strong>
               <code>{e.action}</code>
               {e.target}
+              <span>{e.outcome}</span>
               <span>{e.time}</span>
             </div>
           ))}

@@ -98,7 +98,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 		err := h.evaluate(ctx, a, healthy, count, rss, now)
 		h.mu.Unlock()
 		if err != nil {
-			h.db.Record("supervisor", "process.recovery-failed", a.Environment+"/"+a.Key)
+			h.db.RecordOutcome("supervisor", "process.recovery-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
 		}
 	}
 }

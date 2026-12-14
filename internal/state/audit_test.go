@@ -110,7 +110,7 @@ func TestSchema31UpgradesWithoutDestructiveAuditTrigger(t *testing.T) {
 		t.Fatal(policy, err)
 	}
 	events := auditActions(t, s)
-	if len(events) != 1 || events[0].Action != "old.action" {
+	if len(events) != 1 || events[0].Action != "old.action" || events[0].Outcome != OutcomeSuccess {
 		t.Fatal("old audit event lost before explicit prune", events)
 	}
 	addAuditAt(t, s, time.Now().UTC().AddDate(-1, 0, 0), "new.old.action", "lab")
@@ -367,5 +367,26 @@ func TestRecoveryDisablesAutomaticAuditRemoval(t *testing.T) {
 	policy, err := recovered.AuditPolicy()
 	if err != nil || policy.Mode != "keep" || policy.Days != 5 {
 		t.Fatal("restored retention policy", policy, err)
+	}
+}
+
+func TestAuditOutcomes(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.Record("owner", "ok.action", "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordOutcome("owner", "bad.action", "lab", OutcomeFailure); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordOutcome("owner", "invalid.action", "lab", "unknown"); !errors.Is(err, ErrInvalid) {
+		t.Fatal("accepted invalid outcome", err)
+	}
+	events, err := s.Audit()
+	if err != nil || len(events) != 2 || events[0].Action != "bad.action" || events[0].Outcome != OutcomeFailure || events[1].Action != "ok.action" || events[1].Outcome != OutcomeSuccess {
+		t.Fatal("audit outcomes", events, err)
 	}
 }

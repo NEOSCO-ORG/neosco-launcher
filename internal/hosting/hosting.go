@@ -70,11 +70,11 @@ func New(db *state.Store, addr string) (*Host, error) {
 	for _, a := range apps {
 		if a.Desired.Kind == "process" {
 			if err := h.reconcile(a); err != nil {
-				db.Record("launcher", "process.cleanup-pending", a.Environment+"/"+a.Key)
+				db.RecordOutcome("launcher", "process.cleanup-pending", a.Environment+"/"+a.Key, state.OutcomeFailure)
 			}
 			if a.Stopping && exited(a.Process) {
 				if err := h.finishStop("launcher", &a); err != nil {
-					db.Record("launcher", "process.stop-pending", a.Environment+"/"+a.Key)
+					db.RecordOutcome("launcher", "process.stop-pending", a.Environment+"/"+a.Key, state.OutcomeFailure)
 				}
 			}
 			h.requests[a.Prefix()] = new(sync.WaitGroup)
@@ -543,7 +543,7 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 			}
 		}
 		if err := h.reconcile(a); err != nil {
-			h.db.Record(actor, "process.cleanup-pending", a.Environment+"/"+a.Key)
+			h.db.RecordOutcome(actor, "process.cleanup-pending", a.Environment+"/"+a.Key, state.OutcomeFailure)
 			return ErrCleanup
 		}
 	}

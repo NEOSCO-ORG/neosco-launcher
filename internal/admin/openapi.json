@@ -4440,6 +4440,14 @@
           },
           "target": {
             "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "success",
+              "failure"
+            ],
+            "description": "Recorded operation outcome. Rejected, failed and pending cleanup events are failure."
           }
         },
         "additionalProperties": false

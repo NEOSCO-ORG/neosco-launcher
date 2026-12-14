@@ -268,7 +268,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reject := func() {
-		s.db.Record("anonymous", "login.rejected", "launcher")
+		s.db.RecordOutcome("anonymous", "login.rejected", "launcher", state.OutcomeFailure)
 		limiter.reject(now)
 		fail(w, 401, "credentials", "Check your credentials and try again.")
 	}

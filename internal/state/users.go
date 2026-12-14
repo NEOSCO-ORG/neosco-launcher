@@ -163,18 +163,30 @@ func (s *Store) EditEnvironment(actor, key, name string, stable *bool) error {
 }
 
 type Event struct {
-	Time   string `json:"time"`
-	Actor  string `json:"actor"`
-	Action string `json:"action"`
-	Target string `json:"target"`
+	Time    string `json:"time"`
+	Actor   string `json:"actor"`
+	Action  string `json:"action"`
+	Target  string `json:"target"`
+	Outcome string `json:"outcome"`
 }
 
+const (
+	OutcomeSuccess = "success"
+	OutcomeFailure = "failure"
+)
+
 func (s *Store) Record(actor, action, target string) error {
-	_, err := s.db.Exec("INSERT INTO audit(actor,action,target) VALUES(?,?,?)", actor, action, target)
+	return s.RecordOutcome(actor, action, target, OutcomeSuccess)
+}
+func (s *Store) RecordOutcome(actor, action, target, outcome string) error {
+	if outcome != OutcomeSuccess && outcome != OutcomeFailure {
+		return ErrInvalid
+	}
+	_, err := s.db.Exec("INSERT INTO audit(actor,action,target,outcome) VALUES(?,?,?,?)", actor, action, target, outcome)
 	return err
 }
 func (s *Store) Audit() ([]Event, error) {
-	rows, err := s.db.Query("SELECT occurred_at,actor,action,target FROM audit ORDER BY id DESC LIMIT 200")
+	rows, err := s.db.Query("SELECT occurred_at,actor,action,target,outcome FROM audit ORDER BY id DESC LIMIT 200")
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +194,7 @@ func (s *Store) Audit() ([]Event, error) {
 	items := []Event{}
 	for rows.Next() {
 		var e Event
-		if err = rows.Scan(&e.Time, &e.Actor, &e.Action, &e.Target); err != nil {
+		if err = rows.Scan(&e.Time, &e.Actor, &e.Action, &e.Target, &e.Outcome); err != nil {
 			return nil, err
 		}
 		items = append(items, e)

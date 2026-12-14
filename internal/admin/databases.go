@@ -155,7 +155,7 @@ func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) 
 	}
 	span.End(0, err != nil)
 	if err != nil {
-		s.db.Record(v.user, action+".failed", env+"/"+key)
+		s.db.RecordOutcome(v.user, action+".failed", env+"/"+key, state.OutcomeFailure)
 		databaseError(w, err)
 		return
 	}

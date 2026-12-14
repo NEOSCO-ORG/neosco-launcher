@@ -814,7 +814,10 @@ configured window. Archived JSONL files stay in the private
 a state recovery bundle. Copy them separately if needed. Failures keep the
 original events and open a critical incident until a later run succeeds.
 Restoring a state bundle resets automatic removal to **Keep all events** while
-keeping the saved window.
+keeping the saved window. Each event includes an outcome of **success** or
+**failure**. Failed sign-in attempts, rejected authenticator codes, failed
+deployments, database operations, runtime installs and cleanup failures record
+failure. The console displays the outcome beside each event.
 
 ### Publish public status
 
