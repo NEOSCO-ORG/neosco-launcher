@@ -43,6 +43,7 @@ type attempts struct {
 }
 
 type Server struct {
+	started      time.Time
 	runtimeJob   sync.Mutex
 	databaseJobs sync.Map
 	operations   []string
@@ -66,7 +67,8 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		return nil, errors.New("embedded UI missing, build the frontend first")
 	}
 	s := &Server{
-		db: db, addr: addr, version: version,
+		started: time.Now(),
+		db:      db, addr: addr, version: version,
 		setupCode: code, onClaim: onClaim,
 		cookie:   "neosco_" + strings.ReplaceAll(addr, ":", "_"),
 		sessions: make(map[string]session), attempts: make(map[string]*attempts),
@@ -93,6 +95,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		}
 		http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(data))
 	})
+	s.routes.HandleFunc("GET "+Base+"livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	s.routes.HandleFunc("GET "+Base+"readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if _, err := s.db.Port(); err != nil {
 			fail(w, 503, "state", "State unavailable.")

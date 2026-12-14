@@ -1,0 +1,201 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
+import { api, type Session } from "./api";
+import { Feedback } from "./shared";
+
+type AppMetrics = {
+  environment: string;
+  app: string;
+  active: boolean;
+  maintenance: boolean;
+  processAlive?: boolean;
+  requests: number;
+  clientErrors: number;
+  serverErrors: number;
+  inFlight: number;
+  seconds: number;
+};
+type Snapshot = {
+  apps: AppMetrics[];
+  launcher?: {
+    heapBytes: number;
+    goroutines: number;
+    uptimeSeconds: number;
+    scrape: boolean;
+  };
+};
+
+export function Metrics({ session }: { session: Session }) {
+  const { data, error, dataUpdatedAt, refetch } = useQuery({
+    queryKey: ["metrics", session.username],
+    queryFn: () => api<Snapshot>("metrics"),
+    refetchInterval: 5000,
+  });
+  const token = useRef<HTMLInputElement>(null);
+  const change = useMutation({
+    gcTime: 0,
+    mutationFn: (action: "enable" | "disable") =>
+      api(
+        "metrics",
+        {
+          action,
+          token: action === "enable" ? token.current?.value : undefined,
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      if (token.current) token.current.value = "";
+      await refetch();
+    },
+  });
+  const engine = data?.launcher;
+  return (
+    <>
+      <h1>Metrics</h1>
+      <p>
+        Request totals reset on launcher restart. This view refreshes every five
+        seconds.
+      </p>
+      <Feedback error={error} />
+      {engine && (
+        <div className="metric-summary">
+          <div>
+            Uptime
+            <strong>
+              {Math.floor(engine.uptimeSeconds / 3600)}h{" "}
+              {Math.floor(engine.uptimeSeconds / 60) % 60}m
+            </strong>
+          </div>
+          <div>
+            Heap in use
+            <strong>{(engine.heapBytes / 1048576).toFixed(1)} MiB</strong>
+          </div>
+          <div>
+            Goroutines<strong>{engine.goroutines}</strong>
+          </div>
+        </div>
+      )}
+      {data && (
+        <section className="site">
+          <div className="titlebar">
+            <h2>Application traffic</h2>
+            <span>Updated {new Date(dataUpdatedAt).toLocaleTimeString()}</span>
+          </div>
+          {data.apps.length === 0 ? (
+            <p>No applications in your environments.</p>
+          ) : (
+            <div
+              className="results"
+              tabIndex={0}
+              role="region"
+              aria-label="Application metrics"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th>Application</th>
+                    <th>State</th>
+                    <th>In flight</th>
+                    <th>Requests</th>
+                    <th>4xx</th>
+                    <th>5xx</th>
+                    <th>Mean time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.apps.map((a) => (
+                    <tr key={a.environment + "/" + a.app}>
+                      <th scope="row">
+                        {a.environment}/{a.app}
+                      </th>
+                      <td>
+                        {a.maintenance
+                          ? "Maintenance"
+                          : !a.active
+                            ? "Stopped"
+                            : a.processAlive === false
+                              ? "Process missing"
+                              : "Active"}
+                      </td>
+                      <td>{a.inFlight}</td>
+                      <td>{a.requests}</td>
+                      <td>{a.clientErrors}</td>
+                      <td>{a.serverErrors}</td>
+                      <td>
+                        {a.requests
+                          ? ((a.seconds * 1000) / a.requests).toFixed(1) + " ms"
+                          : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="hint">
+            Mean time covers completed requests, including streamed responses.
+            Active reports the route state. Check application readiness in
+            Environments.
+          </p>
+        </section>
+      )}
+      {engine && (
+        <section className="site">
+          <div className="titlebar">
+            <h2>Prometheus</h2>
+            <strong>{engine.scrape ? "Enabled" : "Disabled"}</strong>
+          </div>
+          <p>
+            A bearer token grants read access to metrics across all
+            environments. Use a dedicated random token of 32 to 128 letters,
+            digits, hyphens or underscores.
+          </p>
+          <code>{window.location.origin}/neosco-launcher/metrics</code>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (
+                !engine.scrape ||
+                window.confirm(
+                  "Replace the current token and revoke it immediately?",
+                )
+              )
+                change.mutate("enable");
+            }}
+          >
+            <label>
+              New scrape token
+              <input
+                ref={token}
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={32}
+                maxLength={128}
+                pattern="[a-zA-Z0-9_\-]{32,128}"
+              />
+            </label>
+            <div className="actions">
+              <button disabled={change.isPending}>
+                {engine.scrape ? "Rotate token" : "Enable scraping"}
+              </button>
+              {engine.scrape && (
+                <button
+                  type="button"
+                  disabled={change.isPending}
+                  onClick={() => {
+                    if (window.confirm("Revoke the scrape token?"))
+                      change.mutate("disable");
+                  }}
+                >
+                  Disable scraping
+                </button>
+              )}
+            </div>
+            <Feedback error={change.error} />
+          </form>
+        </section>
+      )}
+    </>
+  );
+}

@@ -1,3 +1,4 @@
+import { Metrics } from "./Metrics";
 import { Diagnostics } from "./Diagnostics";
 import { RuntimeList } from "./Runtimes";
 import { Traffic } from "./Traffic";
@@ -9,6 +10,7 @@ import { Security } from "./Security";
 import { useState, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
+  Activity,
   ShieldCheck,
   Bell,
   Box,
@@ -188,7 +190,10 @@ export function Workspace({ session }: { session: Session }) {
       ? [{ name: "Alerts", icon: Bell }]
       : []),
     ...(session.global || Object.keys(session.roles).length > 0
-      ? [{ name: "SecOps", icon: ShieldCheck }]
+      ? [
+          { name: "SecOps", icon: ShieldCheck },
+          { name: "Metrics", icon: Activity },
+        ]
       : []),
     { name: "Security", icon: KeyRound },
     { name: "Installation", icon: Server },
@@ -252,6 +257,8 @@ export function Workspace({ session }: { session: Session }) {
                 session={session}
                 back={() => select("")}
               />
+            ) : tab === "Metrics" ? (
+              <Metrics session={session} />
             ) : tab === "SecOps" ? (
               <Traffic session={session} environments={data.environments} />
             ) : tab === "Alerts" ? (

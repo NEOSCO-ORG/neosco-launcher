@@ -648,3 +648,28 @@ details summary {
   color: #a33418;
   font-weight: 600;
 }
+.metric-summary {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  margin: 24px 0;
+}
+.metric-summary > div {
+  background: white;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+  padding: 18px;
+}
+.metric-summary strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  color: #152647;
+}
+.results tbody th {
+  position: static;
+  background: white;
+}

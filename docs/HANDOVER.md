@@ -580,3 +580,17 @@ bodies, URLs, connection details or credentials. Tests cover an unavailable
 listener, a missing utility, redaction, access control, a local HTTPS source
 with a missing catalog and a disposable SQLite database. Fleet and telemetry
 diagnostics are pending those integrations.
+
+## Current metrics and protected scraping
+
+Schema 28 stores a digest for the optional read-only scrape credential.
+The live console refreshes every five seconds with environment filtering.
+The Prometheus text endpoint requires a separate global bearer token.
+Application labels are restricted to registered environment and application
+keys. In-memory counters cover elapsed time, completed and in-flight requests,
+4xx and 5xx responses. Streaming still uses the underlying response controller.
+Process identity checks do not contact application health endpoints.
+
+Tests cover role boundaries, redaction of request data, streaming flush,
+rotation, revocation and recovery. OTLP export and broader operation timing
+remain pending.

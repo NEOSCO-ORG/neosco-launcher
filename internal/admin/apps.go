@@ -14,6 +14,9 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.routes.HandleFunc("GET "+Base+"metrics", s.scrape)
+	s.handleAPI("GET "+api+"metrics", s.protect(s.metrics))
+	s.handleAPI("POST "+api+"metrics", s.protect(s.metrics))
 	s.handleAPI("POST "+api+"diagnostics", s.global(s.diagnostics))
 	s.handleAPI("POST "+api+"runtimes", s.global(s.installRuntime))
 	s.handleAPI("GET "+api+"runtimes", s.global(s.runtimes))

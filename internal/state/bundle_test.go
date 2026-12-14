@@ -28,6 +28,10 @@ func TestRecoveryDrill(t *testing.T) {
 	if err = s.SetReceiver(Identity{Username: "owner", Global: true}, "notify"); err != nil {
 		t.Fatal(err)
 	}
+	scrape := rand.Text() + rand.Text()
+	if err = s.SetScrapeToken("owner", scrape); err != nil || !s.AllowScrape(scrape) {
+		t.Fatal("scrape configuration", err)
+	}
 	file := filepath.Join(root, "recovery.age")
 	pass := rand.Text()
 	if _, err = s.CreateEnvironment("owner", "lab", "Lab"); err != nil {
@@ -64,6 +68,9 @@ func TestRecoveryDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.Close()
+	if recovered.AllowScrape(scrape) {
+		t.Fatal("restored scrape token")
+	}
 	if result, err := recovered.TelegramStatus(Identity{Username: "owner", Global: true}); err != nil || result.Status != "off" {
 		t.Fatal("restored receiver", err)
 	}

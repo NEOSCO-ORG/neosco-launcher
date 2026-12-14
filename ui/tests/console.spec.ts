@@ -525,6 +525,23 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("integration-lab · viewer")).toBeVisible();
       await page.getByRole("button", { name: "Audit log" }).click();
       await expect(page.getByText("user.create")).toBeVisible();
+      await page.getByRole("button", { name: "Metrics", exact: true }).click();
+      const scrapeToken = randomUUID();
+      await page.getByLabel("New scrape token").fill(scrapeToken);
+      await page.getByRole("button", { name: "Enable scraping" }).click();
+      await expect(page.getByLabel("New scrape token")).toHaveValue("");
+      const scrape = await page.request.get(url + "metrics", {
+        headers: { Authorization: "Bearer " + scrapeToken },
+      });
+      expect(scrape.status()).toBe(200);
+      expect(await scrape.text()).toContain(
+        "neosco_application_http_requests_total",
+      );
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Disable scraping" }).click();
+      await expect(
+        page.getByRole("button", { name: "Enable scraping" }),
+      ).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
       await page.getByRole("button", { name: "Run local checks" }).click();
@@ -598,6 +615,11 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("link", { name: "Open application" })
         .getAttribute("href");
       expect(await (await page.request.get(continued!)).text()).toBe(pid);
+      await page.getByRole("button", { name: "Metrics", exact: true }).click();
+      await expect(
+        page.getByRole("region", { name: "Application metrics" }),
+      ).toBeVisible();
+      await expect(page.getByLabel("New scrape token")).toHaveCount(0);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,

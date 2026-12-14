@@ -55,7 +55,7 @@ SQLite, PostgreSQL, MySQL and MariaDB. SQL Server and Oracle remain pending. Use
 
 Incident routing now includes email, Telegram, signed webhooks, Slack, Teams and
 Discord. Telegram supports private polling commands. Webhook reception and dashboard links remain pending. Deliver [SecOps](SECOPS.md),
-metrics and opt-in telemetry. Local diagnostics and explicit connection checks are available. Scoped HTML error pages support preview and optional upstream replacement. Inherited policies now cover address, method, path, request size and rate
+opt-in OTLP export and lifecycle timing. The live metrics dashboard and authenticated Prometheus endpoint are available. Local diagnostics and explicit connection checks are available. Scoped HTML error pages support preview and optional upstream replacement. Inherited policies now cover address, method, path, request size and rate
 controls. WAF scoring and role-filtered live traffic are available. Temporary bans, manual removal and burst alerts are available. Add optional integrations.
 
 **Exit test.** Demonstrate a scoped policy change, a false positive review,

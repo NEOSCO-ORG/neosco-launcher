@@ -3347,6 +3347,144 @@
         },
         "operationId": "runDiagnostics"
       }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Read current metrics in authorized environments",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Cumulative values since engine startup. Only global administrators receive launcher statistics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "apps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "environment": {
+                            "type": "string"
+                          },
+                          "app": {
+                            "type": "string"
+                          },
+                          "active": {
+                            "type": "boolean"
+                          },
+                          "maintenance": {
+                            "type": "boolean"
+                          },
+                          "processAlive": {
+                            "type": "boolean"
+                          },
+                          "requests": {
+                            "type": "integer"
+                          },
+                          "clientErrors": {
+                            "type": "integer"
+                          },
+                          "serverErrors": {
+                            "type": "integer"
+                          },
+                          "inFlight": {
+                            "type": "integer"
+                          },
+                          "seconds": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    },
+                    "launcher": {
+                      "type": "object",
+                      "properties": {
+                        "heapBytes": {
+                          "type": "integer"
+                        },
+                        "goroutines": {
+                          "type": "integer"
+                        },
+                        "uptimeSeconds": {
+                          "type": "number"
+                        },
+                        "scrape": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getMetrics"
+      },
+      "post": {
+        "summary": "Set, rotate or revoke the Prometheus bearer token as a global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "enable",
+                      "disable"
+                    ]
+                  },
+                  "token": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{32,128}$",
+                    "writeOnly": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "204": {
+            "description": "Scrape access updated"
+          }
+        },
+        "operationId": "setMetricsAccess"
+      }
     }
   },
   "components": {

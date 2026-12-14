@@ -20,6 +20,7 @@ import (
 )
 
 type Host struct {
+	metrics     counters
 	windows     []state.Window
 	Traffic     *traffic.Engine
 	dedicatedMu sync.Mutex
@@ -314,6 +315,11 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		defer group.Done()
 	}
 	h.routesMu.RUnlock()
+	if prefix != "" {
+		measured, finish := h.metrics.begin(w, prefix)
+		defer finish()
+		w = measured
+	}
 	if !ok && (!scheduled || a.Key == "") {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
 		return

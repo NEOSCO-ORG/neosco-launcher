@@ -556,3 +556,24 @@ Choose **Test connection** beside a saved release source or database for a
 separate read-only check using its stored credential. A source passes when
 the launcher reads at least one valid catalog. A successful database check
 confirms a read-only connection, without running a backup or restore.
+
+### Metrics and probes
+
+Open **Metrics** to see current request counts, in-flight requests, response
+classes and mean elapsed time per authorized application. Counts start with
+the launcher process and include traffic rejected by application policies.
+Only resolved application routes are counted. Maintenance and process
+identity appear separately from readiness. Global administrators also see
+launcher uptime, Go heap size and goroutine count.
+
+Prometheus scraping starts disabled. As a global administrator, supply a
+dedicated random token of 32 to 128 URL-safe letters, digits, underscores or
+hyphens. Configure the scraper to use bearer authentication with that token
+and the local admin listener's `/neosco-launcher/metrics` path. This credential
+reads metrics across all environments. Rotating or disabling it revokes the
+previous token. The launcher stores only its digest. A recovery bundle restore
+disables scraping.
+
+On the same listener, `GET /neosco-launcher/livez` returns 204 while the
+server is responsive. `GET /neosco-launcher/readyz` also checks launcher
+state access. Neither probe reports application readiness.
