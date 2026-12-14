@@ -1,12 +1,49 @@
 # Neosco Launcher
 
-Neosco Launcher is a planned self-hosted service for running applications, routing
-traffic and deploying releases across independent environments. Operators choose
-what runs, where it runs and when it changes.
+Neosco Launcher is a self-hosted console for independent application environments.
+The first development build supports local administrator setup, sign-in, creating
+environments and inspecting their reserved port ranges. Application hosting,
+deployment, remote access and installers are still on the roadmap.
 
-**Rebuild status** — This branch contains the design and delivery plan. There is
-no runnable engine or installer here yet. The previous implementation is preserved
-on the `archive` branch. Its release tags belong to that history.
+## Run locally
+
+Use Go 1.27.5 or newer, Node.js 24 or newer, npm and Make. On Linux or macOS,
+run these commands from the repository root.
+
+```sh
+make build
+./bin/neosco-launcher serve
+```
+
+Open the printed loopback URL. On first run, get the single-use setup code in
+a second terminal on the same machine. Keep it private.
+
+```sh
+./bin/neosco-launcher setup-code
+```
+
+Choose an administrator name and a password of at least 12 characters. There is
+no password recovery command yet. Create an environment, then stop the engine
+with Ctrl+C. Start it again and sign in to see the same environment.
+
+The default state location is `neosco-launcher/v1` inside the OS user
+configuration directory. To use a different location, supply the same
+`--data-dir` after each command or set `NEOSCO_DATA_DIR` in both terminals.
+Use a dedicated owner-only directory. Set `NEOSCO_ADMIN_PORT` to choose a
+preferred port from 20000 through 20015 on first run. The launcher tries
+other ports in that block if needed. Use the address it prints.
+
+## Development checks
+
+```sh
+CHROMIUM_PATH=/usr/bin/chromium make check
+```
+
+Adjust the browser path for your system. The check builds the production UI,
+embeds it in the binary, runs Go tests and race checks, verifies formatting,
+types and lint, and exercises setup and restart in Chromium with external
+requests blocked. Use the [handover](docs/HANDOVER.md) for individual commands
+and current limitations.
 
 ## Start here
 
@@ -19,6 +56,5 @@ on the `archive` branch. Its release tags belong to that history.
 | Build order and acceptance tests | [Roadmap](docs/ROADMAP.md) |
 | Current state and the next engineering task | [Handover](docs/HANDOVER.md) |
 
-A single process with a connection to an existing database is a complete
-environment. A larger installation can add static sites, TLS, a private release
-source and a fleet hub independently. Publishing a release never deploys it.
+The design documents describe the intended product. Published release tags
+from the previous implementation belong to the `archive` branch.

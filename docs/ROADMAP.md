@@ -1,24 +1,22 @@
 # Implementation roadmap
 
-All milestones are planned. Each concludes with a working operator workflow
-and automated evidence. Mark platform-dependent checks as pending until
+Milestone 1 is in progress. Each milestone concludes with a working operator
+workflow and automated evidence. Mark platform-dependent checks as pending until
 they run in the target environment.
 
 ## 1. Start, inspect and recover a local application
 
-**First pull request.** Bootstrap the Go module and CLI with version identity,
-an isolated data directory, SQLite schema versioning and local-only setup.
-Provide an authenticated management endpoint and a minimal embedded production
-UI. Test fresh startup, a second startup with preserved settings, an occupied
-port and rejection of an unauthenticated setup request. Run all tests against
-temporary state. Never ship an embedded placeholder page.
+**Delivered.** The Go CLI and embedded console support local-only setup,
+password sign-in, an authenticated management API, persistent SQLite state
+and basic environment creation with port allocation. Tests cover a fresh
+start, a restart, occupied port fallback and rejected setup attempts.
 
-Then add these capabilities in order.
+**Remaining work**
 
-1. Implement authentication, environment roles, encrypted secrets, audit,
-   recovery bundles and versioned API contracts.
-2. Create an environment, allocate ports and add one process and one static
-   site. Expose health, logs, settings and pending reload in the UI.
+1. Extend the single administrator account to multiple users with environment
+   roles, TOTP, encrypted secrets, audit, recovery and versioned API contracts.
+2. Add environment editing and one process and one static site. Expose health,
+   logs, settings and pending reload in the UI.
 3. Route public traffic, add TLS and support runtime configuration. Restart
    the engine with a process still running and prove there is no duplicate.
 4. Exercise release discovery with synthetic private-source fixtures and

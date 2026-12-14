@@ -1,29 +1,77 @@
 # Rebuild handover
 
-## Starting point
+## Milestone 1 in progress
 
-The former implementation is preserved on `archive` at `ab87038` with its
-21 commits and 165 tracked files. Release tags remain attached to their
-original commits. The new `main` starts with independent history. The archive
-is historical evidence. Build from the current product decisions.
+The first local setup workflow is implemented. The engine serves the embedded
+React console over IPv4 loopback only. It creates a single administrator,
+persists environments and reserves blocks of 16 ports in SQLite. The first
+environment receives 20016–20031. Reservations are logical allocations. No
+application listener or process starts when an environment is created.
 
-The repository currently contains planning documents and ignore rules. There
-is no engine, UI, build system, CI workflow or new release yet. Pre-existing
-ignored build directories may remain in a local checkout. They are outside
-the planned source tree.
+The previous implementation remains on `archive` at `ab87038`. The new
+history has its own state schema. Never point this version at old state or
+import the previous implementation's source or build outputs.
 
-## Read in order
+## Build and verification
 
-1. [Architecture](ARCHITECTURE.md) defines runtime boundaries and interfaces.
-2. [Deployments](DEPLOYMENTS.md) defines explicit release operations.
-3. [Operations](OPERATIONS.md) defines permissions and recovery.
-4. [SecOps](SECOPS.md) defines traffic policy and verification.
-5. [Roadmap](ROADMAP.md) specifies the first change and milestone gates.
+The UI must be built before compiling Go, including before Go tests. The
+embed directive deliberately fails if the production bundle is missing.
+The root Makefile runs these steps, including the locked npm install.
 
-Start with the first milestone's local setup flow. The intended license is
-Apache-2.0. Include its text when bootstrapping the implementation. Use
-synthetic example data and keep installation identities, infrastructure,
+```sh
+npm --prefix ui ci
+npm --prefix ui run build
+go build -o bin/neosco-launcher ./cmd/neosco-launcher
+go vet ./...
+go test -race ./...
+CHROMIUM_PATH=/usr/bin/chromium npm --prefix ui test
+```
+
+The compiled binary needs no Node.js process or external web assets.
+Use `neosco-launcher version` to inspect its build identity. The development
+version includes a Git revision when Go can obtain one.
+
+## Local interface
+
+| Entry point | Behavior |
+|---|---|
+| `cmd/neosco-launcher` | CLI, local port fallback, runtime discovery, signal handling and graceful shutdown |
+| `internal/state` | Exclusive directory lock, schema identity and version, WAL, account, port allocation and initial audit records |
+| `internal/admin` | Host and Origin checks, bounded JSON input, Argon2id authentication, expiring in-memory sessions, CSRF and protected API |
+| `ui` | Offline first-run form, sign-in, environment creation and list, installation details and sign-out |
+
+While running, `runtime.json` contains the local URL and, until claimed, the
+setup code. The code changes on each unclaimed start. The engine clears it
+on setup and removes discovery on graceful shutdown. Sessions last up to
+12 hours and end on restart. After five failed attempts the local login
+interface pauses for one minute. Only run in a private user directory.
+There is no public listener or remote administration in this build.
+
+The management root is `/neosco-launcher/`. Its `readyz` endpoint checks
+state access and identifies the running build. Under `api/v1/`, GET `session`
+provides setup state and the signed-in user's CSRF token. POST `setup` and
+`login` establish a session. GET `overview` requires authentication.
+POST `environments` and `logout` also require the session's `X-CSRF-Token`.
+All POST requests require a matching browser origin and JSON content type.
+
+## Verification record
+
+Linux x86_64 local checks exercised the Go tests with the race detector, the
+embedded production console in Chromium, a narrow viewport, persistence on
+restart, invalid setup attempts, occupied port fallback and rejection of an
+unrelated database. The Windows x86_64 and macOS arm64 binaries were
+cross-compiled only. Native account permissions, native execution and hosted
+CI results need separate verification. No release was produced.
+
+## Next change
+
+Continue [Milestone 1](ROADMAP.md) with account management, environment roles,
+TOTP, encrypted secrets, recovery and broader auditing. The current schema
+records setup and environment creation only. Add transactional upgrade tests
+from schema 1 before changing it. No public routing, process management,
+database tooling or release deployment is implemented yet.
+
+Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
+[operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
+lands. Use synthetic fixtures. Keep installation identities, infrastructure,
 credentials and operational configuration out of this repository.
-
-Keep this page current as code lands. Separate planned work from verified
-behavior and identify the platform and integrations actually exercised.
