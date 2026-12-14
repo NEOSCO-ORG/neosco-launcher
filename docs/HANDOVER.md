@@ -428,3 +428,17 @@ Tests exercise role isolation, deduplication, reminder timing, key rotation,
 mock HTTP delivery, HMAC, provider rejection, redirects and recovery. No
 external provider received a test. Email, interactive Telegram pairing and
 inbound bot commands remain pending.
+
+## Public traffic policy
+
+Schema 23 stores individual overrides under stable environment and application
+keys. Global administrators control proxy trust. Scoped admins can configure
+their own environment and applications. The engine checks revisions on save,
+audits successful edits and caches compiled settings outside the database.
+A corrupt layer pauses only affected public routes with HTTP 503. Inspect
+and replace that layer through local administration to recover.
+
+The public handler enforces address, path, method, request size and rate
+rules before maintenance and proxy dispatch. Tests cover inheritance, stale
+edits, malformed rules, admin recovery, forwarding chains, role isolation,
+rate windows, aliases, host bindings, scoped defaults and dedicated ports.

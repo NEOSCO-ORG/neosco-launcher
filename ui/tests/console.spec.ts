@@ -135,6 +135,24 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByText("Stable only", { exact: false }),
       ).toBeVisible();
       await expect(page.getByText("Ports 20016–20031")).toBeVisible();
+      await page.getByRole("button", { name: "SecOps" }).click();
+      await page.getByLabel("Policy scope").selectOption("integration-lab");
+      await page.getByRole("checkbox", { name: "Denied addresses" }).check();
+      await page.getByLabel("Denied addresses override").fill("192.0.2.0/24");
+      await page.getByRole("button", { name: "Preview rules" }).click();
+      await expect(
+        page.getByText("Sample decision · address restriction"),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Apply policy" }).click();
+      await expect(page.getByText("Policy saved")).toBeVisible();
+      await page.getByRole("checkbox", { name: "Denied addresses" }).uncheck();
+      await page.getByRole("button", { name: "Preview rules" }).click();
+      await expect(page.getByText("Sample decision · allowed")).toBeVisible();
+      await page.getByRole("button", { name: "Apply policy" }).click();
+      await expect(page.getByText("Policy saved")).toBeVisible();
+      await page
+        .getByRole("button", { name: "Environments", exact: true })
+        .click();
       await page.getByRole("button", { name: "New environment" }).click();
       await page
         .getByRole("dialog")

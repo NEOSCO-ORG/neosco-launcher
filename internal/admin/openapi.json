@@ -2366,6 +2366,130 @@
         },
         "operationId": "manageIncidents"
       }
+    },
+    "/traffic": {
+      "post": {
+        "summary": "Inspect, preview or replace overrides for a public traffic policy",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action"
+                ],
+                "description": "Omit scope for the global policy. Use the revision from inspect for preview and save. An empty settings object restores inheritance.",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "inspect",
+                      "preview",
+                      "save"
+                    ]
+                  },
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "settings": {
+                    "$ref": "#/components/schemas/TrafficSettings"
+                  },
+                  "revision": {
+                    "type": "string"
+                  },
+                  "sample": {
+                    "type": "object",
+                    "properties": {
+                      "address": {
+                        "type": "string"
+                      },
+                      "forwarded": {
+                        "type": "string"
+                      },
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Resolved policy at this scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/components/schemas/TrafficSettings"
+                    },
+                    "inherited": {
+                      "$ref": "#/components/schemas/TrafficSettings"
+                    },
+                    "effective": {
+                      "$ref": "#/components/schemas/TrafficSettings"
+                    },
+                    "warning": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "string"
+                    },
+                    "invalid": {
+                      "type": "boolean"
+                    },
+                    "routes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "trafficPolicy"
+      }
     }
   },
   "components": {
@@ -2997,6 +3121,60 @@
           "rows",
           "truncated"
         ]
+      },
+      "TrafficSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trusted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deny": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requireProxy": {
+            "type": "boolean"
+          },
+          "perMinute": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "urlBytes": {
+            "type": "integer",
+            "minimum": 128,
+            "maximum": 32768
+          },
+          "bodyBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1099511627776
+          }
+        }
       }
     }
   }

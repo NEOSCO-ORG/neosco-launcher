@@ -153,4 +153,15 @@ func TestAliasesAndScopedFallback(t *testing.T) {
 	check("lab.test/other/portal/", 200, "lab")
 	check("unknown.test/public/portal/", 404, "")
 	check("portal.test/neosco-launcher/api/v1/session", 404, "")
+	if err = db.SavePolicy("owner", "lab/site", `{"paths":["prefix:/hidden"]}`); err != nil {
+		t.Fatal(err)
+	}
+	host, err = New(db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"portal.test/hidden", "example.test/public/portal/hidden", "lab.test/portal/hidden", "example.test/hidden"} {
+		check(url, 403, "")
+	}
+	check("example.test/other/portal/hidden", 200, "other")
 }

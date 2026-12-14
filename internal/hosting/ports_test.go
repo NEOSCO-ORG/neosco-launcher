@@ -25,6 +25,7 @@ func TestDedicatedListener(t *testing.T) {
 	defer db.Close()
 	_, err = db.CreateEnvironment("owner", "lab", "Lab")
 	check(err)
+	check(db.SavePolicy("owner", "lab/one", `{"paths":["prefix:/hidden"]}`))
 	h, err := New(db, "example.test")
 	check(err)
 	defer func() { h.ClosePorts() }()
@@ -63,6 +64,7 @@ func TestDedicatedListener(t *testing.T) {
 		}
 	}
 	get("/", "", 200, "one")
+	get("/hidden", "", 403, "")
 	get("/runtime-config.json", "", 200, `"basePath":"/"`)
 	get("/lab/two/", "", 404, "")
 	get("/neosco-launcher/", "", 404, "")

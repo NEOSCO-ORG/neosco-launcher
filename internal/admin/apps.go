@@ -14,6 +14,7 @@ import (
 
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
+	s.handleAPI("POST "+api+"traffic", s.protect(s.traffic))
 	s.handleAPI("GET "+api+"environments/{key}/export", s.global(s.export))
 	s.handleAPI("POST "+api+"environments/import", s.global(s.importEnvironment))
 	s.handleAPI("GET "+api+"shared-secrets", s.global(s.shared))

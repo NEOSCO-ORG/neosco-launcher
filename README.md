@@ -373,3 +373,25 @@ for one hour or acknowledge the incident until recovery. Neither action stops
 a recovery notice. Outbound messages include the incident number, severity,
 event, environment and application keys and a fixed reason. Use destination
 scopes that match the recipients' access.
+
+### Preview a public traffic policy
+
+Open **SecOps** as an administrator. Choose a scope, check only the settings
+to override, and enter a sample peer, method and path. **Preview rules**
+shows the admission decision at that scope and the routes in scope. Check
+child overrides separately. The preview does not send a request or consume
+rate limits. **Apply policy** saves the overrides. Uncheck a setting and
+apply again to resume inheritance. Local administration uses a separate
+listener and remains reachable.
+
+- Configure trusted proxy addresses globally. The launcher walks
+  `X-Forwarded-For` from the trusted peer toward the first untrusted hop.
+  Configure the edge to set or append the actual client address.
+- Address lists take IPs or canonical network prefixes. A denial wins over
+  an allow entry. Empty allow and method lists impose no restriction.
+- A path rule sees the application-relative path after routing. Use one
+  `prefix:`, `glob:` or `regex:` denial per line. Glob stars stop at slashes.
+- Each client address shares one per-minute allowance across routes that
+  inherited the same limit. A child override starts its own allowance.
+  Zero disables the limit. A positive body limit rejects unknown lengths
+  with HTTP 411. The default request URL limit is 8,192 bytes.

@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
 )
 
 type Host struct {
+	Traffic     *traffic.Engine
 	dedicatedMu sync.Mutex
 	dedicated   map[int]*http.Server
 	closed      bool
@@ -38,6 +40,11 @@ var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
 	h := &Host{dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
+	policy, err := traffic.New(db)
+	if err != nil {
+		return nil, err
+	}
+	h.Traffic = policy
 	apps, err := db.Applications("")
 	if err != nil {
 		return nil, err
@@ -288,6 +295,9 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	h.routesMu.RUnlock()
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if !h.Traffic.Allow(w, r, a.Environment, a.Key, route.rest) {
 		return
 	}
 	if a.Maintenance {

@@ -1,0 +1,320 @@
+// Package traffic resolves and enforces public application policies.
+package traffic
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/netip"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+type Settings struct {
+	Trusted      []string `json:"trusted"`
+	RequireProxy bool     `json:"requireProxy"`
+	Allow        []string `json:"allow"`
+	Deny         []string `json:"deny"`
+	Methods      []string `json:"methods"`
+	Paths        []string `json:"paths"`
+	URLBytes     int      `json:"urlBytes"`
+	BodyBytes    int64    `json:"bodyBytes"`
+	PerMinute    int      `json:"perMinute"`
+}
+type Patch map[string]json.RawMessage
+type Input struct {
+	Action      string  `json:"action"`
+	Environment string  `json:"environment"`
+	App         string  `json:"app"`
+	Settings    Patch   `json:"settings"`
+	Revision    string  `json:"revision"`
+	Sample      *Sample `json:"sample"`
+}
+type Sample struct {
+	Address   string `json:"address"`
+	Forwarded string `json:"forwarded"`
+	Method    string `json:"method"`
+	Path      string `json:"path"`
+}
+type View struct {
+	Settings  Patch         `json:"settings"`
+	Inherited Settings      `json:"inherited"`
+	Effective Settings      `json:"effective"`
+	Revision  string        `json:"revision"`
+	Warning   string        `json:"warning"`
+	Invalid   bool          `json:"invalid"`
+	Decision  string        `json:"decision"`
+	Routes    []state.Route `json:"routes"`
+}
+
+type Engine struct {
+	edit   sync.Mutex
+	mu     sync.RWMutex
+	db     *state.Store
+	layers map[string]string
+	cache  map[string]*policy
+	rates  limiter
+}
+type policy struct {
+	Settings
+	Invalid              bool
+	trusted, allow, deny []netip.Prefix
+	paths                []func(string) bool
+	rateScope            string
+}
+
+var ErrRevision = errors.New("policy changed, inspect it again")
+var ErrPolicy = errors.New("check the address ranges, methods, path rules and limits")
+var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
+
+func defaults() Settings {
+	return Settings{Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+}
+func New(db *state.Store) (*Engine, error) {
+	layers, err := db.Policies()
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{db: db, layers: layers, cache: map[string]*policy{}}, nil
+}
+func scope(env, app string) string {
+	if env == "" {
+		return "*"
+	}
+	if app == "" {
+		return env
+	}
+	return env + "/" + app
+}
+func prefixes(values []string) ([]netip.Prefix, error) {
+	var result []netip.Prefix
+	for _, s := range values {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			addr, err := netip.ParseAddr(s)
+			if err != nil || addr.Zone() != "" {
+				return nil, ErrPolicy
+			}
+			p = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if p.Addr().Is4In6() || p != p.Masked() {
+			return nil, ErrPolicy
+		}
+		result = append(result, p)
+	}
+	return result, nil
+}
+func compile(s Settings) (*policy, error) {
+	p := &policy{Settings: s}
+	if s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
+		return nil, ErrPolicy
+	}
+	var err error
+	if p.trusted, err = prefixes(s.Trusted); err != nil {
+		return nil, err
+	}
+	if p.allow, err = prefixes(s.Allow); err != nil {
+		return nil, err
+	}
+	if p.deny, err = prefixes(s.Deny); err != nil {
+		return nil, err
+	}
+	for _, v := range s.Methods {
+		if !method.MatchString(v) {
+			return nil, ErrPolicy
+		}
+	}
+	for _, rule := range s.Paths {
+		kind, expr, ok := strings.Cut(rule, ":")
+		if !ok || len(expr) == 0 || len(expr) > 256 {
+			return nil, ErrPolicy
+		}
+		switch kind {
+		case "prefix":
+			if expr[0] != '/' {
+				return nil, ErrPolicy
+			}
+			p.paths = append(p.paths, func(v string) bool { return strings.HasPrefix(v, expr) })
+		case "glob":
+			if _, err = path.Match(expr, ""); err != nil || expr[0] != '/' {
+				return nil, ErrPolicy
+			}
+			p.paths = append(p.paths, func(v string) bool { ok, _ := path.Match(expr, v); return ok })
+		case "regex":
+			re, err := regexp.Compile(expr)
+			if err != nil {
+				return nil, ErrPolicy
+			}
+			p.paths = append(p.paths, re.MatchString)
+		default:
+			return nil, ErrPolicy
+		}
+	}
+	return p, nil
+}
+
+func merge(parent Settings, key, raw string) (Settings, Patch, error) {
+	changes := Patch{}
+	if raw == "" {
+		return parent, changes, nil
+	}
+	if json.Unmarshal([]byte(raw), &changes) != nil || changes == nil {
+		return parent, nil, ErrPolicy
+	}
+	fields, _ := json.Marshal(defaults())
+	var known Patch
+	json.Unmarshal(fields, &known)
+	for k, v := range changes {
+		if _, ok := known[k]; !ok || string(v) == "null" || key != "*" && (k == "trusted" || k == "requireProxy") {
+			return parent, nil, ErrPolicy
+		}
+	}
+	// Deep copy slices before decoding overrides so inherited data stays intact.
+	var next Settings
+	base, _ := json.Marshal(parent)
+	json.Unmarshal(base, &next)
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&next) != nil || decoder.Decode(new(any)) != io.EOF {
+		return parent, nil, ErrPolicy
+	}
+	if _, err := compile(next); err != nil {
+		return parent, nil, ErrPolicy
+	}
+	return next, changes, nil
+}
+func resolve(layers map[string]string, env, app string) (*policy, View) {
+	keys := []string{"*"}
+	if env != "" {
+		keys = append(keys, env)
+	}
+	if app != "" {
+		keys = append(keys, scope(env, app))
+	}
+	v := View{Effective: defaults()}
+	rateScope := "*"
+	hash := sha256.New()
+	for _, key := range keys {
+		raw := layers[key]
+		fmt.Fprintf(hash, "%s\x00%s\x00", key, raw)
+		v.Inherited = v.Effective
+		next, patch, err := merge(v.Inherited, key, raw)
+		if err != nil {
+			v.Invalid = true
+			patch = Patch{}
+		}
+		v.Settings, v.Effective = patch, next
+		if patch["perMinute"] != nil {
+			rateScope = key
+		}
+	}
+	v.Revision = fmt.Sprintf("%x", hash.Sum(nil))
+	p, _ := compile(v.Effective)
+	p.Invalid, p.rateScope = v.Invalid, rateScope
+	if v.Invalid {
+		v.Warning = "Invalid stored policy. Traffic is paused for affected routes until an administrator repairs that scope."
+	} else if weaker(v.Inherited, v.Effective) {
+		v.Warning = "Review differences from the inherited policy. This change may allow additional traffic."
+	}
+	return p, v
+}
+func weaker(old, next Settings) bool {
+	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
+		return true
+	}
+	for _, entry := range []struct{ a, b []string }{{old.Deny, next.Deny}, {old.Paths, next.Paths}, {next.Trusted, old.Trusted}} {
+		for _, v := range entry.a {
+			if !slices.Contains(entry.b, v) {
+				return true
+			}
+		}
+	}
+	return len(old.Allow) > 0 && !slices.Equal(old.Allow, next.Allow) || len(old.Methods) > 0 && !slices.Equal(old.Methods, next.Methods)
+}
+func (e *Engine) lookup(env, app string) *policy {
+	key := scope(env, app)
+	e.mu.RLock()
+	p := e.cache[key]
+	e.mu.RUnlock()
+	if p != nil {
+		return p
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, _ = resolve(e.layers, env, app)
+	e.cache[key] = p
+	return p
+}
+
+func (e *Engine) Edit(actor string, input Input) (View, error) {
+	e.edit.Lock()
+	defer e.edit.Unlock()
+	key := scope(input.Environment, input.App)
+	routes, err := e.db.Routes()
+	if err != nil {
+		return View{}, err
+	}
+	found := input.Environment == "" && input.App == ""
+	affected := []state.Route{}
+	for _, r := range routes {
+		if input.Environment != "" && input.Environment != r.Environment || input.App != "" && input.App != r.App {
+			continue
+		}
+		if r.Environment == input.Environment && r.App == input.App {
+			found = true
+		}
+		affected = append(affected, r)
+	}
+	if !found {
+		return View{}, state.ErrMissing
+	}
+	p, v := resolve(e.layers, input.Environment, input.App)
+	previous := v
+	if input.Action != "inspect" {
+		if input.Action != "preview" && input.Action != "save" || input.Settings == nil {
+			return View{}, ErrPolicy
+		}
+		if v.Revision != input.Revision {
+			return View{}, ErrRevision
+		}
+		raw, err := json.Marshal(input.Settings)
+		if err != nil {
+			return View{}, ErrPolicy
+		}
+		if _, _, err = merge(v.Inherited, key, string(raw)); err != nil {
+			return View{}, err
+		}
+		next := maps.Clone(e.layers)
+		next[key] = string(raw)
+		if len(input.Settings) == 0 {
+			delete(next, key)
+		}
+		p, v = resolve(next, input.Environment, input.App)
+		if input.Action == "save" {
+			if err = e.db.SavePolicy(actor, key, string(raw)); err != nil {
+				return View{}, err
+			}
+			e.mu.Lock()
+			e.layers, e.cache = next, map[string]*policy{}
+			e.mu.Unlock()
+		} else {
+			v.Revision = previous.Revision
+			if weaker(previous.Effective, v.Effective) {
+				v.Warning = "This edit may allow traffic that the current policy restricts."
+			}
+		}
+	}
+	v.Routes = affected
+	if sample := input.Sample; sample != nil {
+		_, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
+	}
+	return v, nil
+}

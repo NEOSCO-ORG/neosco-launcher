@@ -593,3 +593,18 @@ details summary {
 .results em {
   color: var(--muted);
 }
+.policy-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 14px;
+  margin-block: 16px;
+  min-width: 0;
+}
+.policy-fields .release {
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+.policy-fields textarea {
+  min-width: 0;
+  width: 100%;
+}
