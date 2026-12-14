@@ -123,6 +123,28 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText("No destinations configured.", { exact: false }),
       ).toBeVisible();
+      await page.getByRole("button", { name: "Add destination" }).click();
+      const mail = page.getByRole("dialog", { name: "Alert destination" });
+      await mail.getByLabel("Destination key").fill("mail");
+      await mail
+        .getByRole("combobox", { name: "Delivery method" })
+        .selectOption("email");
+      await mail.getByLabel("SMTP host").fill("smtp.example.test");
+      await mail
+        .getByRole("combobox", { name: "Connection" })
+        .selectOption("tls");
+      await expect(mail.getByLabel("SMTP port")).toHaveValue("465");
+      await mail.getByLabel("SMTP username").fill("operator");
+      await mail.getByLabel("SMTP password").fill(randomUUID());
+      await mail.getByLabel("Sender address").fill("sender@example.test");
+      await mail.getByLabel("Recipient address").fill("reader@example.test");
+      await mail.getByRole("button", { name: "Save destination" }).click();
+      await expect(page.getByText("mail · Email (SMTP)")).toBeVisible();
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await expect(
+        page.getByText("No destinations configured.", { exact: false }),
+      ).toBeVisible();
       await page
         .getByRole("button", { name: "Environments", exact: true })
         .click();

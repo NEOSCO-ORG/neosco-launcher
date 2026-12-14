@@ -27,6 +27,7 @@ type Props = { session: Session; environments: Environment[] };
 const date = (n: number) => new Date(n * 1000).toLocaleString();
 const names: Record<string, string> = {
   telegram: "Telegram bot",
+  email: "Email (SMTP)",
   webhook: "Signed webhook",
   slack: "Slack",
   discord: "Discord",
@@ -51,6 +52,18 @@ function Editor({
           kind,
           environment: form.get("environment"),
           critical: form.has("critical"),
+          email:
+            kind === "email"
+              ? {
+                  host: form.get("host"),
+                  port: Number(form.get("port")),
+                  security: form.get("security"),
+                  user: form.get("user"),
+                  password: form.get("password"),
+                  from: form.get("from"),
+                  to: form.get("to"),
+                }
+              : undefined,
           chat: form.get("chat") ?? "",
           url: form.get("url") ?? "",
           token: form.get("token") ?? "",
@@ -139,7 +152,9 @@ function Editor({
             Critical only
           </label>
           <div key={kind}>
-            {kind === "telegram" ? (
+            {kind === "email" ? (
+              <MailFields />
+            ) : kind === "telegram" ? (
               <>
                 <label>
                   Telegram bot token
@@ -338,6 +353,73 @@ export function Alerts(props: Props) {
         ))}
       </section>
       {session.global && <Destinations {...props} />}
+    </>
+  );
+}
+
+function MailFields() {
+  const [mode, choose] = useState("starttls");
+  return (
+    <>
+      <label>
+        SMTP host
+        <input
+          name="host"
+          required
+          placeholder="smtp.example.test"
+          autoComplete="off"
+        />
+      </label>
+      <div className="policy-fields">
+        <label>
+          Connection
+          <select
+            name="security"
+            value={mode}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="starttls">Require STARTTLS</option>
+            <option value="tls">TLS from connect</option>
+          </select>
+        </label>
+        <label>
+          SMTP port
+          <input
+            name="port"
+            type="number"
+            min={1}
+            max={65535}
+            key={mode}
+            required
+            defaultValue={mode === "tls" ? 465 : 587}
+          />
+        </label>
+      </div>
+      <label>
+        SMTP username
+        <input name="user" required autoComplete="off" />
+      </label>
+      <label>
+        SMTP password
+        <input
+          name="password"
+          required
+          type="password"
+          autoComplete="new-password"
+        />
+      </label>
+      <label>
+        Sender address
+        <input name="from" type="email" required autoComplete="off" />
+      </label>
+      <label>
+        Recipient address
+        <input name="to" type="email" required autoComplete="off" />
+      </label>
+      <p className="hint">
+        Use one address per field. The server must support password
+        authentication over verified TLS.
+      </p>
     </>
   );
 }

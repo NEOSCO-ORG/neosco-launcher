@@ -19,6 +19,7 @@ import (
 )
 
 type Credentials struct {
+	Email *Email `json:"email,omitempty"`
 	URL   string `json:"url"`
 	Token string `json:"token"`
 	Chat  string `json:"chat"`
@@ -28,6 +29,12 @@ var chat = regexp.MustCompile(`^-?[1-9][0-9]{0,18}$`)
 var bot = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]{20,128}$`)
 
 func (c Credentials) Valid(kind string) bool {
+	if kind == "email" {
+		return c.Email != nil && c.Email.valid() && c.URL == "" && c.Token == "" && c.Chat == ""
+	}
+	if c.Email != nil {
+		return false
+	}
 	if kind == "telegram" {
 		return bot.MatchString(c.Token) && chat.MatchString(c.Chat) && c.URL == ""
 	}
@@ -62,6 +69,8 @@ func Send(ctx context.Context, transport http.RoundTripper, d state.Delivery) bo
 	}
 	var payload any
 	switch d.Kind {
+	case "email":
+		return c.Email.send(ctx, message, nil)
 	case "telegram":
 		c.URL = "https://api.telegram.org/bot" + c.Token + "/sendMessage"
 		payload = map[string]string{"chat_id": c.Chat, "text": message}

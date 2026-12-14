@@ -426,7 +426,7 @@ The console lists up to 200 incidents with open items first.
 
 Tests exercise role isolation, deduplication, reminder timing, key rotation,
 mock HTTP delivery, HMAC, provider rejection, redirects and recovery. No
-external provider received a test. Email, interactive Telegram pairing and
+external provider received a test. Interactive Telegram pairing and
 inbound bot commands remain pending.
 
 ## Public traffic policy
@@ -535,3 +535,16 @@ applies per application and status. The management listener remains separate.
 Tests cover fallback after restart, stale saves, markup validation, structured
 responses, HEAD and selective upstream replacement. The embedded console test
 previews a draft in a sandboxed frame and verifies persisted status selection.
+
+## Email delivery
+
+SMTP destinations reuse the encrypted alert record, routing, delivery queue
+and retry policy. Each has a single recipient. Both implicit TLS and required
+STARTTLS verify certificates. AUTH PLAIN is allowed only inside TLS. An
+eight-second deadline bounds the exchange. SMTP acceptance of the message
+body counts as success even if the server disconnects during QUIT.
+
+Loopback tests cover both TLS modes, authentication, envelope and message
+content, untrusted certificates, absent STARTTLS and rejection after DATA.
+The API test checks write-only settings and key rotation. No external email
+was sent.

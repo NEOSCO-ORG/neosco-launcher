@@ -86,3 +86,24 @@ func TestIncidentWorkflow(t *testing.T) {
 	call(`{"action":"remove","name":"notify"}`, 204)
 	take("", false)
 }
+
+func TestEmailDestination(t *testing.T) {
+	s, code := newServer(t)
+	user, csrf := signIn(t, s, "owner", rand.Text(), code)
+	secret := rand.Text()
+	payload := fmt.Sprintf(`{"action":"save","name":"notify","kind":"email","email":{"host":"smtp.example.test","port":465,"security":"tls","user":"mail-user","password":%q,"from":"sender@example.test","to":"reader@example.test"}}`, secret)
+	request(t, s, "alerts", strings.Replace(payload, "tls", "off", 1), user, csrf, 400)
+	request(t, s, "alerts", payload, user, csrf, 204)
+	listed := request(t, s, "alerts", "", user, csrf, 200).Body.String() + request(t, s, "audit", "", user, csrf, 200).Body.String()
+	if strings.Contains(listed, secret) || strings.Contains(listed, "example.test") || strings.Contains(listed, "mail-user") {
+		t.Fatal("SMTP settings disclosed")
+	}
+	if err := s.db.RotateKey("owner"); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "alerts", `{"action":"test","name":"notify"}`, user, csrf, 204)
+	d, err := s.db.NextDelivery(time.Now())
+	if err != nil || d.Kind != "email" || !strings.Contains(string(d.Secret), secret) {
+		t.Fatal("lost SMTP settings")
+	}
+}

@@ -352,7 +352,7 @@ import. PostgreSQL restores in a transaction. MySQL and MariaDB DDL may
 leave partial results on failure. Inspect and prepare a fresh empty target
 before retrying. Test a recovery plan before relying on any backup.
 
-### Route incidents to a Telegram bot or webhook
+### Route incidents to email, a Telegram bot or a webhook
 
 Sign in as a global administrator and open **Alerts → Add destination**.
 Select a channel and choose the environment and severity. The all-environments
@@ -361,6 +361,14 @@ token and numeric chat ID. Slack, Discord and Teams take HTTPS webhook URLs.
 Credentials and destinations are write-only. Use **Replace** to change them.
 Saving a destination does not contact the provider. **Send test** queues a
 real message. Review the last attempt in the destination list.
+
+For email, choose **Email (SMTP)** and enter the submission host, username,
+password, sender and one recipient. Enter addresses without display names.
+Choose **Require STARTTLS** (default port 587) or **TLS from connect**
+(default port 465). The launcher checks the server certificate against the
+system trust store and requires AUTH PLAIN inside TLS. Use a dedicated
+submission account. A successful attempt records SMTP acceptance. Check the
+recipient inbox separately for final delivery.
 
 Signed HTTPS webhooks take a random signing secret of at least 32 characters.
 Verify the lowercase hexadecimal HMAC-SHA256 in `X-Neosco-Signature` after
