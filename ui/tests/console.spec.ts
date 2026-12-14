@@ -43,6 +43,8 @@ test("embedded console runs offline, protects setup and persists the environment
     fixture,
     `
     const http=require("node:http");
+    const fromFile=require("node:fs").readFileSync(process.env.APP_SHARED,"utf8");
+    console.log("shared file",fromFile);
     console.log("fixture is ready",process.env.APP_SECRET);
     http.createServer((_req,res)=>res.end(String(process.pid))).listen(Number(process.env.PORT),process.env.HOST);
     setTimeout(()=>process.exit(),90000).unref();
@@ -129,6 +131,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Variable name").fill("APP_SHARED");
       await page.getByLabel("Secret value").fill(shared);
       await page.getByLabel("Integration Lab").check();
+      await page.getByLabel("Pass a protected file path").check();
       await page.getByRole("button", { name: "Save shared secret" }).click();
       await expect(
         page.getByRole("heading", { name: "APP_SHARED" }),
@@ -190,6 +193,8 @@ test("embedded console runs offline, protects setup and persists the environment
         service.getByText("fixture is ready [redacted]"),
       ).toBeVisible();
       await expect(page.locator("body")).not.toContainText(secret);
+      await expect(service.getByText("shared file [redacted]")).toBeVisible();
+      await expect(page.locator("body")).not.toContainText(shared);
       await service.getByRole("button", { name: "Secrets (1)" }).click();
       await page.getByRole("button", { name: "APP_SECRET" }).click();
       await expect(page.getByLabel("Secret value")).toHaveValue("");

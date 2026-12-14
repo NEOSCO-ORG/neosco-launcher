@@ -8,6 +8,7 @@ import (
 )
 
 type Shared struct {
+	File         bool     `json:"file"`
 	Name         string   `json:"name"`
 	Revision     string   `json:"revision,omitempty"`
 	Environments []string `json:"environments,omitempty"`
@@ -16,8 +17,8 @@ type Shared struct {
 
 // A scoped read returns only delegated names and the local application keys.
 func (s *Store) SharedSecrets(env string) ([]Shared, error) {
-	rows, err := s.db.Query(`SELECT s.name,s.revision,coalesce(d.environment,''),coalesce(g.app,'')
- FROM shared_secrets s LEFT JOIN delegations d USING(name)
+	rows, err := s.db.Query(`SELECT s.name,s.revision,v.file_delivery,coalesce(d.environment,''),coalesce(g.app,'')
+ FROM shared_secrets s JOIN secrets v ON v.scope='shared' AND v.owner='global' AND v.field=s.name LEFT JOIN delegations d USING(name)
  LEFT JOIN secret_grants g USING(name,environment)
  WHERE ?='' OR d.environment=? ORDER BY s.name,d.environment,g.app`, env, env)
 	if err != nil {
@@ -27,11 +28,12 @@ func (s *Store) SharedSecrets(env string) ([]Shared, error) {
 	items := []Shared{}
 	for rows.Next() {
 		var name, rev, e, app string
-		if err = rows.Scan(&name, &rev, &e, &app); err != nil {
+		var file bool
+		if err = rows.Scan(&name, &rev, &file, &e, &app); err != nil {
 			return nil, err
 		}
 		if len(items) == 0 || items[len(items)-1].Name != name {
-			items = append(items, Shared{Name: name, Consumers: []string{}})
+			items = append(items, Shared{Name: name, File: file, Consumers: []string{}})
 		}
 		x := &items[len(items)-1]
 		if env == "" {
@@ -51,6 +53,7 @@ func (s *Store) SharedSecrets(env string) ([]Shared, error) {
 }
 
 type SharedChange struct {
+	File         *bool    `json:"file"`
 	Name         string   `json:"name"`
 	Revision     string   `json:"revision"`
 	Environments []string `json:"environments"`
@@ -109,8 +112,13 @@ func (s *Store) SaveShared(actor string, c SharedChange) error {
 		if err = rows.Err(); err != nil {
 			return err
 		}
+		r := ref{"shared", "global", c.Name}
+		changed, err := deliveryChanged(tx, r, c.File)
+		if err != nil {
+			return err
+		}
 		for _, env := range scopes {
-			if !keep[env] || c.Value != "" {
+			if !keep[env] || c.Value != "" || changed {
 				if _, err = tx.Exec(`UPDATE applications SET secret_revision=secret_revision+1 WHERE environment=? AND key IN (SELECT app FROM secret_grants WHERE name=? AND environment=?)`, env, c.Name, env); err != nil {
 					return err
 				}
@@ -129,9 +137,11 @@ func (s *Store) SaveShared(actor string, c SharedChange) error {
 			return err
 		}
 		if c.Value != "" {
-			return s.vault.put(tx, ref{"shared", "global", c.Name}, []byte(c.Value))
+			if err = s.vault.put(tx, r, []byte(c.Value)); err != nil {
+				return err
+			}
 		}
-		return nil
+		return setDelivery(tx, r, c.File)
 	})
 }
 

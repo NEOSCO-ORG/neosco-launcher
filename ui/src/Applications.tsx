@@ -30,6 +30,7 @@ type App = {
   version?: string;
   history?: HistoryEntry[];
   secrets?: string[];
+  fileVariables?: string[];
   key: string;
   prefix: string;
   kind: string;
@@ -346,6 +347,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
         {
           name,
           value: data.get("value"),
+          file: data.has("file"),
           clear: data.get("operation") === "clear",
         },
         session.csrf,
@@ -430,6 +432,15 @@ function Secrets({ env, app, session }: Props & { app: App }) {
                   : "Enter a single-line value"
               }
             />
+          </label>
+          <label className="toggle">
+            <input
+              key={"mode-" + name}
+              type="checkbox"
+              name="file"
+              defaultChecked={app.fileVariables?.includes(name)}
+            />
+            Pass a protected file path in this variable
           </label>
           <Feedback error={save.error} />
           <button className="primary" disabled={save.isPending}>

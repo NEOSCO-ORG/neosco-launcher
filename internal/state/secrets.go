@@ -14,6 +14,9 @@ func validVariable(name string) bool {
 }
 
 func (s *Store) SetSecret(actor, env, key, name, value string, clear bool) error {
+	return s.SaveSecret(actor, env, key, name, value, clear, nil)
+}
+func (s *Store) SaveSecret(actor, env, key, name, value string, clear bool, file *bool) error {
 	if !validVariable(name) || strings.ContainsAny(value, "\r\n\x00") || clear && value != "" {
 		return ErrInvalid
 	}
@@ -46,16 +49,28 @@ func (s *Store) SetSecret(actor, env, key, name, value string, clear bool) error
 			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM secrets WHERE scope='process' AND owner=? AND field=?)", owner, name).Scan(&exists); err != nil {
 				return err
 			}
+			changed, err := deliveryChanged(tx, ref{"process", owner, name}, file)
+			if err != nil {
+				return err
+			}
 			if value == "" {
-				if exists {
+				if !exists {
+					return ErrInvalid
+				}
+				if !changed {
 					return nil
 				}
-				return ErrInvalid
 			}
 			if !exists && count >= 64 {
 				return ErrInvalid
 			}
-			if err := s.vault.put(tx, ref{"process", owner, name}, []byte(value)); err != nil {
+			r := ref{"process", owner, name}
+			if value != "" {
+				if err := s.vault.put(tx, r, []byte(value)); err != nil {
+					return err
+				}
+			}
+			if err = setDelivery(tx, r, file); err != nil {
 				return err
 			}
 		}
@@ -141,4 +156,38 @@ func (s *Store) ProcessSecrets(a Application) (map[string]string, error) {
 		values[name] = string(value)
 	}
 	return values, nil
+}
+
+func deliveryChanged(tx *sql.Tx, r ref, file *bool) (bool, error) {
+	if file == nil {
+		return false, nil
+	}
+	var current bool
+	err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM secrets WHERE scope=? AND owner=? AND field=? AND file_delivery=1)", r.Scope, r.Owner, r.Field).Scan(&current)
+	return current != *file, err
+}
+func setDelivery(tx *sql.Tx, r ref, file *bool) error {
+	if file == nil {
+		return nil
+	}
+	_, err := tx.Exec("UPDATE secrets SET file_delivery=? WHERE scope=? AND owner=? AND field=?", *file, r.Scope, r.Owner, r.Field)
+	return err
+}
+
+func (s *Store) FileVariables(env, key string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT field FROM secrets WHERE file_delivery=1 AND
+ ((scope='process' AND owner=?) OR (scope='shared' AND owner='global' AND field IN (SELECT name FROM secret_grants WHERE environment=? AND app=?))) ORDER BY field`, env+"/"+key, env, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }

@@ -912,6 +912,10 @@
                   },
                   "clear": {
                     "type": "boolean"
+                  },
+                  "file": {
+                    "type": "boolean",
+                    "description": "Deliver a path to a private file containing the value. Omit to preserve the current delivery mode."
                   }
                 },
                 "additionalProperties": false,
@@ -1356,6 +1360,9 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "file": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -1421,6 +1428,10 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "file": {
+                    "type": "boolean",
+                    "description": "Deliver a path to a private file containing the value. Omit to preserve the current delivery mode."
                   }
                 },
                 "additionalProperties": false,
@@ -1463,6 +1474,9 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "file": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -1822,6 +1836,12 @@
           },
           "route": {
             "$ref": "#/components/schemas/Route"
+          },
+          "fileVariables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false

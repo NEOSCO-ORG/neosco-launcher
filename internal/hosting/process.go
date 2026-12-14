@@ -167,6 +167,20 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 	for _, value := range secrets {
 		values = append(values, value)
 	}
+	files, err := h.db.FileVariables(a.Environment, a.Key)
+	if err != nil {
+		return err
+	}
+	dir, err := h.materialize(a.Process.Port, files, secrets)
+	if err != nil {
+		return err
+	}
+	launched := false
+	defer func() {
+		if dir != "" && !launched {
+			os.RemoveAll(dir)
+		}
+	}()
 	f, err := logPipe(log, values)
 	if err != nil {
 		return err
@@ -225,7 +239,14 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 		return ErrStart
 	}
 	done := make(chan struct{})
-	go func() { cmd.Wait(); close(done) }()
+	launched = true
+	go func() {
+		cmd.Wait()
+		if dir != "" {
+			os.RemoveAll(dir)
+		}
+		close(done)
+	}()
 	a.Process, err = identify(cmd.Process.Pid)
 	a.Process.Port = portNumber
 	a.Process.Job = job
@@ -250,7 +271,7 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 				err = h.db.SwitchProcess(actor, *a, old, pub)
 			}
 			if err != nil {
-				if terminate(a.Process) != nil {
+				if h.retire(a.Process) != nil {
 					failed = false
 				}
 				return err
@@ -264,7 +285,7 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if err = terminate(a.Process); err != nil {
+	if err = h.retire(a.Process); err != nil {
 		failed = false
 		return err
 	}
@@ -320,12 +341,12 @@ func proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, 
 	forward.ServeHTTP(w, r)
 }
 
-func (h *Host) SetSecret(actor, env, app, name, value string, clear bool) error {
+func (h *Host) SetSecret(actor, env, app, name, value string, clear bool, file *bool) error {
 	if !h.mu.TryLock() {
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
-	return h.db.SetSecret(actor, env, app, name, value, clear)
+	return h.db.SaveSecret(actor, env, app, name, value, clear, file)
 }
 
 func (h *Host) reconcile(a state.Application) error {
@@ -336,7 +357,7 @@ func (h *Host) reconcile(a state.Application) error {
 	if p.PID <= 0 {
 		return ErrIdentity
 	}
-	if err = terminate(p); err != nil {
+	if err = h.retire(p); err != nil {
 		return err
 	}
 	return h.db.ClearPending("launcher", a, "retire")

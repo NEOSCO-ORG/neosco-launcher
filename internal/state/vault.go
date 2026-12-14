@@ -127,7 +127,7 @@ func (s *Store) loadVault(dir string) error {
 	return nil
 }
 func (v *vault) put(tx *sql.Tx, r ref, value []byte) error {
-	_, err := tx.Exec("INSERT INTO secrets VALUES(?,?,?,?) ON CONFLICT(scope,owner,field) DO UPDATE SET ciphertext=excluded.ciphertext", r.Scope, r.Owner, r.Field, v.cipher.Seal(nil, nil, value, r.aad()))
+	_, err := tx.Exec("INSERT INTO secrets(scope,owner,field,ciphertext) VALUES(?,?,?,?) ON CONFLICT(scope,owner,field) DO UPDATE SET ciphertext=excluded.ciphertext", r.Scope, r.Owner, r.Field, v.cipher.Seal(nil, nil, value, r.aad()))
 	return err
 }
 func (v *vault) get(tx *sql.Tx, r ref) ([]byte, error) {

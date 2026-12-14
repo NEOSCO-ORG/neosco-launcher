@@ -99,7 +99,7 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	if err = h.Configure("owner", "lab", "server", cfg, true); err != nil {
 		t.Fatal(err)
 	}
-	if err = h.SetSecret("owner", "lab", "server", "APP_DB", rand.Text(), false); err != nil {
+	if err = h.SetSecret("owner", "lab", "server", "APP_DB", rand.Text(), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer h.Change("owner", "lab", "server", "stop")

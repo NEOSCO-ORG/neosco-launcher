@@ -11,16 +11,15 @@ password sign-in, TOTP, encrypted storage, environment roles, audit, an authenti
 and environment creation with port allocation. Local static sites support
 manual start, stop, maintenance, runtime configuration and pending reload.
 Local HTTP processes support readiness, proxying, log inspection, adoption
-and delegated secret grants.
+and delegated secret grants with optional file delivery.
 Artifact Keeper discovery supports per-environment credentials and browsing.
 Tests cover a fresh start, a restart, occupied port fallback, rejected setup
 attempts and access boundaries for synthetic repositories.
 
 **Remaining work**
 
-1. Add protected files.
-2. Add ACME and dedicated ports.
-3. Verify catalog discovery against a live read-only installation.
+1. Add ACME and dedicated ports.
+2. Verify catalog discovery against a live read-only installation.
 
 **Exit test.** In an offline browser, complete setup, start a local app, reach
 it through the proxy, inspect a log, restart the engine and stop the app.

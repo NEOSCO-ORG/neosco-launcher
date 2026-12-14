@@ -1,0 +1,1 @@
+ALTER TABLE secrets ADD COLUMN file_delivery INTEGER NOT NULL DEFAULT 0;

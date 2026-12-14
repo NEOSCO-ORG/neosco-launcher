@@ -6,6 +6,7 @@ import { Feedback } from "./shared";
 
 type Shared = {
   name: string;
+  file: boolean;
   revision?: string;
   environments?: string[];
   consumers: string[];
@@ -23,6 +24,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [clear, remove] = useState(false);
   const save = useMutation({
+    gcTime: 0,
     mutationFn: (f: FormData) =>
       api(
         "shared-secrets",
@@ -30,6 +32,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
           name: item?.name ?? f.get("name"),
           revision: item?.revision,
           clear,
+          file: f.has("file"),
           value: clear ? "" : f.get("value"),
           environments: clear ? [] : f.getAll("env"),
         },
@@ -99,6 +102,14 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
                     item ? "Leave blank to keep the current value" : ""
                   }
                 />
+              </label>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  name="file"
+                  defaultChecked={item?.file}
+                />
+                Pass a protected file path in this variable
               </label>
               <fieldset>
                 <legend>Delegate to environments</legend>
@@ -242,7 +253,10 @@ export function Grants({
             const clear = item.consumers.includes(app);
             return (
               <div className="titlebar" key={item.name}>
-                <code>{item.name}</code>
+                <code>
+                  {item.name}
+                  {item.file ? " · file path" : ""}
+                </code>
                 <button
                   disabled={isFetching || save.isPending}
                   onClick={() => save.mutate({ name: item.name, clear })}

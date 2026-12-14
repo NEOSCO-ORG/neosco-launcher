@@ -135,6 +135,18 @@ environment revokes every grant there. Adding it back requires granting each
 process access again. Reload or restart affected processes to apply the change.
 Revoke compromised credentials at the issuing service as well.
 
+### Pass a credential file
+
+Select **Pass a protected file path in this variable** for a process secret
+or shared secret. The variable then contains an absolute path. Each instance
+gets a separate plaintext file under the private data directory with no added
+newline. Restrict access to the launcher account, including the directory ACL
+on Windows. Programs running under the same account share this trust boundary.
+
+Files survive a launcher restart with the process. The launcher removes them
+on observed exit, stop or retirement. If both programs exit unexpectedly,
+files can remain until that port is reused. Exclude `process-files` from backups.
+
 ## Browse releases
 
 In an environment, open **Applications → Release sources**. Administrators can

@@ -65,6 +65,12 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 					return
 				}
 				row["secrets"] = names
+				files, err := s.db.FileVariables(env, a.Key)
+				if err != nil {
+					appError(w, err)
+					return
+				}
+				row["fileVariables"] = files
 			}
 		}
 		result = append(result, row)
@@ -151,12 +157,13 @@ func appError(w http.ResponseWriter, err error) {
 func (s *Server) secret(w http.ResponseWriter, r *http.Request, v session) {
 	var req struct {
 		Name, Value string
+		File        *bool
 		Clear       bool
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	err := s.host.SetSecret(v.user, r.PathValue("key"), r.PathValue("app"), req.Name, req.Value, req.Clear)
+	err := s.host.SetSecret(v.user, r.PathValue("key"), r.PathValue("app"), req.Name, req.Value, req.Clear, req.File)
 	if errors.Is(err, state.ErrInvalid) {
 		fail(w, 400, "secret", "Choose an uppercase, non-reserved variable and a single-line value. A process can receive up to 64 secrets.")
 		return

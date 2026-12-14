@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +22,17 @@ func TestHTTPFixture(t *testing.T) {
 		return
 	}
 	fmt.Println("fixture started")
+	if os.Getenv("PORT") != "0" {
+		file := os.Getenv("APP_FILE")
+		data, err := os.ReadFile(file)
+		if err != nil || !filepath.IsAbs(file) || string(data) != "test content" {
+			t.Fatal("wrong file delivery")
+		}
+		st, err := os.Stat(file)
+		if err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0600 {
+			t.Fatal("incorrect file permissions")
+		}
+	}
 	if os.Getenv("NEOSCO_DATA_DIR") != "" {
 		t.Fatal("inherited private variable")
 	}
@@ -71,6 +83,10 @@ func TestProcessRestart(t *testing.T) {
 	if err = h.Configure("tester", envKey, "api", cfg, true); err != nil {
 		t.Fatal(err)
 	}
+	deliver := true
+	if err = h.SetSecret("tester", envKey, "api", "APP_FILE", "test content", false, &deliver); err != nil {
+		t.Fatal(err)
+	}
 	change := func(action string) error { return h.Change("tester", envKey, "api", action) }
 	if err = change("start"); err != nil {
 		t.Fatal(err)
@@ -86,6 +102,10 @@ func TestProcessRestart(t *testing.T) {
 		}
 	}()
 	check := func() {
+		files, err := filepath.Glob(filepath.Join(h.fileSlot(p.Port), "run-*", "value-*"))
+		if err != nil || len(files) != 1 {
+			t.Fatal("missing active credential file")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test/"+envKey+"/api/hello?x=1", nil))
 		if w.Code != 200 || w.Body.String() != fmt.Sprintf("%d /hello?x=1 /%s/api", p.PID, envKey) {
@@ -161,6 +181,9 @@ switching:
 		t.Fatal(err)
 	}
 	p = apps[0].Process
+	if _, err = os.Stat(h.fileSlot(old.Port)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retired credential remained")
+	}
 	if p.Port == old.Port || p.PID == old.PID || alive(old) {
 		t.Fatal("incorrect replacement")
 	}
@@ -182,6 +205,9 @@ switching:
 	check()
 	if err = change("stop"); err != nil || alive(p) {
 		t.Fatal("process did not stop", err)
+	}
+	if _, err = os.Stat(h.fileSlot(p.Port)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("credential remained after stop")
 	}
 }
 

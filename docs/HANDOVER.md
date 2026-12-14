@@ -97,7 +97,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with protected files and dedicated listeners. Schema 2 migrates the original account and adds scoped roles.
+Continue [Milestone 1](ROADMAP.md) with dedicated listeners and certificate management. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 Database tooling remains pending.
@@ -180,7 +180,11 @@ on edits and grant changes. Environment administrators can inspect local grants
 and grant individual variables through `apps/{app}/shared-secrets`. Revoking
 delegation removes grants in the same transaction. Affected processes show
 pending changes. Tests cover collision handling, rotation, stale submissions,
-API isolation, grant removal and browser setup. Protected files remain pending.
+API isolation, grant removal and browser setup. Schema 15 supports optional file delivery for either type. An explicit
+`file` boolean changes delivery, even when a blank replacement keeps the
+secret. The detached log reader still redacts the content. Tests check the
+active file across engine restart, retirement on switch, removal on stop and
+a shared credential read by the browser fixture.
 
 ## Package staging
 

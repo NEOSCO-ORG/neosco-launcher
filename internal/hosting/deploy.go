@@ -283,7 +283,7 @@ func (h *Host) swap(a *state.Application, pub *state.Publication, recheck func()
 	if err := h.activate(actor, held, "hold"); err != nil {
 		return err
 	}
-	if err := terminate(prior.Process); err != nil {
+	if err := h.retire(prior.Process); err != nil {
 		return err
 	}
 	held.Active = nil
