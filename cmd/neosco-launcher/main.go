@@ -40,6 +40,12 @@ func identity() string {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "capture-output" {
+		if hosting.Capture(os.Stdin, os.Args[2], 50<<20) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {

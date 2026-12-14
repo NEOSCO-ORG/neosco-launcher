@@ -135,8 +135,10 @@ and preserves inherited log handles. It checks identity again on requests
 and before stop. No automatic replacement is attempted if identity is unknown.
 Only global administrators can configure local executables. Operators and
 admins can control lifecycle and read GET `environments/{key}/apps/{app}/logs`.
-The log view polls the last 64 KiB. Linux and macOS use process groups.
-Windows currently stops the leader only. Job Objects, log rotation, policy
+The log view polls the last 64 KiB. A separate
+reader inherits a private pipe, survives engine restarts and rotates output
+at 50 MiB with five gzip archives. It replaces lines over 1 MiB with a notice. Linux and macOS use process groups.
+Windows currently stops the leader only. Job Objects, policy
 for crash recovery, and uninterrupted process reload are outstanding.
 
 Linux tests verify that a live process survives state reopen and that a changed

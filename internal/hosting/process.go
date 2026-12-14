@@ -119,7 +119,7 @@ func (h *Host) start(actor string, a *state.Application) error {
 	if err = os.MkdirAll(filepath.Dir(log), 0700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	f, err := logPipe(log, nil)
 	if err != nil {
 		return err
 	}

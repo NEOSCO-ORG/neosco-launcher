@@ -72,7 +72,8 @@ Run the launcher under a dedicated unprivileged account. A global administrator
 can execute programs with that account's permissions. This is not a sandbox.
 The executable's parent directory is the working directory. Keep credentials
 out of arguments and application output. Operators can read the last 64 KiB of
-combined stdout and stderr. Check disk usage as these logs are not yet rotated.
+combined stdout and stderr. The launcher keeps five compressed
+archives and rotates the active log at 50 MiB.
 
 Use **Start** to run a process. A normal launcher restart leaves it running.
 The launcher checks process identity before proxying or stopping. Apply edited

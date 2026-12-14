@@ -18,7 +18,7 @@ attempts and access boundaries for synthetic repositories.
 **Remaining work**
 
 1. Add secret assignment and versioned API contracts.
-2. Extend process supervision with log rotation and Windows process-tree control.
+2. Extend process supervision with Windows process-tree control.
 3. Add TLS, host aliases and dedicated ports.
 4. Verify catalog discovery against a live read-only installation.
 
