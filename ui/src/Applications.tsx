@@ -18,6 +18,7 @@ type Config = {
   spa?: boolean;
 };
 type Route = {
+  port: number;
   environment: string;
   app: string;
   alias: string;
@@ -25,6 +26,7 @@ type Route = {
   default: boolean;
 };
 type App = {
+  portReady: boolean;
   route: Route;
   parallel: boolean;
   version?: string;
@@ -52,6 +54,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
         "environments/" + env.key + "/route",
         {
           app: route.app,
+          port: Number(fields.get("port")),
           alias: fields.get("alias"),
           domain: fields.get("domain"),
           default: fields.has("default"),
@@ -116,6 +119,25 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
               defaultValue={route.domain}
             />
           </label>
+          {route.app && (
+            <>
+              <label>
+                Dedicated port (optional)
+                <input
+                  name="port"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  defaultValue={route.port || ""}
+                />
+              </label>
+              <p className="hint">
+                Serve this application at the root of a separate loopback
+                address. Ports 20000–29999 are reserved. Clear the field to
+                remove this listener.
+              </p>
+            </>
+          )}
           <label className="toggle">
             <input
               type="checkbox"
@@ -524,6 +546,30 @@ function Item({
         <code>{app.prefix}</code>
         {app.route.domain && <code>{app.route.domain}</code>}
         {app.route.default && <small>Default</small>}
+        {app.route.port > 0 &&
+          (app.portReady ? (
+            app.running ? (
+              <a
+                href={
+                  (secure ? "https://" : "http://") +
+                  "127.0.0.1:" +
+                  app.route.port +
+                  "/"
+                }
+                target="_blank"
+                rel="noreferrer"
+              >
+                Port {app.route.port}
+                <ExternalLink size={14} />
+              </a>
+            ) : (
+              <small>Port {app.route.port}</small>
+            )
+          ) : (
+            <span role="alert">
+              Port {app.route.port} unavailable. Save the route to retry.
+            </span>
+          ))}
         {app.running && address && (
           <a
             href={(secure ? "https://" : "http://") + address + app.prefix}

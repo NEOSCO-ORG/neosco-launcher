@@ -97,7 +97,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with dedicated listeners and certificate management. Schema 2 migrates the original account and adds scoped roles.
+Continue [Milestone 1](ROADMAP.md) with certificate management. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 Database tooling remains pending.
@@ -273,3 +273,13 @@ An interruption during the stopped interval can require manual recovery.
 Local tests exercise real process launch from a synthetic HTTPS source,
 parallel cutover, incompatible rollback, failure recovery, downtime approval
 and a browser install with a local runtime. No live source or database was used.
+
+## Dedicated application ports
+
+Schema 16 adds a dedicated loopback port to an application route. Zero removes
+the listener. Saving checks the proposed binding before committing. An occupied
+port at startup leaves the configured assignment visible for manual retry and
+records an audit event. The dedicated address accepts its exact Host only.
+It always resolves to the same application, including through maintenance,
+reload and rollback. Tests cover real listeners, assignment conflicts, restart,
+unavailable ports, host isolation and the reserved management path.

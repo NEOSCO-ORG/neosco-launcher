@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import { sourceFixture } from "./source";
 import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
@@ -300,11 +301,26 @@ test("embedded console runs offline, protects setup and persists the environment
       await siteCard
         .getByRole("button", { name: "Route", exact: true })
         .click();
+      const local = createServer().listen(0, "127.0.0.1");
+      await once(local, "listening");
+      const slot = local.address();
+      if (!slot || typeof slot === "string") throw Error("Missing port");
+      await new Promise<void>((resolve) => local.close(() => resolve()));
+      await page
+        .getByRole("dialog")
+        .getByLabel("Dedicated port")
+        .fill(String(slot.port));
       await page.getByRole("dialog").getByLabel("Public alias").fill("portal");
       await page.getByRole("button", { name: "Save route" }).click();
       await expect(
         siteCard.getByText("/integration-lab/portal/"),
       ).toBeVisible();
+      const dedicated = await siteCard
+        .getByRole("link", { name: "Port " + slot.port })
+        .getAttribute("href");
+      expect(await (await page.request.get(dedicated!)).text()).toBe(
+        "local fixture",
+      );
       expect((await page.request.get(target)).status()).toBe(404);
       expect(
         await (

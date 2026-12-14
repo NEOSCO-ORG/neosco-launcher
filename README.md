@@ -75,6 +75,13 @@ the application. The shared address uses both public aliases. If configured,
 a default handles an unmatched path within the selected environment.
 Unrecognized hosts return 404. No default is assigned automatically.
 
+To give an application a separate loopback address, enter a **Dedicated port**
+in **Route**. Choose 1024–65535 outside 20000–29999. This additional listener
+serves only that application at `/` and follows its active version and maintenance
+state. The shared address remains available. If the port is occupied at restart,
+the console reports it as unavailable. Free it and save the route again, or
+clear the field to remove it. All application listeners use the same TLS mode.
+
 ### HTTPS for applications
 
 Place a PEM certificate chain in `tls/chain.pem` and its owner-only private

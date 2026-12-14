@@ -44,6 +44,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	for _, a := range apps {
 		appRoute := s.host.Route(env, a.Key)
 		row := map[string]any{"route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
+		row["portReady"] = s.host.PortReady(appRoute.Port)
 		row["parallel"] = a.Active != nil && a.Active.CanOverlap() && a.Desired.CanOverlap()
 		if a.Desired.Release != nil {
 			row["version"] = a.Desired.Release.Version
@@ -215,6 +216,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, v session) {
 	route.Environment = r.PathValue("key")
 	if err := s.host.UpdateRoute(v.user, route); err != nil {
 		switch err {
+		case hosting.ErrPort:
+			fail(w, 409, "port", err.Error())
 		case state.ErrRoute:
 			fail(w, 409, "route", "Choose a unique alias and hostname. Clear the previous default before assigning a new one.")
 		case hosting.ErrConfiguration:

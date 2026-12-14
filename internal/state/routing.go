@@ -6,6 +6,7 @@ import (
 )
 
 type Route struct {
+	Port        int    `json:"port"`
 	Environment string `json:"environment"`
 	App         string `json:"app"`
 	Alias       string `json:"alias"`
@@ -14,7 +15,7 @@ type Route struct {
 }
 
 func (s *Store) Routes() ([]Route, error) {
-	rows, err := s.db.Query("SELECT environment,app,alias,domain,fallback FROM routing ORDER BY environment,app")
+	rows, err := s.db.Query("SELECT environment,app,alias,domain,fallback,dedicated_port FROM routing ORDER BY environment,app")
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +23,7 @@ func (s *Store) Routes() ([]Route, error) {
 	routes := []Route{}
 	for rows.Next() {
 		var r Route
-		if err = rows.Scan(&r.Environment, &r.App, &r.Alias, &r.Domain, &r.Default); err != nil {
+		if err = rows.Scan(&r.Environment, &r.App, &r.Alias, &r.Domain, &r.Default, &r.Port); err != nil {
 			return nil, err
 		}
 		routes = append(routes, r)
@@ -44,7 +45,7 @@ func (s *Store) SetRoute(actor string, r Route) error {
 				return ErrRoute
 			}
 		}
-		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,fallback=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Default, r.Environment, r.App)
+		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,fallback=?,dedicated_port=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Default, r.Port, r.Environment, r.App)
 		if err != nil {
 			return err
 		}

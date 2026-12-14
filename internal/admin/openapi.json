@@ -1842,6 +1842,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "portReady": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -2020,6 +2023,12 @@
           },
           "default": {
             "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "description": "Application-only dedicated loopback port. Use zero to remove it. Ports 20000\u201329999 are reserved.",
+            "minimum": 0,
+            "maximum": 65535
           }
         },
         "required": [

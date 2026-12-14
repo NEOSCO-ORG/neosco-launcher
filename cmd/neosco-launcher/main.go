@@ -223,6 +223,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	}
 	stopPublic := startPublic(ctx, dir, host)
 	defer stopPublic()
+	host.RestorePorts()
+	defer host.ClosePorts()
 	handler.WithHost(host)
 	if err = rt.publish(path); err != nil {
 		return err

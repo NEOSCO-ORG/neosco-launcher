@@ -68,10 +68,7 @@ func (h *Host) UpdateRoute(actor string, r state.Route) error {
 			}
 		}
 	}
-	if err := h.db.SetRoute(actor, r); err != nil {
-		return err
-	}
-	return h.RefreshRoutes()
+	return h.replaceRoute(actor, r)
 }
 
 func (h *Host) Route(env, app string) state.Route {

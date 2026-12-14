@@ -19,22 +19,25 @@ import (
 )
 
 type Host struct {
-	routingMu sync.Mutex
-	mapping   routing
-	TLS       *Certificate
-	db        *state.Store
-	Address   string
-	mu        sync.Mutex
-	routesMu  sync.RWMutex
-	routes    map[string]state.Application
-	requests  map[string]*sync.WaitGroup
+	dedicatedMu sync.Mutex
+	dedicated   map[int]*http.Server
+	closed      bool
+	routingMu   sync.Mutex
+	mapping     routing
+	TLS         *Certificate
+	db          *state.Store
+	Address     string
+	mu          sync.Mutex
+	routesMu    sync.RWMutex
+	routes      map[string]state.Application
+	requests    map[string]*sync.WaitGroup
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
 var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
-	h := &Host{db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
+	h := &Host{dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
 	apps, err := db.Applications("")
 	if err != nil {
 		return nil, err
@@ -255,6 +258,9 @@ func openFile(root *os.Root, name string) (*os.File, error) {
 	return root.Open(name)
 }
 func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.serveApplication(w, r, "")
+}
+func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path == "/neosco-launcher" || strings.HasPrefix(r.URL.Path, "/neosco-launcher/") || strings.ContainsAny(r.URL.Path, "\\\x00") {
 		http.NotFound(w, r)
@@ -267,7 +273,12 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.routesMu.RLock()
-	route := h.resolve(r)
+	var route match
+	if fixed == "" {
+		route = h.resolve(r)
+	} else {
+		route = match{id: fixed, prefix: "/", rest: strings.TrimPrefix(r.URL.Path, "/")}
+	}
 	prefix := route.id
 	a, ok := h.routes[prefix]
 	if group := h.requests[prefix]; group != nil && ok {
