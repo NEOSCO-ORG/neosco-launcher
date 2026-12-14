@@ -1,3 +1,4 @@
+import { Executable, RuntimeEditor } from "./Runtimes";
 import { Maintenance, type WindowEntry } from "./Maintenance";
 import { Databases } from "./Databases";
 import { Grants } from "./SharedSecrets";
@@ -266,15 +267,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
           )}
           {kind === "process" ? (
             <>
-              <label>
-                Executable
-                <input
-                  required
-                  name="path"
-                  defaultValue={app?.desired?.path}
-                  placeholder="Absolute path to a trusted executable"
-                />
-              </label>
+              <Executable path={app?.desired?.path} />
               <label>
                 Arguments (one per line)
                 <textarea
@@ -675,6 +668,17 @@ function Item({
         {session.global && app.kind === "process" && (
           <Secrets env={env} app={app} session={session} />
         )}
+        {session.global &&
+          app.version &&
+          app.kind === "process" &&
+          app.desired && (
+            <RuntimeEditor
+              session={session}
+              environment={env.key}
+              app={app.key}
+              path={app.desired.path}
+            />
+          )}
         {session.global && !app.version && (
           <Editor session={session} env={env} app={app} />
         )}

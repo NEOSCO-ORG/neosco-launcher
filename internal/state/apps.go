@@ -149,3 +149,18 @@ func (s *Store) Transition(actor string, a Application, action string) error {
 }
 
 func (c Config) CanOverlap() bool { return c.Parallel && (c.Release == nil || c.ReleaseParallel) }
+
+// SetExecutable changes only desired settings. Running and retained versions
+// keep their original executable until a separate deployment or reload.
+func (s *Store) SetExecutable(actor, env, key, path string) error {
+	return s.change(actor, "application.runtime", env+"/"+key, func(tx *sql.Tx) error {
+		res, err := tx.Exec("UPDATE applications SET desired=json_set(desired,'$.path',?) WHERE environment=? AND key=? AND json_extract(desired,'$.kind')='process'", path, env, key)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrMissing
+		}
+		return nil
+	})
+}

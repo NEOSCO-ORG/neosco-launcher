@@ -1,3 +1,4 @@
+import { RuntimeList } from "./Runtimes";
 import { Traffic } from "./Traffic";
 import { Alerts } from "./Alerts";
 import { Transfer } from "./Transfer";
@@ -283,6 +284,7 @@ export function Workspace({ session }: { session: Session }) {
                     </div>
                   ))}
                 </dl>
+                {session.global && <RuntimeList />}
               </>
             ) : (
               <>

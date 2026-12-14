@@ -1,0 +1,120 @@
+// Package runtimes inventories local Java and Node installations without
+// executing programs discovered in a search directory.
+package runtimes
+
+import (
+	"cmp"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+type Runtime struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Version string `json:"version,omitempty"`
+}
+
+func Discover() []Runtime {
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	if root := os.Getenv("JAVA_HOME"); filepath.IsAbs(root) {
+		dirs = append(dirs, filepath.Join(root, "bin"))
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("NEOSCO_RUNTIME_DIRS")) {
+		if filepath.IsAbs(dir) {
+			dirs = append(dirs, dir, filepath.Join(dir, "bin"))
+		}
+	}
+	patterns := []string{"/usr/lib/jvm/*/bin", "/Library/Java/JavaVirtualMachines/*/Contents/Home/bin", "/opt/homebrew/opt/node*/bin", "/usr/local/opt/node*/bin"}
+	if runtime.GOOS == "windows" {
+		patterns = nil
+		for _, name := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+			if root := os.Getenv(name); filepath.IsAbs(root) {
+				dirs = append(dirs, filepath.Join(root, "nodejs"))
+				for _, vendor := range []string{"Java", "Eclipse Adoptium", "Microsoft"} {
+					patterns = append(patterns, filepath.Join(root, vendor, "*", "bin"))
+				}
+			}
+		}
+	}
+	for _, pattern := range patterns {
+		matches, _ := filepath.Glob(pattern)
+		dirs = append(dirs, matches...)
+	}
+	return discover(dirs)
+}
+func discover(dirs []string) []Runtime {
+	out := []Runtime{}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		for _, kind := range []string{"java", "node"} {
+			name := kind
+			if runtime.GOOS == "windows" {
+				name += ".exe"
+			}
+			path, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+			if err != nil || !filepath.IsAbs(path) {
+				continue
+			}
+			key := path
+			if runtime.GOOS == "windows" {
+				key = strings.ToLower(key)
+			}
+			if seen[key] {
+				continue
+			}
+			st, err := os.Stat(path)
+			if err != nil || !st.Mode().IsRegular() || runtime.GOOS != "windows" && st.Mode()&0111 == 0 {
+				continue
+			}
+			seen[key] = true
+			out = append(out, Runtime{Name: kind, Path: path, Version: version(kind, filepath.Dir(filepath.Dir(path)))})
+		}
+	}
+	slices.SortFunc(out, func(a, b Runtime) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Path, b.Path)) })
+	return out
+}
+
+var javaVersion = regexp.MustCompile(`(?m)^JAVA_VERSION="([a-zA-Z0-9._+-]{1,64})"\r?$`)
+var nodeVersion = regexp.MustCompile(`(?m)^#define[ \t]+NODE_(MAJOR|MINOR|PATCH)_VERSION[ \t]+([0-9]{1,6})\r?$`)
+
+func version(kind, root string) string {
+	path := filepath.Join(root, "release")
+	if kind == "node" {
+		path = filepath.Join(root, "include", "node", "node_version.h")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 65536))
+	if err != nil {
+		return ""
+	}
+	if kind == "java" {
+		if m := javaVersion.FindSubmatch(data); m != nil {
+			return string(m[1])
+		}
+		return ""
+	}
+	parts := map[string]string{}
+	for _, m := range nodeVersion.FindAllSubmatch(data, -1) {
+		parts[string(m[1])] = string(m[2])
+	}
+	if len(parts) != 3 {
+		return ""
+	}
+	return parts["MAJOR"] + "." + parts["MINOR"] + "." + parts["PATCH"]
+}

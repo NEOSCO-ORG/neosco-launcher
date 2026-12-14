@@ -464,3 +464,18 @@ Administrators can configure **Scheduled maintenance exceptions** in SecOps
 for approved addresses. Verify the trusted proxy settings first. These
 exceptions do not bypass a manual hold, public access controls or application
 authentication.
+
+### Choose a runtime
+
+Global administrators can open **Installation → Installed runtimes** to
+rescan the launcher host. The inventory checks absolute PATH entries,
+JAVA_HOME and common Java and Node.js locations. Set `NEOSCO_RUNTIME_DIRS`
+to additional installation roots or executable directories, separated by
+the operating system's path-list separator. Discovery reads local metadata
+without executing discovered programs. Version labels are advisory.
+
+When configuring an HTTP process, select an installed runtime to fill the
+executable field or enter an absolute path directly. A packaged process has
+a **Runtime** action for staging an executable change. Deploy the package
+explicitly to apply it. A rollback uses the earlier deployment's executable.
+Keep versions referenced by retained releases on disk.

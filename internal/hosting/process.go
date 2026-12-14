@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func checkProcess(c state.Config) error {
 		return ErrConfiguration
 	}
 	info, err := os.Stat(c.Path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
 		return ErrConfiguration
 	}
 	if !strings.HasPrefix(c.Health, "/") || strings.HasPrefix(c.Health, "//") || strings.ContainsAny(c.Health, "\\?#\r\n ") {
@@ -376,4 +377,15 @@ func (h *Host) GrantShared(actor, env, app, name string, clear bool) error {
 	}
 	defer h.mu.Unlock()
 	return h.db.GrantShared(actor, env, app, name, clear)
+}
+
+func (h *Host) SetExecutable(actor, env, key, path string) error {
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	if err := checkProcess(state.Config{Kind: "process", Path: path, Health: "/"}); err != nil {
+		return err
+	}
+	return h.db.SetExecutable(actor, env, key, path)
 }

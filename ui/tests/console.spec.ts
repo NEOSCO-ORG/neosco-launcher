@@ -279,7 +279,12 @@ test("embedded console runs offline, protects setup and persists the environment
       const editor = page.getByRole("dialog");
       await editor.getByLabel("Application key").fill("service");
       await editor.getByLabel("Application type").selectOption("process");
-      await editor.getByLabel("Executable").fill(process.execPath);
+      await editor
+        .getByLabel("Installed runtime")
+        .selectOption(process.execPath);
+      await expect(
+        editor.getByLabel("Executable", { exact: true }),
+      ).toHaveValue(process.execPath);
       await editor.getByLabel("Safe to run two instances at once").check();
       await editor.getByLabel("Arguments").fill(fixture);
       await editor.getByRole("button", { name: "Create application" }).click();
@@ -332,7 +337,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "New application" }).click();
       await editor.getByLabel("Application key").fill("managed");
       await editor.getByLabel("Application type").selectOption("process");
-      await editor.getByLabel("Executable").fill(process.execPath);
+      await editor
+        .getByLabel("Executable", { exact: true })
+        .fill(process.execPath);
       await editor.getByLabel("Arguments").fill("{release}/server.cjs");
       await editor.getByRole("button", { name: "Create application" }).click();
       await expect(

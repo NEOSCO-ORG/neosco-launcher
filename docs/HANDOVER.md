@@ -494,3 +494,14 @@ Tests cover invalid ranges, atomic selection, operator permissions, restart,
 overlap, independent manual holds, address exceptions, stopped applications,
 readiness failure and recovery, and the explicit override. The browser checks
 that an active window serves HTTP 503 and cancellation reopens the route.
+
+## Installed runtime discovery
+
+The global administrator can inventory Java and Node.js paths and select a
+runtime per process. Discovery canonicalizes symlinks, deduplicates paths and
+reads bounded version metadata from installation files. Missing metadata
+does not hide a valid executable. Custom absolute paths remain supported.
+Changing the desired executable of a packaged process preserves its current
+deployment, pending arguments and release binding. Tests exercise permissions,
+inventory parsing, selection in Chromium and separation of active and desired
+settings. Managed runtime download and installation are pending.
