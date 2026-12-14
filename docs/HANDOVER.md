@@ -94,7 +94,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with secret assignment, recovery bundles and API
+Continue [Milestone 1](ROADMAP.md) with secret assignment, application hosting and API
 contracts. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
@@ -105,3 +105,12 @@ Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
 lands. Use synthetic fixtures. Keep installation identities, infrastructure,
 credentials and operational configuration out of this repository.
+
+## Offline recovery
+
+The [recovery workflow](../README.md#back-up-and-restore-launcher-state) uses
+a consistent SQLite snapshot inside an age passphrase stream. The state limit
+is 4 GiB. Restore checks the entire stream, schema identity, database integrity
+and key proof in a private staging directory before publishing the restored
+directory. Use trusted bundles only. Tests restore TOTP after key rotation and
+reject truncation, a wrong passphrase and an existing destination.

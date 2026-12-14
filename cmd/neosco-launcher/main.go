@@ -58,14 +58,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|rotate-key|recover --username NAME] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|rotate-key|recover --username NAME|backup --file FILE|restore --file FILE] [--data-dir DIRECTORY] | version")
 		return nil
-	case "serve", "setup-code", "rotate-key", "recover":
+	case "serve", "setup-code", "rotate-key", "recover", "backup", "restore":
 	default:
 		return errors.New("unknown command, see --help")
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	var username string
+	var username, file string
+	if command == "backup" || command == "restore" {
+		flags.StringVar(&file, "file", "", "encrypted recovery bundle")
+	}
 	if command == "recover" {
 		flags.StringVar(&username, "username", "", "global administrator to recover")
 	}
@@ -84,6 +87,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		*dir = filepath.Join(config, "neosco-launcher", "v1")
+	}
+	if command == "backup" || command == "restore" {
+		return bundle(command, *dir, file, out)
 	}
 	if command == "rotate-key" || command == "recover" {
 		if _, err := os.Stat(filepath.Join(*dir, "state.db")); err != nil {

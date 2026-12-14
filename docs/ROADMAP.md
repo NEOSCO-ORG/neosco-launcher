@@ -13,7 +13,7 @@ start, a restart, occupied port fallback and rejected setup attempts.
 
 **Remaining work**
 
-1. Add secret assignment, encrypted recovery bundles and versioned API contracts.
+1. Add secret assignment and versioned API contracts.
 2. Add environment editing and one process and one static site. Expose health,
    logs, settings and pending reload in the UI.
 3. Route public traffic, add TLS and support runtime configuration. Restart

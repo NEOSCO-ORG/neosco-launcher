@@ -65,3 +65,20 @@ and current limitations.
 
 The design documents describe the intended product. Published release tags
 from the previous implementation belong to the `archive` branch.
+
+## Back up and restore launcher state
+
+Stop the engine first. The commands prompt in your terminal. Choose a unique
+passphrase of at least 16 characters and keep it separately from the bundle.
+
+```sh
+./bin/neosco-launcher backup --file launcher.age
+./bin/neosco-launcher restore --file launcher.age --data-dir ./restored
+./bin/neosco-launcher serve --data-dir ./restored
+```
+
+Use a new restore directory with an existing parent. Check sign-in, permissions
+and configuration before switching directories. Keep the original intact.
+The bundle includes launcher state and its local key. External key users must
+provide the original key file separately. Back up application files, databases
+and logs independently.
