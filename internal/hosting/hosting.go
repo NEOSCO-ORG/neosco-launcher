@@ -390,6 +390,15 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		defer group.Done()
 	}
 	h.routesMu.RUnlock()
+	if route.canonical == "not-found" {
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 404, false)
+		return
+	}
+	if route.canonical == "redirect" {
+		w.Header().Set("Location", route.location)
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return
+	}
 	if prefix != "" {
 		measured, finish := h.metrics.begin(w, prefix)
 		defer finish()

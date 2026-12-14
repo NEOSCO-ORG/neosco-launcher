@@ -5155,6 +5155,15 @@
             "description": "Application-only dedicated loopback port. Use zero to remove it. Ports 20000–29999 are reserved.",
             "minimum": 0,
             "maximum": 65535
+          },
+          "canonical": {
+            "type": "string",
+            "enum": [
+              "off",
+              "redirect",
+              "not-found"
+            ],
+            "description": "Behavior for path-alias requests when a hostname is configured. Redirect uses 308 to the primary domain. Requires domain when not off."
           }
         },
         "required": [

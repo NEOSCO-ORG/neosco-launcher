@@ -323,7 +323,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, v session) {
 		case state.ErrRoute:
 			fail(w, 409, "route", "Choose a unique alias and hostname. Clear the previous default before assigning a new one.")
 		case hosting.ErrConfiguration:
-			fail(w, 400, "route", "Choose a lowercase public alias and an optional DNS hostname without a port.")
+			fail(w, 400, "route", "Choose a lowercase public alias, an optional DNS hostname without a port, and a hostname before enabling canonical-domain handling.")
 		default:
 			appError(w, err)
 		}

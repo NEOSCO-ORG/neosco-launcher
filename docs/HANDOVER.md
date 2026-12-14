@@ -879,3 +879,17 @@ confirmation, busy databases, active route removal, retained site files,
 database directory removal, state cleanup across every related table,
 delegation and role cleanup, traffic reload support, audit records and the
 console workflow.
+
+## Canonical domain routing
+
+Schema 36 adds per-route canonical modes off, redirect and not-found. Both
+environment and application routes accept them at POST
+`environments/{key}/route`; a non-off mode requires a DNS hostname. During
+resolution, path-alias access checks an active application rule first and then
+the environment rule. Redirects use 308, preserve query strings and the
+app-relative path, and return the primary hostname with an explicit incoming
+port when present. Not-found mode uses the scoped 404 error page. Requests on
+the primary domain and dedicated ports are unaffected. Tests cover validation,
+environment and application precedence, redirects with and without trailing
+slashes, query preservation, default-application redirects, not-found mode,
+primary-domain access, state round trips and the console route editor.

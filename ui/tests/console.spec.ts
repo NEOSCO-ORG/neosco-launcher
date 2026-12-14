@@ -621,6 +621,24 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await (await page.request.get(disposableURL)).text()).toBe(
         "local fixture",
       );
+      await disposable
+        .getByRole("button", { name: "Route", exact: true })
+        .click();
+      const routeDialog = page.getByRole("dialog", { name: "Public route" });
+      await routeDialog
+        .getByLabel("Hostname (optional)")
+        .fill("disposable.test");
+      await routeDialog
+        .getByLabel("Path-alias requests")
+        .selectOption("redirect");
+      await routeDialog.getByRole("button", { name: "Save route" }).click();
+      const canonical = await page.request.get(disposableURL, {
+        maxRedirects: 0,
+      });
+      expect(canonical.status()).toBe(308);
+      expect(canonical.headers().location).toMatch(
+        /^http:\/\/disposable\.test:\d+\/$/,
+      );
       await disposable.getByRole("button", { name: "Delete" }).click();
       const deleteDialog = page.getByRole("dialog", {
         name: "Delete application",

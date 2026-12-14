@@ -3,6 +3,7 @@ package hosting
 import (
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -58,6 +59,15 @@ func (h *Host) UpdateRoute(actor string, r state.Route) error {
 	}
 	defer h.mu.Unlock()
 	r.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Domain), "."))
+	if r.Canonical == "" {
+		r.Canonical = "off"
+	}
+	if r.Canonical != "off" && r.Canonical != "redirect" && r.Canonical != "not-found" {
+		return ErrConfiguration
+	}
+	if r.Canonical != "off" && r.Domain == "" {
+		return ErrConfiguration
+	}
 	if !alias.MatchString(r.Alias) || r.Alias == "neosco-launcher" || len(r.Domain) > 253 || net.ParseIP(r.Domain) != nil {
 		return ErrConfiguration
 	}
@@ -80,14 +90,16 @@ func (h *Host) Route(env, app string) state.Route {
 type match struct {
 	id, prefix, rest, environment string
 	redirect                      bool
+	canonical, location           string
 }
 
 // Resolve host bindings first. Once an environment is selected, an unmatched
 // path can only reach that environment's own default application.
 func (h *Host) resolve(r *http.Request) match {
 	host := r.Host
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		host = name
+	port := ""
+	if name, p, err := net.SplitHostPort(host); err == nil {
+		host, port = name, p
 	}
 	if h.TLS != nil && h.TLS.automatic != nil && (r.TLS == nil || !strings.EqualFold(host, r.TLS.ServerName) || !h.TLS.Allows(host)) {
 		return match{}
@@ -97,6 +109,7 @@ func (h *Host) resolve(r *http.Request) match {
 	if env == "" && r.Host != h.Address {
 		return match{}
 	}
+	pathAccess := env == ""
 	rest := strings.TrimPrefix(r.URL.Path, "/")
 	prefix := "/"
 	redirect := false
@@ -125,8 +138,43 @@ func (h *Host) resolve(r *http.Request) match {
 			redirect = !more
 		}
 	}
+	var result match
 	if app == "" {
-		return match{environment: env}
+		result = match{environment: env}
+	} else {
+		result = match{id: "/" + env + "/" + app + "/", prefix: prefix, rest: rest, redirect: redirect}
 	}
-	return match{id: "/" + env + "/" + app + "/", prefix: prefix, rest: rest, redirect: redirect}
+	if pathAccess {
+		mode, target := "", ""
+		rule := h.mapping.settings[env+"/"]
+		if app != "" {
+			if appRoute := h.mapping.settings[env+"/"+app]; appRoute.Canonical != "" && appRoute.Canonical != "off" && appRoute.Domain != "" {
+				rule = appRoute
+				target = "/" + rest
+			} else if rule.Canonical != "" && rule.Canonical != "off" && rule.Domain != "" {
+				prefix := "/" + app
+				if appRoute := h.mapping.settings[env+"/"+app]; appRoute.Alias != "" {
+					prefix = "/" + appRoute.Alias
+				}
+				target = prefix + "/" + rest
+			}
+		} else if rule.Canonical != "" && rule.Canonical != "off" && rule.Domain != "" {
+			target = "/" + rest
+		}
+		if target != "" {
+			mode = rule.Canonical
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			targetHost := rule.Domain
+			if port != "" {
+				targetHost = net.JoinHostPort(rule.Domain, port)
+			}
+			location := &url.URL{Scheme: scheme, Host: targetHost, Path: target, RawQuery: r.URL.RawQuery}
+			result.canonical = mode
+			result.location = location.String()
+		}
+	}
+	return result
 }

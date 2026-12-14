@@ -33,6 +33,7 @@ type Route = {
   app: string;
   alias: string;
   domain: string;
+  canonical?: string;
   default: boolean;
 };
 type App = {
@@ -80,6 +81,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
           port: Number(fields.get("port")),
           alias: fields.get("alias"),
           domain: fields.get("domain"),
+          canonical: fields.get("canonical"),
           default: fields.has("default"),
         },
         session.csrf,
@@ -142,6 +144,19 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
               defaultValue={route.domain}
             />
           </label>
+          <label>
+            Path-alias requests
+            <select name="canonical" defaultValue={route.canonical || "off"}>
+              <option value="off">Serve through path alias</option>
+              <option value="redirect">Redirect to primary domain</option>
+              <option value="not-found">Return 404</option>
+            </select>
+          </label>
+          <p className="hint">
+            Requires the hostname above. Applies only when the request arrived
+            through a path alias, environment alias or fallback address. The
+            primary domain continues to serve the application.
+          </p>
           {route.app && (
             <>
               <label>

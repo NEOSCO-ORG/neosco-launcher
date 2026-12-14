@@ -11,11 +11,12 @@ type Route struct {
 	App         string `json:"app"`
 	Alias       string `json:"alias"`
 	Domain      string `json:"domain"`
+	Canonical   string `json:"canonical"`
 	Default     bool   `json:"default"`
 }
 
 func (s *Store) Routes() ([]Route, error) {
-	rows, err := s.db.Query("SELECT environment,app,alias,domain,fallback,dedicated_port FROM routing ORDER BY environment,app")
+	rows, err := s.db.Query("SELECT environment,app,alias,domain,canonical_mode,fallback,dedicated_port FROM routing ORDER BY environment,app")
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +24,7 @@ func (s *Store) Routes() ([]Route, error) {
 	routes := []Route{}
 	for rows.Next() {
 		var r Route
-		if err = rows.Scan(&r.Environment, &r.App, &r.Alias, &r.Domain, &r.Default, &r.Port); err != nil {
+		if err = rows.Scan(&r.Environment, &r.App, &r.Alias, &r.Domain, &r.Canonical, &r.Default, &r.Port); err != nil {
 			return nil, err
 		}
 		routes = append(routes, r)
@@ -34,6 +35,12 @@ func (s *Store) Routes() ([]Route, error) {
 var ErrRoute = errors.New("public alias, domain or default is in use")
 
 func (s *Store) SetRoute(actor string, r Route) error {
+	if r.Canonical == "" {
+		r.Canonical = "off"
+	}
+	if r.Canonical != "off" && r.Canonical != "redirect" && r.Canonical != "not-found" {
+		return ErrInvalid
+	}
 	return s.change(actor, "route.configure", r.Environment+"/"+r.App, func(tx *sql.Tx) error {
 		// Stable keys remain reserved even when their public alias differs.
 		if r.App == "" && r.Alias != r.Environment || r.App != "" && r.Alias != r.App {
@@ -63,7 +70,7 @@ func (s *Store) SetRoute(actor string, r Route) error {
 			r.Environment, r.App, r.App, r.Environment, r.App, r.Alias); err != nil {
 			return err
 		}
-		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,fallback=?,dedicated_port=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Default, r.Port, r.Environment, r.App)
+		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,canonical_mode=?,fallback=?,dedicated_port=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Canonical, r.Default, r.Port, r.Environment, r.App)
 		if err != nil {
 			return err
 		}

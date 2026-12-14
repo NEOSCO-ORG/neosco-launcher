@@ -897,3 +897,18 @@ their per-database locks first; an in-flight query, backup or restore blocks
 the deletion with a conflict response. Deletion removes each application and
 database profile with its own audit record and then records
 `environment.delete`.
+
+### Redirect path aliases to a primary domain
+
+In **Environment route** or an application's **Route**, set a hostname and
+choose how path-alias requests should behave. **Serve through path alias** is
+the default. **Redirect to primary domain** returns 308 to the configured
+hostname. **Return 404** rejects path-alias requests while the hostname keeps
+serving normally. Enabling either canonical mode requires a hostname.
+
+The rule applies only when a request arrived through a path alias,
+environment alias or fallback address. Requests already using the primary
+domain are unchanged. An application-level rule overrides an environment-level
+rule for that application. Redirects preserve the application-relative path
+and query string; environment redirects keep the application alias segment.
+The primary hostname is also used with an explicit incoming port when present.

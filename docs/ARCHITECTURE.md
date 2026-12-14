@@ -60,7 +60,8 @@ import from the previous implementation. Never overwrite an unfamiliar state fil
   and 443 in service mode. Remote management requires explicit enablement.
 - Resolve hostnames before path aliases. Reject collisions and keep unmatched
   routes within the selected environment. Without a configured fallback, return
-  404. Offer a preview of preserved, stripped and replaced upstream paths.
+  404. Optionally redirect or reject path-alias requests in favor of a primary
+  domain. Offer a preview of preserved, stripped and replaced upstream paths.
 - Keep managed HTTP processes on internal ports. The launcher owns shared
   listeners and dedicated public ports so both can switch upstreams atomically.
 - Support SNI, wildcard certificates, operator-provided certificates, ACME
