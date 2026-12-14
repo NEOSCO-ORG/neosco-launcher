@@ -1,0 +1,995 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use neosco_launcher_desktop::discovery::Discovery;
+use neosco_launcher_desktop::downloads::safe_download_path;
+use neosco_launcher_desktop::downloads::{
+    navigation_is_external, new_window_is_external, suggested_name_from_url, DownloadRecord,
+};
+use neosco_launcher_desktop::lifecycle::{
+    enter_console, failed_state, install_service, open_in_browser, prepare_engine, quit_engine,
+    DesktopPhase, EnginePaths, EngineProcess, Prepared, QuitChoice,
+};
+use neosco_launcher_desktop::system_host::{
+    default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
+};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::{DownloadEvent, NewWindowResponse};
+#[cfg(target_os = "macos")]
+use tauri::RunEvent;
+use tauri::{
+    AppHandle, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use url::Url;
+
+const SERVICE_EXPLANATION: &str = "User mode runs the engine as your desktop session; quitting or logging out can end it. Service mode installs the single neosco-launcher native service so it starts at boot under systemd, launchd or the Windows Service Control Manager and re-adopts applications across restarts and upgrades. Installing a service requires administrator privileges and stops this user-mode engine without stopping applications.";
+
+type Shared = Arc<Controller>;
+
+struct Inner {
+    paths: Option<EnginePaths>,
+    init_error: Option<String>,
+    host: SystemHost,
+    state: Option<Prepared>,
+    discovery: Option<Discovery>,
+    process: Option<Box<dyn EngineProcess>>,
+    tray_available: bool,
+    downloads_dir: Option<PathBuf>,
+    last_download: Option<DownloadRecord>,
+    download_pending: Option<(String, PathBuf)>,
+    busy: bool,
+    action_error: Option<String>,
+}
+
+struct Controller {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopView {
+    #[serde(flatten)]
+    engine: Prepared,
+    tray_available: bool,
+    downloads_dir: Option<String>,
+    last_download: Option<DownloadRecord>,
+    busy: bool,
+    service_install_allowed: bool,
+    service_explanation: String,
+    action_error: Option<String>,
+    desktop_version: String,
+}
+
+fn fallback_paths() -> EnginePaths {
+    let data_dir = default_data_dir().unwrap_or_else(|_| {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("neosco-launcher-data")
+    });
+    let name = if cfg!(windows) {
+        "neosco-launcher.exe"
+    } else {
+        "neosco-launcher"
+    };
+    EnginePaths::new(data_dir, PathBuf::from(name), preferred_public_port())
+}
+
+fn downloads_directory() -> Option<PathBuf> {
+    dirs::download_dir().or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+}
+
+fn now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or_default()
+}
+
+impl Controller {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                paths: None,
+                init_error: None,
+                host: SystemHost::default(),
+                state: None,
+                discovery: None,
+                process: None,
+                tray_available: false,
+                downloads_dir: downloads_directory(),
+                last_download: None,
+                download_pending: None,
+                busy: false,
+                action_error: None,
+            }),
+        }
+    }
+
+    fn set_tray_available(&self, available: bool) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.tray_available = available;
+        }
+    }
+
+    fn tray_available(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.tray_available)
+            .unwrap_or(false)
+    }
+
+    fn desktop_log(&self, message: &str) {
+        if let Ok(inner) = self.inner.lock() {
+            if let Some(paths) = &inner.paths {
+                write_desktop_log(paths, message);
+            }
+        }
+    }
+
+    fn set_action_error(&self, message: Option<String>) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.action_error = message;
+        }
+    }
+
+    fn engine_origin(&self) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        let discovery = inner.discovery.as_ref()?;
+        let url = Url::parse(&discovery.url).ok()?;
+        Some(url.origin().ascii_serialization())
+    }
+
+    fn build_view(inner: &Inner, include_sensitive: bool) -> DesktopView {
+        let engine = match &inner.state {
+            Some(state) if include_sensitive => state.clone(),
+            Some(state) => state.sanitized(),
+            None => {
+                let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+                failed_state(
+                    &paths,
+                    "The desktop engine has not been prepared yet.".into(),
+                )
+            }
+        };
+        let service_install_allowed = engine.phase == DesktopPhase::Ready
+            && !engine.service_mode
+            && engine.service_supported
+            && !inner.busy;
+        DesktopView {
+            engine,
+            tray_available: inner.tray_available,
+            downloads_dir: inner
+                .downloads_dir
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_string()),
+            last_download: inner.last_download.clone(),
+            busy: inner.busy,
+            service_install_allowed,
+            service_explanation: SERVICE_EXPLANATION.into(),
+            action_error: inner.action_error.clone(),
+            desktop_version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+
+    fn state_view(&self) -> DesktopView {
+        match self.inner.lock() {
+            Ok(inner) => Self::build_view(&inner, false),
+            Err(_) => {
+                let paths = fallback_paths();
+                DesktopView {
+                    engine: failed_state(&paths, "Desktop state lock is unavailable.".into()),
+                    tray_available: false,
+                    downloads_dir: None,
+                    last_download: None,
+                    busy: false,
+                    service_install_allowed: false,
+                    service_explanation: SERVICE_EXPLANATION.into(),
+                    action_error: None,
+                    desktop_version: env!("CARGO_PKG_VERSION").into(),
+                }
+            }
+        }
+    }
+
+    fn prepare_view(&self) -> DesktopView {
+        let mut inner = match self.inner.lock() {
+            Ok(inner) => inner,
+            Err(_) => return self.state_view(),
+        };
+        if inner.busy {
+            return Self::build_view(&inner, true);
+        }
+        inner.busy = true;
+        inner.action_error = None;
+        let paths = match ensure_paths() {
+            Ok(paths) => {
+                inner.paths = Some(paths.clone());
+                inner.init_error = None;
+                paths
+            }
+            Err(err) => {
+                let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+                inner.paths = Some(paths.clone());
+                inner.init_error = Some(err.clone());
+                let state = failed_state(&paths, format!("Bundled engine is unavailable: {err}"));
+                inner.state = Some(state);
+                inner.discovery = None;
+                inner.process = None;
+                inner.busy = false;
+                write_desktop_log(&paths, &format!("engine binary resolution failed: {err}"));
+                return Self::build_view(&inner, true);
+            }
+        };
+        let previous_owned = inner
+            .state
+            .as_ref()
+            .map(|state| state.engine_owned)
+            .unwrap_or(false);
+        if let Some(mut process) = inner.process.take() {
+            if process.exited() {
+                let _ = process.kill();
+            } else {
+                inner.process = Some(process);
+            }
+        }
+        let previous_process_alive = inner.process.as_ref().map(|_| true).unwrap_or(false);
+        let outcome = prepare_engine(&mut inner.host, &paths);
+        let mut state = outcome.state;
+        if outcome.process.is_some() {
+            if let Some(old) = inner.process.replace(outcome.process.unwrap()) {
+                drop(old);
+            }
+        } else if previous_process_alive && previous_owned && state.phase == DesktopPhase::Ready {
+            state.engine_owned = true;
+            if state.engine_pid.is_none() {
+                state.engine_pid = inner.process.as_ref().and_then(|process| process.pid());
+            }
+        }
+        inner.discovery = outcome.discovery;
+        let summary = format!(
+            "prepare phase={:?} expected={} running={:?} owned={} error={:?}",
+            state.phase,
+            state.expected_version,
+            state.running_version,
+            state.engine_owned,
+            state.error
+        );
+        write_desktop_log(&paths, &summary);
+        inner.state = Some(state);
+        inner.busy = false;
+        Self::build_view(&inner, true)
+    }
+
+    fn enter_console_url(&self) -> Result<String, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let state = inner
+            .state
+            .clone()
+            .ok_or_else(|| "The desktop engine has not been prepared yet.".to_string())?;
+        if state.phase != DesktopPhase::Ready {
+            return Err(match state.error {
+                Some(error) => error,
+                None => state.notice.unwrap_or_else(|| {
+                    "The running engine is not ready for the console.".to_string()
+                }),
+            });
+        }
+        let discovery = inner
+            .discovery
+            .clone()
+            .ok_or_else(|| "No local engine discovery is available.".to_string())?;
+        enter_console(&mut inner.host, &discovery, state.setup_required)
+    }
+
+    fn open_browser(&self) -> Result<(), String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let discovery = inner
+            .discovery
+            .clone()
+            .ok_or_else(|| "No local engine is available to open.".to_string())?;
+        let mut opener = |url: &str| {
+            open::that(url).map_err(|err| format!("Could not open the system browser: {err}"))
+        };
+        let result = open_in_browser(&mut inner.host, &discovery, &mut opener);
+        if let Some(paths) = &inner.paths {
+            write_desktop_log(
+                paths,
+                &format!(
+                    "open browser result={}",
+                    if result.is_ok() { "ok" } else { "failed" }
+                ),
+            );
+        }
+        inner.action_error = result.as_ref().err().cloned();
+        result
+    }
+
+    fn open_logs(&self) -> Result<(), String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+        let dir = paths
+            .engine_log
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| paths.data_dir.clone());
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| format!("Could not create the log directory: {err}"))?;
+        open::that(&dir).map_err(|err| format!("Could not open the log folder: {err}"))
+    }
+
+    fn open_downloads(&self) -> Result<(), String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let dir = inner
+            .downloads_dir
+            .clone()
+            .ok_or_else(|| "No user download directory is available.".to_string())?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| format!("Could not create the download directory: {err}"))?;
+        open::that(&dir).map_err(|err| format!("Could not open the download directory: {err}"))
+    }
+
+    fn install_service_view(&self) -> Result<DesktopView, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        if inner.busy {
+            return Err("Another desktop engine operation is still running.".into());
+        }
+        inner.busy = true;
+        let paths = inner.paths.clone().ok_or_else(|| {
+            inner.busy = false;
+            "The desktop engine paths are not configured.".to_string()
+        })?;
+        let expected = inner
+            .state
+            .as_ref()
+            .map(|state| state.expected_version.clone())
+            .unwrap_or_default();
+        let discovery = inner.discovery.clone();
+        let result = install_service(&mut inner.host, &paths, discovery.as_ref(), &expected);
+        inner.busy = false;
+        match result {
+            Ok(outcome) => {
+                inner.state = Some(outcome.state);
+                inner.discovery = outcome.discovery;
+                if let Some(process) = inner.process.take() {
+                    drop(process);
+                }
+                write_desktop_log(&paths, "host service installed and ready");
+                Ok(Self::build_view(&inner, false))
+            }
+            Err(err) => {
+                let recovery = prepare_engine(&mut inner.host, &paths);
+                inner.state = Some(recovery.state);
+                inner.discovery = recovery.discovery;
+                inner.process = recovery.process;
+                write_desktop_log(&paths, &format!("host service install failed: {err}"));
+                inner.action_error = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    fn quit(&self, choice: QuitChoice) -> Result<(), String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+        let discovery = inner.discovery.clone();
+        let owned = inner
+            .state
+            .as_ref()
+            .map(|state| state.engine_owned)
+            .unwrap_or(false);
+        let result = quit_engine(
+            &mut inner.host,
+            &paths,
+            discovery.as_ref(),
+            owned,
+            choice.clone(),
+        );
+        if result.is_ok() {
+            // Dropping the handle never kills a detached engine. Stop-apps
+            // already requested graceful shutdown for a desktop-owned engine.
+            inner.process.take();
+            write_desktop_log(
+                &paths,
+                &format!(
+                    "quit choice={}",
+                    match choice {
+                        QuitChoice::StopApps => "stop-apps",
+                        QuitChoice::LeaveRunning => "leave-running",
+                    }
+                ),
+            );
+        }
+        result
+    }
+
+    fn begin_download(
+        &self,
+        url: &str,
+        initial: Option<&str>,
+    ) -> Result<(PathBuf, String), String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let dir = inner
+            .downloads_dir
+            .clone()
+            .ok_or_else(|| "No user-visible download directory is available.".to_string())?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| format!("Could not create the download directory: {err}"))?;
+        let initial = initial.map(str::trim).filter(|value| !value.is_empty());
+        let suggested = match initial {
+            Some(value) => value.to_string(),
+            None => suggested_name_from_url(url),
+        };
+        let path = safe_download_path(&dir, &suggested);
+        let record = DownloadRecord {
+            path: path.to_string_lossy().to_string(),
+            suggested_name: suggested.clone(),
+            success: None,
+            error: None,
+            at: now_seconds(),
+        };
+        inner.download_pending = Some((suggested.clone(), path.clone()));
+        inner.last_download = Some(record);
+        Ok((path, suggested))
+    }
+
+    fn finish_download(&self, success: bool, event_path: Option<&Path>) -> Option<DownloadRecord> {
+        let mut inner = self.inner.lock().ok()?;
+        let pending = inner.download_pending.take();
+        let mut record = inner.last_download.clone().or_else(|| {
+            event_path.map(|path| DownloadRecord {
+                path: path.to_string_lossy().to_string(),
+                suggested_name: path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("download")
+                    .to_string(),
+                success: None,
+                error: None,
+                at: now_seconds(),
+            })
+        })?;
+        if let Some(path) = event_path {
+            record.path = path.to_string_lossy().to_string();
+        } else if let Some((suggested, path)) = pending {
+            record.suggested_name = suggested;
+            record.path = path.to_string_lossy().to_string();
+        }
+        record.success = Some(success);
+        record.error = if success {
+            None
+        } else {
+            Some(
+                "Download failed. Check the linked address, permissions and available disk space."
+                    .into(),
+            )
+        };
+        record.at = now_seconds();
+        inner.last_download = Some(record.clone());
+        if !success {
+            inner.action_error = record.error.clone();
+        }
+        Some(record)
+    }
+
+    fn record_download_error(&self, error: String) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.action_error = Some(error.clone());
+            inner.last_download = Some(DownloadRecord {
+                path: String::new(),
+                suggested_name: String::new(),
+                success: Some(false),
+                error: Some(error),
+                at: now_seconds(),
+            });
+        }
+    }
+}
+
+fn service_choice(value: &str) -> Result<QuitChoice, String> {
+    match value {
+        "stop-apps" => Ok(QuitChoice::StopApps),
+        "leave-running" => Ok(QuitChoice::LeaveRunning),
+        _ => Err("Choose stop-apps or leave-running.".into()),
+    }
+}
+
+fn is_app_url(url: &Url) -> bool {
+    matches!(url.scheme(), "tauri" | "asset" | "data" | "blob" | "about")
+        || url.host_str() == Some("tauri.localhost")
+        || url.host_str() == Some("localhost") && url.path().starts_with("/index")
+}
+
+fn allow_navigation(url: &Url, controller: &Shared, allow_engine: bool) -> bool {
+    if is_app_url(url) {
+        return true;
+    }
+    let engine_origin = controller.engine_origin();
+    if url.scheme() == "http" || url.scheme() == "https" {
+        if allow_engine
+            && engine_origin.as_deref() == Some(url.origin().ascii_serialization().as_str())
+        {
+            return true;
+        }
+        if navigation_is_external(url.as_str(), engine_origin.as_deref()) {
+            let _ = open::that(url.as_str());
+        }
+        return false;
+    }
+    if url.scheme() == "mailto" || url.scheme() == "tel" {
+        let _ = open::that(url.as_str());
+        return false;
+    }
+    true
+}
+
+fn handle_download<R: Runtime>(
+    webview: Webview<R>,
+    controller: Shared,
+    event: DownloadEvent<'_>,
+) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            let initial = destination
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(str::to_string);
+            match controller.begin_download(url.as_str(), initial.as_deref()) {
+                Ok((path, _suggested)) => {
+                    *destination = path;
+                    true
+                }
+                Err(err) => {
+                    controller.record_download_error(format!("Download failed: {err}"));
+                    let _ = show_status_window(webview.app_handle());
+                    false
+                }
+            }
+        }
+        DownloadEvent::Finished {
+            url: _,
+            path,
+            success,
+        } => {
+            controller.finish_download(success, path.as_deref());
+            if !success {
+                let _ = show_status_window(webview.app_handle());
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+fn apply_window_handlers<R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'_, R, M>,
+    controller: Shared,
+    allow_engine: bool,
+) -> WebviewWindowBuilder<'_, R, M> {
+    let nav_controller = controller.clone();
+    let download_controller = controller;
+    builder
+        .on_navigation(move |url| allow_navigation(url, &nav_controller, allow_engine))
+        .on_new_window(move |url, _features| {
+            if new_window_is_external(url.as_str()) {
+                let _ = open::that(url.as_str());
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(move |webview, event| {
+            handle_download(webview, download_controller.clone(), event)
+        })
+}
+
+fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("status") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let controller = app.state::<Shared>().inner().clone();
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "status",
+        WebviewUrl::App("index.html?mode=status".into()),
+    )
+    .title("Neosco Launcher Desktop")
+    .inner_size(780.0, 780.0)
+    .min_inner_size(560.0, 520.0);
+    apply_window_handlers(builder, controller, false)
+        .build()
+        .map_err(|err| format!("Could not open the desktop status window: {err}"))?;
+    Ok(())
+}
+
+fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("quit") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let controller = app.state::<Shared>().inner().clone();
+    let builder =
+        WebviewWindowBuilder::new(app, "quit", WebviewUrl::App("index.html?mode=quit".into()))
+            .title("Quit Neosco Launcher")
+            .inner_size(560.0, 420.0)
+            .min_inner_size(460.0, 340.0)
+            .always_on_top(true);
+    apply_window_handlers(builder, controller, false)
+        .build()
+        .map_err(|err| format!("Could not open the quit window: {err}"))?;
+    Ok(())
+}
+
+fn tray_icon() -> Vec<u8> {
+    let size = 32usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let index = (y * size + x) * 4;
+            let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
+            let diagonal =
+                (x as i32 - y as i32).abs() <= 2 && x >= 7 && x <= 24 && y >= 7 && y <= 24;
+            let vertical = (x >= 8 && x <= 11 || x >= 20 && x <= 23) && y >= 7 && y <= 24;
+            if diagonal || vertical {
+                rgba[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
+            } else if border {
+                rgba[index..index + 4].copy_from_slice(&[27, 66, 150, 255]);
+            } else {
+                rgba[index..index + 4].copy_from_slice(&[37, 91, 228, 255]);
+            }
+        }
+    }
+    rgba
+}
+
+#[tauri::command]
+async fn desktop_prepare(controller: State<'_, Shared>) -> Result<DesktopView, String> {
+    let shared: Shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.prepare_view())
+        .await
+        .map_err(|err| format!("Desktop startup failed: {err}"))
+}
+
+#[tauri::command]
+fn desktop_state(controller: State<'_, Shared>) -> DesktopView {
+    controller.state_view()
+}
+
+#[tauri::command]
+fn desktop_enter_console(controller: State<'_, Shared>) -> Result<String, String> {
+    controller.enter_console_url()
+}
+
+#[tauri::command]
+fn desktop_open_browser(controller: State<'_, Shared>) -> Result<(), String> {
+    controller.open_browser()
+}
+
+#[tauri::command]
+fn desktop_open_console(app: AppHandle, controller: State<'_, Shared>) -> Result<(), String> {
+    let url = controller.enter_console_url()?;
+    show_main_window(&app);
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "The main launcher window is unavailable.".to_string())?;
+    window
+        .navigate(
+            Url::parse(&url)
+                .map_err(|_| "The launcher returned an invalid console URL.".to_string())?,
+        )
+        .map_err(|err| format!("Could not open the launcher console: {err}"))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn desktop_open_logs(controller: State<'_, Shared>) -> Result<(), String> {
+    controller.open_logs()
+}
+
+#[tauri::command]
+fn desktop_open_downloads(controller: State<'_, Shared>) -> Result<(), String> {
+    controller.open_downloads()
+}
+
+#[tauri::command]
+async fn desktop_install_service(controller: State<'_, Shared>) -> Result<DesktopView, String> {
+    let shared: Shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.install_service_view())
+        .await
+        .map_err(|err| format!("Service installation failed: {err}"))?
+}
+
+#[tauri::command]
+async fn desktop_quit(
+    app: AppHandle,
+    controller: State<'_, Shared>,
+    choice: String,
+) -> Result<(), String> {
+    let choice = service_choice(&choice)?;
+    let shared: Shared = Arc::clone(controller.inner());
+    let result = tauri::async_runtime::spawn_blocking(move || shared.quit(choice))
+        .await
+        .map_err(|err| format!("Quit failed: {err}"))?;
+    result?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn desktop_open_quit(app: AppHandle) -> Result<(), String> {
+    show_quit_window(&app)
+}
+
+#[tauri::command]
+fn desktop_open_status(app: AppHandle) -> Result<(), String> {
+    show_status_window(&app)
+}
+
+#[tauri::command]
+fn desktop_cancel_quit(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("quit") {
+        window
+            .destroy()
+            .map_err(|err| format!("Could not close the quit dialog: {err}"))?;
+    }
+    Ok(())
+}
+
+fn build_tray_menu<R: Runtime, M: Manager<R>>(manager: &M, prefix: &str) -> tauri::Result<Menu<R>> {
+    let open = MenuItem::with_id(
+        manager,
+        format!("{prefix}-open"),
+        "Open Neosco Launcher",
+        true,
+        None::<&str>,
+    )?;
+    let browser = MenuItem::with_id(
+        manager,
+        format!("{prefix}-browser"),
+        "Open in Browser",
+        true,
+        None::<&str>,
+    )?;
+    let status = MenuItem::with_id(
+        manager,
+        format!("{prefix}-status"),
+        "Desktop Status and Service",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        manager,
+        format!("{prefix}-quit"),
+        "Quit…",
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(manager)?;
+    Menu::with_items(manager, &[&open, &browser, &status, &separator, &quit])
+}
+
+fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let open = MenuItem::with_id(app, "app-open", "Open Neosco Launcher", true, None::<&str>)?;
+    let browser = MenuItem::with_id(app, "app-browser", "Open in Browser", true, None::<&str>)?;
+    let status = MenuItem::with_id(
+        app,
+        "app-status",
+        "Desktop Status and Service",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, "app-quit", "Quit…", true, None::<&str>)?;
+    let app_separator = PredefinedMenuItem::separator(app)?;
+    let launcher_menu = Submenu::with_items(
+        app,
+        "Neosco Launcher",
+        true,
+        &[&open, &browser, &status, &app_separator, &quit],
+    )?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    Menu::with_items(app, &[&launcher_menu, &edit, &window])
+}
+
+fn menu_action<R: Runtime>(app: &AppHandle<R>, controller: &Shared, action: &str) {
+    match action {
+        "open" => show_main_window(app),
+        "browser" => {
+            if let Err(err) = controller.open_browser() {
+                controller.set_action_error(Some(err));
+                let _ = show_status_window(app);
+            }
+        }
+        "status" => {
+            if let Err(err) = show_status_window(app) {
+                controller.desktop_log(&err);
+            }
+        }
+        "quit" => {
+            if let Err(err) = show_quit_window(app) {
+                controller.desktop_log(&err);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let controller: Shared = Arc::new(Controller::new());
+    let setup_controller = controller.clone();
+    let menu_controller = controller.clone();
+    let builder = tauri::Builder::default()
+        .manage(controller.clone())
+        .menu(|app| build_app_menu(app))
+        .on_menu_event(move |app, event| {
+            let id = event.id().as_ref();
+            if let Some(action) = id.strip_prefix("app-") {
+                menu_action(app, &menu_controller, action);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            desktop_prepare,
+            desktop_state,
+            desktop_enter_console,
+            desktop_open_browser,
+            desktop_open_console,
+            desktop_open_logs,
+            desktop_open_downloads,
+            desktop_install_service,
+            desktop_quit,
+            desktop_open_quit,
+            desktop_open_status,
+            desktop_cancel_quit
+        ])
+        .setup(move |app| {
+            let app_handle = app.handle().clone();
+            let main_controller = setup_controller.clone();
+            let builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Neosco Launcher")
+                    .inner_size(1180.0, 780.0)
+                    .min_inner_size(720.0, 520.0);
+            let main = apply_window_handlers(builder, main_controller.clone(), true)
+                .build()
+                .map_err(|err| format!("Could not create the main window: {err}"))?;
+
+            let menu = build_tray_menu(app, "tray")?;
+            let tray_controller = setup_controller.clone();
+            let tray_builder = TrayIconBuilder::with_id("neosco-launcher-tray")
+                .menu(&menu)
+                .icon(tauri::image::Image::new_owned(tray_icon(), 32, 32))
+                .tooltip("Neosco Launcher")
+                .show_menu_on_left_click(false)
+                .on_menu_event(move |app, event| {
+                    let id = event.id().as_ref();
+                    if let Some(action) = id.strip_prefix("tray-") {
+                        menu_action(app, &tray_controller, action);
+                    }
+                })
+                .on_tray_icon_event(move |tray, event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => show_main_window(tray.app_handle()),
+                    _ => {}
+                });
+            // The Linux appindicator crate panics when no system tray library
+            // is available. Treat that as an explicit no-tray platform so
+            // closing the window opens the quit prompt instead of hiding an
+            // unreachable process.
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            let tray_result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tray_builder.build(app)));
+            std::panic::set_hook(previous_hook);
+            let tray_available = match tray_result {
+                Ok(Ok(_)) => true,
+                Ok(Err(err)) => {
+                    setup_controller.desktop_log(&format!("tray unavailable: {err}"));
+                    false
+                }
+                Err(_) => {
+                    setup_controller
+                        .desktop_log("tray unavailable: system tray library is not present");
+                    false
+                }
+            };
+            setup_controller.set_tray_available(tray_available);
+
+            let close_app = app_handle.clone();
+            let close_controller = setup_controller.clone();
+            main.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if close_controller.tray_available() {
+                        api.prevent_close();
+                        if let Some(window) = close_app.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
+                    } else {
+                        api.prevent_close();
+                        if let Err(err) = show_quit_window(&close_app) {
+                            close_controller.desktop_log(&err);
+                        }
+                    }
+                }
+            });
+            Ok(())
+        });
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building Neosco Launcher desktop");
+    app.run(move |app_handle, event| {
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(event, RunEvent::Reopen { .. }) {
+                show_main_window(app_handle);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
+}

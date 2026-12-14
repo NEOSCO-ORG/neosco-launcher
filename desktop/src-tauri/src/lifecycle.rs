@@ -1,0 +1,738 @@
+use crate::discovery::{validate_discovery, Discovery};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+use url::Url;
+
+pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug)]
+pub struct Timeouts {
+    pub startup: Duration,
+    pub shutdown: Duration,
+    pub poll: Duration,
+    pub http: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            startup: DEFAULT_STARTUP_TIMEOUT,
+            shutdown: DEFAULT_SHUTDOWN_TIMEOUT,
+            poll: DEFAULT_POLL_INTERVAL,
+            http: DEFAULT_HTTP_TIMEOUT,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EnginePaths {
+    pub data_dir: PathBuf,
+    pub engine_binary: PathBuf,
+    pub runtime_path: PathBuf,
+    pub engine_log: PathBuf,
+    pub launcher_log: PathBuf,
+    pub desktop_log: PathBuf,
+    pub preferred_public_port: String,
+    pub timeouts: Timeouts,
+}
+
+impl EnginePaths {
+    pub fn new(data_dir: PathBuf, engine_binary: PathBuf, preferred_public_port: String) -> Self {
+        let logs = data_dir.join("logs");
+        Self {
+            runtime_path: data_dir.join("runtime.json"),
+            engine_log: logs.join("desktop-engine.log"),
+            launcher_log: logs.join("launcher.log"),
+            desktop_log: logs.join("desktop.log"),
+            data_dir,
+            engine_binary,
+            preferred_public_port,
+            timeouts: Timeouts::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DesktopPhase {
+    Ready,
+    ServiceMismatch,
+    PackageMismatch,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuitChoice {
+    StopApps,
+    LeaveRunning,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepared {
+    pub phase: DesktopPhase,
+    pub expected_version: String,
+    pub running_version: Option<String>,
+    pub match_ok: bool,
+    pub engine_url: Option<String>,
+    pub public_address: Option<String>,
+    pub public_fallback: bool,
+    pub preferred_public_port: String,
+    pub setup_required: bool,
+    pub setup_code: Option<String>,
+    pub console_url: Option<String>,
+    pub navigate_url: Option<String>,
+    pub service_mode: bool,
+    pub service_manager: Option<String>,
+    pub owner: Option<String>,
+    pub desktop_managed: bool,
+    pub engine_owned: bool,
+    pub engine_pid: Option<u32>,
+    pub logs_dir: String,
+    pub engine_log: String,
+    pub launcher_log: String,
+    pub desktop_log: String,
+    pub log_tail: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub service_supported: bool,
+    pub service_install_command: String,
+    pub desktop_update_note: String,
+}
+
+impl Prepared {
+    fn base(paths: &EnginePaths, service_supported: bool) -> Self {
+        let logs_dir = paths
+            .engine_log
+            .parent()
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let command = format!(
+            "{} service install --data-dir {}",
+            paths.engine_binary.display(),
+            paths.data_dir.display()
+        );
+        Self {
+            phase: DesktopPhase::Failed,
+            expected_version: String::new(),
+            running_version: None,
+            match_ok: false,
+            engine_url: None,
+            public_address: None,
+            public_fallback: false,
+            preferred_public_port: paths.preferred_public_port.clone(),
+            setup_required: false,
+            setup_code: None,
+            console_url: None,
+            navigate_url: None,
+            service_mode: false,
+            service_manager: None,
+            owner: None,
+            desktop_managed: false,
+            engine_owned: false,
+            engine_pid: None,
+            logs_dir,
+            engine_log: paths.engine_log.to_string_lossy().to_string(),
+            launcher_log: paths.launcher_log.to_string_lossy().to_string(),
+            desktop_log: paths.desktop_log.to_string_lossy().to_string(),
+            log_tail: None,
+            error: None,
+            notice: None,
+            service_supported,
+            service_install_command: command,
+            desktop_update_note: "Desktop updates are explicit. This shell never auto-updates and will not overwrite a package-managed or desktop-managed engine binary.".into(),
+        }
+    }
+
+    pub fn sanitized(&self) -> Self {
+        let mut copy = self.clone();
+        copy.navigate_url = None;
+        copy.setup_code = None;
+        copy
+    }
+}
+
+pub fn failed_state(paths: &EnginePaths, message: String) -> Prepared {
+    let mut state = Prepared::base(paths, true);
+    state.phase = DesktopPhase::Failed;
+    state.error = Some(message);
+    state
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyInfo {
+    pub status: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginLink {
+    pub url: String,
+    pub expires: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopSummary {
+    pub stopped: usize,
+    pub failed: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiFailure {
+    pub status: Option<u16>,
+    pub message: String,
+    pub setup_required: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LaunchSpec {
+    pub engine: PathBuf,
+    pub data_dir: PathBuf,
+    pub log_path: PathBuf,
+    pub preferred_public_port: String,
+}
+
+pub trait EngineProcess: Send {
+    fn pid(&self) -> Option<u32>;
+    fn exited(&mut self) -> bool;
+    fn kill(&mut self) -> Result<(), String>;
+}
+
+pub trait Host {
+    fn system_service_supported(&self) -> bool;
+    fn expected_version(&mut self, engine: &Path) -> Result<String, String>;
+    fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
+    fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String>;
+    fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure>;
+    fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String>;
+    fn stop_engine(&mut self, discovery: &Discovery) -> Result<(), String>;
+    fn wait_unavailable(
+        &mut self,
+        runtime_path: &Path,
+        discovery: &Discovery,
+        timeout: Duration,
+    ) -> Result<(), String>;
+    fn launch(&mut self, spec: &LaunchSpec) -> Result<Box<dyn EngineProcess>, String>;
+    fn install_service(&mut self, engine: &Path, data_dir: &Path) -> Result<String, String>;
+    fn tail_log(&self, path: &Path, max_bytes: usize) -> String;
+}
+
+pub struct PreparedOutcome {
+    pub state: Prepared,
+    pub discovery: Option<Discovery>,
+    pub process: Option<Box<dyn EngineProcess>>,
+}
+
+impl std::fmt::Debug for PreparedOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedOutcome")
+            .field("state", &self.state)
+            .field("discovery", &self.discovery)
+            .field("has_process", &self.process.is_some())
+            .finish()
+    }
+}
+
+fn fail(
+    mut state: Prepared,
+    host: &dyn Host,
+    paths: &EnginePaths,
+    message: String,
+) -> PreparedOutcome {
+    state.phase = DesktopPhase::Failed;
+    state.error = Some(message);
+    let mut tail = host.tail_log(&paths.engine_log, 6000);
+    if tail.trim().is_empty() {
+        tail = host.tail_log(&paths.launcher_log, 6000);
+    }
+    if !tail.trim().is_empty() {
+        state.log_tail = Some(tail);
+    }
+    PreparedOutcome {
+        state,
+        discovery: None,
+        process: None,
+    }
+}
+
+fn fill_discovery(state: &mut Prepared, discovery: &Discovery) {
+    state.engine_url = Some(discovery.url.clone());
+    state.public_address = discovery.public_address.clone();
+    state.public_fallback = public_fallback(
+        &state.preferred_public_port,
+        discovery.public_address.as_deref(),
+    );
+    state.service_manager = discovery.service_manager.clone();
+    state.service_mode = discovery
+        .service_manager
+        .as_deref()
+        .map(|value| !value.is_empty())
+        .unwrap_or(false);
+    state.owner = discovery.owner.clone();
+    state.desktop_managed = discovery.owner.as_deref() == Some("desktop");
+    if let Some(pid) = discovery.pid {
+        state.engine_pid = Some(pid);
+    }
+}
+
+fn public_port(address: Option<&str>) -> Option<u16> {
+    let address = address?;
+    let (_, port) = address.rsplit_once(':')?;
+    port.parse::<u16>().ok()
+}
+
+fn public_fallback(preferred: &str, actual: Option<&str>) -> bool {
+    let Some(actual_port) = public_port(actual) else {
+        return false;
+    };
+    let Ok(preferred_port) = preferred.parse::<u16>() else {
+        return false;
+    };
+    preferred_port != 0 && preferred_port != actual_port
+}
+
+fn connect_login(host: &mut dyn Host, discovery: &Discovery, state: &mut Prepared) {
+    state.console_url = Some(discovery.url.clone());
+    match host.create_login_link(discovery) {
+        Ok(link) => match validate_login_link(discovery, &link.url) {
+            Ok(()) => state.navigate_url = Some(link.url),
+            Err(err) => {
+                state.phase = DesktopPhase::Failed;
+                state.error = Some(err);
+            }
+        },
+        Err(failure) if failure.setup_required => {
+            state.setup_required = true;
+            state.setup_code = discovery.setup_code.clone();
+        }
+        Err(failure) => {
+            state.phase = DesktopPhase::Failed;
+            state.error = Some(format!(
+                "Could not authenticate to the running engine with its local discovery credential: {}",
+                failure.message
+            ));
+        }
+    }
+}
+
+pub fn validate_login_link(discovery: &Discovery, link: &str) -> Result<(), String> {
+    let base =
+        Url::parse(&discovery.url).map_err(|_| "runtime discovery URL is invalid".to_string())?;
+    let target = Url::parse(link)
+        .map_err(|_| "launcher returned an invalid one-time sign-in URL".to_string())?;
+    if target.scheme() != base.scheme()
+        || target.host_str() != base.host_str()
+        || target.port_or_known_default() != base.port_or_known_default()
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.path() != "/neosco-launcher/login"
+        || target
+            .query_pairs()
+            .all(|(key, value)| key != "token" || value.is_empty())
+    {
+        return Err("launcher returned a one-time sign-in URL outside its local origin".into());
+    }
+    Ok(())
+}
+
+/// Discover or start the engine and verify that its build identity matches the
+/// bundled engine. A mismatched user-mode engine is stopped without stopping
+/// applications, then the bundled engine starts and re-adopts survivors.
+pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutcome {
+    let state = Prepared::base(paths, host.system_service_supported());
+    let expected = match host.expected_version(&paths.engine_binary) {
+        Ok(value) => value,
+        Err(err) => {
+            return fail(
+                state,
+                host,
+                paths,
+                format!("Bundled engine is unavailable: {err}"),
+            )
+        }
+    };
+    let mut state = state;
+    state.expected_version = expected.clone();
+
+    let existing = match host.read_discovery(&paths.runtime_path) {
+        Ok(value) => value,
+        Err(err) => return fail(state, host, paths, err),
+    };
+    if let Some(discovery) = existing {
+        match host.readyz(&discovery) {
+            Ok(info) if info.status == "ready" => {
+                state.running_version = Some(info.version.clone());
+                fill_discovery(&mut state, &discovery);
+                state.match_ok = info.version == expected;
+                if state.match_ok {
+                    state.phase = DesktopPhase::Ready;
+                    connect_login(host, &discovery, &mut state);
+                    return PreparedOutcome {
+                        state,
+                        discovery: Some(discovery),
+                        process: None,
+                    };
+                }
+                if state.service_mode {
+                    state.phase = DesktopPhase::ServiceMismatch;
+                    state.notice = Some(format!(
+                        "The running host-service engine reports {}. This desktop bundles {}. The service was left running; update the installed service package before reconnecting.",
+                        info.version, expected
+                    ));
+                    return PreparedOutcome {
+                        state,
+                        discovery: Some(discovery),
+                        process: None,
+                    };
+                }
+                if discovery.owner.as_deref() == Some("package") {
+                    state.phase = DesktopPhase::PackageMismatch;
+                    state.notice = Some(format!(
+                        "The running package-managed engine reports {}. This desktop bundles {}. The engine was left running; update it through the package manager before reconnecting.",
+                        info.version, expected
+                    ));
+                    return PreparedOutcome {
+                        state,
+                        discovery: Some(discovery),
+                        process: None,
+                    };
+                }
+                // User-mode engine mismatch: stop gracefully without stop-all so
+                // managed application processes survive for re-adoption.
+                if let Err(err) = host.stop_engine(&discovery) {
+                    if host.readyz(&discovery).is_ok() {
+                        return fail(
+                            state,
+                            host,
+                            paths,
+                            format!("Could not stop the mismatched user-mode engine: {err}"),
+                        );
+                    }
+                }
+                if let Err(err) =
+                    host.wait_unavailable(&paths.runtime_path, &discovery, paths.timeouts.shutdown)
+                {
+                    return fail(
+                        state,
+                        host,
+                        paths,
+                        format!("The mismatched user-mode engine did not stop: {err}"),
+                    );
+                }
+                state.notice = Some(format!(
+                    "Replaced user-mode engine {} with bundled {}. Managed applications were left running for adoption.",
+                    info.version, expected
+                ));
+            }
+            _ => {
+                // A stale discovery or an engine that is still stopping is
+                // ignored; launch reconciles the data-directory lock and will
+                // report a clear startup error if another engine still owns it.
+            }
+        }
+    }
+
+    let spec = LaunchSpec {
+        engine: paths.engine_binary.clone(),
+        data_dir: paths.data_dir.clone(),
+        log_path: paths.engine_log.clone(),
+        preferred_public_port: paths.preferred_public_port.clone(),
+    };
+    let mut process = match host.launch(&spec) {
+        Ok(process) => process,
+        Err(err) => {
+            return fail(
+                state,
+                host,
+                paths,
+                format!("Could not start the bundled engine: {err}"),
+            )
+        }
+    };
+    state.engine_owned = true;
+    state.engine_pid = process.pid();
+    let started = Instant::now();
+    loop {
+        if process.exited() {
+            let _ = process.kill();
+            return fail(
+                state,
+                host,
+                paths,
+                "The bundled engine exited before becoming ready.".into(),
+            );
+        }
+        let discovery = match host.read_discovery(&paths.runtime_path) {
+            Ok(Some(discovery)) => Some(discovery),
+            Ok(None) => None,
+            Err(err) => {
+                let _ = process.kill();
+                return fail(state, host, paths, err);
+            }
+        };
+        if let Some(discovery) = discovery {
+            if let Ok(info) = host.readyz(&discovery) {
+                if info.status == "ready" {
+                    state.running_version = Some(info.version.clone());
+                    fill_discovery(&mut state, &discovery);
+                    state.engine_owned = true;
+                    state.desktop_managed = true;
+                    state.engine_pid = process.pid().or(discovery.pid);
+                    if info.version != expected {
+                        let _ = host.stop_engine(&discovery);
+                        let _ = host.wait_unavailable(
+                            &paths.runtime_path,
+                            &discovery,
+                            paths.timeouts.shutdown,
+                        );
+                        let _ = process.kill();
+                        return fail(
+                            state,
+                            host,
+                            paths,
+                            format!(
+                                "The started engine reports {info_version} but bundled engine identity is {expected}.",
+                                info_version = info.version
+                            ),
+                        );
+                    }
+                    state.match_ok = true;
+                    state.phase = DesktopPhase::Ready;
+                    connect_login(host, &discovery, &mut state);
+                    if state.phase != DesktopPhase::Ready {
+                        let _ = process.kill();
+                        return PreparedOutcome {
+                            state,
+                            discovery: None,
+                            process: None,
+                        };
+                    }
+                    return PreparedOutcome {
+                        state,
+                        discovery: Some(discovery),
+                        process: Some(process),
+                    };
+                }
+            }
+        }
+        if started.elapsed() >= paths.timeouts.startup {
+            let _ = process.kill();
+            return fail(
+                state,
+                host,
+                paths,
+                format!(
+                    "The engine did not become ready within {} seconds.",
+                    paths.timeouts.startup.as_secs_f32()
+                ),
+            );
+        }
+        thread::sleep(paths.timeouts.poll);
+    }
+}
+
+pub fn enter_console(
+    host: &mut dyn Host,
+    discovery: &Discovery,
+    setup_required: bool,
+) -> Result<String, String> {
+    if setup_required {
+        return Ok(discovery.url.clone());
+    }
+    let link = host.create_login_link(discovery).map_err(|failure| {
+        if failure.setup_required {
+            "Complete administrator setup in the desktop window before opening the console."
+                .to_string()
+        } else {
+            format!(
+                "Could not create a one-time sign-in link: {}",
+                failure.message
+            )
+        }
+    })?;
+    validate_login_link(discovery, &link.url)?;
+    Ok(link.url)
+}
+
+pub fn open_in_browser<F>(
+    host: &mut dyn Host,
+    discovery: &Discovery,
+    opener: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    let link = host.create_login_link(discovery).map_err(|failure| {
+        if failure.setup_required {
+            "Complete administrator setup before opening a browser session.".to_string()
+        } else {
+            format!(
+                "Could not create a one-time sign-in link: {}",
+                failure.message
+            )
+        }
+    })?;
+    validate_login_link(discovery, &link.url)?;
+    opener(&link.url)
+}
+
+/// Apply the explicit quit choice. Stop-apps stops managed applications first
+/// and stops an engine owned by this desktop session. Leave-running detaches
+/// and leaves both the engine and applications alone.
+pub fn quit_engine(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    discovery: Option<&Discovery>,
+    owned: bool,
+    choice: QuitChoice,
+) -> Result<(), String> {
+    if matches!(choice, QuitChoice::LeaveRunning) {
+        return Ok(());
+    }
+    let Some(discovery) = discovery else {
+        return Ok(());
+    };
+    let summary = host.stop_apps(discovery)?;
+    if summary.failed > 0 {
+        return Err(format!("{} application(s) failed to stop.", summary.failed));
+    }
+    if owned {
+        host.stop_engine(discovery)?;
+        host.wait_unavailable(&paths.runtime_path, discovery, paths.timeouts.shutdown)?;
+    }
+    Ok(())
+}
+
+fn wait_service_ready(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    expected: &str,
+) -> Result<PreparedOutcome, String> {
+    let state = Prepared::base(paths, true);
+    let mut state = state;
+    state.expected_version = expected.to_string();
+    let started = Instant::now();
+    loop {
+        match host.read_discovery(&paths.runtime_path) {
+            Ok(Some(discovery)) => {
+                if validate_discovery(&discovery).is_ok() {
+                    if let Ok(info) = host.readyz(&discovery) {
+                        if info.status == "ready" && info.version == expected {
+                            state.running_version = Some(info.version.clone());
+                            fill_discovery(&mut state, &discovery);
+                            state.service_mode = true;
+                            state.match_ok = true;
+                            state.phase = DesktopPhase::Ready;
+                            connect_login(host, &discovery, &mut state);
+                            return Ok(PreparedOutcome {
+                                state,
+                                discovery: Some(discovery),
+                                process: None,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if started.elapsed() >= paths.timeouts.startup {
+            return Err(format!(
+                "the system service did not report ready within {} seconds",
+                paths.timeouts.startup.as_secs_f32()
+            ));
+        }
+        thread::sleep(paths.timeouts.poll);
+    }
+}
+
+/// Stop the user-mode engine without stopping applications, install the single
+/// native host service, and wait for the service engine to re-adopt survivors.
+pub fn install_service(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    discovery: Option<&Discovery>,
+    expected_version: &str,
+) -> Result<PreparedOutcome, String> {
+    if !host.system_service_supported() {
+        return Err(
+            "Native host service installation is not supported on this operating system.".into(),
+        );
+    }
+    if let Some(discovery) = discovery {
+        if discovery
+            .service_manager
+            .as_deref()
+            .map(|value| !value.is_empty())
+            .unwrap_or(false)
+        {
+            return Err("The launcher is already running as a host service.".into());
+        }
+        if let Err(err) = host.stop_engine(discovery) {
+            if host.readyz(discovery).is_ok() {
+                return Err(format!(
+                    "Could not stop the user-mode engine before service installation: {err}"
+                ));
+            }
+        } else if let Err(err) =
+            host.wait_unavailable(&paths.runtime_path, discovery, paths.timeouts.shutdown)
+        {
+            return Err(format!(
+                "Could not stop the user-mode engine before service installation: {err}"
+            ));
+        }
+    }
+    if let Err(err) = host.install_service(&paths.engine_binary, &paths.data_dir) {
+        let _ = prepare_engine(host, paths);
+        return Err(format!("Could not install the host service: {err}"));
+    }
+    match wait_service_ready(host, paths, expected_version) {
+        Ok(outcome) => Ok(outcome),
+        Err(err) => {
+            let _ = prepare_engine(host, paths);
+            Err(format!(
+                "The host service was installed but did not become ready: {err}"
+            ))
+        }
+    }
+}
+
+pub fn append_desktop_log(path: &Path, message: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+pub fn tail_file(path: &Path, max_bytes: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return String::new();
+    };
+    let length = meta.len();
+    let start = length.saturating_sub(max_bytes as u64);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut data = Vec::new();
+    if file.read_to_end(&mut data).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&data).to_string()
+}

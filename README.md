@@ -43,6 +43,79 @@ Use a dedicated owner-only directory. Set `NEOSCO_ADMIN_PORT` to choose a
 preferred port from 20000 through 20015 on first run. The launcher tries
 other ports in that block if needed. Use the address it prints.
 
+## Run the desktop shell
+
+The desktop shell is a Tauri 2 tray and webview application that discovers or
+starts the bundled local Go engine, connects only through its loopback admin
+listener and owner-only local credential, and shows the existing console in
+its window. Build the engine and desktop shell:
+
+```sh
+make build
+cargo build --manifest-path desktop/src-tauri/Cargo.toml
+NEOSCO_DESKTOP_ENGINE=./bin/neosco-launcher \
+  ./desktop/src-tauri/target/debug/neosco-launcher-desktop
+```
+
+Linux requires GTK 3, WebKitGTK 4.1 and their development packages; macOS uses
+the system webview; Windows uses WebView2. A packaged desktop application looks
+for the bundled `neosco-launcher` sidecar next to the desktop executable,
+under `Resources`, or on `PATH`. Set `NEOSCO_DESKTOP_ENGINE` to override the
+engine path, `NEOSCO_DESKTOP_DATA_DIR` to select a private data directory, and
+`NEOSCO_DESKTOP_PUBLIC_PORT` to choose the preferred public port (default
+`8080`, always loopback). If the preferred port is occupied, the engine selects
+a fallback port for the session; the desktop status window shows the actual
+address and the console Installation panel reports it as the public listener.
+
+The shell reads `runtime.json` from the data directory. When a running engine
+is present it connects using the local credential and never starts a second
+engine. When no engine is running it starts the bundled engine in user mode
+with no privilege escalation, captures engine stdout/stderr in
+`logs/desktop-engine.log`, and persists the engine and shell logs under the
+private data directory. If startup fails, the window shows the error, the log
+paths and the recent engine log output, with a button to open the log folder.
+The shell marks the engine it starts as desktop managed so the engine's own
+update action refuses to overwrite the desktop package sidecar.
+
+The shell compares the running engine's `/readyz` build identity with the
+bundled engine's `version` output. For a mismatched user-mode engine it asks
+the old engine to shut down gracefully without stop-all, waits for it to exit,
+starts the matching bundled engine and lets startup reconciliation re-adopt
+surviving applications. A service-mode engine or a package-managed engine is
+never terminated on mismatch: the shell shows a clear upgrade notice and
+leaves it running for the service manager or package manager.
+
+Closing the main window hides it to the tray when a native tray is available;
+clicking the tray icon or its **Open Neosco Launcher** item, or activating the
+app again on macOS, restores it. If no tray can be initialized, closing opens
+the quit prompt instead of leaving an unreachable invisible process. Quit
+always asks whether to stop all managed applications first or leave the engine
+and applications running detached. The app menu and tray menu also provide
+**Desktop Status and Service**, **Open in Browser**, and **Quit…**.
+
+First-run setup does not require a terminal: the desktop window displays the
+setup code with copy and continue actions. Opening the console inside the
+desktop uses a one-time local sign-in exchange. **Open in browser** is an
+explicit action that creates a fresh 60-second one-time login URL through the
+local credential and opens the system browser; the credential is never placed
+in the browser address. External links open in the system browser and new
+windows are denied inside the shell. Downloads save to the user's Downloads
+folder using collision-safe names such as `report (1).csv`; errors are shown
+in the status window and desktop log.
+
+**Desktop Status and Service** explains the difference between user mode and
+service mode and offers **Install as service** (plus the exact command for an
+administrator terminal). Installation stops the desktop-owned user engine
+without stopping applications, invokes the native service installer, waits for
+the service engine to re-adopt survivors and then reconnects. Privilege
+elevation is left to the operating system; the shell never silently escalates.
+Desktop updates are explicit only: the shell has no background self-update and
+does not overwrite package-managed engine binaries. Run the desktop tests with:
+
+```sh
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
+```
+
 ## Clone or transfer an environment
 
 As a global administrator open **Environments → Clone or transfer**. Choose

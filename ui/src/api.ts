@@ -19,6 +19,7 @@ export type Environment = {
 };
 export type Overview = {
   address: string;
+  publicAddress?: string;
   schema: number;
   blockSize: number;
   environments: Environment[];

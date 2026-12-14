@@ -30,7 +30,7 @@ The CLI, browser and remote relay use the same authorization and operation logic
 | Durable state | SQLite in WAL mode through a pure Go driver, foreign keys enabled, transactional schema changes and recovery backups. |
 | Processes | Linux and macOS process groups, Windows Job Objects, durable process identity and inherited log handles. |
 | Admin UI | React 19, TypeScript, Vite, TanStack Router and Query, Tailwind CSS and shadcn/ui. Bundle assets, fonts and icons into the engine for offline use. |
-| Desktop | A lightweight Go tray application discovers or starts the engine and opens the system browser using a single-use login exchange. Closing a tab leaves applications running. |
+| Desktop | A Tauri 2 tray and webview shell discovers or starts the bundled Go engine through the local discovery credential, renders the console in its window, and opens the system browser with a single-use login exchange. Closing hides to the tray when available and otherwise exits through the explicit quit prompt. |
 
 ## State and identity
 

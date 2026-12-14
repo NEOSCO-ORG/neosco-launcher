@@ -167,3 +167,16 @@ state databases. The launcher switcher and persistent remote-context banner
 identify linked operation. Bulk updates orchestrate only explicit launcher
 self-update, one target at a time by default, waiting for readiness and pausing
 remaining targets on failure; there is no bulk application deployment.
+
+## Desktop shell ownership
+
+The desktop shell is a Tauri 2 tray and webview application that connects to the
+bundled or local engine through the private runtime discovery file and local
+credential. User mode starts the bundled engine without privilege escalation;
+closing hides to the tray when available and otherwise opens the explicit quit
+prompt. Service mode is installed through the same native service lifecycle and
+is never killed for a version mismatch; package-managed and desktop-managed
+engines are never overwritten by engine self-update. Applications survive quit
+when the operator chooses to leave the engine detached. Desktop packages ship
+the engine as a sidecar and retain their own explicit update path without
+background self-installation.

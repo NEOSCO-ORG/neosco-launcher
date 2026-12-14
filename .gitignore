@@ -7,6 +7,7 @@
 /ui/node_modules/
 /desktop/src-tauri/gen/
 /desktop/src-tauri/binaries/
+/desktop/src-tauri/target/
 *.tsbuildinfo
 .DS_Store
 

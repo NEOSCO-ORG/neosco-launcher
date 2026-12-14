@@ -1,0 +1,405 @@
+const invoke = (command, args = {}) =>
+  window.__TAURI__.core.invoke(command, args);
+const mode = new URLSearchParams(location.search).get("mode") || "main";
+const app = document.querySelector("#app");
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]);
+
+const phaseLabels = {
+  ready: ["Ready", "ok"],
+  "service-mismatch": ["Service upgrade required", "warn"],
+  "package-mismatch": ["Package update required", "warn"],
+  failed: ["Startup failed", "bad"],
+};
+
+function phaseBadge(phase) {
+  const [label, kind] = phaseLabels[phase] || [phase || "Unknown", ""];
+  return `<span class="badge ${kind}">${escapeHtml(label)}</span>`;
+}
+
+function errorText(error) {
+  return typeof error === "string" ? error : error?.message || String(error);
+}
+
+function renderError(message) {
+  app.innerHTML = `<section class="card">
+    <h1>Neosco Launcher Desktop</h1>
+    <div class="banner error" role="alert">${escapeHtml(message)}</div>
+    <div class="actions"><button type="button" onclick="location.reload()">Retry</button></div>
+  </section>`;
+}
+
+function actionErrorPanel(message) {
+  return message
+    ? `<div class="banner error" role="alert">${escapeHtml(message)}</div>`
+    : "";
+}
+
+function logsBlock(state) {
+  return `<h3>Engine logs</h3>
+    <div class="grid">
+      <div class="stat"><strong>Engine output log</strong><span><code>${escapeHtml(state.engineLog)}</code></span></div>
+      <div class="stat"><strong>Launcher log</strong><span><code>${escapeHtml(state.launcherLog)}</code></span></div>
+      <div class="stat"><strong>Desktop log</strong><span><code>${escapeHtml(state.desktopLog)}</code></span></div>
+    </div>
+    ${state.logTail ? `<pre aria-label="Recent engine log">${escapeHtml(state.logTail)}</pre>` : ""}`;
+}
+
+async function openLogs(button) {
+  try {
+    await invoke("desktop_open_logs");
+  } catch (error) {
+    button.insertAdjacentHTML(
+      "afterend",
+      `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`,
+    );
+  }
+}
+
+function renderSetup(state) {
+  app.innerHTML = `<section class="card">
+    <div class="row"><h1>First-run setup</h1><span class="spacer"></span>${phaseBadge("ready")}</div>
+    <p>The bundled engine is running, but no administrator account exists yet.
+    Keep the setup code private and enter it on the setup form in the launcher window.</p>
+    <h2>Setup code</h2>
+    ${state.setupCode ? `<code class="token secret" id="setup-code">${escapeHtml(state.setupCode)}</code>` : `<div class="banner warn">Setup code unavailable; open the engine log below.</div>`}
+    <div class="actions">
+      <button type="button" id="copy-code" ${state.setupCode ? "" : "disabled"}>Copy setup code</button>
+      <button type="button" class="primary" id="continue-setup">Continue to setup</button>
+      <button type="button" id="setup-logs">Open log folder</button>
+    </div>
+    <div id="setup-feedback"></div>
+    ${logsBlock(state)}
+  </section>`;
+  document.querySelector("#copy-code")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(state.setupCode || "");
+      document.querySelector("#setup-feedback").innerHTML =
+        '<p role="status">Setup code copied.</p>';
+    } catch {
+      document.querySelector("#setup-feedback").innerHTML =
+        '<p role="status">Select and copy the setup code above.</p>';
+    }
+  });
+  document.querySelector("#continue-setup")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const url = await invoke("desktop_enter_console");
+      location.replace(url);
+    } catch (error) {
+      button.disabled = false;
+      document.querySelector("#setup-feedback").innerHTML =
+        `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+  document.querySelector("#setup-logs")?.addEventListener("click", (event) => openLogs(event.currentTarget));
+}
+
+function renderMainNotice(state) {
+  const service = state.phase === "service-mismatch";
+  const pkg = state.phase === "package-mismatch";
+  const failed = state.phase === "failed";
+  const title = service
+    ? "Host service upgrade required"
+    : pkg
+      ? "Package-managed engine update required"
+      : "Launcher could not start";
+  app.innerHTML = `<section class="card">
+    <div class="row"><h1>${title}</h1><span class="spacer"></span>${phaseBadge(state.phase)}</div>
+    <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
+    ${actionErrorPanel(state.actionError)}
+    <div class="grid">
+      <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(state.expectedVersion)}</span></div>
+      <div class="stat"><strong>Running engine version</strong><span>${escapeHtml(state.runningVersion || "Unavailable")}</span></div>
+      <div class="stat"><strong>Engine mode</strong><span>${state.serviceMode ? "Service mode · " + escapeHtml(state.serviceManager || "") : "User mode"}</span></div>
+      <div class="stat"><strong>Engine URL</strong><span>${escapeHtml(state.engineUrl || "Unavailable")}</span></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" id="retry">Check again</button>
+      ${service || pkg ? '<button type="button" id="open-browser">Open existing console in browser</button>' : ""}
+      <button type="button" id="open-status">Desktop status and service</button>
+      ${failed ? '<button type="button" id="open-logs-main">Open log folder</button>' : ""}
+      <button type="button" id="quit-dialog">Quit…</button>
+    </div>
+    <div id="notice-feedback"></div>
+    ${logsBlock(state)}
+  </section>`;
+  const feedback = document.querySelector("#notice-feedback");
+  document.querySelector("#retry").addEventListener("click", prepareMain);
+  document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await invoke("desktop_open_browser");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+      event.currentTarget.disabled = false;
+    }
+  });
+  document.querySelector("#open-status").addEventListener("click", async () => {
+    try {
+      await invoke("desktop_open_status");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+  document.querySelector("#open-logs-main")?.addEventListener("click", (event) => openLogs(event.currentTarget));
+  document.querySelector("#quit-dialog").addEventListener("click", async () => {
+    try {
+      await invoke("desktop_open_quit");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+}
+
+async function prepareMain() {
+  app.innerHTML = `<section class="card loading"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
+  try {
+    const state = await invoke("desktop_prepare");
+    if (state.phase === "ready") {
+      if (state.setupRequired) {
+        renderSetup(state);
+      } else if (state.navigateUrl) {
+        location.replace(state.navigateUrl);
+      } else {
+        renderMainNotice({ ...state, phase: "failed", error: "Could not create an internal one-time sign-in URL. Open the log folder for details." });
+      }
+    } else {
+      renderMainNotice(state);
+    }
+  } catch (error) {
+    renderError(errorText(error));
+  }
+}
+
+let statusTimer;
+let lastState = null;
+
+function renderStatus(state) {
+  const engine = state;
+  const phase = engine.phase;
+  const serviceButton = engine.serviceMode
+    ? `<div class="banner info">Managed by the <strong>${escapeHtml(engine.serviceManager || "host")}</strong> service. Launcher upgrades restart through the service manager.</div>`
+    : engine.serviceSupported
+      ? `<p>${escapeHtml(state.serviceExplanation)}</p>
+         <p class="note">Command: <code>${escapeHtml(engine.serviceInstallCommand)}</code></p>
+         <div class="actions">
+           <button type="button" class="primary" id="install-service" ${state.serviceInstallAllowed && !state.busy ? "" : "disabled"}>Install as service</button>
+           <span class="note">Requires administrator privileges. Applications stay running during the engine handoff.</span>
+         </div>`
+      : `<div class="banner warn">Native host services are not supported on this operating system.</div>`;
+  const download = state.lastDownload
+    ? `<div class="stat">
+         <strong>Last download</strong>
+         <span>${escapeHtml(state.lastDownload.suggestedName || "Download")} · ${
+           state.lastDownload.success === true
+             ? "saved"
+             : state.lastDownload.success === false
+               ? "failed"
+               : "in progress"
+         }</span>
+         <p class="note">${escapeHtml(state.lastDownload.path || "")}${
+           state.lastDownload.error ? " — " + escapeHtml(state.lastDownload.error) : ""
+         }</p>
+       </div>`
+    : `<p class="note">No downloads from this desktop session yet.</p>`;
+  app.innerHTML = `<div class="row">
+      <div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell ${escapeHtml(state.desktopVersion)}</p></div>
+      <span class="spacer"></span>
+      ${phaseBadge(phase)}
+    </div>
+    <section class="card">
+      <h2>Engine status</h2>
+      <p>${escapeHtml(state.notice || state.error || "The engine is connected through the loopback admin listener and local discovery credential.")}</p>
+      ${actionErrorPanel(state.actionError)}
+      <div class="grid">
+        <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(engine.expectedVersion || "Unknown")}</span></div>
+        <div class="stat"><strong>Running engine version</strong><span>${escapeHtml(engine.runningVersion || "Unavailable")}</span></div>
+        <div class="stat"><strong>Build match</strong><span>${engine.matchOk ? "Matches" : "Mismatch"}</span></div>
+        <div class="stat"><strong>Mode</strong><span>${engine.serviceMode ? "Service mode · " + escapeHtml(engine.serviceManager || "") : "User mode"}</span></div>
+        <div class="stat"><strong>Engine ownership</strong><span>${engine.desktopManaged ? "Desktop managed" : engine.owner === "package" ? "System package" : "External user process"}</span></div>
+        <div class="stat"><strong>Public listener</strong><span>${escapeHtml(engine.publicAddress || "Unavailable")}</span></div>
+        <div class="stat"><strong>Admin listener</strong><span>${escapeHtml(engine.engineUrl || "Unavailable")}</span></div>
+        <div class="stat"><strong>Tray restore</strong><span>${state.trayAvailable ? "Available" : "Unavailable — closing opens the quit prompt"}</span></div>
+      </div>
+      ${engine.publicFallback ? `<div class="banner info">Preferred public port ${escapeHtml(engine.preferredPublicPort)} was unavailable. Using <strong>${escapeHtml(engine.publicAddress)}</strong> for this engine session; the choice stays stable until the engine restarts.</div>` : ""}
+      <div class="actions">
+        <button type="button" class="primary" id="open-console" ${engine.phase === "ready" ? "" : "disabled"}>Open console</button>
+        <button type="button" id="open-browser" ${engine.engineUrl ? "" : "disabled"}>Open in browser</button>
+        <button type="button" id="recheck" ${state.busy ? "disabled" : ""}>${state.busy ? "Working…" : "Recheck engine"}</button>
+        <button type="button" id="quit-dialog">Quit…</button>
+      </div>
+      <div id="status-feedback"></div>
+    </section>
+    <section class="card">
+      <h2>Install as service</h2>
+      <ul class="plain">
+        <li><strong>User mode</strong> runs under your account and desktop session.</li>
+        <li><strong>Service mode</strong> installs one native service named <code>neosco-launcher</code> that starts at boot, manages every application, survives restarts and re-adopts applications after upgrades.</li>
+      </ul>
+      ${serviceButton}
+      <div id="service-feedback"></div>
+    </section>
+    <section class="card">
+      <h2>Logs and diagnostics</h2>
+      ${logsBlock(engine)}
+      <div class="actions">
+        <button type="button" id="open-logs">Open log folder</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Downloads</h2>
+      <p class="note">Downloads save to <code>${escapeHtml(state.downloadsDir || "Unavailable")}</code> with collision-safe filenames.</p>
+      ${download}
+      <div class="actions"><button type="button" id="open-downloads">Open downloads folder</button></div>
+    </section>
+    <section class="card">
+      <h2>Updates and ownership</h2>
+      <p>${escapeHtml(engine.desktopUpdateNote)}</p>
+      <p class="note">External links open in your system browser. One-time browser sessions are creation-only explicit actions through the local discovery credential.</p>
+    </section>`;
+  const feedback = document.querySelector("#status-feedback");
+  document.querySelector("#open-console")?.addEventListener("click", async () => {
+    try {
+      await invoke("desktop_open_console");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+  document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await invoke("desktop_open_browser");
+      await refreshStatus();
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+      button.disabled = false;
+    }
+  });
+  document.querySelector("#recheck")?.addEventListener("click", async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await invoke("desktop_prepare");
+      await refreshStatus();
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+  document.querySelector("#quit-dialog")?.addEventListener("click", async () => {
+    try {
+      await invoke("desktop_open_quit");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+  document.querySelector("#open-logs")?.addEventListener("click", (event) => openLogs(event.currentTarget));
+  document.querySelector("#open-downloads")?.addEventListener("click", async () => {
+    try {
+      await invoke("desktop_open_downloads");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+  document.querySelector("#install-service")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const serviceFeedback = document.querySelector("#service-feedback");
+    button.disabled = true;
+    button.textContent = "Installing…";
+    try {
+      await invoke("desktop_install_service");
+      await refreshStatus();
+    } catch (error) {
+      serviceFeedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+      await refreshStatus();
+    }
+  });
+}
+
+async function refreshStatus() {
+  try {
+    const state = await invoke("desktop_state");
+    if (
+      !lastState ||
+      JSON.stringify(state) !== JSON.stringify(lastState) ||
+      !document.querySelector("#open-console")
+    ) {
+      lastState = state;
+      renderStatus(state);
+    }
+  } catch (error) {
+    renderError(errorText(error));
+  }
+}
+
+function startStatus() {
+  refreshStatus();
+  statusTimer = setInterval(refreshStatus, 2000);
+  window.addEventListener("beforeunload", () => clearInterval(statusTimer));
+}
+
+async function renderQuit() {
+  let state;
+  try {
+    state = await invoke("desktop_state");
+  } catch (error) {
+    renderError(errorText(error));
+    return;
+  }
+  app.innerHTML = `<section class="card">
+    <h1>Quit Neosco Launcher?</h1>
+    <p>Choose what happens to managed applications and the engine before closing the desktop shell.</p>
+    <div class="quit-choice">
+      <strong>Stop applications and quit</strong>
+      <p>Stops every managed application through the local credential.${
+        state.engineOwned
+          ? " The desktop-owned user-mode engine is stopped after applications stop."
+          : " The engine was started outside this desktop session and continues running."
+      }</p>
+      <div><button type="button" class="danger" id="quit-stop">Stop applications and quit</button></div>
+    </div>
+    <div class="quit-choice">
+      <strong>Leave applications and engine running</strong>
+      <p>Exit the desktop shell and leave the engine and all managed applications running detached.</p>
+      <div><button type="button" id="quit-leave">Leave applications and engine running</button></div>
+    </div>
+    <div id="quit-feedback"></div>
+    <div class="actions"><button type="button" id="quit-cancel">Cancel</button></div>
+  </section>`;
+  const feedback = document.querySelector("#quit-feedback");
+  const runQuit = async (choice, button) => {
+    button.disabled = true;
+    try {
+      await invoke("desktop_quit", { choice });
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+      button.disabled = false;
+    }
+  };
+  document.querySelector("#quit-stop").addEventListener("click", (event) => runQuit("stop-apps", event.currentTarget));
+  document.querySelector("#quit-leave").addEventListener("click", (event) => runQuit("leave-running", event.currentTarget));
+  document.querySelector("#quit-cancel").addEventListener("click", async () => {
+    try {
+      await invoke("desktop_cancel_quit");
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+    }
+  });
+}
+
+if (mode === "main") {
+  prepareMain();
+} else if (mode === "status") {
+  startStatus();
+} else if (mode === "quit") {
+  renderQuit();
+} else {
+  prepareMain();
+}

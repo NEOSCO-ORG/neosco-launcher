@@ -1,0 +1,488 @@
+use crate::discovery::{self, Discovery};
+use crate::http;
+use crate::lifecycle::{
+    tail_file, ApiFailure, EnginePaths, EngineProcess, Host, LaunchSpec, LoginLink, ReadyInfo,
+    StopSummary,
+};
+use serde::Deserialize;
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct SystemHost {
+    pub timeouts: crate::lifecycle::Timeouts,
+}
+
+impl Default for SystemHost {
+    fn default() -> Self {
+        Self {
+            timeouts: crate::lifecycle::Timeouts::default(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SystemProcess {
+    child: Child,
+}
+
+impl EngineProcess for SystemProcess {
+    fn pid(&self) -> Option<u32> {
+        Some(self.child.id())
+    }
+    fn exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+    fn kill(&mut self) -> Result<(), String> {
+        if self.exited() {
+            return Ok(());
+        }
+        self.child
+            .kill()
+            .map_err(|err| format!("could not stop engine process: {err}"))?;
+        let _ = self.child.wait();
+        Ok(())
+    }
+}
+
+fn endpoint(discovery: &Discovery, relative: &str) -> Result<String, String> {
+    let base = url::Url::parse(&discovery.url)
+        .map_err(|_| "runtime discovery URL is invalid".to_string())?;
+    let mut target = base.clone();
+    target.set_path(&format!(
+        "/neosco-launcher/{}",
+        relative.trim_start_matches('/')
+    ));
+    target.set_query(None);
+    target.set_fragment(None);
+    Ok(target.to_string())
+}
+
+fn origin(discovery: &Discovery) -> Result<String, String> {
+    let base = url::Url::parse(&discovery.url)
+        .map_err(|_| "runtime discovery URL is invalid".to_string())?;
+    Ok(base.origin().ascii_serialization())
+}
+
+fn local_token(discovery: &Discovery) -> Result<String, String> {
+    discovery
+        .local_token
+        .clone()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "runtime discovery is missing the local credential".to_string())
+}
+
+fn json_message(body: &[u8], fallback: &str) -> String {
+    #[derive(Deserialize)]
+    struct Problem {
+        message: Option<String>,
+    }
+    match serde_json::from_slice::<Problem>(body) {
+        Ok(problem) => problem.message.unwrap_or_else(|| fallback.to_string()),
+        Err(_) => fallback.to_string(),
+    }
+}
+
+fn api_failure(response: &http::HttpResponse) -> ApiFailure {
+    #[derive(Deserialize)]
+    struct Problem {
+        message: Option<String>,
+        code: Option<String>,
+    }
+    let problem = serde_json::from_slice::<Problem>(&response.body).ok();
+    let code = problem.as_ref().and_then(|value| value.code.clone());
+    let message = problem
+        .and_then(|value| value.message)
+        .unwrap_or_else(|| format!("local launcher returned status {}", response.status));
+    let setup_required = response.status == 409
+        && (code.as_deref() == Some("setup") || message.to_ascii_lowercase().contains("setup"));
+    ApiFailure {
+        status: Some(response.status),
+        message,
+        setup_required,
+    }
+}
+
+impl Host for SystemHost {
+    fn system_service_supported(&self) -> bool {
+        cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        ))
+    }
+
+    fn expected_version(&mut self, engine: &Path) -> Result<String, String> {
+        let output = run_command(engine, &["version"], Duration::from_secs(5))
+            .map_err(|err| format!("{}: {err}", engine.display()))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if detail.is_empty() {
+                format!(
+                    "engine version command failed with status {}",
+                    output.status
+                )
+            } else {
+                format!("engine version command failed: {detail}")
+            });
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let identity = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("neosco-launcher "))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "engine version output is invalid".to_string())?;
+        Ok(identity.to_string())
+    }
+
+    fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String> {
+        discovery::read_discovery(path)
+    }
+
+    fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String> {
+        #[derive(Deserialize)]
+        struct Body {
+            status: String,
+            version: String,
+        }
+        let url = endpoint(discovery, "readyz")?;
+        let response = http::request(&url, "GET", &[], None, self.timeouts.http)?;
+        if response.status != 200 {
+            return Err(format!(
+                "launcher readiness returned status {}",
+                response.status
+            ));
+        }
+        let body: Body = serde_json::from_slice(&response.body)
+            .map_err(|_| "invalid launcher readiness response".to_string())?;
+        if body.status != "ready" || body.version.trim().is_empty() {
+            return Err("launcher is not ready".into());
+        }
+        Ok(ReadyInfo {
+            status: body.status,
+            version: body.version,
+        })
+    }
+
+    fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure> {
+        #[derive(Deserialize)]
+        struct Body {
+            url: String,
+            expires: i64,
+        }
+        let fail = |message: String| ApiFailure {
+            status: None,
+            message,
+            setup_required: false,
+        };
+        let url = endpoint(discovery, "api/v1/login-link").map_err(fail)?;
+        let token = local_token(discovery).map_err(fail)?;
+        let origin = origin(discovery).map_err(fail)?;
+        let response = http::request(
+            &url,
+            "POST",
+            &[("X-Neosco-Local-Token", token), ("Origin", origin)],
+            Some("{}"),
+            self.timeouts.http,
+        )
+        .map_err(fail)?;
+        if response.status != 200 {
+            return Err(api_failure(&response));
+        }
+        let body: Body = serde_json::from_slice(&response.body)
+            .map_err(|_| fail("invalid one-time sign-in response from launcher".into()))?;
+        if body.url.is_empty() {
+            return Err(fail(
+                "launcher returned an empty one-time sign-in URL".into(),
+            ));
+        }
+        Ok(LoginLink {
+            url: body.url,
+            expires: body.expires,
+        })
+    }
+
+    fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String> {
+        #[derive(Deserialize)]
+        struct Body {
+            stopped: usize,
+            failed: usize,
+        }
+        let url = endpoint(discovery, "api/v1/service/stop-all")?;
+        let token = local_token(discovery)?;
+        let origin = origin(discovery)?;
+        let response = http::request(
+            &url,
+            "POST",
+            &[("X-Neosco-Local-Token", token), ("Origin", origin)],
+            Some("{\"confirm\":true}"),
+            self.timeouts.http,
+        )?;
+        if response.status != 200 {
+            return Err(json_message(
+                &response.body,
+                &format!("launcher stop-all returned status {}", response.status),
+            ));
+        }
+        let body: Body = serde_json::from_slice(&response.body)
+            .map_err(|_| "invalid stop-all response".to_string())?;
+        Ok(StopSummary {
+            stopped: body.stopped,
+            failed: body.failed,
+        })
+    }
+
+    fn stop_engine(&mut self, discovery: &Discovery) -> Result<(), String> {
+        let url = endpoint(discovery, "api/v1/update-shutdown")?;
+        let token = local_token(discovery)?;
+        let origin = origin(discovery)?;
+        let response = http::request(
+            &url,
+            "POST",
+            &[("X-Neosco-Local-Token", token), ("Origin", origin)],
+            Some("{}"),
+            self.timeouts.http,
+        )?;
+        if !matches!(response.status, 200 | 202 | 204) {
+            return Err(json_message(
+                &response.body,
+                &format!("launcher shutdown returned status {}", response.status),
+            ));
+        }
+        Ok(())
+    }
+
+    fn wait_unavailable(
+        &mut self,
+        runtime_path: &Path,
+        discovery: &Discovery,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        loop {
+            let missing = matches!(discovery::read_discovery(runtime_path), Ok(None));
+            let unreachable = self.readyz(discovery).is_err();
+            if missing && unreachable {
+                // Give the old engine a brief moment to finish releasing the
+                // SQLite directory lock and loopback listener.
+                thread::sleep(Duration::from_millis(120));
+                return Ok(());
+            }
+            if started.elapsed() >= timeout {
+                return Err("the previous engine did not become unavailable".into());
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
+    }
+
+    fn launch(&mut self, spec: &LaunchSpec) -> Result<Box<dyn EngineProcess>, String> {
+        if let Some(parent) = spec.log_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("cannot create log directory: {err}"))?;
+        }
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spec.log_path)
+            .map_err(|err| format!("cannot open engine log: {err}"))?;
+        let error_log = log
+            .try_clone()
+            .map_err(|err| format!("cannot open engine log: {err}"))?;
+        let mut command = Command::new(&spec.engine);
+        command
+            .arg("serve")
+            .arg("--data-dir")
+            .arg(&spec.data_dir)
+            .env("NEOSCO_DATA_DIR", &spec.data_dir)
+            .env("NEOSCO_PUBLIC_PORT", &spec.preferred_public_port)
+            .env("NEOSCO_DESKTOP_MANAGED", "1")
+            .env_remove("NEOSCO_SERVICE_MANAGER")
+            .env_remove("NEOSCO_UPDATE_OWNER")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(error_log));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0000_0200);
+        }
+        let child = command
+            .spawn()
+            .map_err(|err| format!("cannot execute {}: {err}", spec.engine.display()))?;
+        Ok(Box::new(SystemProcess { child }))
+    }
+
+    fn install_service(&mut self, engine: &Path, data_dir: &Path) -> Result<String, String> {
+        let data = data_dir.to_string_lossy().to_string();
+        let output = run_command(
+            engine,
+            &["service", "install", "--data-dir", data.as_str()],
+            Duration::from_secs(30),
+        )?;
+        let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let errors = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !errors.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&errors);
+        }
+        if !output.status.success() {
+            return Err(if text.is_empty() {
+                format!("service install exited with status {}", output.status)
+            } else {
+                text
+            });
+        }
+        Ok(text)
+    }
+
+    fn tail_log(&self, path: &Path, max_bytes: usize) -> String {
+        tail_file(path, max_bytes)
+    }
+}
+
+struct CommandOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn run_command(program: &Path, args: &[&str], timeout: Duration) -> Result<CommandOutput, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("cannot execute {}: {err}", program.display()))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("command timed out".into());
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => return Err(format!("cannot wait for command: {err}")),
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("cannot read command output: {err}"))?;
+    Ok(CommandOutput {
+        status: output.status,
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+pub fn default_data_dir() -> Result<PathBuf, String> {
+    for variable in ["NEOSCO_DESKTOP_DATA_DIR", "NEOSCO_DATA_DIR"] {
+        if let Some(value) = env::var_os(variable) {
+            if !value.is_empty() {
+                return Ok(PathBuf::from(value));
+            }
+        }
+    }
+    let config = dirs::config_dir()
+        .ok_or_else(|| "cannot determine the user config directory".to_string())?;
+    Ok(config.join("neosco-launcher").join("v1"))
+}
+
+pub fn preferred_public_port() -> String {
+    for variable in ["NEOSCO_DESKTOP_PUBLIC_PORT", "NEOSCO_PUBLIC_PORT"] {
+        if let Ok(value) = env::var(variable) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return value.to_string();
+            }
+        }
+    }
+    "8080".to_string()
+}
+
+pub fn resolve_engine_binary() -> Result<PathBuf, String> {
+    for variable in ["NEOSCO_DESKTOP_ENGINE", "NEOSCO_ENGINE_BINARY"] {
+        if let Some(value) = env::var_os(variable) {
+            if !value.is_empty() {
+                let path = PathBuf::from(value);
+                if path.is_file() {
+                    return Ok(path);
+                }
+                return Err(format!("{variable} does not point to an engine executable"));
+            }
+        }
+    }
+    let name = if cfg!(windows) {
+        "neosco-launcher.exe"
+    } else {
+        "neosco-launcher"
+    };
+    let mut candidates = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(name));
+            candidates.push(dir.join("../Resources").join(name));
+            candidates.push(dir.join("../../../../bin").join(name));
+            candidates.push(dir.join("../../bin").join(name));
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd.join("bin").join(name));
+    }
+    if let Some(paths) = env::var_os("PATH") {
+        for directory in env::split_paths(&paths) {
+            candidates.push(directory.join(name));
+        }
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "bundled engine {name} was not found next to the desktop shell or on PATH"
+    ))
+}
+
+pub fn ensure_paths() -> Result<EnginePaths, String> {
+    let data_dir = default_data_dir()?;
+    let engine = resolve_engine_binary()?;
+    fs::create_dir_all(&data_dir)
+        .map_err(|err| format!("cannot create launcher data directory: {err}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
+    }
+    let diagnostics = data_dir.join("logs");
+    let _ = fs::create_dir_all(&diagnostics);
+    let paths = EnginePaths::new(data_dir, engine, preferred_public_port());
+    Ok(paths)
+}
+
+pub fn write_desktop_log(paths: &EnginePaths, message: &str) {
+    let line = format!(
+        "{} {message}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_secs())
+            .unwrap_or_default()
+    );
+    crate::lifecycle::append_desktop_log(&paths.desktop_log, &line);
+}

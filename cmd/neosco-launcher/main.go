@@ -196,9 +196,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 type discovery struct {
-	URL        string `json:"url"`
-	SetupCode  string `json:"setupCode,omitempty"`
-	LocalToken string `json:"localToken,omitempty"`
+	URL            string `json:"url"`
+	SetupCode      string `json:"setupCode,omitempty"`
+	LocalToken     string `json:"localToken,omitempty"`
+	Version        string `json:"version,omitempty"`
+	ServiceManager string `json:"serviceManager,omitempty"`
+	Owner          string `json:"owner,omitempty"`
+	PID            int    `json:"pid,omitempty"`
+	PublicAddress  string `json:"publicAddress,omitempty"`
 }
 
 func (rt discovery) publish(path string) error {
@@ -282,6 +287,10 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	rt.Version = identity()
+	rt.ServiceManager = service.DetectManager()
+	rt.Owner = update.ManagedOwner(exe)
+	rt.PID = os.Getpid()
 	handler.WithUpdates(loadUpdateKey(), exe, stopRun)
 	handler.WithService(service.DetectManager(), exe, dir)
 	host, err := hosting.New(db, "")
@@ -290,6 +299,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	}
 	stopPublic := startPublic(runCtx, dir, host)
 	defer stopPublic()
+	rt.PublicAddress = host.Address
 	host.RestorePorts()
 	defer host.ClosePorts()
 	handler.WithHost(host)

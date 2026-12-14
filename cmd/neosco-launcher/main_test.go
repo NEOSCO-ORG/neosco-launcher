@@ -72,6 +72,9 @@ func TestServeRestart(t *testing.T) {
 		if rt.LocalToken == "" || strings.Contains(output.String(), rt.LocalToken) {
 			t.Fatal("missing or exposed local credential")
 		}
+		if rt.Version == "" || rt.PID <= 0 || rt.PublicAddress == "" || !strings.HasPrefix(rt.PublicAddress, "127.0.0.1:") {
+			t.Fatal("incomplete desktop discovery", rt.Version, rt.PID, rt.PublicAddress)
+		}
 		res, err := http.Get(rt.URL)
 		if err != nil {
 			t.Fatal(err)

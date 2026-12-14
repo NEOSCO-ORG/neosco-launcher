@@ -1113,3 +1113,58 @@ pause-on-failure, readiness timeout and independent failure reporting.
 Real cross-host deployment over a platform TLS listener remains a manual
 acceptance check; the automated relay tests use real loopback HTTP/TLS
 listeners.
+
+## Desktop shell and tray lifecycle
+
+The desktop shell lives in `desktop/src-tauri` as a Tauri 2 Rust application
+with an embedded local status/quit UI. Its Rust core (`discovery`, `http`,
+`lifecycle`, `downloads`, `system_host`) is covered by automated tests without
+a display. The engine runtime discovery contract now also publishes `version`,
+`serviceManager`, `owner`, `pid` and `publicAddress`; `owner` uses the update
+ownership classification (`desktop` or `package`). The admin `overview` API
+and Installation panel expose the actual public listener address as well.
+
+`prepare_engine` connects to a matching running engine through `runtime.json`
+and the local credential without starting a second process. With no engine it
+starts the bundled/local engine with `NEOSCO_DESKTOP_MANAGED=1`, loopback
+public listener preference and persisted output logs. A user-mode build
+mismatch requests graceful `/api/v1/update-shutdown` (no stop-all), waits for
+the runtime and listener to clear, starts the matching engine and relies on
+startup reconciliation to adopt surviving applications. Service-mode and
+package-managed mismatches are non-destructive: the engine is left running and
+the UI shows an upgrade notice. `publicAddress` and fallback detection show the
+actual public listener address for the engine session. Startup failure exposes
+the desktop log, launcher log and recent engine output.
+
+Tauri window handlers implement close-to-tray when tray initialization
+succeeds. Linux tray library panics are caught so a missing appindicator
+library becomes the explicit no-tray path: closing opens the quit window rather
+than hiding an unreachable process. Tray and macOS Reopen events restore the
+window. Quit choices call the local stop-all endpoint before stopping a
+desktop-owned engine, or leave the engine and applications running detached.
+External HTTP(S)/mail links open in the system browser and new windows are
+denied; downloads use sanitized collision-safe paths in the user Downloads
+directory and failures raise the status window. The main window uses a
+one-time login exchange from the local credential for the embedded console;
+**Open in browser** is a separate explicit action. The Service status window
+explains user versus service mode and invokes the host service installer after
+a graceful user-engine handoff without stop-all, restoring the user engine if
+installation fails. Desktop updates remain explicit; the bundled sidecar is
+desktop-owned and refuses engine self-overwrite, while package-managed engines
+are not modified.
+
+Verification record: `cargo test --manifest-path desktop/src-tauri/Cargo.toml`
+passes 22 tests covering runtime discovery permissions/validation, local HTTP
+and chunked parsing, expected-version and launch environment, existing-engine
+connection without a duplicate start, service/package mismatch non-destructive
+notices, user-mode mismatch restart and adoption without stop-all, startup
+failure logging/cleanup, setup-code and one-time login/browser actions, quit
+choices, service install success/failure recovery, collision-safe downloads,
+external-link classification and relayed status/control endpoints. A headless
+`xvfb-run` + `dbus-run-session` smoke run with the real built Go engine
+successfully started the bundled engine, wrote `runtime.json` with `owner:
+"desktop"`, `version` and `publicAddress`, and recorded `phase=Ready` in
+`logs/desktop.log`. Native tray click restore, macOS Dock reopen, Windows tray
+and real elevated service installation still require platform-specific manual
+acceptance in a graphical desktop session; the no-tray fallback was exercised
+because this container lacks an appindicator library.

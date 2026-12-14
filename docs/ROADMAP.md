@@ -76,9 +76,12 @@ Host-service lifecycle is delivered with systemd, launchd and Windows service
 installation, startup policies, stop-all and update-manager restart. Fleet
 relay is delivered with authenticated hub/spoke links, one-hop API and stream
 proxy, live overview, remote-context UI, spoke auditing and explicit bulk
-launcher updates. Tray integration, release packaging/automation, SQL
-Server/Oracle support and desktop shell remain in progress. Maintain a single
-version identity across packages.
+launcher updates. Desktop shell and tray lifecycle are delivered with bundled
+engine discovery/startup, version mismatch handling, close/restore/quit
+choices, downloads, service installation offer, persisted logs and explicit
+one-time browser sign-in. Release packaging/automation, SQL Server/Oracle
+support and platform signing remain in progress. Maintain a single version
+identity across packages.
 
 | Target | Deliverables |
 |---|---|

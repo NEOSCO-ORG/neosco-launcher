@@ -401,6 +401,10 @@
                     },
                     "blockSize": {
                       "type": "integer"
+                    },
+                    "publicAddress": {
+                      "type": "string",
+                      "description": "Actual loopback public listener address, including a session fallback port when the preferred port was unavailable."
                     }
                   },
                   "additionalProperties": false

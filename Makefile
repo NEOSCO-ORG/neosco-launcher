@@ -1,4 +1,4 @@
-.PHONY: build ui test check
+.PHONY: build ui test check desktop desktop-test
 
 build: ui
 	CGO_ENABLED=0 go build -trimpath -o bin/neosco-launcher ./cmd/neosco-launcher
@@ -17,3 +17,9 @@ check: test
 	go test -race ./...
 	npm --prefix ui run check
 	npm --prefix ui run lint
+
+desktop:
+	cargo build --manifest-path desktop/src-tauri/Cargo.toml
+
+desktop-test:
+	cargo test --manifest-path desktop/src-tauri/Cargo.toml

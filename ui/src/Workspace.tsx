@@ -541,6 +541,7 @@ export function Workspace({ session }: { session: Session }) {
                   {Object.entries({
                     Version: session.version,
                     "Admin listener": data.address,
+                    "Public listener": data.publicAddress || "Unavailable",
                     Database: "SQLite · schema " + data.schema,
                     "Environment port block": data.blockSize + " ports",
                     "Signed in as": session.username,
