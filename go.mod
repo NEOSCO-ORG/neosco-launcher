@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/gofrs/flock v0.13.2
+	golang.org/x/crypto v0.61.0
 	modernc.org/sqlite v1.64.0
 )
 

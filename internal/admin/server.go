@@ -1,0 +1,290 @@
+// Package admin serves the loopback management API and the embedded console.
+package admin
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"golang.org/x/crypto/argon2"
+)
+
+const (
+	Base     = "/neosco-launcher/"
+	api      = Base + "api/v1/"
+	lifetime = 12 * time.Hour
+)
+
+type session struct {
+	user, csrf string
+	until      time.Time
+}
+
+type Server struct {
+	db           *state.Store
+	addr         string
+	version      string
+	cookie       string
+	routes       *http.ServeMux
+	mu           sync.Mutex
+	setupCode    string
+	sessions     map[string]session
+	failures     int
+	blockedUntil time.Time
+	onClaim      func()
+}
+
+func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) (*Server, error) {
+	index, err := fs.ReadFile(ui, "index.html")
+	if err != nil || len(index) == 0 {
+		return nil, errors.New("embedded UI missing, build the frontend first")
+	}
+	s := &Server{db: db, addr: addr, version: version, setupCode: code, onClaim: onClaim,
+		cookie: "neosco_" + strings.ReplaceAll(addr, ":", "_"), sessions: make(map[string]session), routes: http.NewServeMux()}
+	s.routes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, Base, http.StatusFound) })
+	s.routes.HandleFunc("GET "+Base+"{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+	})
+	s.routes.HandleFunc("GET "+Base+"assets/", func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, Base)
+		if !fs.ValidPath(path) {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := fs.ReadFile(ui, path)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(data))
+	})
+	s.routes.HandleFunc("GET "+api+"session", s.sessionInfo)
+	s.routes.HandleFunc("POST "+api+"setup", s.authenticate)
+	s.routes.HandleFunc("POST "+api+"login", s.authenticate)
+	s.routes.HandleFunc("POST "+api+"logout", s.protect(s.logout))
+	s.routes.HandleFunc("GET "+api+"overview", s.protect(s.overview))
+	s.routes.HandleFunc("POST "+api+"environments", s.protect(s.createEnvironment))
+	return s, nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	if r.Host != s.addr {
+		fail(w, 403, "host", "Use the local address shown by the launcher.")
+		return
+	}
+	origin := r.Header.Get("Origin")
+	if (origin != "" || r.Method == "POST") && origin != "http://"+s.addr {
+		fail(w, 403, "origin", "Use the local launcher console.")
+		return
+	}
+	if r.Method == "POST" {
+		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if media != "application/json" {
+			fail(w, 415, "content_type", "Expected a JSON request.")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	}
+	s.routes.ServeHTTP(w, r)
+}
+
+func respond(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(data)
+}
+func fail(w http.ResponseWriter, status int, code, msg string) {
+	respond(w, status, map[string]string{"code": code, "message": msg})
+}
+func decode(w http.ResponseWriter, r *http.Request, body any) bool {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if d.Decode(body) != nil || d.Decode(new(any)) != io.EOF {
+		fail(w, 400, "input", "Check the request fields and size.")
+		return false
+	}
+	return true
+}
+
+func (s *Server) current(r *http.Request) session {
+	c, err := r.Cookie(s.cookie)
+	if err != nil {
+		return session{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.sessions[c.Value]
+	if !time.Now().Before(v.until) {
+		delete(s.sessions, c.Value)
+		return session{}
+	}
+	return v
+}
+
+func (s *Server) protect(next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v := s.current(r)
+		if v.user == "" {
+			fail(w, 401, "unauthorized", "Sign in to continue.")
+			return
+		}
+		if r.Method == "POST" && !same(r.Header.Get("X-CSRF-Token"), v.csrf) {
+			fail(w, 403, "csrf", "Reload the console and try again.")
+			return
+		}
+		next(w, r, v)
+	}
+}
+
+func same(a, b string) bool { return b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+
+func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
+	v := s.current(r)
+	s.mu.Lock()
+	setup := s.setupCode != ""
+	s.mu.Unlock()
+	respond(w, 200, map[string]any{"setupRequired": setup, "username": v.user, "csrf": v.csrf, "version": s.version})
+}
+
+var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
+
+func passwordHash(password string, salt []byte) []byte {
+	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Username, Password, SetupCode string }
+	if !decode(w, r, &req) {
+		return
+	}
+	// Serialize password derivation to bound memory and make setup single-use.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if now.Before(s.blockedUntil) {
+		w.Header().Set("Retry-After", "60")
+		fail(w, 429, "locked", "Too many attempts. Try again in a minute.")
+		return
+	}
+	reject := func() {
+		s.failures++
+		if s.failures >= 5 {
+			s.blockedUntil = now.Add(time.Minute)
+			s.failures = 0
+		}
+		fail(w, 401, "credentials", "Check your credentials and try again.")
+	}
+	if r.URL.Path == api+"setup" {
+		if s.setupCode == "" {
+			fail(w, 409, "configured", "Setup has already been completed.")
+			return
+		}
+		if !same(req.SetupCode, s.setupCode) {
+			reject()
+			return
+		}
+		if !usernamePattern.MatchString(req.Username) || utf8.RuneCountInString(req.Password) < 12 || len(req.Password) > 512 {
+			fail(w, 400, "account", "Use a valid username and a password of at least 12 characters (up to 512 bytes).")
+			return
+		}
+		salt := make([]byte, 16)
+		rand.Read(salt)
+		if err := s.db.Claim(state.Account{Username: req.Username, Salt: salt, Hash: passwordHash(req.Password, salt)}); err != nil {
+			fail(w, 500, "setup", "Unable to save the account.")
+			return
+		}
+		s.setupCode = ""
+		s.onClaim()
+	} else {
+		a, err := s.db.Admin()
+		if err != nil {
+			fail(w, 500, "state", "Cannot read the account.")
+			return
+		}
+		if a == nil || subtle.ConstantTimeCompare(a.Hash, passwordHash(req.Password, a.Salt)) != 1 || req.Username != a.Username {
+			reject()
+			return
+		}
+	}
+	s.failures = 0
+	for id, v := range s.sessions {
+		if !now.Before(v.until) {
+			delete(s.sessions, id)
+		}
+	}
+	if len(s.sessions) >= 64 {
+		var oldest string
+		for id, v := range s.sessions {
+			if oldest == "" || v.until.Before(s.sessions[oldest].until) {
+				oldest = id
+			}
+		}
+		delete(s.sessions, oldest)
+	}
+	id := rand.Text()
+	s.sessions[id] = session{user: req.Username, csrf: rand.Text(), until: now.Add(lifetime)}
+	http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: id, Path: api, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ session) {
+	c, _ := r.Cookie(s.cookie)
+	s.mu.Lock()
+	delete(s.sessions, c.Value)
+	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: s.cookie, Path: api, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ session) {
+	items, err := s.db.Environments()
+	if err != nil {
+		fail(w, 500, "state", "Unable to load environments.")
+		return
+	}
+	respond(w, 200, map[string]any{"environments": items, "blockSize": state.BlockSize, "schema": state.SchemaVersion, "address": s.addr})
+}
+
+var envPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct{ Key, Name string }
+	if !decode(w, r, &req) {
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if !envPattern.MatchString(req.Key) || req.Name == "" || utf8.RuneCountInString(req.Name) > 80 {
+		fail(w, 400, "environment", "Enter a name and a lowercase key starting with a letter.")
+		return
+	}
+	e, err := s.db.CreateEnvironment(v.user, req.Key, req.Name)
+	switch {
+	case errors.Is(err, state.ErrDuplicate):
+		fail(w, 409, "duplicate", "This key is already in use. Choose another.")
+	case errors.Is(err, state.ErrNoPorts):
+		fail(w, 409, "ports", "No environment port blocks remain.")
+	case err != nil:
+		fail(w, 500, "state", "Unable to save the environment.")
+	default:
+		respond(w, 201, e)
+	}
+}
