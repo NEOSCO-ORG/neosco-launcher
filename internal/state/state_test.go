@@ -1,0 +1,113 @@
+package state
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestStateIsExclusiveAndPersistent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	s, err := Open(dir, "20008")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := Open(dir, ""); err == nil {
+		other.Close()
+		t.Fatal("second owner allowed")
+	}
+	if a, err := s.Admin(); err != nil || a != nil {
+		t.Fatal("unexpected initial account")
+	}
+	a := Account{"alex", []byte{1}, []byte{2}}
+	if err = s.Claim(a); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Claim(a); err == nil {
+		t.Fatal("claimed twice")
+	}
+	e, err := s.CreateEnvironment("alex", "blue", "Blue")
+	if err != nil || e.Port != 20016 {
+		t.Fatal(e, err)
+	}
+	if _, err = s.CreateEnvironment("alex", "blue", "Duplicate"); !errors.Is(err, ErrDuplicate) {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir, "invalid after first run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if port, err := s.Port(); err != nil || port != 20008 {
+		t.Fatal(port, err)
+	}
+	admin, err := s.Admin()
+	if err != nil || admin == nil || admin.Username != "alex" {
+		t.Fatal("account not retained")
+	}
+	items, err := s.Environments()
+	if err != nil || len(items) != 1 || items[0] != e {
+		t.Fatal(items, err)
+	}
+	var count int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM audit").Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+	if e, err = s.CreateEnvironment("alex", "green", "Green"); err != nil || e.Port != 20032 {
+		t.Fatal(e, err)
+	}
+	var mode string
+	if err = s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+		t.Fatal(mode, err)
+	}
+}
+
+func TestRejectUnrecognizedDatabase(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("CREATE TABLE unrelated (id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(dir, ""); err == nil {
+		s.Close()
+		t.Fatal("accepted unrelated database")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("modified unrelated database")
+	}
+}
+
+func TestInvalidSeedDoesNotPreventRetry(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if s, err := Open(dir, "20016"); err == nil {
+		s.Close()
+		t.Fatal("accepted application port")
+	}
+	s, err := Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if p, err := s.Port(); err != nil || p != 20000 {
+		t.Fatal(p, err)
+	}
+}

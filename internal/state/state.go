@@ -1,0 +1,245 @@
+// Package state owns one launcher's private data directory and SQLite schema.
+package state
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+
+	"github.com/gofrs/flock"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	FirstPort     = 20000
+	BlockSize     = 16
+	applicationID = 0x4e454f31
+	SchemaVersion = 1
+)
+
+type Store struct {
+	db   *sql.DB
+	lock *flock.Flock
+}
+
+func Open(dir, seedPort string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return nil, errors.New("use a private data directory (mode 0700)")
+	}
+	lock := flock.New(filepath.Join(dir, "engine.lock"))
+	held, err := lock.TryLock()
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, errors.New("another launcher owns this data directory")
+	}
+	store := &Store{lock: lock}
+	ok := false
+	defer func() {
+		if !ok {
+			store.Close()
+		}
+	}()
+	path := filepath.Join(dir, "state.db")
+	fresh := false
+	info, err = os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		fresh = true
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, errors.New("state.db must be a regular file")
+	default:
+		fresh = info.Size() == 0
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	store.db = db
+	db.SetMaxOpenConns(1)
+	if err = store.initialize(fresh, seedPort); err != nil {
+		return nil, fmt.Errorf("initialize state: %w", err)
+	}
+	ok = true
+	return store, nil
+}
+
+func (s *Store) Close() error {
+	var err error
+	if s.db != nil {
+		err = s.db.Close()
+	}
+	return errors.Join(err, s.lock.Unlock())
+}
+
+func (s *Store) initialize(fresh bool, seed string) error {
+	var id, version int
+	if err := s.db.QueryRow("PRAGMA application_id").Scan(&id); err != nil {
+		return err
+	}
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if !fresh && (id != applicationID || version != SchemaVersion) {
+		return errors.New("unrecognized state.db or unsupported schema, choose another data directory")
+	}
+	if fresh {
+		port := FirstPort
+		if seed != "" {
+			n, err := strconv.Atoi(seed)
+			if err != nil || n < FirstPort || n >= FirstPort+BlockSize {
+				return fmt.Errorf("NEOSCO_ADMIN_PORT must be within %d–%d", FirstPort, FirstPort+BlockSize-1)
+			}
+			port = n
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec(schema); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO settings(id,admin_port) VALUES(1,?)", port); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=%d", applicationID, SchemaVersion)); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
+	return err
+}
+
+const schema = `
+CREATE TABLE settings(
+ id INTEGER PRIMARY KEY CHECK (id = 1),
+ admin_port INTEGER NOT NULL CHECK (admin_port BETWEEN 20000 AND 20015)
+) STRICT;
+CREATE TABLE administrator(
+ id INTEGER PRIMARY KEY CHECK (id = 1),
+ username TEXT NOT NULL,
+ salt BLOB NOT NULL,
+ hash BLOB NOT NULL
+) STRICT;
+CREATE TABLE environments(
+ key TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ port INTEGER UNIQUE NOT NULL CHECK (port BETWEEN 20016 AND 29984)
+) STRICT;
+CREATE TABLE audit(
+ id INTEGER PRIMARY KEY,
+ occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL,
+ target TEXT NOT NULL
+) STRICT;
+`
+
+func (s *Store) Port() (int, error) {
+	var port int
+	err := s.db.QueryRow("SELECT admin_port FROM settings WHERE id=1").Scan(&port)
+	return port, err
+}
+
+type Account struct {
+	Username   string
+	Salt, Hash []byte
+}
+
+func (s *Store) Admin() (*Account, error) {
+	a := new(Account)
+	err := s.db.QueryRow("SELECT username,salt,hash FROM administrator WHERE id=1").Scan(&a.Username, &a.Salt, &a.Hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return a, err
+}
+
+func (s *Store) Claim(a Account) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("INSERT INTO administrator VALUES(1,?,?,?)", a.Username, a.Salt, a.Hash); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'setup','launcher')", a.Username); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type Environment struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	Port int    `json:"port"`
+}
+
+func (s *Store) Environments() ([]Environment, error) {
+	rows, err := s.db.Query("SELECT key,name,port FROM environments ORDER BY name COLLATE NOCASE,key")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Environment{}
+	for rows.Next() {
+		var e Environment
+		if err = rows.Scan(&e.Key, &e.Name, &e.Port); err != nil {
+			return nil, err
+		}
+		items = append(items, e)
+	}
+	return items, rows.Err()
+}
+
+var ErrDuplicate = errors.New("environment key already exists")
+var ErrNoPorts = errors.New("no free environment port blocks")
+
+func (s *Store) CreateEnvironment(actor, key, name string) (Environment, error) {
+	e := Environment{Key: key, Name: name}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return e, err
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRow("SELECT COALESCE(MAX(port),?)+? FROM environments", FirstPort, BlockSize).Scan(&e.Port); err != nil {
+		return e, err
+	}
+	if e.Port+BlockSize > 30000 {
+		return e, ErrNoPorts
+	}
+	result, err := tx.Exec("INSERT INTO environments(key,name,port) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING", key, name, e.Port)
+	if err != nil {
+		return e, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return e, err
+	}
+	if n == 0 {
+		return e, ErrDuplicate
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'environment.create',?)", actor, key); err != nil {
+		return e, err
+	}
+	return e, tx.Commit()
+}
