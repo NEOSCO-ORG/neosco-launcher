@@ -1,0 +1,156 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/database"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+func (s *Server) registerDatabases() {
+	path := api + "environments/{key}/databases"
+	s.handleAPI("GET "+path, s.protect(s.listDatabases))
+	s.handleAPI("POST "+path, s.global(s.saveDatabase))
+	s.handleAPI("POST "+path+"/{database}/{operation}", s.protect(s.useDatabase))
+}
+func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	if v.identity.Role(env) != "admin" {
+		denied(w)
+		return
+	}
+	items, err := s.db.Databases(env)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	respond(w, 200, items)
+}
+func (s *Server) saveDatabase(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.PathValue("key")
+	var req struct {
+		Profile  state.Database
+		Password string
+		Create   bool
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	d := req.Profile
+	if !envPattern.MatchString(env) || !envPattern.MatchString(d.Key) {
+		databaseError(w, state.ErrInvalid)
+		return
+	}
+	if !req.Create {
+		existing, secret, err := s.db.DatabaseCredential(env, d.Key)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		if existing.Engine != d.Engine {
+			databaseError(w, state.ErrInvalid)
+			return
+		}
+		if req.Password == "" {
+			// A saved password never follows a change of connection destination or security mode.
+			if d != existing {
+				fail(w, 400, "credential", "Enter the password again when changing connection settings.")
+				return
+			}
+			req.Password = secret
+		}
+	}
+	t := database.Target{Profile: d, Path: s.db.DatabasePath(env, d.Key), Password: req.Password}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	if err := t.Check(ctx, req.Create); err != nil {
+		databaseError(w, err)
+		return
+	}
+	if err := s.db.SaveDatabase(v.user, env, d, req.Password, req.Create); err != nil {
+		if req.Create && d.Engine == "sqlite" {
+			os.Remove(t.Path)
+		}
+		databaseError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) useDatabase(w http.ResponseWriter, r *http.Request, v session) {
+	env, key, op := r.PathValue("key"), r.PathValue("database"), r.PathValue("operation")
+	if v.identity.Role(env) != "admin" {
+		denied(w)
+		return
+	}
+	var q database.Query
+	action := "database." + op
+	switch op {
+	case "query":
+		if !decode(w, r, &q) {
+			return
+		}
+		if q.Write {
+			action = "database.write"
+		}
+	case "check", "schema":
+		if !decode(w, r, &struct{}{}) {
+			return
+		}
+	default:
+		appError(w, state.ErrMissing)
+		return
+	}
+	d, password, err := s.db.DatabaseCredential(env, key)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	t := database.Target{Profile: d, Path: s.db.DatabasePath(env, key), Password: password}
+	if err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(130 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		databaseError(w, database.ErrConnect)
+		return
+	}
+	if err = s.db.Record(v.user, action, env+"/"+key); err != nil {
+		appError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 125*time.Second)
+	defer cancel()
+	var result database.Result
+	switch op {
+	case "query":
+		result, err = t.Run(ctx, q)
+	case "schema":
+		result, err = t.Schema(ctx)
+	case "check":
+		err = t.Check(ctx, false)
+	}
+	if err != nil {
+		s.db.Record(v.user, action+".failed", env+"/"+key)
+		databaseError(w, err)
+		return
+	}
+	if op == "check" {
+		w.WriteHeader(204)
+		return
+	}
+	respond(w, 200, result)
+}
+
+func databaseError(w http.ResponseWriter, err error) {
+	switch err {
+	case context.Canceled, context.DeadlineExceeded:
+		fail(w, 408, "cancelled", "The query was cancelled or reached its timeout.")
+	case database.ErrQuery, database.ErrConnect, database.ErrLimit:
+		fail(w, 422, "database", err.Error())
+	case state.ErrInvalid:
+		fail(w, 400, "settings", "Check the database settings or use one supported SQL statement. Changes require write mode.")
+	default:
+		appError(w, err)
+	}
+}

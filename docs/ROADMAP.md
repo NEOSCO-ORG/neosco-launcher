@@ -34,7 +34,8 @@ Sites and process packages support verified deployment and rollback. The suite
 covers shared grants, conflicting digests, interrupted process reloads and
 traffic through cutover. Environment templates support stopped clones and
 JSON transfer with credential placeholders. Complete runtime management,
-maintenance, backups, the query console and dependency ordering. Use a disposable test database for restore tests.
+maintenance, backups and dependency ordering. The query console supports
+SQLite, PostgreSQL, MySQL and MariaDB. SQL Server and Oracle remain pending. Use a disposable test database for restore tests.
 
 **Exit tests**
 

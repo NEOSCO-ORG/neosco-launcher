@@ -1,0 +1,475 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { ArrowLeft, X } from "lucide-react";
+import { api, queries, type Session, type Environment } from "./api";
+import { Feedback } from "./shared";
+
+const engines = {
+  sqlite: "SQLite",
+  postgres: "PostgreSQL",
+  mysql: "MySQL",
+  mariadb: "MariaDB",
+};
+type Engine = keyof typeof engines;
+type Profile = {
+  key: string;
+  engine: Engine;
+  host?: string;
+  database?: string;
+  user?: string;
+  port?: number;
+  localPlaintext?: boolean;
+};
+type Result = {
+  columns: string[];
+  rows: (string | null)[][];
+  truncated: boolean;
+  affected?: number;
+};
+type Props = { session: Session; path: string };
+
+function Connect({ session, path, profile }: Props & { profile?: Profile }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [engine, change] = useState<Engine>(profile?.engine ?? "sqlite");
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (form: FormData) =>
+      api(
+        path,
+        {
+          create: !profile,
+          profile: {
+            key: profile?.key ?? form.get("key"),
+            engine,
+            ...(engine === "sqlite"
+              ? {}
+              : {
+                  host: form.get("host"),
+                  port: Number(form.get("port")),
+                  database: form.get("database"),
+                  user: form.get("user"),
+                  localPlaintext: form.has("localPlaintext"),
+                }),
+          },
+          password: form.get("password") ?? "",
+        },
+        session.csrf,
+      ),
+    onSuccess: async () => {
+      dialog.current?.close();
+      await queries.invalidateQueries({ queryKey: ["databases", path] });
+    },
+  });
+  return (
+    <>
+      <button
+        className={profile ? "" : "primary"}
+        onClick={() => {
+          change(profile?.engine ?? "sqlite");
+          save.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        {profile ? "Connection settings" : "Add database"}
+      </button>
+      <dialog
+        ref={dialog}
+        aria-label="Database settings"
+        onClose={() => {
+          dialog.current?.querySelector("form")?.reset();
+          save.reset();
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <div className="titlebar">
+            <h2>{profile?.key ?? "Add database"}</h2>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => dialog.current?.close()}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          {!profile && (
+            <>
+              <label>
+                Database key
+                <input
+                  name="key"
+                  required
+                  maxLength={40}
+                  pattern="[a-z][a-z0-9\-]*"
+                />
+              </label>
+              <label>
+                Engine
+                <select
+                  value={engine}
+                  onChange={(e) => change(e.target.value as Engine)}
+                >
+                  {Object.entries(engines).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+          {engine === "sqlite" ? (
+            <p>
+              Create a private database file for this environment. No network
+              listener or public route is created.
+            </p>
+          ) : (
+            <fieldset key={engine}>
+              <legend>Connection</legend>
+              <label>
+                Host
+                <input name="host" defaultValue={profile?.host} required />
+              </label>
+              <label>
+                Port
+                <input
+                  name="port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  defaultValue={
+                    profile?.port ?? (engine === "postgres" ? 5432 : 3306)
+                  }
+                  required
+                />
+              </label>
+              <label>
+                Database name
+                <input
+                  name="database"
+                  defaultValue={profile?.database}
+                  required
+                />
+              </label>
+              <label>
+                Username
+                <input
+                  name="user"
+                  autoComplete="off"
+                  defaultValue={profile?.user}
+                  required
+                />
+              </label>
+              <label>
+                Password
+                <input
+                  name="password"
+                  type="password"
+                  required={!profile}
+                  autoComplete="new-password"
+                  placeholder={
+                    profile ? "Required after connection changes" : ""
+                  }
+                />
+              </label>
+              <label className="toggle">
+                <input
+                  name="localPlaintext"
+                  type="checkbox"
+                  defaultChecked={profile?.localPlaintext}
+                />
+                Allow plaintext on a loopback IP
+              </label>
+              <p className="hint">
+                Use an account limited to this database. Outside loopback, the
+                server must present a trusted TLS certificate.
+              </p>
+            </fieldset>
+          )}
+          <Feedback error={save.error} />
+          <button disabled={save.isPending} className="primary">
+            {save.isPending
+              ? "Checking…"
+              : engine === "sqlite"
+                ? "Create database"
+                : "Test and save"}
+          </button>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
+function download(key: string, result: Result, csv: boolean) {
+  const quote = (v: string | null) => {
+    const text = v ?? "";
+    return (
+      '"' +
+      (/^[\s]*[=+@-]|^[\t\r\n]/.test(text) ? "'" : "") +
+      text.replaceAll('"', '""') +
+      '"'
+    );
+  };
+  const data = csv
+    ? [result.columns, ...result.rows]
+        .map((row) => row.map(quote).join(","))
+        .join("\r\n")
+    : JSON.stringify(result, null, 2);
+  const url = URL.createObjectURL(
+    new Blob([data], {
+      type: csv ? "text/csv;charset=utf-8" : "application/json",
+    }),
+  );
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = key + (csv ? ".csv" : ".json");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function Console({ profile, path, session }: Props & { profile: Profile }) {
+  const [write, enable] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  const run = useMutation({
+    gcTime: 0,
+    mutationFn: ({
+      operation,
+      form,
+    }: {
+      operation: string;
+      form?: FormData;
+    }) => {
+      controller.current = new AbortController();
+      return api<Result | undefined>(
+        path + "/" + profile.key + "/" + operation,
+        form
+          ? {
+              sql: form.get("sql"),
+              write,
+              limit: Number(form.get("limit")),
+              timeout: Number(form.get("timeout")),
+            }
+          : {},
+        session.csrf,
+        controller.current.signal,
+      );
+    },
+    onSettled: () => {
+      controller.current = null;
+      enable(false);
+    },
+  });
+  const result = run.data;
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>{profile.key}</h2>
+        <strong>{engines[profile.engine]}</strong>
+      </div>
+      {profile.host && (
+        <code>
+          {profile.user} · {profile.host}:{profile.port} / {profile.database}
+        </code>
+      )}
+      <div className="flex gap-2 flex-wrap">
+        <button
+          disabled={run.isPending}
+          onClick={() => run.mutate({ operation: "check" })}
+        >
+          Test connection
+        </button>
+        <button
+          disabled={run.isPending}
+          onClick={() => run.mutate({ operation: "schema" })}
+        >
+          Browse schema
+        </button>
+        {session.global && profile.engine !== "sqlite" && (
+          <Connect path={path} profile={profile} session={session} />
+        )}
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run.mutate({
+            operation: "query",
+            form: new FormData(e.currentTarget),
+          });
+        }}
+      >
+        <label>
+          SQL statement
+          <textarea
+            name="sql"
+            rows={4}
+            defaultValue="SELECT 1"
+            required
+            maxLength={6000}
+            disabled={run.isPending}
+          />
+        </label>
+        <div className="flex gap-2 flex-wrap">
+          <label>
+            Row limit
+            <input
+              type="number"
+              name="limit"
+              min={1}
+              max={5000}
+              defaultValue={500}
+              required
+            />
+          </label>
+          <label>
+            Timeout in seconds
+            <input
+              type="number"
+              name="timeout"
+              min={1}
+              max={120}
+              defaultValue={30}
+              required
+            />
+          </label>
+        </div>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={write}
+            disabled={run.isPending}
+            onChange={(e) => enable(e.target.checked)}
+          />
+          Enable writes for one statement
+        </label>
+        <p className="hint">
+          {write
+            ? "Changes commit immediately. Check the database and statement before running."
+            : "Read only. Run one SELECT or WITH statement."}
+        </p>
+        {run.isPending ? (
+          <button type="button" onClick={() => controller.current?.abort()}>
+            Cancel request
+          </button>
+        ) : (
+          <button className="primary">
+            {write ? "Run and commit" : "Run query"}
+          </button>
+        )}
+      </form>
+      {run.error?.name === "AbortError" ? (
+        <p role="status">Request cancelled. Verify the outcome of any write.</p>
+      ) : (
+        <Feedback error={run.error} />
+      )}
+      {run.isSuccess && !result && <p role="status">Connection verified</p>}
+      {result &&
+        (result.affected !== undefined ? (
+          <p role="status">{result.affected} rows affected</p>
+        ) : (
+          <>
+            <div className="titlebar">
+              <strong>
+                {result.rows.length} rows
+                {result.truncated ? " · limit reached" : ""}
+              </strong>
+              <div className="flex gap-2">
+                <button onClick={() => download(profile.key, result, true)}>
+                  Export CSV
+                </button>
+                <button onClick={() => download(profile.key, result, false)}>
+                  Export JSON
+                </button>
+              </div>
+            </div>
+            <div className="results" tabIndex={0}>
+              <table>
+                <thead>
+                  <tr>
+                    {result.columns.map((name, i) => (
+                      <th key={i}>{name}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.rows.map((row, i) => (
+                    <tr key={i}>
+                      {row.map((v, j) => (
+                        <td key={j}>{v ?? <em>NULL</em>}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ))}
+    </section>
+  );
+}
+
+export function Databases({
+  env,
+  session,
+  back,
+}: {
+  env: Environment;
+  session: Session;
+  back: () => void;
+}) {
+  const path = "environments/" + env.key + "/databases";
+  const { data, error } = useQuery({
+    queryKey: ["databases", path, session.username],
+    queryFn: () => api<Profile[]>(path),
+  });
+  const [active, select] = useState("");
+  const profile = data?.find((d) => d.key === active) ?? data?.[0];
+  return (
+    <>
+      <button className="back" onClick={back}>
+        <ArrowLeft size={16} /> Applications
+      </button>
+      <div className="titlebar">
+        <h1>Databases</h1>
+        {session.global && <Connect path={path} session={session} />}
+      </div>
+      <p>
+        Private connections for {env.name}. Query results may contain sensitive
+        data.
+      </p>
+      <Feedback error={error} />
+      {data?.length === 0 && (
+        <div className="empty">
+          <h2>No databases connected</h2>
+        </div>
+      )}
+      {data && profile && (
+        <>
+          <label>
+            Current database
+            <select
+              value={profile.key}
+              onChange={(e) => select(e.target.value)}
+            >
+              {data.map((d) => (
+                <option value={d.key} key={d.key}>
+                  {d.key} · {engines[d.engine]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Console
+            key={JSON.stringify(profile)}
+            profile={profile}
+            path={path}
+            session={session}
+          />
+        </>
+      )}
+    </>
+  );
+}

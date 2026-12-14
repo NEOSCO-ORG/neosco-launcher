@@ -564,3 +564,32 @@ textarea {
 details summary {
   cursor: pointer;
 }
+.results {
+  overflow: auto;
+  max-height: 55vh;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-width: 100%;
+}
+.results table {
+  border-collapse: collapse;
+  text-align: left;
+  min-width: 100%;
+  font-size: 14px;
+}
+.results :is(th, td) {
+  padding: 10px 14px;
+  min-width: 100px;
+  max-width: 360px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
+.results th {
+  background: #eef3ff;
+  position: sticky;
+  top: 0;
+}
+.results em {
+  color: var(--muted);
+}

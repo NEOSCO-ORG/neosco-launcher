@@ -133,6 +133,27 @@ key. A failed request never enables plaintext. **Applications** shows the
 earliest observed expiry and the number of names awaiting a handshake.
 Use the hostname to connect. Direct IP access is unavailable in ACME mode.
 
+## Inspect a database
+
+Open **Applications → Databases**. A global administrator can create a
+private SQLite database or connect an existing PostgreSQL, MySQL or MariaDB
+database. Use a dedicated, least-privileged account. Network connections use
+certificate verification by default. Only an explicit loopback IP permits
+the plaintext option. A connection test runs before saving. Reenter the
+password when changing the destination.
+
+SQLite data lives under `databases/<environment>/<key>/data.db` inside the
+data directory. Database profiles have no public route. A launcher state
+bundle does not include application data. Environment transfers include
+only the database key. Configure the new target before using a copy.
+
+Environment administrators can test the connection, browse columns and run
+one statement at a time. Queries default to read-only, 500 rows and 30 seconds.
+Use **Enable writes for one statement** to commit a change. Cancellation
+requests can race with a commit. Verify the outcome before retrying a write.
+Use **Export CSV** or **Export JSON** for the displayed results. CSV protects
+formula-like cells with a leading apostrophe. Treat exports as sensitive data.
+
 ## Run a local HTTP process
 
 Select **HTTP process** when adding an application. Use an absolute executable

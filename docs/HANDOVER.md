@@ -100,7 +100,7 @@ occupied port fallback. Native account permissions still need verification. No r
 Continue [Milestone 1](ROADMAP.md) with integration checks. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-Database tooling remains pending.
+Database backup tooling remains pending.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -326,3 +326,37 @@ Missing names are advisory. Paths require configuration before local startup.
 The Chromium test exports, clones and imports an environment with four
 applications. Go tests check access, conflicts, rollback of invalid imports,
 secret omission, missing-name resolution and startup refusal before setup.
+
+## Database console
+
+Schema 18 keeps private database profiles outside application routing and
+stores passwords in the vault. The administrator supplies a fresh password
+for connection changes. Imports carry only database names. Global admins
+configure profiles. Environment admins can check, query and browse schemas.
+Audits omit SQL text, result rows, connection details and credentials.
+
+Read-only queries run in database read-only transactions. SQLite also opens
+the file read-only and disables attached databases. Restrict server accounts
+to the intended database. This console is for trusted administrators.
+It supports a single statement with no embedded semicolons and limits results
+to 5,000 rows, 256 columns and a 2 MiB cell budget. An abort cancels the HTTP
+request and passes cancellation to the driver. Database-specific operations
+may commit before cancellation. Stored credentials are never injected into
+processes through these profiles.
+
+The local SQLite tests check read-only enforcement, cancellation, isolation,
+schema inspection and limits. Chromium covers creation, an explicit write,
+CSV export, schema browsing, cancellation and transfer placeholders.
+
+The opt-in test also passed inside isolated, disposable PostgreSQL 17,
+MySQL 8.4 and MariaDB 11.4 containers with temporary memory-backed storage.
+Initial disk-backed runs did not reach TCP readiness within the test window.
+The checks exercised a loopback connection, schema reads, read-only refusal,
+explicit writes, row truncation and nulls. Remote TLS, network cancellation,
+SQL Server, Oracle and database backups were not tested in this batch.
+
+To repeat against a fresh disposable server, set `NEOSCO_TEST_DATABASE_ENGINE`,
+`NEOSCO_TEST_DATABASE_PORT` and `NEOSCO_TEST_DATABASE_PASSWORD` privately.
+Use a local `testdb` database and `tester` account. Run
+`go test -count=1 -run TestDisposableDatabase ./internal/database`.
+The test creates and drops an example table. Never point it at existing data.

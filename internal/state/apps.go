@@ -90,7 +90,7 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 }
 func insertApp(tx *sql.Tx, env, key, data string) error {
 	var conflict bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM routing WHERE environment=? AND app!='' AND alias=?)", env, key).Scan(&conflict); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM routing WHERE environment=? AND app!='' AND alias=? UNION ALL SELECT 1 FROM databases WHERE environment=? AND key=?)", env, key, env, key).Scan(&conflict); err != nil {
 		return err
 	}
 	if conflict {

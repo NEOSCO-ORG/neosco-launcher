@@ -9,6 +9,7 @@ type Template = {
   key: string;
   name: string;
   stableOnly: boolean;
+  databases?: string[];
   sources: string[];
   apps: { key: string; kind: string; secrets?: string[] }[];
 };
@@ -20,6 +21,9 @@ function validate(value: unknown): value is Template {
     t.version === 1 &&
     typeof t.name === "string" &&
     typeof t.key === "string" &&
+    (t.databases === undefined ||
+      (Array.isArray(t.databases) &&
+        t.databases.every((d) => typeof d === "string"))) &&
     Array.isArray(t.sources) &&
     t.sources.every((s) => typeof s === "string") &&
     Array.isArray(t.apps) &&
@@ -178,6 +182,9 @@ export function Transfer({
                   {a.secrets?.length ? " · needs " + a.secrets.join(", ") : ""}
                 </p>
               ))}
+              {template.databases?.length ? (
+                <p>Configure databases · {template.databases.join(", ")}</p>
+              ) : null}
               {template.sources.length > 0 && (
                 <p>Reconnect sources · {template.sources.join(", ")}</p>
               )}

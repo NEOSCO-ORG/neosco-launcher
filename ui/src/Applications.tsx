@@ -1,3 +1,4 @@
+import { Databases } from "./Databases";
 import { Grants } from "./SharedSecrets";
 import { Deployment, type HistoryEntry, type Approval } from "./Deployment";
 import { Sources } from "./Sources";
@@ -698,6 +699,7 @@ export function Applications({
   back,
 }: Props & { back: () => void }) {
   const [sources, browse] = useState(false);
+  const [databases, inspect] = useState(false);
   const { data, error } = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
@@ -717,6 +719,10 @@ export function Applications({
     refetchInterval: 10000,
   });
   const canBrowse = session.global || session.roles[env.key] === "admin";
+  if (databases && canBrowse)
+    return (
+      <Databases env={env} session={session} back={() => inspect(false)} />
+    );
   if (sources && canBrowse)
     return <Sources session={session} env={env} back={() => browse(false)} />;
   return (
@@ -730,6 +736,9 @@ export function Applications({
         <div className="flex flex-wrap gap-2">
           {session.global && data && (
             <RouteEditor session={session} env={env} route={data.route} />
+          )}
+          {canBrowse && (
+            <button onClick={() => inspect(true)}>Databases</button>
           )}
           {canBrowse && (
             <button onClick={() => browse(true)}>Release sources</button>
@@ -779,9 +788,11 @@ export function Applications({
           <h2>Connection setup</h2>
           {data.missing.map((item) => (
             <p key={item.app + "/" + item.name}>
-              {item.app
-                ? item.app + " · assign secret"
-                : "Connect release source"}{" "}
+              {item.app === "@database"
+                ? "Configure database"
+                : item.app
+                  ? item.app + " · assign secret"
+                  : "Connect release source"}{" "}
               <code>{item.name}</code>
             </p>
           ))}

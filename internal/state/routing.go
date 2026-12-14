@@ -45,6 +45,15 @@ func (s *Store) SetRoute(actor string, r Route) error {
 				return ErrRoute
 			}
 		}
+		if r.App != "" {
+			var used bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM databases WHERE environment=? AND key=?)", r.Environment, r.Alias).Scan(&used); err != nil {
+				return err
+			}
+			if used {
+				return ErrRoute
+			}
+		}
 		result, err := tx.Exec("UPDATE OR IGNORE routing SET alias=?,domain=?,fallback=?,dedicated_port=? WHERE environment=? AND app=?", r.Alias, r.Domain, r.Default, r.Port, r.Environment, r.App)
 		if err != nil {
 			return err

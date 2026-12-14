@@ -3,7 +3,7 @@ import { sourceFixture } from "./source";
 import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
 import { randomUUID, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
@@ -142,6 +142,46 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Environments", exact: true })
         .click();
       await page.getByRole("button", { name: "Applications" }).click();
+      await page
+        .getByRole("button", { name: "Databases", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Add database" }).click();
+      await page.getByLabel("Database key").fill("store");
+      await page.getByRole("button", { name: "Create database" }).click();
+      await page.getByRole("button", { name: "Test connection" }).click();
+      await expect(page.getByText("Connection verified")).toBeVisible();
+      const statement = page.getByLabel("SQL statement");
+      const writes = page.getByLabel("Enable writes");
+      await statement.fill("CREATE TABLE example (label TEXT)");
+      await writes.check();
+      await page.getByRole("button", { name: "Run and commit" }).click();
+      await expect(writes).not.toBeChecked();
+      await page.getByRole("button", { name: "Browse schema" }).click();
+      await expect(
+        page.getByRole("cell", { name: "label", exact: true }),
+      ).toBeVisible();
+      await statement.fill("SELECT '=1+1' AS label UNION ALL SELECT 'another'");
+      await page.getByLabel("Row limit").fill("1");
+      await page.getByRole("button", { name: "Run query" }).click();
+      await expect(
+        page.getByText("limit reached", { exact: false }),
+      ).toBeVisible();
+      const csv = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export CSV" }).click();
+      expect(await readFile(await (await csv).path(), "utf8")).toContain(
+        "'=1+1",
+      );
+      await statement.fill(
+        "WITH RECURSIVE count(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM count) SELECT sum(n) FROM count",
+      );
+      await page.getByRole("button", { name: "Run query" }).click();
+      await page.getByRole("button", { name: "Cancel request" }).click();
+      await expect(
+        page.getByText("Request cancelled.", { exact: false }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "Applications", exact: true })
+        .click();
       await page.getByRole("button", { name: "New application" }).click();
       await page.getByLabel("Application key").fill("site");
       await page.getByLabel("Site directory").fill(site);
@@ -428,6 +468,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("Stopped", { exact: true })).toHaveCount(4);
       await expect(page.getByText("APP_SHARED", { exact: true })).toBeVisible();
       await expect(page.getByText("builds", { exact: true })).toBeVisible();
+      await expect(page.getByText("Configure database store")).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Start", exact: true }),
       ).toHaveCount(0);

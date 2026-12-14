@@ -27,6 +27,7 @@ export async function api<T>(
   route: string,
   body?: unknown,
   csrf = "",
+  signal?: AbortSignal,
 ): Promise<T> {
   const r = await fetch(
     "/neosco-launcher/api/v1/" + route,
@@ -34,6 +35,7 @@ export async function api<T>(
       ? {}
       : {
           method: "POST",
+          signal,
           headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
           body: JSON.stringify(body),
         },

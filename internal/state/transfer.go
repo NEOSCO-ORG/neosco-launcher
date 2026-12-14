@@ -11,6 +11,7 @@ import (
 // Portable uses a separate allowlist. Adding a runtime field cannot silently
 // add it to exports. File paths and public endpoints require local setup.
 type Portable struct {
+	Databases  []string     `json:"databases,omitempty"`
 	Version    int          `json:"version"`
 	Key        string       `json:"key"`
 	Name       string       `json:"name"`
@@ -36,7 +37,8 @@ type Placeholder struct {
 
 const configured = `SELECT '' AS app,name FROM sources WHERE environment=?
  UNION SELECT key,field FROM applications JOIN secrets ON scope='process' AND owner=environment||'/'||key WHERE environment=?
- UNION SELECT app,name FROM secret_grants WHERE environment=?`
+ UNION SELECT app,name FROM secret_grants WHERE environment=?
+ UNION SELECT '@database',key FROM databases WHERE environment=?`
 const requested = `SELECT app,name FROM placeholders WHERE environment=?`
 
 func requirements(tx *sql.Tx, env string, missing bool) ([]Placeholder, error) {
@@ -44,7 +46,7 @@ func requirements(tx *sql.Tx, env string, missing bool) ([]Placeholder, error) {
 	if missing {
 		query = requested + " EXCEPT SELECT app,name FROM (" + configured + ")"
 	}
-	rows, err := tx.Query(query+" ORDER BY app,name", env, env, env, env)
+	rows, err := tx.Query(query+" ORDER BY app,name", env, env, env, env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +84,9 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 		}
 		secrets := map[string][]string{}
 		for _, f := range fields {
-			if f.App == "" {
+			if f.App == "@database" {
+				out.Databases = append(out.Databases, f.Name)
+			} else if f.App == "" {
 				out.Sources = append(out.Sources, f.Name)
 			} else {
 				secrets[f.App] = append(secrets[f.App], f.Name)
@@ -118,6 +122,12 @@ func (p Portable) validate() error {
 		return ErrInvalid
 	}
 	reserved := map[string]string{}
+	for _, name := range p.Databases {
+		if !portableKey.MatchString(name) {
+			return ErrInvalid
+		}
+		reserved[name] = name
+	}
 	fallback := false
 	for _, d := range p.Apps {
 		if !portableKey.MatchString(d.Key) || !portableKey.MatchString(d.Alias) || d.Alias == "neosco-launcher" || fallback && d.Default {
@@ -163,7 +173,8 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 		placeholders := func(app string, fields []string) error {
 			seen := map[string]bool{}
 			for _, name := range fields {
-				if seen[name] || app == "" && !portableKey.MatchString(name) || app != "" && !validVariable(name) {
+				isConnection := app == "" || app == "@database"
+				if seen[name] || isConnection && !portableKey.MatchString(name) || !isConnection && !validVariable(name) {
 					return ErrInvalid
 				}
 				seen[name] = true
@@ -172,6 +183,9 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 				}
 			}
 			return nil
+		}
+		if err = placeholders("@database", p.Databases); err != nil {
+			return err
 		}
 		if err = placeholders("", p.Sources); err != nil {
 			return err
