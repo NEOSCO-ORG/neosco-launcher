@@ -144,6 +144,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await editor.getByLabel("Application key").fill("service");
       await editor.getByLabel("Application type").selectOption("process");
       await editor.getByLabel("Executable").fill(process.execPath);
+      await editor.getByLabel("Safe to run two instances at once").check();
       await editor.getByLabel("Arguments").fill(fixture);
       await editor.getByRole("button", { name: "Create application" }).click();
       const service = page
@@ -171,7 +172,19 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "APP_SECRET" }).click();
       await expect(page.getByLabel("Secret value")).toHaveValue("");
       await page.getByRole("button", { name: "Revoke secret" }).click();
-      await expect(service.getByText("Pending restart")).toBeVisible();
+      await expect(service.getByText("Pending reload")).toBeVisible();
+      await service
+        .getByRole("button", { name: "Reload", exact: true })
+        .click();
+      await expect(service.getByText("Pending reload")).toHaveCount(0);
+      const nextPid = await (await page.request.get(processURL!)).text();
+      expect(nextPid).toMatch(/^\d+$/);
+      expect(nextPid).not.toBe(pid);
+      pid = nextPid;
+      await expect(
+        service.getByText("fixture is ready undefined"),
+      ).toBeVisible();
+
       await page.getByRole("button", { name: "Release sources" }).click();
       await expect(page.getByText("No sources connected")).toBeVisible();
       await page.getByRole("button", { name: "Add release source" }).click();

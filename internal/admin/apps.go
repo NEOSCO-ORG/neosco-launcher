@@ -37,6 +37,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	result := []map[string]any{}
 	for _, a := range apps {
 		row := map[string]any{"key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": a.Prefix()}
+		row["parallel"] = a.Active != nil && a.Active.Parallel && a.Desired.Parallel
 		if a.Desired.Release != nil {
 			row["version"] = a.Desired.Release.Version
 		}
@@ -117,6 +118,8 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request, v session) {
 }
 func appError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, hosting.ErrCleanup):
+		fail(w, 409, "cleanup", err.Error())
 	case errors.Is(err, hosting.ErrBusy):
 		fail(w, 409, "busy", err.Error())
 	case errors.Is(err, hosting.ErrIdentity):

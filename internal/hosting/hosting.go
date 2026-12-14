@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
@@ -24,18 +25,25 @@ type Host struct {
 	mu       sync.Mutex
 	routesMu sync.RWMutex
 	routes   map[string]state.Application
+	requests map[string]*sync.WaitGroup
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
 var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
-	h := &Host{db: db, Address: addr, routes: map[string]state.Application{}}
+	h := &Host{db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
 	apps, err := db.Applications("")
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range apps {
+		if a.Desired.Kind == "process" {
+			if err := h.reconcile(a); err != nil {
+				db.Record("launcher", "process.cleanup-pending", a.Environment+"/"+a.Key)
+			}
+			h.requests[a.Prefix()] = new(sync.WaitGroup)
+		}
 		if a.Active != nil {
 			h.routes[a.Prefix()] = a
 		}
@@ -56,7 +64,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		}
 		return h.db.ConfigureApp(actor, env, key, c, create)
 	}
-	if len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
+	if c.Parallel || len(c.Args) > 0 || c.Health != "" || c.Kind != "static" || !filepath.IsAbs(c.Path) {
 		return ErrConfiguration
 	}
 	if err := validatePublic(c); err != nil {
@@ -86,8 +94,11 @@ func (h *Host) Change(actor, env, key, action string) error {
 		}
 		if a.Desired.Kind == "process" {
 			switch action {
-			case "start":
-				if a.Active != nil || h.Address == "" {
+			case "start", "reload":
+				if action == "reload" && (a.Active == nil || !a.Active.Parallel || !a.Desired.Parallel || !alive(a.Process)) {
+					return ErrAction
+				}
+				if action == "start" && a.Active != nil || h.Address == "" {
 					return ErrAction
 				}
 				if err = h.start(actor, &a); err != nil {
@@ -150,12 +161,33 @@ func (h *Host) Change(actor, env, key, action string) error {
 			}
 		}
 		h.routesMu.Lock()
-		defer h.routesMu.Unlock()
+		prefix := a.Prefix()
+		prior := h.requests[prefix]
 		if a.Active == nil {
-			delete(h.routes, a.Prefix())
+			delete(h.routes, prefix)
+			delete(h.requests, prefix)
 		} else {
-			h.routes[a.Prefix()] = a
+			h.routes[prefix] = a
+			if a.Active.Kind == "process" && (action == "start" || action == "reload") {
+				h.requests[prefix] = new(sync.WaitGroup)
+			}
 		}
+		h.routesMu.Unlock()
+		if action == "reload" && a.Active.Kind == "process" {
+			if prior != nil {
+				drained := make(chan struct{})
+				go func() { prior.Wait(); close(drained) }()
+				select {
+				case <-drained:
+				case <-time.After(3 * time.Second):
+				}
+			}
+			if err = h.reconcile(a); err != nil {
+				h.db.Record(actor, "process.cleanup-pending", a.Environment+"/"+a.Key)
+				return ErrCleanup
+			}
+		}
+
 		return nil
 	}
 	return state.ErrMissing
@@ -255,6 +287,10 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	prefix := "/" + segments[0] + "/" + segments[1] + "/"
 	h.routesMu.RLock()
 	a, ok := h.routes[prefix]
+	if group := h.requests[prefix]; group != nil && ok {
+		group.Add(1)
+		defer group.Done()
+	}
 	h.routesMu.RUnlock()
 	if !ok {
 		http.NotFound(w, r)

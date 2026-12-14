@@ -91,8 +91,12 @@ combined stdout and stderr. The launcher keeps five compressed
 archives and rotates the active log at 50 MiB.
 
 Use **Start** to run a process. A normal launcher restart leaves it running.
-The launcher checks process identity before proxying or stopping. Apply edited
-settings with **Stop** followed by **Start**, which interrupts traffic.
+The launcher checks process identity before proxying or stopping. If both
+the running version and its replacement can safely overlap, select **Safe to
+run two instances at once** before starting. Use **Reload** for pending changes.
+The launcher checks the candidate on a spare port before switching and lets
+old requests drain for up to three seconds. A failed candidate keeps the old
+route. For other applications use **Stop** and **Start**, which interrupts traffic.
 On Windows use single-process applications until process-tree control is available.
 
 ### Assign a process secret
@@ -100,7 +104,7 @@ On Windows use single-process applications until process-tree control is availab
 Use **Secrets** on a process to grant a single-line environment variable.
 Only global administrators can change these values. An empty replacement
 keeps the existing value. Choose **Revoke secret** to remove the grant.
-Stop and start the process to apply changes. A running process retains its
+Reload or stop and start the process to apply changes. A running process retains its
 previous environment until it exits. Literal values are redacted from captured
 output. Avoid logging credentials, including encoded or transformed values.
 

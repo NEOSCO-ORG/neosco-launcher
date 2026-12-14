@@ -7,15 +7,17 @@ import (
 )
 
 type Config struct {
-	Release *Release `json:"release,omitempty"`
-	Args    []string `json:"args,omitempty"`
-	Health  string   `json:"health,omitempty"`
-	Kind    string   `json:"kind"`
-	Path    string   `json:"path"`
-	API     string   `json:"api,omitempty"`
-	SPA     bool     `json:"spa,omitempty"`
+	Parallel bool     `json:"parallel,omitempty"`
+	Release  *Release `json:"release,omitempty"`
+	Args     []string `json:"args,omitempty"`
+	Health   string   `json:"health,omitempty"`
+	Kind     string   `json:"kind"`
+	Path     string   `json:"path"`
+	API      string   `json:"api,omitempty"`
+	SPA      bool     `json:"spa,omitempty"`
 }
 type Process struct {
+	Port       int
 	PID        int
 	Started    int64
 	Executable string
@@ -35,7 +37,7 @@ func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key 
 func (s *Store) DataDir() string     { return s.vault.dir }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +46,7 @@ func (s *Store) Applications(env string) ([]Application, error) {
 	for rows.Next() {
 		var a Application
 		var desired, active string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision); err != nil {
+		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(desired), &a.Desired); err != nil {
@@ -84,18 +86,28 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 	})
 }
 func insertApp(tx *sql.Tx, env, key, data string) error {
-	var base, count int
-	err := tx.QueryRow("SELECT port,(SELECT count(*) FROM applications WHERE environment=?) FROM environments WHERE key=?", env, env).Scan(&base, &count)
+	var base int
+	err := tx.QueryRow("SELECT port FROM environments WHERE key=?", env).Scan(&base)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrMissing
 	}
 	if err != nil {
 		return err
 	}
-	if count >= BlockSize {
+	port := base
+	for ; port < base+BlockSize; port++ {
+		var used bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM applications WHERE port=? OR active_port=? UNION ALL SELECT 1 FROM process_cleanup WHERE port=?)", port, port, port).Scan(&used); err != nil {
+			return err
+		}
+		if !used {
+			break
+		}
+	}
+	if port == base+BlockSize {
 		return ErrNoPorts
 	}
-	result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, base+count, data)
+	result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, port, data)
 	if err != nil {
 		return err
 	}
@@ -115,7 +127,7 @@ func (s *Store) Transition(actor string, a Application, action string) error {
 			}
 			active = string(b)
 		}
-		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=? WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Environment, a.Key)
+		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=? WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Environment, a.Key)
 		if err != nil {
 			return err
 		}

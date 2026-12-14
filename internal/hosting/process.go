@@ -19,6 +19,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
+var ErrCleanup = errors.New("new process is active but the previous instance still needs inspection")
 var ErrStart = errors.New("could not start the process")
 var ErrIdentity = errors.New("cannot verify process identity")
 var transport = &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
@@ -45,13 +46,14 @@ func alive(p state.Process) bool {
 		return false
 	}
 	got, err := identify(p.PID)
+	got.Port = p.Port
 	return err == nil && p == got
 }
 func available(a state.Application) bool {
 	if !alive(a.Process) {
 		return false
 	}
-	r, err := probe.Get("http://" + target(a.Port) + a.Active.Health)
+	r, err := probe.Get("http://" + target(a.Process.Port) + a.Active.Health)
 	if err != nil {
 		return false
 	}
@@ -78,7 +80,11 @@ func checkProcess(c state.Config) error {
 	return nil
 }
 func (h *Host) logPath(a state.Application) string {
-	return filepath.Join(h.db.DataDir(), "logs", a.Environment, a.Key+".log")
+	key := a.Key
+	if a.Process.Port != 0 && a.Process.Port != a.Port {
+		key += "." + strconv.Itoa(a.Process.Port)
+	}
+	return filepath.Join(h.db.DataDir(), "logs", a.Environment, key+".log")
 }
 func (h *Host) Logs(env, key string) (string, error) {
 	apps, err := h.db.Applications(env)
@@ -110,7 +116,31 @@ func (h *Host) start(actor string, a *state.Application) error {
 	if err := checkProcess(a.Desired); err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp4", target(a.Port))
+	old := a.Process
+	if err := h.reconcile(*a); err != nil {
+		return err
+	}
+	portNumber := a.Port
+	if old.Port == a.Port {
+		ports, err := h.db.FreePorts(a.Environment)
+		if err != nil {
+			return err
+		}
+		portNumber = 0
+		for _, port := range ports {
+			test, err := net.Listen("tcp4", target(port))
+			if err == nil {
+				test.Close()
+				portNumber = port
+				break
+			}
+		}
+		if portNumber == 0 {
+			return state.ErrNoPorts
+		}
+	}
+	a.Process = state.Process{Port: portNumber}
+	listener, err := net.Listen("tcp4", target(a.Process.Port))
 	if err != nil {
 		return ErrStart
 	}
@@ -132,7 +162,7 @@ func (h *Host) start(actor string, a *state.Application) error {
 		return err
 	}
 	defer f.Close()
-	port := strconv.Itoa(a.Port)
+	port := strconv.Itoa(a.Process.Port)
 	args := make([]string, len(a.Desired.Args))
 	for i, arg := range a.Desired.Args {
 		args[i] = strings.ReplaceAll(arg, "{port}", port)
@@ -154,7 +184,7 @@ func (h *Host) start(actor string, a *state.Application) error {
 	// Record intent before spawning. An interrupted start remains unavailable
 	// until inspected, never retried automatically.
 	a.Active = &a.Desired
-	if err = h.db.Transition(actor, *a, "starting"); err != nil {
+	if err = h.db.StageProcess(actor, *a, "starting"); err != nil {
 		return err
 	}
 	failed := true
@@ -162,7 +192,7 @@ func (h *Host) start(actor string, a *state.Application) error {
 		if failed {
 			a.Active = nil
 			a.Process = state.Process{}
-			h.db.Transition(actor, *a, "failed")
+			h.db.ClearPending(actor, *a, "failed")
 		}
 	}()
 	if err = cmd.Start(); err != nil {
@@ -171,19 +201,22 @@ func (h *Host) start(actor string, a *state.Application) error {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	a.Process, err = identify(cmd.Process.Pid)
+	a.Process.Port = portNumber
 	if err != nil {
 		cmd.Process.Kill()
 		return ErrStart
 	}
-	if err = h.db.Transition(actor, *a, "spawn"); err != nil {
+	if err = h.db.StageProcess(actor, *a, "spawn"); err != nil {
 		cmd.Process.Kill()
 		return err
 	}
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if available(*a) {
-			if err = h.db.Transition(actor, *a, "start"); err != nil {
-				terminate(a.Process)
+			if err = h.db.SwitchProcess(actor, *a, old); err != nil {
+				if terminate(a.Process) != nil {
+					failed = false
+				}
 				return err
 			}
 			failed = false
@@ -234,7 +267,7 @@ func proxy(w http.ResponseWriter, r *http.Request, a state.Application, rest str
 		http.Error(w, "Application unavailable", 503)
 		return
 	}
-	upstream := &url.URL{Scheme: "http", Host: target(a.Port)}
+	upstream := &url.URL{Scheme: "http", Host: target(a.Process.Port)}
 	forward := &httputil.ReverseProxy{Transport: transport, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.Out.URL.Path = "/" + rest
 		pr.Out.URL.RawPath = ""
@@ -252,7 +285,23 @@ func proxy(w http.ResponseWriter, r *http.Request, a state.Application, rest str
 }
 
 func (h *Host) SetSecret(actor, env, app, name, value string, clear bool) error {
-	h.mu.Lock()
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
 	defer h.mu.Unlock()
 	return h.db.SetSecret(actor, env, app, name, value, clear)
+}
+
+func (h *Host) reconcile(a state.Application) error {
+	p, err := h.db.Pending(a.Environment, a.Key)
+	if err != nil || p.Port == 0 {
+		return err
+	}
+	if p.PID <= 0 {
+		return ErrIdentity
+	}
+	if err = terminate(p); err != nil {
+		return err
+	}
+	return h.db.ClearPending("launcher", a, "retire")
 }

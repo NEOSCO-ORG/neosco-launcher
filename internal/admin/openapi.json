@@ -1437,6 +1437,9 @@
           "release": {
             "$ref": "#/components/schemas/Release",
             "readOnly": true
+          },
+          "parallel": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
@@ -1501,6 +1504,9 @@
                 }
               }
             }
+          },
+          "parallel": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

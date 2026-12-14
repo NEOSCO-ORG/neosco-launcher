@@ -144,7 +144,7 @@ The log view polls the last 64 KiB. A separate
 reader inherits a private pipe, survives engine restarts and rotates output
 at 50 MiB with five gzip archives. It replaces lines over 1 MiB with a notice. Linux and macOS use process groups.
 Windows currently stops the leader only. Job Objects, policy
-for crash recovery, and uninterrupted process reload are outstanding.
+for crash recovery and longer stream draining are outstanding.
 
 Linux tests verify that a live process survives state reopen and that a changed
 creation time prevents termination. Chromium exercises creation, log inspection,
@@ -215,3 +215,18 @@ checks channel eligibility before network access and again in the publication
 transaction. The policy applies to release deploys and rollbacks. It does not
 hide catalogs, interrupt an existing site or control unmanaged local programs.
 Existing environments keep unrestricted channel selection.
+
+## Parallel process reload
+
+Schema 11 records pending process cleanup separately from the active identity.
+Both desired and active settings must permit concurrent execution. The launcher
+uses a free port in the same environment, waits for HTTP readiness, commits
+the new identity and switches the route. Ordinary requests get three seconds
+to drain. Retirement checks the old identity. Startup reconciles an interrupted
+switch. A missing identity requires manual inspection. Captured logs follow
+the active port. The launcher currently serializes lifecycle and deployment
+changes across the installation.
+
+Tests exercise refused overlap, a failed candidate, continued requests,
+port reuse, cleanup after interruption, and a secret revocation applied by
+reload. The browser verifies the replacement survives engine restart.

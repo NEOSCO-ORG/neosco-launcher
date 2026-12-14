@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ func TestProcessRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := state.Config{Kind: "process", Path: exe, Args: []string{"-test.run=^TestHTTPFixture$", "--", "fixture"}, Health: "/ready"}
+	cfg := state.Config{Kind: "process", Path: exe, Args: []string{"-test.run=^TestHTTPFixture$", "--", "fixture"}, Health: "/ready", Parallel: true}
 	if err = h.Configure("tester", envKey, "api", cfg, true); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,117 @@ func TestProcessRestart(t *testing.T) {
 	if err != nil || strings.Count(logs, "fixture started") != 1 {
 		t.Fatal("unexpected log")
 	}
+	unsafe := cfg
+	unsafe.Parallel = false
+	if err = h.Configure("tester", envKey, "api", unsafe, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = change("reload"); err != ErrAction {
+		t.Fatal("overlap without permission")
+	}
+	bad := cfg
+	bad.Args = []string{"-test.run=^$"}
+	if err = h.Configure("tester", envKey, "api", bad, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = change("reload"); err != ErrStart {
+		t.Fatal("bad candidate accepted", err)
+	}
+	check()
+	if err = h.Configure("tester", envKey, "api", cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	old := p
+	done := make(chan error, 1)
+	go func() { done <- change("reload") }()
+switching:
+	for {
+		select {
+		case err = <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			break switching
+		default:
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test/"+envKey+"/api/ping", nil))
+			if w.Code != 200 {
+				t.Errorf("interrupted traffic %d", w.Code)
+			}
+		}
+	}
+	apps, err = db.Applications(envKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = apps[0].Process
+	if p.Port == old.Port || p.PID == old.PID || alive(old) {
+		t.Fatal("incorrect replacement")
+	}
+	check()
+	if pending, err := db.Pending(envKey, "api"); err != nil || pending.Port != 0 {
+		t.Fatal("pending cleanup", err)
+	}
+	if err = change("reload"); err != nil {
+		t.Fatal(err)
+	}
+	apps, err = db.Applications(envKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = apps[0].Process
+	if p.Port != old.Port {
+		t.Fatal("did not return to primary")
+	}
+	check()
 	if err = change("stop"); err != nil || alive(p) {
 		t.Fatal("process did not stop", err)
+	}
+}
+
+func TestInterruptedCandidateCleanup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	db, err := state.Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("tester", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := state.Config{Kind: "process", Path: exe, Args: []string{"-test.run=^TestHTTPFixture$", "--", "fixture"}, Health: "/ready"}
+	if err = db.ConfigureApp("tester", "lab", "api", cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, cfg.Args...)
+	cmd.Env = append(os.Environ(), "HOST=127.0.0.1", "PORT=0")
+	detach(cmd)
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go cmd.Wait()
+	defer cmd.Process.Kill()
+	p, err := identify(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Port = 20017
+	pending := state.Application{Environment: "lab", Key: "api", Process: p}
+	if err = db.StageProcess("tester", pending, "starting"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.StageProcess("tester", pending, "spawn"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = New(db, "example.test"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := db.Pending("lab", "api")
+	if err != nil || current.Port != 0 || alive(p) {
+		t.Fatal("interrupted candidate survived")
 	}
 }

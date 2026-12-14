@@ -7,6 +7,7 @@ import { api, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type Config = {
+  parallel?: boolean;
   release?: Approval;
   args?: string[];
   health?: string;
@@ -16,6 +17,7 @@ type Config = {
   spa?: boolean;
 };
 type App = {
+  parallel: boolean;
   version?: string;
   history?: HistoryEntry[];
   secrets?: string[];
@@ -48,6 +50,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   kind,
                   path: form.get("path"),
                   health: form.get("health"),
+                  parallel: form.has("parallel"),
                   args: String(form.get("args") ?? "")
                     .split(/\r?\n/)
                     .filter(Boolean),
@@ -158,10 +161,21 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   defaultValue={app?.desired?.health ?? "/"}
                 />
               </label>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  name="parallel"
+                  defaultChecked={app?.desired?.parallel}
+                />
+                Safe to run two instances at once
+              </label>
+              <p className="hint">
+                Enable only if concurrent instances can safely share their data
+                and background jobs.
+              </p>
             </>
           ) : (
             <>
-              {" "}
               <label>
                 Site directory
                 <input
@@ -196,7 +210,9 @@ function Editor({ session, env, app }: Props & { app?: App }) {
           <p className="hint">
             {app?.running
               ? kind === "process"
-                ? "Stop and start to apply these changes."
+                ? app.parallel
+                  ? "Reload after saving to apply changes."
+                  : "Stop and start to apply these changes."
                 : "Changes take effect on reload."
               : "This application stays stopped until you start it."}
           </p>
@@ -399,13 +415,17 @@ function Item({
         )}
       </div>
       {app.pending && (
-        <p>{app.kind === "process" ? "Pending restart" : "Pending reload"}</p>
+        <p>
+          {app.kind === "process" && !app.parallel
+            ? "Pending restart"
+            : "Pending reload"}
+        </p>
       )}
       <div className="flex gap-2 flex-wrap">
         {canControl &&
           (app.running ? (
             <>
-              {app.kind === "static" &&
+              {(app.kind === "static" || app.parallel) &&
                 app.pending &&
                 change("reload", "Reload")}
               {app.maintenance
