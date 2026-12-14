@@ -21,6 +21,7 @@ import (
 )
 
 type Host struct {
+	samples     map[string]healthSample
 	Telemetry   telemetry.Exporter
 	metrics     counters
 	windows     []state.Window
@@ -43,7 +44,7 @@ var ErrConfiguration = errors.New("invalid application settings")
 var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
-	h := &Host{dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
+	h := &Host{samples: map[string]healthSample{}, dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
 	policy, err := traffic.New(db)
 	if err != nil {
 		return nil, err

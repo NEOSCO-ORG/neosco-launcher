@@ -125,6 +125,9 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "WAF detection burst"}, bursts[key], now)
 			scheduled, waiting := s.host.Scheduled(app.Environment, app.Key)
 			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Maintenance waiting for readiness", Critical: true}, waiting, now)
+			if app.Desired.Kind == "process" {
+				s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Process restart limit reached", Critical: true}, app.Recovery.Blocked && app.Active != nil, now)
+			}
 			if app.Maintenance || scheduled || app.Active == nil {
 				continue
 			}

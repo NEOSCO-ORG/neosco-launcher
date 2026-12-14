@@ -354,7 +354,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
       expect((await page.request.get(target)).status()).toBe(503);
       await page.getByRole("button", { name: "Resume" }).click();
-      await expect(page.getByText("Healthy")).toBeVisible();
+      await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "New application" }).click();
       const editor = page.getByRole("dialog");
       await editor.getByLabel("Application key").fill("service");
@@ -371,6 +371,16 @@ test("embedded console runs offline, protects setup and persists the environment
       const service = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
+      await service.getByRole("button", { name: "Recovery settings" }).click();
+      await expect(
+        editor.getByLabel("Restart after a confirmed exit"),
+      ).not.toBeChecked();
+      await editor.getByLabel("Restart after a confirmed exit").check();
+      await editor.getByLabel("Maximum attempts").fill("4");
+      await editor
+        .getByRole("button", { name: "Save and reset attempts" })
+        .click();
+      await expect(service.getByText(/0 of 4 attempts used/)).toBeVisible();
       await service.getByRole("button", { name: "Shared grants" }).click();
       await page.getByRole("button", { name: "Grant APP_SHARED" }).click();
       await expect(
@@ -386,7 +396,7 @@ test("embedded console runs offline, protects setup and persists the environment
         service.getByRole("button", { name: "Secrets (1)" }),
       ).toBeVisible();
       await service.getByRole("button", { name: "Start", exact: true }).click();
-      await expect(service.getByText("Healthy")).toBeVisible();
+      await expect(service.getByText("Healthy", { exact: true })).toBeVisible();
       const processURL = await service.getByRole("link").getAttribute("href");
       pid = await (await page.request.get(processURL!)).text();
       expect(pid).toMatch(/^\d+$/);
@@ -659,7 +669,7 @@ test("embedded console runs offline, protects setup and persists the environment
       for (const name of ["Users", "Audit log", "Rename", "New environment"])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
       await page.getByRole("button", { name: "Applications" }).click();
-      await expect(page.getByText("Healthy")).toHaveCount(3);
+      await expect(page.getByText("Healthy", { exact: true })).toHaveCount(3);
       await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "View logs" })).toHaveCount(
         0,

@@ -40,7 +40,7 @@ func (s *Store) ClearPending(actor string, a Application, action string) error {
 
 // SwitchProcess atomically changes which process is routed and which one
 // should be retired if the launcher exits before completing the drain.
-func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Publication) error {
+func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Publication, recovering bool) error {
 	active, err := json.Marshal(a.Active)
 	if err != nil {
 		return err
@@ -56,14 +56,14 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Pub
 			}
 		}
 		p := a.Process
-		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=? WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, a.Environment, a.Key, old.PID, a.AppliedRevision)
+		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrStale
 		}
-		if old.PID == 0 {
+		if old.PID == 0 || recovering {
 			_, err = tx.Exec("DELETE FROM process_cleanup WHERE environment=? AND app=?", a.Environment, a.Key)
 		} else {
 			_, err = tx.Exec("UPDATE process_cleanup SET port=?,pid=?,started=?,executable=?,job=? WHERE environment=? AND app=?", old.Port, old.PID, old.Started, old.Executable, old.Job, a.Environment, a.Key)

@@ -229,6 +229,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	handler.WithHost(host)
 	jobs, cancelJobs := context.WithCancel(ctx)
 	jobsDone := make(chan struct{})
+	supervisionDone := make(chan struct{})
+	go func() { defer close(supervisionDone); host.RunSupervision(jobs) }()
 	windowsDone := make(chan struct{})
 	go func() { defer close(windowsDone); host.RunWindows(jobs) }()
 	telemetryDone := make(chan struct{})
@@ -236,7 +238,14 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	alertsDone := make(chan struct{})
 	go func() { defer close(alertsDone); handler.RunAlerts(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
-	defer func() { cancelJobs(); <-jobsDone; <-alertsDone; <-windowsDone; <-telemetryDone }()
+	defer func() {
+		cancelJobs()
+		<-jobsDone
+		<-alertsDone
+		<-windowsDone
+		<-supervisionDone
+		<-telemetryDone
+	}()
 	if err = rt.publish(path); err != nil {
 		return err
 	}

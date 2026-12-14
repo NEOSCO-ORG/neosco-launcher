@@ -1,0 +1,63 @@
+package state
+
+import (
+	"database/sql"
+	"encoding/json"
+)
+
+type Supervision struct {
+	Crash     bool `json:"crash"`
+	Unhealthy bool `json:"unhealthy"`
+	Failures  int  `json:"failures"`
+	Backoff   int  `json:"backoff"`
+	Limit     int  `json:"limit"`
+}
+
+func (p Supervision) Valid() bool {
+	return p.Failures >= 2 && p.Failures <= 30 && p.Backoff >= 5 && p.Backoff <= 300 && p.Limit >= 1 && p.Limit <= 10
+}
+
+type Recovery struct {
+	Attempts int   `json:"attempts"`
+	Due      int64 `json:"due"`
+	Blocked  bool  `json:"blocked"`
+}
+
+func (s *Store) SetSupervision(actor, env, key string, p Supervision) error {
+	if !p.Valid() {
+		return ErrInvalid
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return s.change(actor, "process.supervision", env+"/"+key, func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE applications SET supervision=?,recovery='{}' WHERE environment=? AND key=? AND json_extract(desired,'$.kind')='process'", string(data), env, key)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrMissing
+		}
+		return nil
+	})
+}
+
+// SaveRecovery charges the attempt before launch so an engine restart cannot
+// reset the budget or erase a pending delay.
+func (s *Store) SaveRecovery(a Application, action string) error {
+	data, err := json.Marshal(a.Recovery)
+	if err != nil {
+		return err
+	}
+	return s.change("supervisor", "process."+action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE applications SET recovery=? WHERE environment=? AND key=? AND pid=? AND started=? AND active IS NOT NULL AND maintenance=0 AND applied_revision=secret_revision", string(data), a.Environment, a.Key, a.Process.PID, a.Process.Started)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrStale
+		}
+		return nil
+	})
+}

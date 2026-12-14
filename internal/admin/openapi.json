@@ -3823,6 +3823,66 @@
           }
         }
       }
+    },
+    "/environments/{key}/apps/{app}/supervision": {
+      "post": {
+        "summary": "Configure automatic process recovery and reset attempts as a global administrator",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Supervision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "setSupervision"
+      }
     }
   },
   "components": {
@@ -4102,6 +4162,24 @@
           },
           "waiting": {
             "type": "boolean"
+          },
+          "supervision": {
+            "$ref": "#/components/schemas/Supervision"
+          },
+          "recovery": {
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "integer"
+              },
+              "due": {
+                "type": "integer",
+                "description": "Earliest retry as Unix seconds or zero when idle"
+              },
+              "blocked": {
+                "type": "boolean"
+              }
+            }
           }
         },
         "additionalProperties": false
@@ -4638,6 +4716,40 @@
               "type": "string"
             },
             "description": "Global administrators only. Exempts the resolved address from temporary bans and all six stages."
+          }
+        }
+      },
+      "Supervision": {
+        "type": "object",
+        "required": [
+          "failures",
+          "backoff",
+          "limit"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "crash": {
+            "type": "boolean",
+            "default": false
+          },
+          "unhealthy": {
+            "type": "boolean",
+            "default": false
+          },
+          "failures": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 30
+          },
+          "backoff": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 300
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
           }
         }
       }

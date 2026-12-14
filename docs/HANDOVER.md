@@ -659,3 +659,19 @@ in-memory decision ring. Results include 15 minute buckets, application
 counts, blocking reasons and rule names. Mixed grants are filtered per event.
 No address, client reference or raw request content is returned. Tests cover
 time boundaries, rollover, environment isolation and the console chart.
+
+## Process recovery
+
+Schema 29 stores an opt-in policy and retry status on each application.
+The supervisor probes outside the lifecycle lock, compares the persisted
+application again under lock and charges attempts before launch. It requires
+both PID and process group or job exit before reusing the port. The process
+switch preserves retry counts only for supervised replacements. User stops,
+fresh starts and restored bundles clear outstanding attempts. Probe streaks
+start over when the launcher restarts. Saving a policy resets its budget.
+
+Tests exercise a real HTTP child, a temporary health failure, unhealthy
+replacement, exit, adoption, delay and budget persistence, pending settings,
+manual hold, stop and incident recovery. The browser checks the global
+administrator form. A test caught the interval between executable loss and
+OS process reaping. Recovery now waits up to two seconds for verified exit.

@@ -1,3 +1,4 @@
+import { Supervision, type Policy, type Recovery } from "./Supervision";
 import { Executable, RuntimeEditor } from "./Runtimes";
 import { Maintenance, type WindowEntry } from "./Maintenance";
 import { Databases } from "./Databases";
@@ -29,6 +30,8 @@ type Route = {
   default: boolean;
 };
 type App = {
+  supervision?: Policy;
+  recovery?: Recovery;
   portReady: boolean;
   tlsDomain?: string;
   route: Route;
@@ -604,6 +607,23 @@ function Item({
           </a>
         )}
       </div>
+      {app.recovery?.blocked ? (
+        <p role="alert">
+          Crash loop · Automatic restarts paused after {app.recovery.attempts}{" "}
+          attempts
+        </p>
+      ) : app.recovery?.due ? (
+        <p>
+          Next retry eligible at{" "}
+          {new Date(app.recovery.due * 1000).toLocaleString()}
+        </p>
+      ) : app.supervision &&
+        (app.supervision.crash || app.supervision.unhealthy) ? (
+        <p>
+          Automatic recovery enabled · {app.recovery?.attempts ?? 0} of{" "}
+          {app.supervision.limit} attempts used
+        </p>
+      ) : null}
       {app.pending && (
         <p>
           {app.kind === "process" && !app.parallel
@@ -667,6 +687,14 @@ function Item({
           )}
         {session.global && app.kind === "process" && (
           <Secrets env={env} app={app} session={session} />
+        )}
+        {session.global && app.supervision && (
+          <Supervision
+            session={session}
+            environment={env.key}
+            app={app.key}
+            policy={app.supervision}
+          />
         )}
         {session.global &&
           app.version &&

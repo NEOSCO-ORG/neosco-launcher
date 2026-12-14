@@ -40,6 +40,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
 	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
 	path := api + "environments/{key}/apps"
+	s.handleAPI("POST "+path+"/{app}/supervision", s.global(s.supervision))
 	s.handleAPI("POST "+path+"/{app}/secrets", s.global(s.secret))
 	s.handleAPI("GET "+path+"/{app}/logs", s.protect(s.logs))
 	s.handleAPI("GET "+path, s.protect(s.applications))
@@ -68,6 +69,12 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			row["tlsDomain"] = appRoute.Domain
 		} else if s.host.TLS.Allows(environmentRoute.Domain) {
 			row["tlsDomain"] = environmentRoute.Domain
+		}
+		if a.Desired.Kind == "process" {
+			row["recovery"] = a.Recovery
+			if v.identity.Global {
+				row["supervision"] = a.Supervision
+			}
 		}
 		row["portReady"] = s.host.PortReady(appRoute.Port)
 		row["parallel"] = a.Active != nil && a.Active.CanOverlap() && a.Desired.CanOverlap()
@@ -267,6 +274,22 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, v session) {
 		default:
 			appError(w, err)
 		}
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) supervision(w http.ResponseWriter, r *http.Request, v session) {
+	var p state.Supervision
+	if !decode(w, r, &p) {
+		return
+	}
+	if !p.Valid() {
+		fail(w, 400, "supervision", "Choose 2–30 failed probes, a 5–300 second delay and 1–10 attempts.")
+		return
+	}
+	if err := s.host.SetSupervision(v.user, r.PathValue("key"), r.PathValue("app"), p); err != nil {
+		appError(w, err)
 		return
 	}
 	w.WriteHeader(204)

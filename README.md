@@ -679,3 +679,23 @@ error or be in maintenance.
 Viewers receive aggregate counts. Blocking reasons and matched WAF rule
 names cover only environments where you are an operator or administrator.
 A single request can match several rules. The window clears on restart.
+
+### Process recovery
+
+A global administrator can open **Recovery settings** on a process and
+enable restarts after a confirmed exit, repeated health failures, or both.
+Both options start off. Health recovery stops the verified process before
+starting its replacement and can interrupt requests. Enable exit recovery
+as well to retry a replacement that fails to start.
+
+The supervisor checks every five seconds. The default delay starts at ten
+seconds and doubles after each attempt up to five minutes. After three
+attempts by default, another qualifying failure shows **Crash loop** and
+opens a critical incident. Check the logs and fix the cause before saving
+the policy to reset attempts. Five minutes of successful checks also reset
+the count.
+
+Recovery uses the active version and port. It skips stopped applications,
+maintenance, pending configuration or credential changes, unresolved process
+cleanup and uncertain identities. The executable and installed files must
+remain available locally. It never downloads a release.

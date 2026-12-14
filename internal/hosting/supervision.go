@@ -1,0 +1,186 @@
+package hosting
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/shirou/gopsutil/v4/process"
+)
+
+type healthSample struct {
+	process      state.Process
+	failures     int
+	healthySince time.Time
+}
+
+func (h *Host) SetSupervision(actor, env, key string, p state.Supervision) error {
+	if !h.mu.TryLock() {
+		return ErrBusy
+	}
+	defer h.mu.Unlock()
+	if err := h.db.SetSupervision(actor, env, key, p); err != nil {
+		return err
+	}
+	delete(h.samples, "/"+env+"/"+key+"/")
+	return nil
+}
+
+func (h *Host) RunSupervision(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			h.supervise(ctx, time.Now())
+		}
+	}
+}
+
+func exited(p state.Process) bool {
+	if p.PID <= 1 || p.Started <= 0 || p.Port <= 0 || p.Executable == "" {
+		return false
+	}
+	exists, err := process.PidExists(int32(p.PID))
+	return err == nil && !exists && groupGone(p)
+}
+
+func (h *Host) supervise(ctx context.Context, now time.Time) {
+	if h.Address == "" {
+		return
+	}
+	apps, err := h.db.Applications("")
+	if err != nil {
+		return
+	}
+	for _, a := range apps {
+		if ctx.Err() != nil {
+			return
+		}
+		p := a.Supervision
+		if a.Active == nil || a.Active.Kind != "process" || !p.Valid() || (!p.Crash && !p.Unhealthy) {
+			continue
+		}
+		scheduled, _ := h.Scheduled(a.Environment, a.Key)
+		if scheduled || a.Maintenance || a.SecretRevision != a.AppliedRevision || !reflect.DeepEqual(a.Desired, *a.Active) {
+			if h.mu.TryLock() {
+				delete(h.samples, a.Prefix())
+				h.mu.Unlock()
+			}
+			continue
+		}
+		// Probe outside the lifecycle lock. Re-read under lock before acting.
+		healthy := available(a)
+		if ctx.Err() != nil || !h.mu.TryLock() {
+			continue
+		}
+		err := h.evaluate(ctx, a, healthy, now)
+		h.mu.Unlock()
+		if err != nil {
+			h.db.Record("supervisor", "process.recovery-failed", a.Environment+"/"+a.Key)
+		}
+	}
+}
+
+func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, now time.Time) error {
+	apps, err := h.db.Applications(a.Environment)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, cur := range apps {
+		if cur.Key == a.Key && reflect.DeepEqual(cur, a) {
+			found = true
+			break
+		}
+	}
+	scheduled, _ := h.Scheduled(a.Environment, a.Key)
+	if !found || scheduled || ctx.Err() != nil {
+		return nil
+	}
+	pending, err := h.db.Pending(a.Environment, a.Key)
+	if err != nil || pending.Port != 0 {
+		return err
+	}
+	sample := h.samples[a.Prefix()]
+	if sample.process != a.Process {
+		sample = healthSample{process: a.Process}
+	}
+	p, r := a.Supervision, &a.Recovery
+	if healthy {
+		sample.failures = 0
+		if sample.healthySince.IsZero() {
+			sample.healthySince = now
+		}
+		h.samples[a.Prefix()] = sample
+		if (r.Attempts != 0 || r.Blocked) && now.Sub(sample.healthySince) >= 5*time.Minute {
+			*r = state.Recovery{}
+			return h.db.SaveRecovery(a, "stable")
+		}
+		if r.Due != 0 {
+			r.Due = 0
+			return h.db.SaveRecovery(a, "retry-cancelled")
+		}
+		return nil
+	}
+	sample.healthySince = time.Time{}
+	sample.failures++
+	h.samples[a.Prefix()] = sample
+	if r.Blocked {
+		return nil
+	}
+	crashed := exited(a.Process)
+	if crashed {
+		if !p.Crash {
+			return nil
+		}
+	} else if !p.Unhealthy || sample.failures < p.Failures || !alive(a.Process) {
+		return nil
+	}
+	if r.Attempts >= p.Limit {
+		r.Blocked = true
+		r.Due = 0
+		return h.db.SaveRecovery(a, "crash-loop")
+	}
+	if r.Due == 0 {
+		r.Due = now.Unix() + int64(min(300, p.Backoff<<r.Attempts))
+		return h.db.SaveRecovery(a, "retry-scheduled")
+	}
+	if now.Unix() < r.Due || ctx.Err() != nil {
+		return nil
+	}
+	// A failed probe must never authorize killing an unrelated or recovered PID.
+	if !crashed && available(a) {
+		return nil
+	}
+	r.Due = 0
+	r.Attempts++
+	if err := h.db.SaveRecovery(a, "retry"); err != nil {
+		return err
+	}
+	if err := checkProcess(*a.Active); err != nil {
+		return err
+	}
+	if !crashed {
+		if err := h.retire(a.Process); err != nil {
+			return err
+		}
+		// The leader can lose its executable before the OS reaps it.
+		deadline := time.Now().Add(2 * time.Second)
+		for !exited(a.Process) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if !exited(a.Process) {
+		return ErrIdentity
+	}
+	delete(h.samples, a.Prefix())
+	a.Desired = *a.Active
+	if err := h.launch("supervisor", &a, nil, nil, true); err != nil {
+		return err
+	}
+	return h.activate("supervisor", a, "start")
+}

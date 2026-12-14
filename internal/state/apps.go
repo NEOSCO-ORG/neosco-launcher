@@ -26,21 +26,23 @@ type Process struct {
 	Executable string
 }
 type Application struct {
-	SecretRevision, AppliedRevision int     `json:"-"`
-	Process                         Process `json:"-"`
-	Environment                     string  `json:"environment"`
-	Key                             string  `json:"key"`
-	Port                            int     `json:"port"`
-	Desired                         Config  `json:"desired"`
-	Active                          *Config `json:"-"`
-	Maintenance                     bool    `json:"maintenance"`
+	Supervision                     Supervision `json:"-"`
+	Recovery                        Recovery    `json:"-"`
+	SecretRevision, AppliedRevision int         `json:"-"`
+	Process                         Process     `json:"-"`
+	Environment                     string      `json:"environment"`
+	Key                             string      `json:"key"`
+	Port                            int         `json:"port"`
+	Desired                         Config      `json:"desired"`
+	Active                          *Config     `json:"-"`
+	Maintenance                     bool        `json:"maintenance"`
 }
 
 func (a Application) Prefix() string { return "/" + a.Environment + "/" + a.Key + "/" }
 func (s *Store) DataDir() string     { return s.vault.dir }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.db.Query("SELECT environment,key,port,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -48,8 +50,15 @@ func (s *Store) Applications(env string) ([]Application, error) {
 	apps := []Application{}
 	for rows.Next() {
 		var a Application
-		var desired, active string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job); err != nil {
+		var desired, active, supervision, recovery string
+		if err = rows.Scan(&a.Environment, &a.Key, &a.Port, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery); err != nil {
+			return nil, err
+		}
+		a.Supervision = Supervision{Failures: 3, Backoff: 10, Limit: 3}
+		if err = json.Unmarshal([]byte(supervision), &a.Supervision); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(recovery), &a.Recovery); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(desired), &a.Desired); err != nil {
@@ -137,7 +146,7 @@ func (s *Store) Transition(actor string, a Application, action string) error {
 			}
 			active = string(b)
 		}
-		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=?,job=? WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Process.Job, a.Environment, a.Key)
+		res, err := tx.Exec("UPDATE applications SET active=?,maintenance=?,pid=?,started=?,executable=?,applied_revision=?,active_port=?,job=?,recovery=CASE WHEN ? THEN '{}' ELSE recovery END WHERE environment=? AND key=?", active, a.Maintenance, a.Process.PID, a.Process.Started, a.Process.Executable, a.AppliedRevision, a.Process.Port, a.Process.Job, a.Active == nil, a.Environment, a.Key)
 		if err != nil {
 			return err
 		}

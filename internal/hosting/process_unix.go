@@ -23,3 +23,8 @@ func stopGroup(process state.Process, force bool) error {
 	}
 	return syscall.Kill(-group, signal)
 }
+
+// A leader can exit while a child still owns the group or a listening socket.
+func groupGone(p state.Process) bool {
+	return p.PID > 1 && syscall.Kill(-p.PID, 0) == syscall.ESRCH
+}

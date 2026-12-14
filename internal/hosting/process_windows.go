@@ -86,3 +86,23 @@ func stopGroup(p state.Process, force bool) error {
 	}
 	return ErrIdentity
 }
+
+func groupGone(p state.Process) bool {
+	if p.Job == "" {
+		return false
+	}
+	ptr, err := windows.UTF16PtrFromString(p.Job)
+	if err != nil {
+		return false
+	}
+	job, err := windows.CreateJobObject(nil, ptr)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(job)
+	var members struct {
+		Assigned, Count uint32
+		PID             uintptr
+	}
+	return windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&members)), uint32(unsafe.Sizeof(members)), nil) == nil && members.Assigned == 0
+}

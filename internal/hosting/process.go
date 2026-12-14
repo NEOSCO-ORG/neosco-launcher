@@ -115,6 +115,9 @@ func (h *Host) Logs(env, key string) (string, error) {
 	return "", state.ErrMissing
 }
 func (h *Host) start(actor string, a *state.Application, pub *state.Publication, recheck func() error) error {
+	return h.launch(actor, a, pub, recheck, false)
+}
+func (h *Host) launch(actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) error {
 	if err := checkProcess(a.Desired); err != nil {
 		return err
 	}
@@ -123,7 +126,9 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 		return err
 	}
 	portNumber := a.Port
-	if old.Port == a.Port {
+	if recovering {
+		portNumber = old.Port
+	} else if old.Port == a.Port {
 		ports, err := h.db.FreePorts(a.Environment)
 		if err != nil {
 			return err
@@ -269,7 +274,7 @@ func (h *Host) start(actor string, a *state.Application, pub *state.Publication,
 				}
 			}
 			if err == nil {
-				err = h.db.SwitchProcess(actor, *a, old, pub)
+				err = h.db.SwitchProcess(actor, *a, old, pub, recovering)
 			}
 			if err != nil {
 				if h.retire(a.Process) != nil {
