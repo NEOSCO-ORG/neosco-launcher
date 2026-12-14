@@ -260,9 +260,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		s.attempts[bucket] = new(attempts)
 	}
 	limiter := s.attempts[bucket]
-	if now.Before(limiter.blockedUntil) {
-		w.Header().Set("Retry-After", "60")
-		fail(w, 429, "locked", "Too many attempts. Try again in a minute.")
+	if limiter.blocked(w, now) {
 		return
 	}
 	reject := func() {

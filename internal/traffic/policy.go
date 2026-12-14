@@ -20,6 +20,7 @@ import (
 )
 
 type Settings struct {
+	PathLimits     []string `json:"pathLimits"`
 	Bypass         []string `json:"maintenanceBypass"`
 	InFlight       int      `json:"inFlight"`
 	HeaderBytes    int      `json:"headerBytes"`
@@ -59,14 +60,15 @@ type Sample struct {
 	Path      string `json:"path"`
 }
 type View struct {
-	Settings  Patch         `json:"settings"`
-	Inherited Settings      `json:"inherited"`
-	Effective Settings      `json:"effective"`
-	Revision  string        `json:"revision"`
-	Warning   string        `json:"warning"`
-	Invalid   bool          `json:"invalid"`
-	Decision  string        `json:"decision"`
-	Routes    []state.Route `json:"routes"`
+	MatchedLimit string        `json:"matchedLimit,omitempty"`
+	Settings     Patch         `json:"settings"`
+	Inherited    Settings      `json:"inherited"`
+	Effective    Settings      `json:"effective"`
+	Revision     string        `json:"revision"`
+	Warning      string        `json:"warning"`
+	Invalid      bool          `json:"invalid"`
+	Decision     string        `json:"decision"`
+	Routes       []state.Route `json:"routes"`
 }
 
 type Engine struct {
@@ -82,7 +84,8 @@ type Engine struct {
 	rates      limiter
 }
 type policy struct {
-	rules []rule
+	limits []pathLimit
+	rules  []rule
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -95,7 +98,7 @@ var ErrPolicy = errors.New("check the address ranges, methods, path rules and li
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -137,6 +140,9 @@ func prefixes(values []string) ([]netip.Prefix, error) {
 }
 func compile(s Settings) (*policy, error) {
 	p := &policy{Settings: s}
+	if err := p.compileLimits(); err != nil {
+		return nil, err
+	}
 	if err := validateBrowser(s); err != nil {
 		return nil, err
 	}
@@ -259,7 +265,7 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return p, v
 }
 func weaker(old, next Settings) bool {
-	if !slices.Equal(old.Bypass, next.Bypass) {
+	if !slices.Equal(old.Bypass, next.Bypass) || len(old.PathLimits) > 0 && !slices.Equal(old.PathLimits, next.PathLimits) {
 		return true
 	}
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
@@ -355,6 +361,9 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	}
 	v.Routes = affected
 	if sample := input.Sample; sample != nil {
+		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
+			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
+		}
 		var ip netip.Addr
 		ip, v.Decision = p.admit(sample.Address, sample.Forwarded, sample.Method, sample.Path, len(sample.Path), 0)
 		if e.blocked(banKey{input.Environment, input.App, ip.String()}, time.Now()) > 0 {

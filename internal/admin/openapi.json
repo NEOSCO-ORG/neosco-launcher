@@ -2551,6 +2551,9 @@
                       "items": {
                         "type": "object"
                       }
+                    },
+                    "matchedLimit": {
+                      "type": "string"
                     }
                   }
                 }
@@ -4413,6 +4416,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "pathLimits": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            },
+            "description": "One count and canonical application path per item. Longest path segment match per application and address each minute."
           }
         }
       }

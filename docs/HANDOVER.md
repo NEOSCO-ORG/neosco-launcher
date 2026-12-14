@@ -617,3 +617,14 @@ injection and instrumentation for future update operations remain pending.
 The error page editor counts UTF-8 bytes. The API accepts a 64 KiB JSON
 envelope so escaping cannot consume the 8 KiB decoded template allowance.
 Boundary tests cover escaped characters and multibyte text.
+
+## Scoped path quotas
+
+Path quotas inherit as a single list. Up to 64 prefixes use a shared bounded
+counter table with the existing per-address limit. Both quotas must accept a
+request before either counter increments. Responses report the tightest
+remaining budget. Authentication lockouts report the remaining retry delay
+for sign-in, setup and authenticator operations independently of public policy.
+
+Tests cover prefix specificity, isolation, combined quotas, reset, invalid
+rules, inherited overrides and a console preview without consuming budget.

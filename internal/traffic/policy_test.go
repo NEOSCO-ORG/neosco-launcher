@@ -127,7 +127,7 @@ func TestPublicAdmission(t *testing.T) {
 	w := httptest.NewRecorder()
 	now := time.Unix(123, 0)
 	ip := netip.MustParseAddr("192.0.2.3")
-	if !l.take(w, p, ip, now) || l.take(w, p, ip, now) || w.Header().Get("Retry-After") != "57" || !l.take(w, p, ip, now.Add(time.Minute)) {
+	if !l.take(w, p, ip, now, "lab/site", "/") || l.take(w, p, ip, now, "lab/site", "/") || w.Header().Get("Retry-After") != "57" || !l.take(w, p, ip, now.Add(time.Minute), "lab/site", "/") {
 		t.Fatal("rate window")
 	}
 }

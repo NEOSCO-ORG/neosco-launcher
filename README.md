@@ -600,3 +600,22 @@ baggage and trace state. Enable incoming trace ID trust only behind a gateway
 that controls the incoming headers. The previous batch result and queue
 overflow count appear on the Metrics page. Check collector connectivity and
 signal support if the result is failed. Delivery is best effort.
+
+### Limit requests to a path
+
+In **SecOps → Security rules**, enable **Path rate limits**. Enter one
+request count and application-relative path per line. For example, the
+following limits allow ten requests a minute to the sign-in area and three
+a minute to its recovery area.
+
+```text
+10 /login
+3 /login/reset
+```
+
+The longest matching path applies. A rule includes descendants on a path
+segment boundary, so `/login` leaves `/login-help` alone. Each application
+counts addresses separately. The overall requests-per-minute policy still
+applies, including when shared across an environment. Preview a sample path
+before applying a change. An explicit empty list disables inherited path
+limits. Counters reset on minute boundaries and on engine restart.

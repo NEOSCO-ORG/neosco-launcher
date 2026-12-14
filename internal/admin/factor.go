@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -43,8 +44,7 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 		limiter = new(attempts)
 		s.attempts[v.user] = limiter
 	}
-	if now.Before(limiter.blockedUntil) {
-		fail(w, 429, "locked", "Try again in one minute.")
+	if limiter.blocked(w, now) {
 		return
 	}
 	reject := func() {
@@ -111,8 +111,23 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 
 func (a *attempts) reject(now time.Time) {
 	a.failures++
-	if a.failures >= 5 {
+	if a.failures >= attemptLimit {
 		a.blockedUntil = now.Add(time.Minute)
 		a.failures = 0
 	}
+}
+
+const attemptLimit = 5
+
+func (a *attempts) blocked(w http.ResponseWriter, now time.Time) bool {
+	if !now.Before(a.blockedUntil) {
+		return false
+	}
+	seconds := strconv.Itoa(int((a.blockedUntil.Sub(now) + time.Second - 1) / time.Second))
+	w.Header().Set("Retry-After", seconds)
+	w.Header().Set("RateLimit-Limit", strconv.Itoa(attemptLimit))
+	w.Header().Set("RateLimit-Remaining", "0")
+	w.Header().Set("RateLimit-Reset", seconds)
+	fail(w, 429, "locked", "Too many attempts. Wait for the retry interval.")
+	return true
 }

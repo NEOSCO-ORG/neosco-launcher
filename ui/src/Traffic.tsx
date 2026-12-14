@@ -85,6 +85,10 @@ const fields = {
     "Concurrent requests per application",
     "Zero disables the limit. Each application counts its own active requests.",
   ],
+  pathLimits: [
+    "Path rate limits",
+    "One count and path per line, for example 10 /login. The longest matching path applies per address and application, alongside the overall limit.",
+  ],
   perMinute: [
     "Requests per minute",
     "Per client address across this scope. Zero disables the limit.",
@@ -108,6 +112,7 @@ type View = {
   invalid: boolean;
   warning: string;
   decision: string;
+  matchedLimit?: string;
   routes: Route[];
 };
 type Props = { session: Session; environments: Environment[] };
@@ -323,6 +328,9 @@ function Editor({
       {draft && (
         <section className="release">
           <strong role="status">Sample decision · {draft.view.decision}</strong>
+          {draft.view.matchedLimit && (
+            <span>Path limit · {draft.view.matchedLimit}</span>
+          )}
           {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
           <strong>Routes in scope</strong>
           {draft.view.routes.filter((r) => r.app).length === 0 && (

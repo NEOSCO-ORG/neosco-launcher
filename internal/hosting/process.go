@@ -328,6 +328,12 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application
 	upstream := &url.URL{Scheme: "http", Host: target(a.Process.Port)}
 	forward := &httputil.ReverseProxy{Transport: transport, ModifyResponse: func(res *http.Response) error {
 		h.Traffic.Pages.Intercept(r, res, a.Environment, a.Key)
+		// Preserve the quota used for admission if an upstream sets its own.
+		if w.Header().Get("RateLimit-Limit") != "" {
+			for _, name := range []string{"RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"} {
+				res.Header.Del(name)
+			}
+		}
 		return modify(res)
 	}, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.Out.URL.Path = "/" + rest

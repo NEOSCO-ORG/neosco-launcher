@@ -123,7 +123,10 @@ func TestLimitAttempts(t *testing.T) {
 	for range 5 {
 		request(t, s, "setup", "{}", "", "", 401)
 	}
-	request(t, s, "setup", "{}", "", "", 429)
+	res := request(t, s, "setup", "{}", "", "", 429)
+	if res.Header().Get("RateLimit-Limit") != "5" || res.Header().Get("RateLimit-Remaining") != "0" || res.Header().Get("Retry-After") == "" || res.Header().Get("RateLimit-Reset") != res.Header().Get("Retry-After") {
+		t.Fatal("lockout headers")
+	}
 }
 
 func TestReadinessAndCachePolicy(t *testing.T) {

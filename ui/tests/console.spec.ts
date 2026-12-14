@@ -196,11 +196,17 @@ test("embedded console runs offline, protects setup and persists the environment
         "<h1>Missing {{status}}</h1>",
       );
       await page.getByRole("button", { name: "Security rules" }).click();
+      await page.getByRole("checkbox", { name: "Path rate limits" }).check();
+      await page.getByLabel("Path rate limits override").fill("10 /login");
+      await page.getByLabel("Application path").fill("/login/test");
       await page.getByRole("checkbox", { name: "Denied addresses" }).check();
       await page.getByLabel("Denied addresses override").fill("192.0.2.0/24");
       await page.getByRole("button", { name: "Preview rules" }).click();
       await expect(
         page.getByText("Sample decision · address restriction"),
+      ).toBeVisible();
+      await expect(
+        page.getByText(/Path limit · \/login · 10 requests/),
       ).toBeVisible();
       await page.getByRole("button", { name: "Apply policy" }).click();
       await expect(page.getByText("Policy saved")).toBeVisible();

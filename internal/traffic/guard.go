@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -72,45 +71,6 @@ func (p *policy) admit(peer, forwarded, method, path string, urlSize int, bodySi
 	return ip, "allowed"
 }
 
-type bucket struct {
-	scope string
-	ip    netip.Addr
-}
-type limiter struct {
-	mu     sync.Mutex
-	minute int64
-	counts map[bucket]int
-}
-
-func (l *limiter) take(w http.ResponseWriter, p *policy, ip netip.Addr, now time.Time) bool {
-	if p.PerMinute == 0 {
-		return true
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	minute := now.Unix() / 60
-	if l.counts == nil || minute != l.minute {
-		l.minute = minute
-		l.counts = map[bucket]int{}
-	}
-	k := bucket{p.rateScope, ip}
-	used, ok := l.counts[k]
-	accept := used < p.PerMinute && (ok || len(l.counts) < 65536)
-	if accept {
-		used++
-		l.counts[k] = used
-	} else {
-		used = p.PerMinute
-	}
-	seconds := strconv.FormatInt(60-now.Unix()%60, 10)
-	w.Header().Set("RateLimit-Limit", strconv.Itoa(p.PerMinute))
-	w.Header().Set("RateLimit-Remaining", strconv.Itoa(p.PerMinute-used))
-	w.Header().Set("RateLimit-Reset", seconds)
-	if !accept {
-		w.Header().Set("Retry-After", seconds)
-	}
-	return accept
-}
 func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest string) *Admission {
 	p := e.lookup(env, app)
 	p.prepare(w, r)
@@ -140,10 +100,10 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	if decision != "allowed" {
 		return reject(refusalCode(w, p, decision), decision)
 	}
-	if !e.rates.take(w, p, ip, time.Now()) {
+	key := scope(env, app)
+	if !e.rates.take(w, p, ip, time.Now(), key, "/"+rest) {
 		return reject(429, "rate limit")
 	}
-	key := scope(env, app)
 	if !e.concurrent.reserve(key, p.InFlight) {
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
