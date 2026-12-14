@@ -1,4 +1,4 @@
-import { Deployment } from "./Deployment";
+import { Deployment, type Compatibility } from "./Deployment";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
@@ -9,7 +9,7 @@ type Source = { name: string; url: string };
 type Catalog = { repository: string; channels: string[] };
 type Release = {
   kind: string;
-  compatibility?: { standalone?: boolean };
+  compatibility?: Compatibility;
   component: string;
   variant: string;
   version: string;
@@ -236,10 +236,13 @@ function Browser({
                           {session.global &&
                           (!env.stableOnly ||
                             release.data!.channel === "stable") &&
-                          item.kind === "static" &&
-                          item.compatibility?.standalone &&
+                          ((item.kind === "static" &&
+                            item.compatibility?.standalone) ||
+                            item.kind === "process") &&
                           item.source?.commit ? (
                             <Deployment
+                              kind={item.kind}
+                              compatibility={item.compatibility}
                               available={
                                 data
                                   ?.filter(

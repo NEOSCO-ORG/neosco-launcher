@@ -113,7 +113,7 @@ func (h *Host) Logs(env, key string) (string, error) {
 	}
 	return "", state.ErrMissing
 }
-func (h *Host) start(actor string, a *state.Application) error {
+func (h *Host) start(actor string, a *state.Application, pub *state.Publication, recheck func() error) error {
 	if err := checkProcess(a.Desired); err != nil {
 		return err
 	}
@@ -141,11 +141,20 @@ func (h *Host) start(actor string, a *state.Application) error {
 		}
 	}
 	a.Process = state.Process{Port: portNumber}
-	listener, err := net.Listen("tcp4", target(a.Process.Port))
-	if err != nil {
-		return ErrStart
+	// A terminated process can lose its executable identity before its
+	// listening socket closes. Never launch into an occupied address.
+	var err error
+	for attempt := 0; ; attempt++ {
+		listener, bindErr := net.Listen("tcp4", target(a.Process.Port))
+		if bindErr == nil {
+			listener.Close()
+			break
+		}
+		if attempt == 20 {
+			return ErrStart
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	listener.Close()
 	log := h.logPath(*a)
 	if err = os.MkdirAll(filepath.Dir(log), 0700); err != nil {
 		return err
@@ -164,12 +173,27 @@ func (h *Host) start(actor string, a *state.Application) error {
 	}
 	defer f.Close()
 	port := strconv.Itoa(a.Process.Port)
+	releaseDir := ""
+	if a.Desired.Package != "" {
+		if filepath.Base(a.Desired.Package) != a.Desired.Package || !strings.HasPrefix(a.Desired.Package, "release-") {
+			return ErrConfiguration
+		}
+		releaseDir, err = filepath.Abs(filepath.Join(h.db.DataDir(), "packages", a.Desired.Package))
+		if err != nil {
+			return err
+		}
+	} else if strings.Contains(strings.Join(a.Desired.Args, " "), "{release}") {
+		return ErrApproval
+	}
 	args := make([]string, len(a.Desired.Args))
 	for i, arg := range a.Desired.Args {
-		args[i] = strings.ReplaceAll(arg, "{port}", port)
+		args[i] = strings.NewReplacer("{port}", port, "{release}", releaseDir, "{environment}", a.Environment, "{app}", a.Key).Replace(arg)
 	}
 	cmd := exec.Command(a.Desired.Path, args...)
 	cmd.Dir = filepath.Dir(a.Desired.Path)
+	if releaseDir != "" {
+		cmd.Dir = releaseDir
+	}
 	cmd.Stdout, cmd.Stderr = f, f
 	cmd.Env = []string{"PORT=" + port, "HOST=127.0.0.1"}
 	for _, name := range []string{"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"} {
@@ -216,7 +240,16 @@ func (h *Host) start(actor string, a *state.Application) error {
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if available(*a) {
-			if err = h.db.SwitchProcess(actor, *a, old); err != nil {
+			if recheck != nil {
+				err = recheck()
+				if err == nil && !available(*a) {
+					err = ErrStart
+				}
+			}
+			if err == nil {
+				err = h.db.SwitchProcess(actor, *a, old, pub)
+			}
+			if err != nil {
 				if terminate(a.Process) != nil {
 					failed = false
 				}

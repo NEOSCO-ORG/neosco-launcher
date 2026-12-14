@@ -65,54 +65,64 @@ func (s *Store) Publish(actor Identity, a Application, src Source, action string
 		return err
 	}
 	return s.change(actor.Username, "deployment."+action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
-		var current bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users,sources WHERE users.username=? AND users.revision=? AND users.disabled=0 AND sources.environment=? AND sources.name=? AND sources.revision=?)`, actor.Username, actor.Revision, a.Environment, src.Name, src.Revision).Scan(&current); err != nil {
-			return err
-		}
-		if !current {
-			return ErrStale
-		}
-		var stable bool
-		if err := tx.QueryRow("SELECT stable_only FROM environments WHERE key=?", a.Environment).Scan(&stable); err != nil {
-			return err
-		}
-		if stable && a.Desired.Release.Channel != "stable" {
-			return ErrChannel
-		}
-		if create {
-			if err := insertApp(tx, a.Environment, a.Key, string(payload)); err != nil {
-				return err
-			}
-		}
-		var previous sql.NullString
-		if err := tx.QueryRow("SELECT active FROM applications WHERE environment=? AND key=?", a.Environment, a.Key).Scan(&previous); err != nil {
-			return err
-		}
-		var total int
-		if err := tx.QueryRow("SELECT count(*) FROM deployments WHERE environment=? AND app=?", a.Environment, a.Key).Scan(&total); err != nil {
-			return err
-		}
-		insert := func(data string) error {
-			_, err := tx.Exec("INSERT INTO deployments(environment,app,actor,config) VALUES(?,?,?,?)", a.Environment, a.Key, actor.Username, data)
-			return err
-		}
-		if total == 0 && previous.Valid {
-			if err := insert(previous.String); err != nil {
-				return err
-			}
-		}
-		if err := insert(string(payload)); err != nil {
-			return err
-		}
-		result, err := tx.Exec("UPDATE applications SET desired=?,active=? WHERE environment=? AND key=?", string(payload), string(payload), a.Environment, a.Key)
-		if err != nil {
-			return err
-		}
-		if n, _ := result.RowsAffected(); n != 1 {
-			return errors.New("application missing at publication")
-		}
-		return nil
+		return publish(tx, actor, a, src, string(payload), create)
 	})
+}
+
+type Publication struct {
+	Actor  Identity
+	Source Source
+	Action string
+}
+
+func publish(tx *sql.Tx, actor Identity, a Application, src Source, payload string, create bool) error {
+	var current bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users,sources WHERE users.username=? AND users.revision=? AND users.disabled=0 AND sources.environment=? AND sources.name=? AND sources.revision=?)`, actor.Username, actor.Revision, a.Environment, src.Name, src.Revision).Scan(&current); err != nil {
+		return err
+	}
+	if !current {
+		return ErrStale
+	}
+	var stable bool
+	if err := tx.QueryRow("SELECT stable_only FROM environments WHERE key=?", a.Environment).Scan(&stable); err != nil {
+		return err
+	}
+	if stable && a.Desired.Release.Channel != "stable" {
+		return ErrChannel
+	}
+	if create {
+		if err := insertApp(tx, a.Environment, a.Key, string(payload)); err != nil {
+			return err
+		}
+	}
+	var previous sql.NullString
+	if err := tx.QueryRow("SELECT active FROM applications WHERE environment=? AND key=?", a.Environment, a.Key).Scan(&previous); err != nil {
+		return err
+	}
+	var total int
+	if err := tx.QueryRow("SELECT count(*) FROM deployments WHERE environment=? AND app=?", a.Environment, a.Key).Scan(&total); err != nil {
+		return err
+	}
+	insert := func(data string) error {
+		_, err := tx.Exec("INSERT INTO deployments(environment,app,actor,config) VALUES(?,?,?,?)", a.Environment, a.Key, actor.Username, data)
+		return err
+	}
+	if total == 0 && previous.Valid {
+		if err := insert(previous.String); err != nil {
+			return err
+		}
+	}
+	if err := insert(string(payload)); err != nil {
+		return err
+	}
+	result, err := tx.Exec("UPDATE applications SET desired=?,active=? WHERE environment=? AND key=?", string(payload), string(payload), a.Environment, a.Key)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return errors.New("application missing at publication")
+	}
+	return nil
 }
 
 var ErrChannel = errors.New("this environment accepts stable releases only")

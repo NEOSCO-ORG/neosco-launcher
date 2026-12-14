@@ -18,10 +18,16 @@ import (
 
 var ErrBusy = errors.New("another application operation is in progress")
 var ErrSpace = errors.New("not enough free space to stage a package")
-var ErrApproval = errors.New("release approval does not match an eligible static package")
+var ErrApproval = errors.New("release approval does not match an eligible package")
 var commitPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
+var ErrDowntime = errors.New("this process requires a confirmed maintenance swap")
+var ErrSchema = errors.New("confirm the configured database and a compatible data schema version")
+
 type Approval struct {
+	Downtime      bool `json:"downtime"`
+	DatabaseReady bool `json:"databaseReady"`
+	Schema        int  `json:"schema"`
 	state.Release
 	Create   bool   `json:"create"`
 	App      string `json:"app"`
@@ -60,7 +66,7 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 			return err
 		}
 	}
-	if a.Key == "" || a.Desired.Kind != "static" {
+	if a.Key == "" || (a.Desired.Kind != "static" && a.Desired.Kind != "process") {
 		return state.ErrMissing
 	}
 	if len(req.Required) > 31 {
@@ -95,7 +101,15 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		if err != nil {
 			return item, err
 		}
-		if item.Kind != "static" || !item.Compatibility.Standalone {
+		if item.Kind != a.Desired.Kind {
+			return item, ErrApproval
+		}
+		if !item.Compatibility.Standalone {
+			if item.Kind != "process" || !req.DatabaseReady || item.Compatibility.Minimum <= 0 || req.Schema < item.Compatibility.Minimum || req.Schema > item.Compatibility.Maximum {
+				return item, ErrSchema
+			}
+		}
+		if item.Kind == "process" && !strings.Contains(strings.Join(a.Desired.Args, " "), "{release}/") {
 			return item, ErrApproval
 		}
 		if req.Channel == "stable" && item.Source.Ref != "refs/heads/main" {
@@ -171,39 +185,152 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 			os.RemoveAll(dir)
 		}
 	}()
-	a.Desired.Path = filepath.Base(dir)
 	a.Desired.Release = &req.Release
-	if err = h.ready(a.Desired); err != nil {
-		return err
-	}
-	confirmed, err := read()
-	if err != nil {
-		return err
-	}
-	if confirmed != artifact {
-		return ErrApproval
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	a.Active = &a.Desired
-	if err = h.db.Publish(actor, a, src, action, req.Create); err != nil {
-		return err
-	}
-	switched = true
-	if req.Create {
-		if err = h.RefreshRoutes(); err != nil {
+	if artifact.Kind == "process" {
+		a.Desired.Package = filepath.Base(dir)
+		a.Desired.ReleaseParallel = artifact.Compatibility.Parallel
+		if err = validateInputs(dir, a.Desired.Args); err != nil {
+			return err
+		}
+		if err = checkProcess(a.Desired); err != nil {
+			return err
+		}
+	} else {
+		a.Desired.Path = filepath.Base(dir)
+		if err = h.ready(a.Desired); err != nil {
 			return err
 		}
 	}
-	h.routesMu.Lock()
-	h.routes[a.Prefix()] = a
-	h.routesMu.Unlock()
+	recheck := func() error {
+		current, err := read()
+		if err != nil {
+			return err
+		}
+		if current != artifact {
+			return ErrApproval
+		}
+		return ctx.Err()
+	}
+	if err = recheck(); err != nil {
+		return err
+	}
+	if artifact.Kind == "process" {
+		pub := state.Publication{Actor: actor, Source: src, Action: action}
+		err = h.deployProcess(&a, &pub, req.Downtime, recheck)
+		if err != nil && err != ErrCleanup {
+			return err
+		}
+		switched = true
+	} else {
+		a.Active = &a.Desired
+		if err = h.db.Publish(actor, a, src, action, req.Create); err != nil {
+			return err
+		}
+		switched = true
+		if req.Create {
+			if err = h.RefreshRoutes(); err != nil {
+				return err
+			}
+		}
+		h.routesMu.Lock()
+		h.routes[a.Prefix()] = a
+		h.routesMu.Unlock()
+	}
 	if len(history) == 3 {
 		old := history[2].Config
+		if old.Kind == "process" {
+			old.Path = old.Package
+		}
 		if old.Release != nil && filepath.IsLocal(old.Path) && filepath.Base(old.Path) == old.Path && strings.HasPrefix(old.Path, "release-") {
 			os.RemoveAll(filepath.Join(parent, old.Path))
 		}
+	}
+	return err
+}
+
+// deployProcess only runs an executable explicitly configured by the operator.
+// The downloaded directory is substituted into that fixed argument list.
+func (h *Host) deployProcess(a *state.Application, pub *state.Publication, downtime bool, recheck func() error) error {
+	actor := pub.Actor.Username
+	action := "start"
+	if a.Active != nil {
+		if !alive(a.Process) {
+			return ErrIdentity
+		}
+		if a.Desired.CanOverlap() && a.Active.CanOverlap() {
+			action = "reload"
+		} else {
+			if !downtime {
+				return ErrDowntime
+			}
+			return h.swap(a, pub, recheck)
+		}
+	}
+	if err := h.start(actor, a, pub, recheck); err != nil {
+		return err
+	}
+	return h.activate(actor, *a, action)
+}
+func (h *Host) swap(a *state.Application, pub *state.Publication, recheck func() error) error {
+	actor := pub.Actor.Username
+	prior := *a
+	prior.Desired = *a.Active
+	held := prior
+	held.Maintenance = true
+	if err := h.db.Transition(actor, held, "maintenance-swap"); err != nil {
+		return err
+	}
+	if err := h.activate(actor, held, "hold"); err != nil {
+		return err
+	}
+	if err := terminate(prior.Process); err != nil {
+		return err
+	}
+	held.Active = nil
+	held.Process = state.Process{}
+	if err := h.db.Transition(actor, held, "swap-stopped"); err != nil {
+		return err
+	}
+	a.Process = state.Process{}
+	a.Active = nil
+	err := h.start(actor, a, pub, recheck)
+	if err == nil {
+		return h.activate(actor, *a, "start")
+	}
+	// Candidate never became active. Restore the prior settings with current grants.
+	prior.Active = nil
+	prior.Process = state.Process{}
+	if recoveryErr := h.start(actor, &prior, nil, nil); recoveryErr != nil {
+		h.db.Record(actor, "deployment.recovery-failed", a.Environment+"/"+a.Key)
+		return ErrStart
+	}
+	if recoveryErr := h.activate(actor, prior, "start"); recoveryErr != nil {
+		return recoveryErr
+	}
+	return err
+}
+
+func validateInputs(dir string, args []string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ErrConfiguration
+	}
+	defer root.Close()
+	found := false
+	for _, arg := range args {
+		file, ok := strings.CutPrefix(arg, "{release}/")
+		if !ok {
+			continue
+		}
+		entry, err := openFile(root, file)
+		if err != nil {
+			return ErrApproval
+		}
+		entry.Close()
+		found = true
+	}
+	if !found {
+		return ErrApproval
 	}
 	return nil
 }

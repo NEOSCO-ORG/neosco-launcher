@@ -187,6 +187,9 @@ type Artifact struct {
 	Kind          string `json:"kind"`
 	Compatibility struct {
 		Standalone bool `json:"standalone"`
+		Parallel   bool `json:"parallel"`
+		Minimum    int  `json:"minimumSchema"`
+		Maximum    int  `json:"maximumSchema"`
 	} `json:"compatibility"`
 	Component string `json:"component"`
 	Variant   string `json:"variant"`

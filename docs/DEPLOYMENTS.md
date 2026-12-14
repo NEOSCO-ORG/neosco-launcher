@@ -54,13 +54,21 @@ identifier derived from its full ref. Keep the human-readable ref for selection.
 
 ### Standalone site installation
 
-The implemented workflow requires `kind` set to `static`, a boolean
-`compatibility.standalone` set to true, and `source.id`, `source.ref` and
+Both `static` and `process` entries require `source.id`, `source.ref` and
 `source.commit` on the entry. Use a full lowercase Git commit hash. Stable
 releases require `refs/heads/main` and a non-prerelease version. Use `*` for
 both `os` and `arch` when the package works everywhere. Package the contents
-of the site with `index.html` at the archive root. Do not include private files.
-The console can inspect older entries without offering deployment.
+of a standalone site with `index.html` at the archive root. Do not include private files.
+Static entries require `compatibility.standalone` set to true.
+
+Process entries use the same standalone flag for programs without a database.
+Otherwise publish positive inclusive `minimumSchema` and `maximumSchema`
+integers inside `compatibility`. The operator supplies the data schema version
+and confirms connection setup for each operation, including rollback.
+Set `compatibility.parallel` to true only if concurrent instances are safe.
+A process package must contain each file named by a `{release}/` argument.
+The operator controls the executable, arguments and HTTP readiness path.
+See the [operator workflow](../README.md#deploy-a-process-package).
 
 ## Configuration and runtimes
 

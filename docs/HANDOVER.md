@@ -100,7 +100,7 @@ occupied port fallback. Native account permissions still need verification. No r
 Continue [Milestone 1](ROADMAP.md) with routing and shared secret delegation. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
-Database tooling and process release deployments remain pending.
+Database tooling remains pending.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),
 [operations](OPERATIONS.md) and [SecOps](SECOPS.md) plans aligned as behavior
@@ -193,7 +193,7 @@ Rollback checks a historical ID and the same release identity. Both paths
 require a currently authorized index entry and a successful download.
 The last three deployments are available. The launcher checks for index.html,
 retains older versioned assets and stores the active reference transactionally.
-This workflow supports only standalone static packages. Use the
+Static packages must be standalone. Use the
 [release contract](DEPLOYMENTS.md#release-index-contract) for metadata.
 
 Chromium uses an isolated HTTPS fixture to install two releases, fetch their
@@ -246,5 +246,20 @@ Schema 13 records named Windows Job Objects across restart. Stop verifies
 the process identity and membership in the recorded job. Existing processes
 started by older versions only have a leader identity. Windows tests exercise
 a descendant started after assignment. Assignment follows process creation,
-so children spawned before assignment may need separate cleanup. The local
-Linux build only cross-compiles this test. Check hosted Windows results.
+so children spawned before assignment may need separate cleanup. The hosted
+Windows checks passed at `dc70b03`.
+
+## Managed process releases
+
+The [release contract](DEPLOYMENTS.md#release-index-contract) now includes
+process artifacts. A global administrator supplies the runtime and readiness
+probe, checks database settings and approves each deployment. The data schema
+check relies on operator input. No database connection is opened by this check.
+After readiness the launcher rechecks all source grants and the release,
+then commits process identity and history together. A maintenance swap first
+holds the route. Failed startup attempts to restore the prior instance.
+An interruption during the stopped interval can require manual recovery.
+
+Local tests exercise real process launch from a synthetic HTTPS source,
+parallel cutover, incompatible rollback, failure recovery, downtime approval
+and a browser install with a local runtime. No live source or database was used.

@@ -57,7 +57,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
-	if c.Release != nil {
+	if c.Release != nil || c.Package != "" || c.ReleaseParallel {
 		return ErrConfiguration
 	}
 	if c.Kind == "process" {
@@ -103,13 +103,13 @@ func (h *Host) Change(actor, env, key, action string) error {
 		if a.Desired.Kind == "process" {
 			switch action {
 			case "start", "reload":
-				if action == "reload" && (a.Active == nil || !a.Active.Parallel || !a.Desired.Parallel || !alive(a.Process)) {
+				if action == "reload" && (a.Active == nil || !a.Active.CanOverlap() || !a.Desired.CanOverlap() || !alive(a.Process)) {
 					return ErrAction
 				}
 				if action == "start" && a.Active != nil || h.Address == "" {
 					return ErrAction
 				}
-				if err = h.start(actor, &a); err != nil {
+				if err = h.start(actor, &a, nil, nil); err != nil {
 					return err
 				}
 			case "stop":
@@ -168,36 +168,9 @@ func (h *Host) Change(actor, env, key, action string) error {
 				return err
 			}
 		}
-		h.routesMu.Lock()
-		prefix := a.Prefix()
-		prior := h.requests[prefix]
-		if a.Active == nil {
-			delete(h.routes, prefix)
-			delete(h.requests, prefix)
-		} else {
-			h.routes[prefix] = a
-			if a.Active.Kind == "process" && (action == "start" || action == "reload") {
-				h.requests[prefix] = new(sync.WaitGroup)
-			}
-		}
-		h.routesMu.Unlock()
-		if action == "reload" && a.Active.Kind == "process" {
-			if prior != nil {
-				drained := make(chan struct{})
-				go func() { prior.Wait(); close(drained) }()
-				select {
-				case <-drained:
-				case <-time.After(3 * time.Second):
-				}
-			}
-			if err = h.reconcile(a); err != nil {
-				h.db.Record(actor, "process.cleanup-pending", a.Environment+"/"+a.Key)
-				return ErrCleanup
-			}
-		}
-
-		return nil
+		return h.activate(actor, a, action)
 	}
+
 	return state.ErrMissing
 }
 
@@ -417,5 +390,37 @@ func validatePublic(c state.Config) error {
 			return ErrConfiguration
 		}
 	}
+	return nil
+}
+
+func (h *Host) activate(actor string, a state.Application, action string) error {
+	h.routesMu.Lock()
+	prefix := a.Prefix()
+	prior := h.requests[prefix]
+	if a.Active == nil {
+		delete(h.routes, prefix)
+		delete(h.requests, prefix)
+	} else {
+		h.routes[prefix] = a
+		if a.Active.Kind == "process" && (action == "start" || action == "reload") {
+			h.requests[prefix] = new(sync.WaitGroup)
+		}
+	}
+	h.routesMu.Unlock()
+	if action == "reload" && a.Active.Kind == "process" {
+		if prior != nil {
+			drained := make(chan struct{})
+			go func() { prior.Wait(); close(drained) }()
+			select {
+			case <-drained:
+			case <-time.After(3 * time.Second):
+			}
+		}
+		if err := h.reconcile(a); err != nil {
+			h.db.Record(actor, "process.cleanup-pending", a.Environment+"/"+a.Key)
+			return ErrCleanup
+		}
+	}
+
 	return nil
 }

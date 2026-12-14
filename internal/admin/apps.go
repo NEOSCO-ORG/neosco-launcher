@@ -40,7 +40,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	for _, a := range apps {
 		appRoute := s.host.Route(env, a.Key)
 		row := map[string]any{"route": appRoute, "key": a.Key, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": s.host.Healthy(a), "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
-		row["parallel"] = a.Active != nil && a.Active.Parallel && a.Desired.Parallel
+		row["parallel"] = a.Active != nil && a.Active.CanOverlap() && a.Desired.CanOverlap()
 		if a.Desired.Release != nil {
 			row["version"] = a.Desired.Release.Version
 		}
@@ -184,9 +184,9 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 	if err != nil {
 		s.db.Record(v.user, "deployment.failed", env+"/"+req.App)
 		switch err {
-		case state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
+		case hosting.ErrDowntime, hosting.ErrSchema, state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
 			fail(w, 422, "package", err.Error())
-		case hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
+		case hosting.ErrCleanup, hosting.ErrStart, hosting.ErrIdentity, hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
 			appError(w, err)
 		default:
 			sourceError(w, err)

@@ -21,13 +21,33 @@ export type HistoryEntry = {
   installed: string;
   release?: Approval;
 };
-type Target = { key: string; kind: string; desired?: { release?: Approval } };
+export type Compatibility = {
+  standalone?: boolean;
+  parallel?: boolean;
+  minimumSchema?: number;
+  maximumSchema?: number;
+};
+type Target = {
+  key: string;
+  kind: string;
+  running: boolean;
+  parallel: boolean;
+  desired?: {
+    release?: Approval;
+    args?: string[];
+    path: string;
+    health?: string;
+  };
+};
 export function Deployment({
   session,
   env,
   release,
   app,
   rollback,
+  kind,
+  compatibility,
+  apply,
   available = [],
 }: {
   session: Session;
@@ -35,6 +55,9 @@ export function Deployment({
   release: Approval;
   app?: string;
   rollback?: number;
+  kind: string;
+  compatibility?: Compatibility;
+  apply?: boolean;
   available?: string[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -44,11 +67,11 @@ export function Deployment({
   const targets = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () => api<{ apps: Target[] }>(base + "/apps"),
-    enabled: open && !app,
+    enabled: open,
   });
-  const binding = app
-    ? release
-    : targets.data?.apps.find((a) => a.key === existing)?.desired?.release;
+  const processRelease = kind === "process";
+  const target = targets.data?.apps.find((a) => a.key === existing);
+  const binding = app ? release : target?.desired?.release;
   const deploy = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -59,7 +82,10 @@ export function Deployment({
             ? (binding.required ?? [])
             : form.getAll("required"),
           app: existing || form.get("app"),
-          create: !existing,
+          create: !existing && !processRelease,
+          downtime: form.has("downtime"),
+          databaseReady: form.has("databaseReady"),
+          schema: Number(form.get("schema")),
           rollback: rollback ?? 0,
           spa: form.has("spa"),
           api: form.get("api") ?? "",
@@ -71,11 +97,13 @@ export function Deployment({
       await queries.invalidateQueries({ queryKey: ["apps", env.key] });
     },
   });
-  const action = rollback
-    ? "Roll back"
-    : app
-      ? "Start release"
-      : "Review deployment";
+  const action = apply
+    ? "Apply changes"
+    : rollback
+      ? "Roll back"
+      : app
+        ? "Start release"
+        : "Review deployment";
   return (
     <>
       <button
@@ -130,13 +158,23 @@ export function Deployment({
           {!app ? (
             <label>
               Destination
-              <select value={existing} onChange={(e) => select(e.target.value)}>
-                <option value="">New site</option>
+              <select
+                required={processRelease}
+                value={existing}
+                onChange={(e) => select(e.target.value)}
+              >
+                <option value="">
+                  {processRelease ? "Select a configured process" : "New site"}
+                </option>
                 {targets.data?.apps
                   .filter((a) => {
                     const r = a.desired?.release;
                     return (
-                      a.kind === "static" &&
+                      a.kind === kind &&
+                      (!processRelease ||
+                        a.desired?.args?.some((arg) =>
+                          arg.startsWith("{release}/"),
+                        )) &&
                       (!r ||
                         (r.source === release.source &&
                           r.repository === release.repository &&
@@ -176,7 +214,66 @@ export function Deployment({
               </fieldset>
             )
           )}
-          {!existing ? (
+          {processRelease ? (
+            <fieldset key={existing}>
+              <legend>Process checks</legend>
+              {!existing ? (
+                <p>
+                  First add an HTTP process with a trusted executable and an
+                  argument such as <code>{"{release}/server.js"}</code>.
+                </p>
+              ) : (
+                <>
+                  <code>
+                    {target?.desired?.path} {target?.desired?.args?.join(" ")}
+                  </code>
+                  <p>Readiness path · {target?.desired?.health}</p>
+                  {!compatibility?.standalone && (
+                    <>
+                      <label>
+                        Current database schema version
+                        <input
+                          type="number"
+                          name="schema"
+                          min={compatibility?.minimumSchema || 1}
+                          max={compatibility?.maximumSchema || undefined}
+                          required={!!compatibility}
+                        />
+                      </label>
+                      {compatibility ? (
+                        <p>
+                          Supported versions · {compatibility.minimumSchema} to{" "}
+                          {compatibility.maximumSchema}
+                        </p>
+                      ) : (
+                        <p>Leave blank for standalone releases.</p>
+                      )}
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          name="databaseReady"
+                          required={!!compatibility}
+                        />
+                        I verified the connection and schema for this
+                        environment
+                      </label>
+                    </>
+                  )}
+                  {target?.running &&
+                    (!target.parallel || !compatibility?.parallel) && (
+                      <label className="toggle">
+                        <input type="checkbox" name="downtime" />
+                        Allow downtime if this update needs a maintenance swap
+                      </label>
+                    )}
+                </>
+              )}
+              <p className="hint">
+                Only deploy trusted code. It runs as the launcher user with
+                assigned secrets. The launcher does not inspect the database.
+              </p>
+            </fieldset>
+          ) : !existing ? (
             <>
               <label>
                 Application key
@@ -194,17 +291,24 @@ export function Deployment({
           ) : (
             <p>This switches the selected site after verification.</p>
           )}
-          <p className="hint">
-            Only deploy trusted standalone sites. This action publishes the
-            selected files and leaves databases unchanged.
-          </p>
+          {!processRelease && (
+            <p className="hint">
+              Only deploy trusted standalone sites. This action publishes the
+              selected files and leaves databases unchanged.
+            </p>
+          )}
           <Feedback error={deploy.error ?? targets.error} />
-          <button className="primary" disabled={deploy.isPending}>
+          <button
+            className="primary"
+            disabled={deploy.isPending || (processRelease && !target)}
+          >
             {deploy.isPending
               ? "Verifying package…"
               : rollback
                 ? "Confirm rollback"
-                : "Deploy site"}
+                : processRelease
+                  ? "Deploy process"
+                  : "Deploy site"}
           </button>
         </form>
       </dialog>

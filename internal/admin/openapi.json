@@ -1151,7 +1151,7 @@
     },
     "/environments/{key}/deploy": {
       "post": {
-        "summary": "Deploy an approved standalone static release or roll back as a global administrator",
+        "summary": "Deploy or roll back an approved site or process release as a global administrator",
         "parameters": [
           {
             "name": "key",
@@ -1235,6 +1235,18 @@
                     "uniqueItems": true,
                     "maxItems": 31,
                     "description": "Additional repository keys that must agree on this exact release."
+                  },
+                  "downtime": {
+                    "type": "boolean",
+                    "description": "Allow a maintenance swap if parallel operation is unsafe."
+                  },
+                  "databaseReady": {
+                    "type": "boolean",
+                    "description": "Operator verified the target connection and data schema."
+                  },
+                  "schema": {
+                    "type": "integer",
+                    "description": "Operator-supplied data schema version."
                   }
                 },
                 "required": [
@@ -1495,6 +1507,14 @@
           },
           "parallel": {
             "type": "boolean"
+          },
+          "package": {
+            "type": "string",
+            "readOnly": true
+          },
+          "releaseParallel": {
+            "type": "boolean",
+            "readOnly": true
           }
         },
         "additionalProperties": false,
@@ -1668,6 +1688,15 @@
                   "properties": {
                     "standalone": {
                       "type": "boolean"
+                    },
+                    "parallel": {
+                      "type": "boolean"
+                    },
+                    "minimumSchema": {
+                      "type": "integer"
+                    },
+                    "maximumSchema": {
+                      "type": "integer"
                     }
                   }
                 }

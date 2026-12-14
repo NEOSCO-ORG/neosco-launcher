@@ -18,9 +18,8 @@ attempts and access boundaries for synthetic repositories.
 **Remaining work**
 
 1. Add shared secret delegation and protected files.
-2. Extend process supervision with Windows process-tree control.
-3. Add ACME and dedicated ports.
-4. Verify catalog discovery against a live read-only installation.
+2. Add ACME and dedicated ports.
+3. Verify catalog discovery against a live read-only installation.
 
 **Exit test.** In an offline browser, complete setup, start a local app, reach
 it through the proxy, inspect a log, restart the engine and stop the app.
@@ -28,9 +27,9 @@ Prove a single-app environment works without a registry or staging snapshot.
 
 ## 2. Deploy a release and recover from failure
 
-Standalone site packages support verified deployment and rollback. The suite
+Sites and process packages support verified deployment and rollback. The suite
 covers shared grants, conflicting digests, interrupted process reloads and
-traffic through cutover. Complete [managed process deployment](DEPLOYMENTS.md), runtimes,
+traffic through cutover. Complete runtime management,
 maintenance, backups, the query console, dependency ordering and configuration
 transfer. Use a disposable test database for restore tests.
 

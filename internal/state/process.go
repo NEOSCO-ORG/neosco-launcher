@@ -40,14 +40,23 @@ func (s *Store) ClearPending(actor string, a Application, action string) error {
 
 // SwitchProcess atomically changes which process is routed and which one
 // should be retired if the launcher exits before completing the drain.
-func (s *Store) SwitchProcess(actor string, a Application, old Process) error {
+func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Publication) error {
 	active, err := json.Marshal(a.Active)
 	if err != nil {
 		return err
 	}
-	return s.change(actor, "process.switch", a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
+	action := "process.switch"
+	if pub != nil {
+		action = "deployment." + pub.Action
+	}
+	return s.change(actor, action, a.Environment+"/"+a.Key, func(tx *sql.Tx) error {
+		if pub != nil {
+			if err := publish(tx, pub.Actor, a, pub.Source, string(active), false); err != nil {
+				return err
+			}
+		}
 		p := a.Process
-		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=? WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Environment, a.Key, old.PID, a.AppliedRevision)
+		res, err := tx.Exec("UPDATE applications SET active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=? WHERE environment=? AND key=? AND pid=? AND secret_revision=?", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, a.Environment, a.Key, old.PID, a.AppliedRevision)
 		if err != nil {
 			return err
 		}

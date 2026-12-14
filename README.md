@@ -4,8 +4,8 @@ Neosco Launcher is a self-hosted console for independent application environment
 The first development build supports local administrator setup, sign-in, creating
 environments, assigning roles to users and reviewing the audit log. You can also serve
 static applications and HTTP processes, inspect health and enable maintenance.
-Verified standalone sites support explicit deployment and rollback. Managed
-process releases, remote access and installers remain on the roadmap.
+Verified sites and HTTP processes support explicit deployment and rollback.
+Remote access and installers remain on the roadmap.
 
 ## Run locally
 
@@ -145,6 +145,26 @@ releases in additional repositories. Every required copy must remain readable
 and match the approved release, including its checksum. Global administrators can reopen **Deployment
 history** to roll back to a listed release. A rollback rechecks access and
 downloads the approved bytes again. It never restores a database.
+
+### Deploy a process package
+
+Create a stopped **HTTP process** first. Choose a trusted local runtime such
+as an absolute path to Node.js. Give it a package entry point as a separate
+argument, for example `{release}/server.js`. Set its readiness path and assign
+the database connection or other secrets it needs. The runtime executes
+package code as the launcher user. Only install releases from trusted publishers.
+
+In **Review deployment**, select that process. For a database-dependent
+release, confirm the connection and enter the current schema version. The
+launcher compares your answer with the publisher's supported range. It does
+not connect to the database or perform migrations. The application itself
+may change data. Check your backup before proceeding.
+
+Overlapping instances require permission in the process settings and both
+releases. Otherwise the launcher requires explicit downtime approval. A failed
+maintenance swap attempts to restart the previous version with current secrets.
+If recovery fails the route stays in maintenance. Use **Start release** or
+**Apply changes** to verify and run a managed package again.
 
 ## Development checks
 

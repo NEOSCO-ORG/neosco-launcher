@@ -185,6 +185,15 @@ test("embedded console runs offline, protects setup and persists the environment
         service.getByText("fixture is ready undefined"),
       ).toBeVisible();
 
+      await page.getByRole("button", { name: "New application" }).click();
+      await editor.getByLabel("Application key").fill("managed");
+      await editor.getByLabel("Application type").selectOption("process");
+      await editor.getByLabel("Executable").fill(process.execPath);
+      await editor.getByLabel("Arguments").fill("{release}/server.cjs");
+      await editor.getByRole("button", { name: "Create application" }).click();
+      await expect(
+        page.getByText("Deploy from Release sources", { exact: true }),
+      ).toBeVisible();
       await page.getByRole("button", { name: "Release sources" }).click();
       await expect(page.getByText("No sources connected")).toBeVisible();
       await page.getByRole("button", { name: "Add release source" }).click();
@@ -224,9 +233,32 @@ test("embedded console runs offline, protects setup and persists the environment
         );
       }
       await page
+        .getByRole("button", { name: "Review deployment" })
+        .nth(2)
+        .click();
+      await editor.getByLabel("Destination").selectOption("managed");
+      await editor.getByLabel("Current database schema version").fill("3");
+      await editor.getByLabel("I verified the connection").check();
+      await editor.getByRole("button", { name: "Deploy process" }).click();
+      await expect(page.getByText("Deployed 2.0.0")).toBeVisible();
+      expect(
+        await (
+          await page.request.get(deployed.replace("/package/", "/managed/"))
+        ).text(),
+      ).toBe("package ready");
+      await page
         .getByRole("button", { name: "Applications", exact: true })
         .click();
-      await page.getByText("Deployment history").click();
+      const managed = page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: /managed/ }) });
+      await managed.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect(managed.getByText("Stopped", { exact: true })).toBeVisible();
+      await page
+        .getByRole("article")
+        .filter({ has: page.getByRole("heading", { name: /package/ }) })
+        .getByText("Deployment history")
+        .click();
       await page.getByRole("button", { name: "Roll back" }).click();
       await page.getByRole("button", { name: "Confirm rollback" }).click();
       await expect(

@@ -256,7 +256,9 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               </label>
               <p className="hint">
                 Runs as the launcher user. Use HOST and PORT or pass {"{port}"}{" "}
-                in an argument. Do not include secrets.
+                in an argument. For a package, supply an argument like{" "}
+                <code>{"{release}/server.js"}</code> and deploy from Release
+                sources. Do not include secrets.
               </p>
               <label>
                 Health path
@@ -532,9 +534,21 @@ function Item({
         {canControl &&
           (app.running ? (
             <>
-              {(app.kind === "static" || app.parallel) &&
-                app.pending &&
-                change("reload", "Reload")}
+              {app.pending &&
+                (app.version
+                  ? session.global &&
+                    app.desired?.release && (
+                      <Deployment
+                        kind={app.kind}
+                        session={session}
+                        env={env}
+                        app={app.key}
+                        release={app.desired.release}
+                        apply
+                      />
+                    )
+                  : (app.kind === "static" || app.parallel) &&
+                    change("reload", "Reload"))}
               {app.maintenance
                 ? change("resume", "Resume")
                 : change("hold", "Maintenance")}
@@ -544,12 +558,15 @@ function Item({
             session.global &&
             app.desired?.release && (
               <Deployment
+                kind={app.kind}
                 env={env}
                 session={session}
                 release={app.desired.release}
                 app={app.key}
               />
             )
+          ) : app.desired?.args?.some((arg) => arg.includes("{release}")) ? (
+            <span>Deploy from Release sources</span>
           ) : (
             change("start", "Start")
           ))}
@@ -570,12 +587,13 @@ function Item({
           {app.history.map((entry, i) => (
             <div key={entry.id} className="release">
               <strong>
-                {entry.release?.version ?? "Local site"} · {entry.actor}
+                {entry.release?.version ?? "Local application"} · {entry.actor}
               </strong>
               <small>{entry.installed} UTC</small>
               <code>{entry.release?.sha256}</code>
               {i > 0 && entry.release && (
                 <Deployment
+                  kind={app.kind}
                   session={session}
                   env={env}
                   app={app.key}

@@ -51,6 +51,28 @@ export async function sourceFixture(dir: string) {
       compatibility: { standalone: true },
     });
   }
+  await writeFile(
+    join(dir, "server.cjs"),
+    'require("node:http").createServer((req,res)=>res.end("package ready")).listen(+process.env.PORT,process.env.HOST)',
+  );
+  const payload = execFileSync("tar", ["-czf", "-", "-C", dir, "server.cjs"]);
+  const path = "objects/server.tar.gz";
+  packages.set(path, payload);
+  artifacts.push({
+    ...artifacts[0]!,
+    kind: "process",
+    component: "server",
+    version: "2.0.0",
+    size: payload.length,
+    sha256: createHash("sha256").update(payload).digest("hex"),
+    path,
+    compatibility: {
+      standalone: false,
+      minimumSchema: 2,
+      maximumSchema: 4,
+      parallel: false,
+    },
+  });
   const index = JSON.stringify({
     schemaVersion: 1,
     channel: "stable",
