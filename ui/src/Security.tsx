@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
@@ -123,6 +123,69 @@ export function Security({ session }: { session: Session }) {
           )}
         </form>
       )}
+      {session.global && <AdminAccess session={session} />}
     </>
+  );
+}
+
+type Allowlist = { addresses: string[] };
+function AdminAccess({ session }: { session: Session }) {
+  const view = useQuery({
+    queryKey: ["admin-access"],
+    queryFn: () => api<Allowlist>("access/allowlist"),
+  });
+  const save = useMutation({
+    mutationFn: (addresses: string[]) =>
+      api("access/allowlist", { addresses }, session.csrf),
+    onSuccess: async () => {
+      await view.refetch();
+    },
+  });
+  return (
+    <section className="site">
+      <div className="titlebar">
+        <h2>Admin IP allowlist</h2>
+      </div>
+      <p>
+        Only these client addresses may reach the local management listener.
+        Requests are checked before Host and Origin validation.
+      </p>
+      <Feedback error={view.error ?? save.error} />
+      {view.data && (
+        <form
+          key={view.data.addresses.join("\n")}
+          onChange={() => save.reset()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const text = String(
+              new FormData(e.currentTarget).get("addresses") ?? "",
+            );
+            save.mutate(
+              text
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter(Boolean),
+            );
+          }}
+        >
+          <label>
+            Allowed admin addresses
+            <textarea
+              name="addresses"
+              rows={4}
+              required
+              defaultValue={view.data.addresses.join("\n")}
+            />
+          </label>
+          <p className="hint">
+            One IP address or CIDR prefix per line, up to 64 entries. Keep
+            loopback in the list if you use the local console. Removing the
+            address you are using takes effect immediately.
+          </p>
+          <button disabled={save.isPending}>Save allowlist</button>
+          {save.isSuccess && <small role="status">Allowlist saved</small>}
+        </form>
+      )}
+    </section>
   );
 }

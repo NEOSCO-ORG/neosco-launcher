@@ -1,0 +1,1 @@
+ALTER TABLE settings ADD COLUMN admin_allow TEXT NOT NULL DEFAULT '127.0.0.1/32 ::1/128';

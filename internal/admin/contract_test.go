@@ -17,7 +17,9 @@ func TestPublishedContract(t *testing.T) {
 	}
 	s.WithHost(h)
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", "http://"+host+Base+"openapi.json", nil))
+	r := httptest.NewRequest("GET", "http://"+host+Base+"openapi.json", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	s.ServeHTTP(w, r)
 	var spec struct {
 		OpenAPI string
 		Paths   map[string]map[string]json.RawMessage

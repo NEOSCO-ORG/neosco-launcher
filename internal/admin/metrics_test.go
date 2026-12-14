@@ -62,6 +62,7 @@ func TestMetricsScopeAndRedaction(t *testing.T) {
 	scrape := func(token string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest("GET", "http://"+host+Base+"metrics", nil)
+		r.RemoteAddr = "127.0.0.1:12345"
 		r.Header.Set("Cookie", owner)
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)

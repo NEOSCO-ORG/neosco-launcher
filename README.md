@@ -955,3 +955,12 @@ application card and in portable environment exports and imports. The name is
 presentation-only: the internal key, public route, ports, permissions, secret
 references and deployment history remain unchanged. Leave the field empty to
 clear it.
+
+### Restrict local administration by address
+
+Global administrators can edit **Security → Admin IP allowlist**. Enter one IP
+address or CIDR prefix per line, up to 64 entries. The default permits
+`127.0.0.1/32` and `::1/128`. Every management request is checked against the
+current list before Host and Origin validation; removing the address currently
+in use locks that client out immediately. Changes are audited as
+`access.configure`.

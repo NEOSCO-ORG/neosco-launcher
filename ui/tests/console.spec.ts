@@ -870,6 +870,14 @@ test("embedded console runs offline, protects setup and persists the environment
       spare = await page.locator(".recovery code").nth(1).innerText();
       const oneTime = await page.locator(".recovery code").first().innerText();
       await page.getByRole("button", { name: "I saved my codes" }).click();
+      await expect(page.getByLabel("Allowed admin addresses")).toHaveValue(
+        /127\.0\.0\.1\/32/,
+      );
+      await page
+        .getByLabel("Allowed admin addresses")
+        .fill("127.0.0.1/32\n::1/128\n192.0.2.50/32");
+      await page.getByRole("button", { name: "Save allowlist" }).click();
+      await expect(page.getByText("Allowlist saved")).toBeVisible();
       await page.getByRole("button", { name: "Sign out" }).click();
       await page.getByLabel("Username").fill("alex");
       await page.getByLabel("Password", { exact: true }).fill(password);

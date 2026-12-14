@@ -44,6 +44,7 @@ func request(t *testing.T, s *Server, endpoint, body, cookie, csrf string, want 
 		method = "POST"
 	}
 	r := httptest.NewRequest(method, "http://"+host+api+endpoint, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:12345"
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "http://"+host)
 	r.Header.Set("Cookie", cookie)
@@ -109,6 +110,7 @@ func TestRejectForeignRequests(t *testing.T) {
 		{host, "http://other.invalid"}, {host, ""}, {"other.invalid", "http://" + host},
 	} {
 		r := httptest.NewRequest("POST", "http://"+tc.host+api+"setup", nil)
+		r.RemoteAddr = "127.0.0.1:12345"
 		r.Header.Set("Origin", tc.origin)
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -133,7 +135,9 @@ func TestReadinessAndCachePolicy(t *testing.T) {
 	s, code := newServer(t)
 	for _, path := range []string{Base, Base + "readyz"} {
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest("GET", "http://"+host+path, nil))
+		r := httptest.NewRequest("GET", "http://"+host+path, nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		s.ServeHTTP(w, r)
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), code) {
 			t.Fatal("unsafe response for", path)
 		}

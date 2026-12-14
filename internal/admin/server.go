@@ -11,12 +11,15 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"net/netip"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -131,6 +134,8 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("POST "+api+"status", s.global(s.status))
 	s.handleAPI("GET "+api+"logging", s.global(s.launcherLogging))
 	s.handleAPI("POST "+api+"logging", s.global(s.launcherLogging))
+	s.handleAPI("GET "+api+"access/allowlist", s.global(s.adminAccess))
+	s.handleAPI("POST "+api+"access/allowlist", s.global(s.adminAccess))
 	return s, nil
 }
 
@@ -140,6 +145,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
+	remoteHost := r.RemoteAddr
+	if host, _, splitErr := net.SplitHostPort(r.RemoteAddr); splitErr == nil {
+		remoteHost = host
+	}
+	address, err := netip.ParseAddr(remoteHost)
+	allowed := false
+	if err == nil {
+		allowed, err = s.db.AdminAllows(address)
+	}
+	if err != nil || !allowed {
+		fail(w, 403, "address", "This client address is not allowed for local administration.")
+		return
+	}
 	if r.Host != s.addr {
 		fail(w, 403, "host", "Use the local address shown by the launcher.")
 		return

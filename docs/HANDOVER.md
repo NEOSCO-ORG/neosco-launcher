@@ -943,3 +943,15 @@ the name for authorized viewers, cards show it separately from the stable key
 heading, and portable export/import validates and preserves it. Tests cover
 validation, persistence, listing, audit, role checks, clearing, transfer round
 trips and the browser form.
+
+## Admin IP allowlist
+
+Schema 40 adds a persisted admin allowlist defaulting to IPv4 and IPv6
+loopback. GET and POST `access/allowlist` are global-administrator operations;
+entries must be IP addresses or canonical CIDR prefixes, are normalized and
+deduplicated, and are limited to 1–64 entries. The admin server checks the
+connection peer address before Host and Origin checks on every request.
+Invalid or empty lists are rejected, and changes are audited as
+`access.configure`. Tests cover defaults, normalization, invalid entries,
+authorization, enforcement for allowed and denied peers, lockout behavior and
+the browser form.
