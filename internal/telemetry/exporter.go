@@ -28,6 +28,7 @@ type Settings struct {
 	Token       string `json:"token"`
 	Sample      int    `json:"sample"`
 	TrustParent bool   `json:"trustParent"`
+	Inject      bool   `json:"injectApps"`
 	Level       string `json:"level"`
 }
 
@@ -42,6 +43,7 @@ type Status struct {
 	Dropped     uint64 `json:"dropped"`
 	Sample      int    `json:"sample"`
 	TrustParent bool   `json:"trustParent"`
+	Inject      bool   `json:"injectApps"`
 	Level       string `json:"level"`
 	LastAttempt int64  `json:"lastAttempt"`
 }
@@ -81,9 +83,35 @@ func (e *Exporter) apply(c *Settings) {
 	if c != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		e.current = &session{*c, ctx, cancel}
-		e.status = Status{Enabled: true, State: "pending", Sample: c.Sample, TrustParent: c.TrustParent, Level: c.Level}
+		e.status = Status{Enabled: true, State: "pending", Sample: c.Sample, TrustParent: c.TrustParent, Inject: c.Inject, Level: c.Level}
 	}
 }
+
+// ProcessEnv returns optional OpenTelemetry variables for an application
+// process and the credential value that must be redacted from its logs.
+func (e *Exporter) ProcessEnv(env, app string) ([]string, string) {
+	if !stableKey.MatchString(env) || !stableKey.MatchString(app) {
+		return nil, ""
+	}
+	e.mu.Lock()
+	current := e.current
+	e.mu.Unlock()
+	if current == nil || !current.config.Inject {
+		return nil, ""
+	}
+	endpoint := strings.TrimRight(current.config.Endpoint, "/")
+	vars := []string{
+		"OTEL_SERVICE_NAME=neosco-" + env + "-" + app,
+		"OTEL_EXPORTER_OTLP_ENDPOINT=" + endpoint,
+		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
+		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=neosco-launcher,deployment.environment=" + env,
+	}
+	if current.config.Token != "" {
+		vars = append(vars, "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20"+url.PathEscape(current.config.Token))
+	}
+	return vars, current.config.Token
+}
+
 func (e *Exporter) Load(db *state.Store) {
 	e.edit.Lock()
 	defer e.edit.Unlock()

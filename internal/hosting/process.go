@@ -227,6 +227,10 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 	for _, value := range secrets {
 		values = append(values, value)
 	}
+	otelVars, otelSecret := h.Telemetry.ProcessEnv(a.Environment, a.Key)
+	if otelSecret != "" {
+		values = append(values, otelSecret)
+	}
 	files, err := h.db.FileVariables(a.Environment, a.Key)
 	if err != nil {
 		return err
@@ -273,6 +277,12 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 	for _, name := range []string{"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"} {
 		if value, ok := os.LookupEnv(name); ok {
 			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
+	for _, entry := range otelVars {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, overridden := secrets[name]; !overridden {
+			cmd.Env = append(cmd.Env, entry)
 		}
 	}
 	for name, value := range secrets {

@@ -9,6 +9,7 @@ type Status = {
   sample: number;
   level: string;
   trustParent: boolean;
+  injectApps: boolean;
   lastAttempt: number;
   dropped: number;
 };
@@ -35,6 +36,7 @@ export function Telemetry({ session }: { session: Session }) {
                 level: input.get("level"),
                 sample: Number(input.get("sample")),
                 trustParent: input.has("trustParent"),
+                injectApps: input.has("injectApps"),
               },
             }
           : { action: "disable" },
@@ -66,7 +68,8 @@ export function Telemetry({ session }: { session: Session }) {
                 Sample {data.sample}% · Log level {data.level} ·{" "}
                 {data.trustParent
                   ? "Incoming trace IDs trusted"
-                  : "New trace IDs"}
+                  : "New trace IDs"}{" "}
+                · Process injection {data.injectApps ? "on" : "off"}
               </span>
               <span>
                 {data.lastAttempt
@@ -78,9 +81,13 @@ export function Telemetry({ session }: { session: Session }) {
             </div>
           )}
           <form
-            key={[data.enabled, data.sample, data.level, data.trustParent].join(
-              "-",
-            )}
+            key={[
+              data.enabled,
+              data.sample,
+              data.level,
+              data.trustParent,
+              data.injectApps,
+            ].join("-")}
             ref={form}
             onSubmit={(e) => {
               e.preventDefault();
@@ -145,6 +152,14 @@ export function Telemetry({ session }: { session: Session }) {
                 defaultChecked={data.trustParent}
               />
               Trust incoming trace IDs
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="injectApps"
+                defaultChecked={data.injectApps}
+              />
+              Inject OpenTelemetry variables into processes
             </label>
             <p className="hint">
               Enable trust only when a trusted gateway controls incoming trace

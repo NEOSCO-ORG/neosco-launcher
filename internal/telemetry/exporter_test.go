@@ -185,3 +185,40 @@ func TestCollectorFailureDoesNotBlockRequests(t *testing.T) {
 		t.Fatal("stale exporter changed state")
 	}
 }
+
+func TestProcessTelemetryEnvironment(t *testing.T) {
+	var e Exporter
+	c := Settings{Endpoint: "https://collector.example.test/", Token: "collector-token", Sample: 25, Level: "info", Inject: true}
+	e.apply(&c)
+	vars, secret := e.ProcessEnv("lab", "api")
+	if secret != "collector-token" || len(vars) != 5 {
+		t.Fatal("process environment", vars, secret)
+	}
+	joined := strings.Join(vars, "\n")
+	for _, part := range []string{
+		"OTEL_SERVICE_NAME=neosco-lab-api",
+		"OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.test",
+		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
+		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=neosco-launcher,deployment.environment=lab",
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20collector-token",
+	} {
+		if !strings.Contains(joined, part) {
+			t.Fatal("missing process variable", part, joined)
+		}
+	}
+	if !e.Status().Inject {
+		t.Fatal("inject not reported")
+	}
+	if vars, _ := e.ProcessEnv("Lab", "api"); vars != nil {
+		t.Fatal("unsafe keys accepted")
+	}
+	c.Inject = false
+	e.apply(&c)
+	if vars, secret := e.ProcessEnv("lab", "api"); vars != nil || secret != "" {
+		t.Fatal("injection without opt-in")
+	}
+	e.apply(nil)
+	if vars, _ := e.ProcessEnv("lab", "api"); vars != nil {
+		t.Fatal("injection while disabled")
+	}
+}

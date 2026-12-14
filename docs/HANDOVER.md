@@ -969,3 +969,14 @@ administrator, and redirects to the management root without the token. Reuse,
 expiry, setup-incomplete, disabled administrators and capacity limits are
 covered by tests along with cookie attributes, runtime file permissions,
 credential non-disclosure and the CLI exchange flow.
+
+## Process telemetry injection
+
+OpenTelemetry settings add an opt-in `injectApps` flag. When enabled, the
+exporter supplies `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_RESOURCE_ATTRIBUTES` and an
+encoded `OTEL_EXPORTER_OTLP_HEADERS` bearer token for newly launched process
+applications. Explicit process secrets with matching names win, the token is
+added to log redaction values, and status responses never expose the endpoint
+or token. Tests cover opt-in gating, key validation, generated variables,
+redaction of the credential in captured process output and the browser form.

@@ -4186,6 +4186,10 @@
                     },
                     "lastAttempt": {
                       "type": "integer"
+                    },
+                    "injectApps": {
+                      "type": "boolean",
+                      "description": "Optionally inject OTEL_EXPORTER_OTLP_* variables into managed processes."
                     }
                   }
                 }
@@ -4266,6 +4270,10 @@
                           "info",
                           "error"
                         ]
+                      },
+                      "injectApps": {
+                        "type": "boolean",
+                        "description": "Optionally inject OTEL_EXPORTER_OTLP_* variables into managed processes."
                       }
                     }
                   }
@@ -4305,6 +4313,10 @@
                     },
                     "lastAttempt": {
                       "type": "integer"
+                    },
+                    "injectApps": {
+                      "type": "boolean",
+                      "description": "Optionally inject OTEL_EXPORTER_OTLP_* variables into managed processes."
                     }
                   }
                 }

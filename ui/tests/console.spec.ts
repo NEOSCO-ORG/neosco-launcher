@@ -796,10 +796,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Metrics", exact: true }).click();
       await page.getByLabel("Collector base URL").fill(source.url);
       await page.getByLabel("Collector bearer token").fill(randomUUID());
+      await page
+        .getByLabel("Inject OpenTelemetry variables into processes")
+        .check();
       await page.getByRole("button", { name: "Enable export" }).click();
       await expect(
         page.getByRole("button", { name: "Replace collector" }),
       ).toBeVisible();
+      await expect(page.getByText(/Process injection on/)).toBeVisible();
       await expect(page.getByLabel("Collector bearer token")).toHaveValue("");
       page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Disable export" }).click();

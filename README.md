@@ -982,3 +982,15 @@ browser session, removes the token from the address by redirecting to
 URL, logs or command output. The API endpoint `POST /api/v1/login-link` with
 header `X-Neosco-Local-Token` returns the same link for a desktop shell. Invalid
 credentials are rate-limited and audited as `login-link.rejected`.
+
+### Inject telemetry into application processes
+
+When OpenTelemetry export is enabled, check **Inject OpenTelemetry variables
+into processes** to pass `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_RESOURCE_ATTRIBUTES` and,
+when configured, an `OTEL_EXPORTER_OTLP_HEADERS` bearer value to newly started
+managed processes. Each process receives its own environment and application
+names. Explicit process secrets with the same variable name take precedence.
+The collector token is added to the process log redaction values and is not
+shown in status views. Changing telemetry settings affects the next process
+start; running processes are not restarted automatically.
