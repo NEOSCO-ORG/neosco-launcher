@@ -235,11 +235,9 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await (await page.request.get(deployed)).text()).toBe(
         "verified 1.0.0",
       );
-      const siteCard = page
-        .getByRole("article")
-        .filter({
-          has: page.getByRole("heading", { name: "site", exact: true }),
-        });
+      const siteCard = page.getByRole("article").filter({
+        has: page.getByRole("heading", { name: "site", exact: true }),
+      });
       await siteCard
         .getByRole("button", { name: "Route", exact: true })
         .click();
