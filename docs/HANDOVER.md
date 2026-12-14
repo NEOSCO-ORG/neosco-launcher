@@ -980,3 +980,35 @@ applications. Explicit process secrets with matching names win, the token is
 added to log redaction values, and status responses never expose the endpoint
 or token. Tests cover opt-in gating, key validation, generated variables,
 redaction of the credential in captured process output and the browser form.
+
+## Signed launcher updates
+
+Schema 41 stores the HTTPS update metadata URL (default empty) and check
+interval (0–720 hours, default 24; zero disables scheduled checks). Global
+administrators read GET `updates`, configure POST `updates/configure`, check
+POST `updates/check` and apply POST `updates/apply`. The metadata envelope
+contains a Base64 payload and Ed25519 signature; verification happens before
+JSON parsing, rejects unsigned metadata, and selects an exact or wildcard
+platform artifact. Artifacts are resolved on the same HTTPS origin without
+redirects, bounded to 256 MiB, streamed to the private `updates/staged`
+directory, checked against signed size and SHA-256, and self-checked with
+`version` before execution or replacement. Scheduled checks persist results
+and next-check time and never install anything.
+
+Apply requires explicit version, digest and confirmation. The engine backs up
+the current executable under `updates/previous/`, persists a private plan and
+status, and starts a detached `update-helper` command. The helper verifies
+the staged file again, requests graceful shutdown through the private local
+credential endpoint `POST update-shutdown`, waits for the old engine to exit,
+replaces the executable atomically, starts it (or restarts through systemd),
+and watches `/readyz` with the target version for the configurable watchdog
+window (default 20 seconds). Startup or readiness failure stops the candidate,
+restores the previous binary, starts it, waits for old-version readiness, and
+records rolled-back or failed status. Desktop-managed engines and `.app`
+bundles are refused with the desktop update path. The console shows current
+version, configuration, last check, notes, digest, explicit confirmation
+dialog, update status and polling. Tests cover signature/tamper/unsigned
+rejection, URL and path containment, digest/size failures, self-check,
+backup, fake-process success and rollback, service-manager restart and
+rollback, schedule gating, authorization, ownership refusal, helper plan
+contents, shutdown credential, status persistence and browser configuration.

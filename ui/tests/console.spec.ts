@@ -58,7 +58,8 @@ test("embedded console runs offline, protects setup and persists the environment
   page.on("console", (e) => {
     if (
       e.text().includes("status of 422") &&
-      e.location().url.endsWith("/runtimes")
+      (e.location().url.endsWith("/runtimes") ||
+        e.location().url.endsWith("/updates/check"))
     )
       return;
     if (e.type() === "error" && !e.text().includes("status of 409"))
@@ -631,6 +632,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await disposable
         .getByRole("button", { name: "Start", exact: true })
         .click();
+      await expect(
+        disposable.getByText("Healthy", { exact: true }),
+      ).toBeVisible();
       const disposableURL = target.replace("/site/", "/disposable/");
       expect(await (await page.request.get(disposableURL)).text()).toBe(
         "local fixture",
@@ -842,6 +846,23 @@ test("embedded console runs offline, protects setup and persists the environment
         "utf8",
       );
       expect(launcherLog).toContain('"msg":"launcher.ready"');
+      await expect(
+        page.getByText(/Update signing key is not configured/),
+      ).toBeVisible();
+      await page
+        .getByLabel("Update metadata URL")
+        .fill("https://updates.example.test/latest.json");
+      await page.getByLabel("Check interval hours").fill("12");
+      await page.getByRole("button", { name: "Save update settings" }).click();
+      await expect(page.getByText("Update settings saved")).toBeVisible();
+      await page.getByRole("button", { name: "Check for updates" }).click();
+      await expect(
+        page.getByText(/update public key is not configured/),
+      ).toBeVisible();
+      await page.getByLabel("Update metadata URL").fill("");
+      await page.getByLabel("Check interval hours").fill("0");
+      await page.getByRole("button", { name: "Save update settings" }).click();
+      await expect(page.getByText("Update settings saved")).toBeVisible();
       const sourceProbe = page
         .getByRole("button", { name: /Test Release source/ })
         .first();
@@ -858,9 +879,9 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await page.getByRole("button", { name: "Inspect distribution" }).click();
       expect((await rejected).status()).toBe(422);
-      await expect(page.getByRole("alert")).toContainText(
-        "selected distribution",
-      );
+      await expect(
+        page.getByRole("alert").filter({ hasText: "selected distribution" }),
+      ).toBeVisible();
       await page.getByRole("button", { name: "Security" }).click();
       await page.getByLabel("Current password").fill(password);
       await page.getByRole("button", { name: "Set up authenticator" }).click();

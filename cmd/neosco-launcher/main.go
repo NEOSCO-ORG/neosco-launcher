@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -26,11 +27,32 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/launcherlog"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/update"
 	"github.com/NEOSCO-ORG/neosco-launcher/ui"
 	"golang.org/x/term"
 )
 
 var version = "dev"
+
+// Optional build-time Ed25519 update public key, Base64 encoded. It may also
+// be supplied through NEOSCO_UPDATE_PUBLIC_KEY.
+var updatePublicKey = ""
+
+func loadUpdateKey() ed25519.PublicKey {
+	raw := os.Getenv("NEOSCO_UPDATE_PUBLIC_KEY")
+	if raw == "" {
+		raw = updatePublicKey
+	}
+	if raw == "" {
+		return nil
+	}
+	key, err := update.ParsePublicKey(raw)
+	if err != nil {
+		slog.Error("update.public-key-invalid")
+		return nil
+	}
+	return key
+}
 
 func identity() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
@@ -46,6 +68,18 @@ func identity() string {
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "capture-output" {
 		if hosting.Capture(os.Stdin, os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "update-helper" {
+		flags := flag.NewFlagSet("update-helper", flag.ContinueOnError)
+		plan := flags.String("plan", "", "private update plan")
+		if flags.Parse(os.Args[2:]) != nil || *plan == "" || flags.NArg() != 0 {
+			os.Exit(2)
+		}
+		if err := update.UpdateHelper(*plan); err != nil {
+			fmt.Fprintln(os.Stderr, "update-helper:", err)
 			os.Exit(1)
 		}
 		return
@@ -196,6 +230,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		return err
 	}
 	defer closeLogs()
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
 	slog.Info("launcher.starting", "version", identity())
 	db, err := state.Open(dir, os.Getenv("NEOSCO_ADMIN_PORT"))
 	if err != nil {
@@ -237,16 +273,21 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		return err
 	}
 	handler.WithLocalToken(rt.LocalToken)
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	handler.WithUpdates(loadUpdateKey(), exe, stopRun)
 	host, err := hosting.New(db, "")
 	if err != nil {
 		return err
 	}
-	stopPublic := startPublic(ctx, dir, host)
+	stopPublic := startPublic(runCtx, dir, host)
 	defer stopPublic()
 	host.RestorePorts()
 	defer host.ClosePorts()
 	handler.WithHost(host)
-	jobs, cancelJobs := context.WithCancel(ctx)
+	jobs, cancelJobs := context.WithCancel(runCtx)
 	jobsDone := make(chan struct{})
 	supervisionDone := make(chan struct{})
 	go func() { defer close(supervisionDone); host.RunSupervision(jobs) }()
@@ -256,6 +297,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(telemetryDone); handler.RunTelemetry(jobs) }()
 	alertsDone := make(chan struct{})
 	go func() { defer close(alertsDone); handler.RunAlerts(jobs) }()
+	updatesDone := make(chan struct{})
+	go func() { defer close(updatesDone); handler.RunUpdates(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
 	defer func() {
 		cancelJobs()
@@ -264,6 +307,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-windowsDone
 		<-supervisionDone
 		<-telemetryDone
+		<-updatesDone
 	}()
 	if err = rt.publish(path); err != nil {
 		return err
@@ -296,7 +340,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	select {
 	case err := <-done:
 		return err
-	case <-ctx.Done():
+	case <-runCtx.Done():
 		slog.Info("launcher.stopping")
 		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

@@ -110,9 +110,15 @@ Database restoration is a separate, explicitly confirmed operation.
 
 ## Launcher distribution
 
-Keep launcher updates separate from application releases. Use GitHub Releases
-with asset SHA-256 verification and signed checksums verified against pinned
-public keys. Require an explicit installation action. No automatic installation
-or operator-maintained launcher manifest. Respect package ownership, verify
-the candidate and restore the previous engine if its startup watchdog fails.
+Keep launcher updates separate from application releases. Published update
+metadata is a self-contained Ed25519-signed envelope over an exact payload
+containing the version, commit, notes and platform artifact sizes and SHA-256
+digests. The launcher pins the public key at build time or through trusted
+configuration, refuses unsigned metadata, verifies artifact size and digest,
+and runs the staged binary's `version` self-check before replacement. Require
+an explicit installation action. No automatic installation or operator-maintained
+launcher manifest. Respect package and desktop ownership, preserve the previous
+binary under the private update directory, watch readiness for the configured
+window (default 20 seconds), and restore and start the previous engine when the
+candidate fails. A service-managed update restarts through the service manager.
 Preserve managed processes during engine replacement.

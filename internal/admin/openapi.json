@@ -904,6 +904,307 @@
         "operationId": "setAdminAllowlist"
       }
     },
+    "/updates": {
+      "get": {
+        "summary": "Read launcher update configuration, last check and apply status as a global administrator",
+        "responses": {
+          "200": {
+            "description": "Launcher update state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "current": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "intervalHours": {
+                      "type": "integer"
+                    },
+                    "keyConfigured": {
+                      "type": "boolean"
+                    },
+                    "desktopManaged": {
+                      "type": "boolean"
+                    },
+                    "serviceManager": {
+                      "type": "string"
+                    },
+                    "check": {
+                      "$ref": "#/components/schemas/UpdateCheck"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/UpdateStatus"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "getUpdates"
+      }
+    },
+    "/updates/configure": {
+      "post": {
+        "summary": "Configure the signed update metadata URL and scheduled check interval as a global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "url",
+                  "intervalHours"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "HTTPS URL of the signed update metadata; empty disables scheduled checks."
+                  },
+                  "intervalHours": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 720,
+                    "description": "Zero disables scheduled checks. Installing always requires an explicit action."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Update settings saved"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "configureUpdates"
+      }
+    },
+    "/updates/check": {
+      "post": {
+        "summary": "Check for a signed launcher update without downloading or installing it",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verified update metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheck"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "checkUpdates"
+      }
+    },
+    "/updates/apply": {
+      "post": {
+        "summary": "Verify, stage and schedule installation of an explicitly approved launcher update",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "version",
+                  "sha256",
+                  "confirm"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "Confirm restarting the launcher. Downloads and installs only after signature, digest and self-check."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Update staged; a detached helper will verify restart readiness and roll back on failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "version",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "restarting"
+                      ]
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "applyUpdate"
+      }
+    },
+    "/update-shutdown": {
+      "post": {
+        "summary": "Ask the running launcher to shut down for its staged update helper",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-Neosco-Local-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "writeOnly": true
+            },
+            "description": "Owner-only credential from runtime discovery"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Graceful shutdown scheduled"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "updateShutdown"
+      }
+    },
     "/environments": {
       "post": {
         "summary": "Reserve an environment as a global administrator",
@@ -5088,6 +5389,83 @@
               "archive",
               "prune"
             ]
+          }
+        }
+      },
+      "UpdateCheck": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "checkedAt": {
+            "type": "integer"
+          },
+          "nextCheck": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "currentVersion",
+          "updatedAt"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "restarting",
+              "succeeded",
+              "rolled-back",
+              "failed"
+            ]
+          },
+          "currentVersion": {
+            "type": "string"
+          },
+          "targetVersion": {
+            "type": "string"
+          },
+          "targetSHA256": {
+            "type": "string"
+          },
+          "previousVersion": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "integer"
           }
         }
       },

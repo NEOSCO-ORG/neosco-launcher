@@ -3,6 +3,8 @@ package admin
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
@@ -46,24 +48,31 @@ type attempts struct {
 }
 
 type Server struct {
-	started      time.Time
-	runtimeJob   sync.Mutex
-	databaseJobs sync.Map
-	operations   []string
-	transport    http.RoundTripper
-	host         *hosting.Host
-	db           *state.Store
-	addr         string
-	version      string
-	cookie       string
-	routes       *http.ServeMux
-	mu           sync.Mutex
-	setupCode    string
-	localToken   string
-	sessions     map[string]session
-	links        map[string]loginLink
-	attempts     map[string]*attempts
-	onClaim      func()
+	started               time.Time
+	runtimeJob            sync.Mutex
+	databaseJobs          sync.Map
+	operations            []string
+	transport             http.RoundTripper
+	updateKey             ed25519.PublicKey
+	updateExe             string
+	updateShutdown        func()
+	updateSpawn           func(executable, planPath, logPath string) error
+	updateSelfCheck       func(ctx context.Context, staged, version string) error
+	updateServiceManager  string
+	updateWatchdogSeconds int
+	host                  *hosting.Host
+	db                    *state.Store
+	addr                  string
+	version               string
+	cookie                string
+	routes                *http.ServeMux
+	mu                    sync.Mutex
+	setupCode             string
+	localToken            string
+	sessions              map[string]session
+	links                 map[string]loginLink
+	attempts              map[string]*attempts
+	onClaim               func()
 }
 
 func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) (*Server, error) {
@@ -141,6 +150,11 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("POST "+api+"logging", s.global(s.launcherLogging))
 	s.handleAPI("GET "+api+"access/allowlist", s.global(s.adminAccess))
 	s.handleAPI("POST "+api+"access/allowlist", s.global(s.adminAccess))
+	s.handleAPI("GET "+api+"updates", s.global(s.updates))
+	s.handleAPI("POST "+api+"updates/configure", s.global(s.configureUpdates))
+	s.handleAPI("POST "+api+"updates/check", s.global(s.checkUpdates))
+	s.handleAPI("POST "+api+"updates/apply", s.global(s.applyUpdate))
+	s.handleAPI("POST "+api+"update-shutdown", s.updateShutdownHandler)
 	return s, nil
 }
 

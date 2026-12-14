@@ -994,3 +994,49 @@ names. Explicit process secrets with the same variable name take precedence.
 The collector token is added to the process log redaction values and is not
 shown in status views. Changing telemetry settings affects the next process
 start; running processes are not restarted automatically.
+
+### Check and apply launcher updates
+
+Build releases with an Ed25519 update public key via
+`-ldflags "-X main.updatePublicKey=<base64>"`, or set
+`NEOSCO_UPDATE_PUBLIC_KEY` to a trusted 32-byte Base64 key. Without a key,
+update checks and installations are refused. As a global administrator, open
+**Installation → Launcher updates** and enter the HTTPS URL of the signed
+metadata envelope and a check interval from 0 to 720 hours. Zero disables
+scheduled checks. Scheduled checks never install anything, and **Check for
+updates** downloads only the metadata envelope.
+
+The metadata endpoint returns one self-contained JSON envelope:
+
+```json
+{"payload":"<base64 canonical payload JSON>","signature":"<base64 Ed25519 signature>"}
+```
+
+The payload schema is `{"schema":1,"version":"0.7.0","commit":"<40 or 64 lowercase hex>","publishedAt":"<RFC 3339 optional>","notes":"<release notes>","artifacts":[{"os":"linux","arch":"amd64","path":"launcher.bin","size":123,"sha256":"<64 lowercase hex>"}]}`.
+Signature verification covers the exact decoded payload bytes and happens
+before metadata is trusted. The artifact path resolves relative to the
+metadata URL, must stay on the same HTTPS origin, and is fetched without
+redirects. To verify outside the launcher, decode `payload` and `signature`
+from Base64, then verify the Ed25519 signature with the pinned public key
+(for example with `openssl pkeyutl -verify -pubin -inkey update-pub.pem -rawin
+-in payload.json -sigfile signature.bin`). The artifact size and SHA-256 in
+the signed payload authenticate the binary.
+
+**Apply update** requires explicit confirmation. The engine re-fetches and
+verifies the signed metadata, selects the exact OS/architecture artifact,
+checks the size and SHA-256 while downloading into the private update
+staging directory, and runs the staged binary's `version` self-check before
+touching the running launcher. It preserves the current binary under
+`updates/previous/`, writes a private plan and starts a detached helper. The
+helper asks the running engine to shut down gracefully, atomically replaces
+the executable, starts the new launcher, and waits up to the watchdog window
+(default 20 seconds) for `/readyz` with the expected version. If startup,
+readiness or service restart fails, the previous binary is restored and
+started automatically, and the status records **rolled-back** with the
+reason. Managed application processes remain running and are re-adopted.
+**Restarting**, **succeeded**, **rolled-back** and **failed** are persisted in
+the update status; a failure never claims that restart succeeded. Engine
+ownership checks refuse desktop-managed or `.app` bundle engines and direct
+the operator to the desktop update path. `NEOSCO_SERVICE_MANAGER=systemd`
+routes confirmed updates through `systemctl restart neosco-launcher` instead
+of starting a detached child.
