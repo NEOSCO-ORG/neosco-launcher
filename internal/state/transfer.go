@@ -15,6 +15,7 @@ type Portable struct {
 	Version    int          `json:"version"`
 	Key        string       `json:"key"`
 	Name       string       `json:"name"`
+	Group      string       `json:"group,omitempty"`
 	StableOnly bool         `json:"stableOnly"`
 	Sources    []string     `json:"sources"`
 	Apps       []Definition `json:"apps"`
@@ -74,7 +75,7 @@ func (s *Store) Missing(env string) ([]Placeholder, error) {
 func (s *Store) Export(actor, key string) (Portable, error) {
 	out := Portable{Version: 1, Key: key, Sources: []string{}, Apps: []Definition{}}
 	err := s.change(actor, "environment.export", key, func(tx *sql.Tx) error {
-		if err := tx.QueryRow("SELECT name,stable_only FROM environments WHERE key=?", key).Scan(&out.Name, &out.StableOnly); err != nil {
+		if err := tx.QueryRow("SELECT name,group_label,stable_only FROM environments WHERE key=?", key).Scan(&out.Name, &out.Group, &out.StableOnly); err != nil {
 			if err == sql.ErrNoRows {
 				return ErrMissing
 			}
@@ -122,7 +123,7 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 var portableKey = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
 func (p Portable) validate() error {
-	if p.Version != 1 || !portableKey.MatchString(p.Key) || p.Key == "neosco-launcher" || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Apps) > BlockSize || p.Apps == nil {
+	if p.Version != 1 || !portableKey.MatchString(p.Key) || p.Key == "neosco-launcher" || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 80 || !ValidGroup(p.Group) || len(p.Apps) > BlockSize || p.Apps == nil {
 		return ErrInvalid
 	}
 	reserved := map[string]string{}
@@ -164,13 +165,14 @@ func (p Portable) validate() error {
 }
 func (s *Store) Import(actor string, p Portable) (Environment, error) {
 	p.Name = strings.TrimSpace(p.Name)
+	p.Group = strings.TrimSpace(p.Group)
 	var e Environment
 	if err := p.validate(); err != nil {
 		return e, err
 	}
 	err := s.change(actor, "environment.import", p.Key, func(tx *sql.Tx) error {
 		var err error
-		e, err = reserveEnvironment(tx, Environment{Key: p.Key, Name: p.Name, StableOnly: p.StableOnly})
+		e, err = reserveEnvironment(tx, Environment{Key: p.Key, Name: p.Name, Group: p.Group, StableOnly: p.StableOnly})
 		if err != nil {
 			return err
 		}

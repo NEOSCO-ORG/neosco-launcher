@@ -343,6 +343,18 @@ dl,
   margin-bottom: 18px;
   stroke-width: 1.5;
 }
+.env-group + .env-group {
+  margin-top: 28px;
+}
+.group-title {
+  margin: 28px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.env-group .group-title + .rows {
+  margin-top: 10px;
+}
 .env,
 dl > div {
   padding: 20px 24px;

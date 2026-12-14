@@ -19,7 +19,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 37
+	SchemaVersion = 38
 )
 
 type Store struct {
@@ -233,11 +233,12 @@ type Environment struct {
 	StatusVisible bool   `json:"statusVisible"`
 	Key           string `json:"key"`
 	Name          string `json:"name"`
+	Group         string `json:"group"`
 	Port          int    `json:"port"`
 }
 
 func (s *Store) Environments() ([]Environment, error) {
-	rows, err := s.db.Query("SELECT key,name,port,stable_only,paused,status_visible FROM environments ORDER BY name COLLATE NOCASE,key")
+	rows, err := s.db.Query("SELECT key,name,group_label,port,stable_only,paused,status_visible FROM environments ORDER BY name COLLATE NOCASE,key")
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +246,7 @@ func (s *Store) Environments() ([]Environment, error) {
 	items := []Environment{}
 	for rows.Next() {
 		var e Environment
-		if err = rows.Scan(&e.Key, &e.Name, &e.Port, &e.StableOnly, &e.Paused, &e.StatusVisible); err != nil {
+		if err = rows.Scan(&e.Key, &e.Name, &e.Group, &e.Port, &e.StableOnly, &e.Paused, &e.StatusVisible); err != nil {
 			return nil, err
 		}
 		items = append(items, e)
@@ -290,7 +291,7 @@ func reserveEnvironment(tx *sql.Tx, e Environment) (Environment, error) {
 	if conflict {
 		return e, ErrDuplicate
 	}
-	result, err := tx.Exec("INSERT INTO environments(key,name,port,stable_only,status_visible) VALUES(?,?,?,?,?) ON CONFLICT(key) DO NOTHING", e.Key, e.Name, e.Port, e.StableOnly, e.StatusVisible)
+	result, err := tx.Exec("INSERT INTO environments(key,name,group_label,port,stable_only,status_visible) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING", e.Key, e.Name, e.Group, e.Port, e.StableOnly, e.StatusVisible)
 	if err != nil {
 		return e, err
 	}

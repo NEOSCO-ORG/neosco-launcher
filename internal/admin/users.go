@@ -88,6 +88,7 @@ func (s *Server) renameEnvironment(w http.ResponseWriter, r *http.Request, v ses
 	}
 	var req struct {
 		Name       string
+		Group      *string
 		StableOnly *bool
 	}
 	if !decode(w, r, &req) {
@@ -98,11 +99,23 @@ func (s *Server) renameEnvironment(w http.ResponseWriter, r *http.Request, v ses
 		fail(w, 400, "name", "Enter a name of up to 80 characters.")
 		return
 	}
-	if req.StableOnly != nil && !v.identity.Global {
+	if req.Group != nil {
+		group := strings.TrimSpace(*req.Group)
+		if !state.ValidGroup(group) {
+			fail(w, 400, "group", "Enter an optional group of up to 40 characters.")
+			return
+		}
+		req.Group = &group
+	}
+	if (req.StableOnly != nil || req.Group != nil) && !v.identity.Global {
 		denied(w)
 		return
 	}
-	err := s.db.EditEnvironment(v.user, key, name, req.StableOnly)
+	err := s.db.EditEnvironment(v.user, key, name, req.StableOnly, req.Group)
+	if errors.Is(err, state.ErrInvalid) {
+		fail(w, 400, "group", "Enter an optional group of up to 40 characters.")
+		return
+	}
 	if errors.Is(err, state.ErrMissing) {
 		fail(w, 404, "environment", "Environment not found.")
 		return

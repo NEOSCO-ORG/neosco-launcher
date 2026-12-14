@@ -48,6 +48,7 @@ function NewEnvironment({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [stableOnly, restrict] = useState(false);
+  const [group, setGroup] = useState("");
   const [name, setName] = useState("");
   const [custom, setCustom] = useState<string>();
   const key =
@@ -63,10 +64,14 @@ function NewEnvironment({
       env
         ? api(
             "environments/" + env.key + "/rename",
-            { name, stableOnly: global ? stableOnly : undefined },
+            {
+              name,
+              group: global ? group : undefined,
+              stableOnly: global ? stableOnly : undefined,
+            },
             csrf,
           )
-        : api("environments", { key, name, stableOnly }, csrf),
+        : api("environments", { key, name, group, stableOnly }, csrf),
     onSuccess: async () => {
       await queries.invalidateQueries({ queryKey: ["overview"] });
       dialog.current?.close();
@@ -79,6 +84,7 @@ function NewEnvironment({
         onClick={() => {
           create.reset();
           setName(env?.name ?? "");
+          setGroup(env?.group ?? "");
           restrict(env?.stableOnly ?? false);
           setCustom(undefined);
           dialog.current?.showModal();
@@ -131,6 +137,17 @@ function NewEnvironment({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
+          {global && (
+            <label>
+              Group (optional)
+              <input
+                maxLength={40}
+                value={group}
+                onChange={(e) => setGroup(e.target.value)}
+                placeholder="Production"
+              />
+            </label>
+          )}
           {!env && (
             <>
               <label>
@@ -374,6 +391,15 @@ export function Workspace({ session }: { session: Session }) {
     queryFn: () => api<Overview>("overview"),
   });
   const current = data?.environments.find((e) => e.key === selected);
+  const groups = data
+    ? Array.from(
+        data.environments.reduce((map, env) => {
+          const label = env.group?.trim() ?? "";
+          map.set(label, [...(map.get(label) ?? []), env]);
+          return map;
+        }, new Map<string, Overview["environments"]>()),
+      ).sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)))
+    : [];
   return (
     <div className="workspace">
       <aside className="side">
@@ -494,46 +520,54 @@ export function Workspace({ session }: { session: Session }) {
                     </p>
                   </div>
                 ) : (
-                  <div className="rows">
-                    {data.environments.map((e) => (
-                      <div key={e.key} className="env">
-                        <div className="badge">
-                          <Layers3 size={21} />
-                        </div>
-                        <div>
-                          <h3>{e.name}</h3>
-                          <code>{e.key}</code>
-                          {e.paused && <small> · Stopped</small>}
-                          {e.stableOnly && <small> · Stable only</small>}
-                        </div>
-                        <span>
-                          Ports {e.port}–{e.port + data.blockSize - 1}
-                        </span>
-                        <button onClick={() => select(e.key)}>
-                          Applications
-                        </button>
-                        {(session.global ||
-                          session.roles?.[e.key] === "admin") && (
-                          <NewEnvironment
-                            global={session.global}
-                            env={e}
-                            csrf={session.csrf}
-                          />
-                        )}
-                        {session.global && (
-                          <>
-                            <MoveBlock
-                              env={e}
-                              environments={data.environments}
-                              blockSize={data.blockSize}
-                              csrf={session.csrf}
-                            />
-                            <DeleteEnvironment env={e} csrf={session.csrf} />
-                          </>
-                        )}
+                  groups.map(([label, items]) => (
+                    <div key={label || "ungrouped"} className="env-group">
+                      {label && <h2 className="group-title">{label}</h2>}
+                      <div className="rows">
+                        {items.map((e) => (
+                          <div key={e.key} className="env">
+                            <div className="badge">
+                              <Layers3 size={21} />
+                            </div>
+                            <div>
+                              <h3>{e.name}</h3>
+                              <code>{e.key}</code>
+                              {e.paused && <small> · Stopped</small>}
+                              {e.stableOnly && <small> · Stable only</small>}
+                            </div>
+                            <span>
+                              Ports {e.port}–{e.port + data.blockSize - 1}
+                            </span>
+                            <button onClick={() => select(e.key)}>
+                              Applications
+                            </button>
+                            {(session.global ||
+                              session.roles?.[e.key] === "admin") && (
+                              <NewEnvironment
+                                global={session.global}
+                                env={e}
+                                csrf={session.csrf}
+                              />
+                            )}
+                            {session.global && (
+                              <>
+                                <MoveBlock
+                                  env={e}
+                                  environments={data.environments}
+                                  blockSize={data.blockSize}
+                                  csrf={session.csrf}
+                                />
+                                <DeleteEnvironment
+                                  env={e}
+                                  csrf={session.csrf}
+                                />
+                              </>
+                            )}
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  ))
                 )}
               </>
             ))}

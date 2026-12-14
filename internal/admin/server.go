@@ -360,18 +360,19 @@ var envPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
 func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request, v session) {
 	var req struct {
-		Key, Name  string
-		StableOnly bool
+		Key, Name, Group string
+		StableOnly       bool
 	}
 	if !decode(w, r, &req) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if req.Key == "neosco-launcher" || !envPattern.MatchString(req.Key) || req.Name == "" || utf8.RuneCountInString(req.Name) > 80 {
-		fail(w, 400, "environment", "Enter a name and a lowercase key starting with a letter.")
+	req.Group = strings.TrimSpace(req.Group)
+	if req.Key == "neosco-launcher" || !envPattern.MatchString(req.Key) || req.Name == "" || utf8.RuneCountInString(req.Name) > 80 || !state.ValidGroup(req.Group) {
+		fail(w, 400, "environment", "Enter a name, an optional group of up to 40 characters, and a lowercase key starting with a letter.")
 		return
 	}
-	e, err := s.db.AddEnvironment(v.user, state.Environment{Key: req.Key, Name: req.Name, StableOnly: req.StableOnly})
+	e, err := s.db.AddEnvironment(v.user, state.Environment{Key: req.Key, Name: req.Name, Group: req.Group, StableOnly: req.StableOnly})
 	switch {
 	case errors.Is(err, state.ErrDuplicate):
 		fail(w, 409, "duplicate", "This key is already in use. Choose another.")

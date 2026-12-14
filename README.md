@@ -936,3 +936,13 @@ directory. The file rotates at 5 MiB and keeps three older files. Startup,
 readiness, shutdown, public listener fallback and listener failures are
 recorded; passwords, secrets, request bodies and query data are never logged.
 Launcher log files are separate from state recovery bundles.
+
+### Group environments
+
+Global administrators can set an optional group label of up to 40 characters
+when creating an environment or in **Environment settings**. The environment
+list groups matching labels under their heading; ungrouped environments appear
+last. The group is presentation-only and does not affect routing, ports,
+permissions or runtime behavior. Cloned, exported and imported environments
+keep the label. Environment administrators can rename an environment without
+changing its group.

@@ -3,7 +3,20 @@ package state
 import (
 	"database/sql"
 	"errors"
+	"unicode/utf8"
 )
+
+func ValidGroup(group string) bool {
+	if utf8.RuneCountInString(group) > 40 {
+		return false
+	}
+	for _, r := range group {
+		if r < 32 || r == 127 {
+			return false
+		}
+	}
+	return true
+}
 
 type Identity struct {
 	TOTP     bool              `json:"totp"`
@@ -145,13 +158,16 @@ func (s *Store) ConfigureUser(actor string, u Identity, credentials *Account, cr
 	})
 }
 
-func (s *Store) EditEnvironment(actor, key, name string, stable *bool) error {
+func (s *Store) EditEnvironment(actor, key, name string, stable *bool, group *string) error {
+	if group != nil && !ValidGroup(*group) {
+		return ErrInvalid
+	}
 	action := "environment.rename"
-	if stable != nil {
+	if stable != nil || group != nil {
 		action = "environment.configure"
 	}
 	return s.change(actor, action, key, func(tx *sql.Tx) error {
-		result, err := tx.Exec("UPDATE environments SET name=?,stable_only=COALESCE(?,stable_only) WHERE key=?", name, stable, key)
+		result, err := tx.Exec("UPDATE environments SET name=?,stable_only=COALESCE(?,stable_only),group_label=COALESCE(?,group_label) WHERE key=?", name, stable, group, key)
 		if err != nil {
 			return err
 		}

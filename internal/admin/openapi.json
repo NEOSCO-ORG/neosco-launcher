@@ -787,6 +787,10 @@
                   "stableOnly": {
                     "type": "boolean",
                     "description": "Global administrators only. Restrict deployment and rollback to stable releases."
+                  },
+                  "group": {
+                    "type": "string",
+                    "maxLength": 40
                   }
                 },
                 "additionalProperties": false,
@@ -860,6 +864,11 @@
                   "stableOnly": {
                     "type": "boolean",
                     "description": "Global administrators only. Restrict deployment and rollback to stable releases."
+                  },
+                  "group": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "description": "Global administrators only. Optional presentation-only group label; send an empty string to clear."
                   }
                 },
                 "additionalProperties": false,
@@ -4785,6 +4794,11 @@
           "paused": {
             "type": "boolean",
             "readOnly": true
+          },
+          "group": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Optional presentation-only organizational group label."
           }
         },
         "additionalProperties": false

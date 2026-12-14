@@ -12,6 +12,7 @@ export type Environment = {
   paused?: boolean;
   stableOnly: boolean;
   statusVisible?: boolean;
+  group?: string;
   name: string;
   key: string;
   port: number;

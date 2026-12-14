@@ -921,3 +921,14 @@ The Installation console shows the effective level, path and save control.
 Tests cover JSON formatting, runtime level filtering, persistence, invalid
 levels, file rotation boundaries, role authorization, audit records, startup
 failure logging and the browser workflow.
+
+## Environment group labels
+
+Schema 38 adds an optional presentation-only group label to environments. It
+is trimmed and limited to 40 characters with no control characters. Global
+administrators set it at creation or rename; environment administrators may
+rename without altering it, and non-global attempts to set a group are
+rejected. Portable exports include the group and imports validate and restore
+it. The console groups environment rows under headings and leaves ungrouped
+environments last. Tests cover validation, storage, rename preservation,
+permissions, audit, portable transfer round trips and the grouped console.
