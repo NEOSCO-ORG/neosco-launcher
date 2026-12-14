@@ -12,11 +12,11 @@ import (
 func (s *Server) WithHost(host *hosting.Host) {
 	s.host = host
 	path := api + "environments/{key}/apps"
-	s.routes.HandleFunc("POST "+path+"/{app}/secrets", s.global(s.secret))
-	s.routes.HandleFunc("GET "+path+"/{app}/logs", s.protect(s.logs))
-	s.routes.HandleFunc("GET "+path, s.protect(s.applications))
-	s.routes.HandleFunc("POST "+path, s.global(s.saveApp))
-	s.routes.HandleFunc("POST "+path+"/{app}/{action}", s.protect(s.control))
+	s.handleAPI("POST "+path+"/{app}/secrets", s.global(s.secret))
+	s.handleAPI("GET "+path+"/{app}/logs", s.protect(s.logs))
+	s.handleAPI("GET "+path, s.protect(s.applications))
+	s.handleAPI("POST "+path, s.global(s.saveApp))
+	s.handleAPI("POST "+path+"/{app}/{action}", s.protect(s.control))
 }
 func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session) {
 	env := r.PathValue("key")

@@ -43,18 +43,19 @@ type attempts struct {
 }
 
 type Server struct {
-	transport http.RoundTripper
-	host      *hosting.Host
-	db        *state.Store
-	addr      string
-	version   string
-	cookie    string
-	routes    *http.ServeMux
-	mu        sync.Mutex
-	setupCode string
-	sessions  map[string]session
-	attempts  map[string]*attempts
-	onClaim   func()
+	operations []string
+	transport  http.RoundTripper
+	host       *hosting.Host
+	db         *state.Store
+	addr       string
+	version    string
+	cookie     string
+	routes     *http.ServeMux
+	mu         sync.Mutex
+	setupCode  string
+	sessions   map[string]session
+	attempts   map[string]*attempts
+	onClaim    func()
 }
 
 func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) (*Server, error) {
@@ -97,22 +98,26 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		}
 		respond(w, 200, map[string]string{"status": "ready", "version": s.version})
 	})
-	s.routes.HandleFunc("GET "+api+"session", s.sessionInfo)
-	s.routes.HandleFunc("POST "+api+"setup", s.authenticate)
-	s.routes.HandleFunc("POST "+api+"login", s.authenticate)
-	s.routes.HandleFunc("POST "+api+"totp/{action}", s.protect(s.factor))
-	s.routes.HandleFunc("POST "+api+"logout", s.protect(s.logout))
-	s.routes.HandleFunc("GET "+api+"overview", s.protect(s.overview))
+	s.routes.HandleFunc("GET "+Base+"openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(contract)
+	})
+	s.handleAPI("GET "+api+"session", s.sessionInfo)
+	s.handleAPI("POST "+api+"setup", s.authenticate)
+	s.handleAPI("POST "+api+"login", s.authenticate)
+	s.handleAPI("POST "+api+"totp/{action}", s.protect(s.factor))
+	s.handleAPI("POST "+api+"logout", s.protect(s.logout))
+	s.handleAPI("GET "+api+"overview", s.protect(s.overview))
 	sources := api + "environments/{key}/sources"
-	s.routes.HandleFunc("GET "+sources, s.protect(s.sources))
-	s.routes.HandleFunc("POST "+sources, s.protect(s.saveSource))
-	s.routes.HandleFunc("GET "+sources+"/{source}", s.protect(s.browse))
-	s.routes.HandleFunc("GET "+sources+"/{source}/{repo}/{channel}", s.protect(s.browse))
-	s.routes.HandleFunc("POST "+api+"environments", s.global(s.createEnvironment))
-	s.routes.HandleFunc("POST "+api+"environments/{key}/rename", s.protect(s.renameEnvironment))
-	s.routes.HandleFunc("GET "+api+"users", s.global(s.users))
-	s.routes.HandleFunc("POST "+api+"users", s.global(s.configureUser))
-	s.routes.HandleFunc("GET "+api+"audit", s.global(s.audit))
+	s.handleAPI("GET "+sources, s.protect(s.sources))
+	s.handleAPI("POST "+sources, s.protect(s.saveSource))
+	s.handleAPI("GET "+sources+"/{source}", s.protect(s.browse))
+	s.handleAPI("GET "+sources+"/{source}/{repo}/{channel}", s.protect(s.browse))
+	s.handleAPI("POST "+api+"environments", s.global(s.createEnvironment))
+	s.handleAPI("POST "+api+"environments/{key}/rename", s.protect(s.renameEnvironment))
+	s.handleAPI("GET "+api+"users", s.global(s.users))
+	s.handleAPI("POST "+api+"users", s.global(s.configureUser))
+	s.handleAPI("GET "+api+"audit", s.global(s.audit))
 	return s, nil
 }
 

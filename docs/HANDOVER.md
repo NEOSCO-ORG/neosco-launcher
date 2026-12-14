@@ -47,7 +47,10 @@ on setup and removes discovery on graceful shutdown. Sessions last up to
 pauses for one minute. Only run in a private user directory.
 Both listeners are loopback only. There is no remote administration.
 
-The management root is `/neosco-launcher/`. Its `readyz` endpoint checks
+The management root is `/neosco-launcher/`. GET `openapi.json` beneath this
+root returns the embedded [OpenAPI contract](../internal/admin/openapi.json).
+The contract test compares every registered management method and path with
+the published document in both directions. Its `readyz` endpoint checks
 state access and identifies the running build. Under `api/v1/`, GET `session`
 provides setup state and the signed-in user's CSRF token. POST `setup` and
 `login` establish a session. GET `overview` requires authentication.
@@ -94,8 +97,7 @@ occupied port fallback. Native account permissions still need verification. No r
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with TLS and API
-contracts. Schema 2 migrates the original account and adds scoped roles.
+Continue [Milestone 1](ROADMAP.md) with TLS, routing and shared secret delegation. Schema 2 migrates the original account and adds scoped roles.
 Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
 authorization checks, authenticator setup, recovery sign-in and a viewer signing in after restart in Chromium.
 Database tooling and release deployments remain pending.
