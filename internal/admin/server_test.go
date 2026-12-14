@@ -134,3 +134,55 @@ func TestReadinessAndCachePolicy(t *testing.T) {
 		}
 	}
 }
+
+func signIn(t *testing.T, s *Server, username, password, code string) (string, string) {
+	t.Helper()
+	route := "login"
+	if code != "" {
+		route = "setup"
+	}
+	w := request(t, s, route, fmt.Sprintf(`{"username":%q,"password":%q,"setupCode":%q}`, username, password, code), "", "", 204)
+	c := w.Result().Cookies()[0]
+	cookie := c.Name + "=" + c.Value
+	var info struct{ CSRF string }
+	if err := json.Unmarshal(request(t, s, "session", "", cookie, "", 200).Body.Bytes(), &info); err != nil || info.CSRF == "" {
+		t.Fatal("missing session")
+	}
+	return cookie, info.CSRF
+}
+
+func TestPermissionsAndRevocation(t *testing.T) {
+	s, code := newServer(t)
+	owner, token := signIn(t, s, "owner", rand.Text(), code)
+	for _, key := range []string{"lab", "other", "hidden"} {
+		request(t, s, "environments", fmt.Sprintf(`{"key":%q,"name":%q}`, key, key), owner, token, 201)
+	}
+	pass := rand.Text()
+	body := fmt.Sprintf(`{"create":true,"username":"dev","password":%q,"roles":{"lab":"admin","other":"viewer"}}`, pass)
+	request(t, s, "users", body, owner, token, 204)
+	request(t, s, "users", body, owner, token, 409)
+	request(t, s, "users", `{"username":"owner","disabled":true}`, owner, token, 400)
+	c, csrf := signIn(t, s, "dev", pass, "")
+	for _, path := range []string{"users", "audit"} {
+		request(t, s, path, "", c, csrf, 403)
+	}
+	request(t, s, "users", `{"username":"dev","global":true}`, c, csrf, 403)
+	request(t, s, "environments", "{}", c, csrf, 403)
+	for _, key := range []string{"hidden", "other"} {
+		request(t, s, "environments/"+key+"/rename", `{"name":"blocked"}`, c, csrf, 403)
+	}
+	request(t, s, "environments/lab/rename", `{"name":"visible"}`, c, csrf, 204)
+	data := request(t, s, "overview", "", c, csrf, 200).Body.String()
+	if strings.Contains(data, "hidden") || !strings.Contains(data, "visible") || !strings.Contains(data, "other") {
+		t.Fatal("incorrect visibility")
+	}
+	request(t, s, "users", `{"username":"dev","disabled":true}`, owner, token, 204)
+	request(t, s, "overview", "", c, csrf, 401)
+	request(t, s, "login", fmt.Sprintf(`{"username":"dev","password":%q}`, pass), "", "", 401)
+	for _, p := range []string{"users", "audit"} {
+		text := request(t, s, p, "", owner, token, 200).Body.String()
+		if strings.Contains(text, pass) || strings.Contains(text, "hash") || strings.Contains(text, "salt") {
+			t.Fatal("credentials disclosed")
+		}
+	}
+}

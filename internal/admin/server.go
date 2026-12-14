@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,22 +29,27 @@ const (
 )
 
 type session struct {
+	identity   state.Identity
 	user, csrf string
 	until      time.Time
 }
 
-type Server struct {
-	db           *state.Store
-	addr         string
-	version      string
-	cookie       string
-	routes       *http.ServeMux
-	mu           sync.Mutex
-	setupCode    string
-	sessions     map[string]session
+type attempts struct {
 	failures     int
 	blockedUntil time.Time
-	onClaim      func()
+}
+
+type Server struct {
+	db        *state.Store
+	addr      string
+	version   string
+	cookie    string
+	routes    *http.ServeMux
+	mu        sync.Mutex
+	setupCode string
+	sessions  map[string]session
+	attempts  map[string]*attempts
+	onClaim   func()
 }
 
 func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) (*Server, error) {
@@ -55,8 +61,8 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		db: db, addr: addr, version: version,
 		setupCode: code, onClaim: onClaim,
 		cookie:   "neosco_" + strings.ReplaceAll(addr, ":", "_"),
-		sessions: make(map[string]session),
-		routes:   http.NewServeMux(),
+		sessions: make(map[string]session), attempts: make(map[string]*attempts),
+		routes: http.NewServeMux(),
 	}
 	s.routes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, Base, http.StatusFound) })
 	s.routes.HandleFunc("GET "+Base+"{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +97,11 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.routes.HandleFunc("POST "+api+"login", s.authenticate)
 	s.routes.HandleFunc("POST "+api+"logout", s.protect(s.logout))
 	s.routes.HandleFunc("GET "+api+"overview", s.protect(s.overview))
-	s.routes.HandleFunc("POST "+api+"environments", s.protect(s.createEnvironment))
+	s.routes.HandleFunc("POST "+api+"environments", s.global(s.createEnvironment))
+	s.routes.HandleFunc("POST "+api+"environments/{key}/rename", s.protect(s.renameEnvironment))
+	s.routes.HandleFunc("GET "+api+"users", s.global(s.users))
+	s.routes.HandleFunc("POST "+api+"users", s.global(s.configureUser))
+	s.routes.HandleFunc("GET "+api+"audit", s.global(s.audit))
 	return s, nil
 }
 
@@ -153,6 +163,12 @@ func (s *Server) current(r *http.Request) session {
 		delete(s.sessions, c.Value)
 		return session{}
 	}
+	_, identity, err := s.db.Lookup(v.user)
+	if err != nil || identity.Disabled || identity.Revision != v.identity.Revision {
+		delete(s.sessions, c.Value)
+		return session{}
+	}
+	v.identity = identity
 	return v
 }
 
@@ -178,7 +194,7 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	setup := s.setupCode != ""
 	s.mu.Unlock()
-	respond(w, 200, map[string]any{"setupRequired": setup, "username": v.user, "csrf": v.csrf, "version": s.version})
+	respond(w, 200, map[string]any{"global": v.identity.Global, "roles": v.identity.Roles, "setupRequired": setup, "username": v.user, "csrf": v.csrf, "version": s.version})
 }
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
@@ -196,16 +212,34 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	if now.Before(s.blockedUntil) {
+	var account state.Account
+	var identity state.Identity
+	var err error
+	bucket := ":setup"
+	if r.URL.Path == api+"login" {
+		account, identity, err = s.db.Lookup(req.Username)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			fail(w, 500, "state", "Cannot read the account.")
+			return
+		}
+		// A shared bucket for unknown usernames bounds the map.
+		bucket = account.Username
+	}
+	if s.attempts[bucket] == nil {
+		s.attempts[bucket] = new(attempts)
+	}
+	limiter := s.attempts[bucket]
+	if now.Before(limiter.blockedUntil) {
 		w.Header().Set("Retry-After", "60")
 		fail(w, 429, "locked", "Too many attempts. Try again in a minute.")
 		return
 	}
 	reject := func() {
-		s.failures++
-		if s.failures >= 5 {
-			s.blockedUntil = now.Add(time.Minute)
-			s.failures = 0
+		s.db.Record("anonymous", "login.rejected", "launcher")
+		limiter.failures++
+		if limiter.failures >= 5 {
+			limiter.blockedUntil = now.Add(time.Minute)
+			limiter.failures = 0
 		}
 		fail(w, 401, "credentials", "Check your credentials and try again.")
 	}
@@ -231,17 +265,17 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		s.setupCode = ""
 		s.onClaim()
 	} else {
-		a, err := s.db.Admin()
-		if err != nil {
-			fail(w, 500, "state", "Cannot read the account.")
-			return
-		}
-		if a == nil || subtle.ConstantTimeCompare(a.Hash, passwordHash(req.Password, a.Salt)) != 1 || req.Username != a.Username {
+		if subtle.ConstantTimeCompare(account.Hash, passwordHash(req.Password, account.Salt)) != 1 || identity.Disabled || err != nil {
 			reject()
 			return
 		}
 	}
-	s.failures = 0
+	_, identity, err = s.db.Lookup(req.Username)
+	if err != nil || s.db.Record(req.Username, "login", "launcher") != nil {
+		fail(w, 500, "state", "Unable to open session.")
+		return
+	}
+	limiter.failures = 0
 	for id, v := range s.sessions {
 		if !now.Before(v.until) {
 			delete(s.sessions, id)
@@ -257,27 +291,34 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		delete(s.sessions, oldest)
 	}
 	id := rand.Text()
-	s.sessions[id] = session{user: req.Username, csrf: rand.Text(), until: now.Add(lifetime)}
+	s.sessions[id] = session{identity: identity, user: req.Username, csrf: rand.Text(), until: now.Add(lifetime)}
 	http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: id, Path: api, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ session) {
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, v session) {
 	c, _ := r.Cookie(s.cookie)
 	s.mu.Lock()
 	delete(s.sessions, c.Value)
 	s.mu.Unlock()
+	s.db.Record(v.user, "logout", "launcher")
 	http.SetCookie(w, &http.Cookie{Name: s.cookie, Path: api, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ session) {
+func (s *Server) overview(w http.ResponseWriter, r *http.Request, v session) {
 	items, err := s.db.Environments()
 	if err != nil {
 		fail(w, 500, "state", "Unable to load environments.")
 		return
 	}
-	respond(w, 200, map[string]any{"environments": items, "blockSize": state.BlockSize, "schema": state.SchemaVersion, "address": s.addr})
+	visible := items[:0]
+	for _, item := range items {
+		if v.identity.Role(item.Key) != "" {
+			visible = append(visible, item)
+		}
+	}
+	respond(w, 200, map[string]any{"environments": visible, "blockSize": state.BlockSize, "schema": state.SchemaVersion, "address": s.addr})
 }
 
 var envPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)

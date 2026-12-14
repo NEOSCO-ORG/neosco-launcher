@@ -7,14 +7,13 @@ they run in the target environment.
 ## 1. Start, inspect and recover a local application
 
 **Delivered.** The Go CLI and embedded console support local-only setup,
-password sign-in, an authenticated management API, persistent SQLite state
+password sign-in, environment roles, audit, an authenticated management API, persistent SQLite state
 and basic environment creation with port allocation. Tests cover a fresh
 start, a restart, occupied port fallback and rejected setup attempts.
 
 **Remaining work**
 
-1. Extend the single administrator account to multiple users with environment
-   roles, TOTP, encrypted secrets, audit, recovery and versioned API contracts.
+1. Add TOTP, encrypted secrets, recovery and versioned API contracts.
 2. Add environment editing and one process and one static site. Expose health,
    logs, settings and pending reload in the UI.
 3. Route public traffic, add TLS and support runtime configuration. Restart

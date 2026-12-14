@@ -3,7 +3,7 @@
 ## Milestone 1 in progress
 
 The first local setup workflow is implemented. The engine serves the embedded
-React console over IPv4 loopback only. It creates a single administrator,
+React console over IPv4 loopback only. It creates the first global administrator,
 persists environments and reserves blocks of 16 ports in SQLite. The first
 environment receives 20016–20031. Reservations are logical allocations. No
 application listener or process starts when an environment is created.
@@ -43,15 +43,20 @@ version includes a Git revision when Go can obtain one.
 While running, `runtime.json` contains the local URL and, until claimed, the
 setup code. The code changes on each unclaimed start. The engine clears it
 on setup and removes discovery on graceful shutdown. Sessions last up to
-12 hours and end on restart. After five failed attempts the local login
-interface pauses for one minute. Only run in a private user directory.
+12 hours and end on restart. After five failed attempts the affected account
+pauses for one minute. Only run in a private user directory.
 There is no public listener or remote administration in this build.
 
 The management root is `/neosco-launcher/`. Its `readyz` endpoint checks
 state access and identifies the running build. Under `api/v1/`, GET `session`
 provides setup state and the signed-in user's CSRF token. POST `setup` and
 `login` establish a session. GET `overview` requires authentication.
-POST `environments` and `logout` also require the session's `X-CSRF-Token`.
+All authenticated changes require the session's `X-CSRF-Token`. Global admins
+create environments and manage accounts with GET and POST `users`. Assign
+viewer, operator or admin roles by environment. Account edits revoke sessions.
+Environment admins may POST `environments/{key}/rename`. Only global admins
+can read GET `audit` across the installation. This returns the latest 200 events
+from the last 50,000 entries, pruned on insert after 90 days.
 All POST requests require a matching browser origin and JSON content type.
 
 ## Verification record
@@ -65,10 +70,11 @@ CI results need separate verification. No release was produced.
 
 ## Next change
 
-Continue [Milestone 1](ROADMAP.md) with account management, environment roles,
-TOTP, encrypted secrets, recovery and broader auditing. The current schema
-records setup and environment creation only. Add transactional upgrade tests
-from schema 1 before changing it. No public routing, process management,
+Continue [Milestone 1](ROADMAP.md) with TOTP, encrypted secrets, recovery and API
+contracts. Schema 2 migrates the original account and adds scoped roles.
+Tests cover schema 1 upgrade, rollback on invalid grants, revocation, direct
+authorization checks and a viewer signing in after restart in Chromium.
+No public routing, process management,
 database tooling or release deployment is implemented yet.
 
 Keep the [architecture](ARCHITECTURE.md), [deployment](DEPLOYMENTS.md),

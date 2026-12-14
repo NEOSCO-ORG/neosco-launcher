@@ -1,11 +1,13 @@
 import { QueryClient } from "@tanstack/react-query";
 export type Session = {
   username: string;
+  global: boolean;
+  roles: Record<string, string>;
   csrf: string;
   setupRequired: boolean;
   version: string;
 };
-type Environment = { name: string; key: string; port: number };
+export type Environment = { name: string; key: string; port: number };
 export type Overview = {
   address: string;
   schema: number;
@@ -41,7 +43,7 @@ export async function api<T>(
   return r.status === 204 ? (undefined as T) : r.json();
 }
 export async function refreshSession() {
-  await queries.cancelQueries({ queryKey: ["overview"] });
-  queries.removeQueries({ queryKey: ["overview"] });
+  await queries.cancelQueries();
+  queries.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
   await queries.invalidateQueries({ queryKey: ["session"] });
 }

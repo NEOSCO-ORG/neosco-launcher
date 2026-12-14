@@ -67,19 +67,35 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Create administrator" }).click();
       await expect(page.getByText("No environments yet")).toBeVisible();
       await page.getByRole("button", { name: "New environment" }).click();
-      await page.getByLabel("Display name").fill("Integration Lab");
+      await page
+        .getByRole("dialog")
+        .getByLabel("Display name")
+        .fill("Integration Lab");
       await expect(page.getByLabel("Environment key")).toHaveValue(
         "integration-lab",
       );
       await page.getByRole("button", { name: "Create environment" }).click();
       await expect(page.getByText("Ports 20016–20031")).toBeVisible();
       await page.getByRole("button", { name: "New environment" }).click();
-      await page.getByLabel("Display name").fill("Integration Lab");
+      await page
+        .getByRole("dialog")
+        .getByLabel("Display name")
+        .fill("Integration Lab");
       await page.getByRole("button", { name: "Create environment" }).click();
       await expect(page.getByRole("alert")).toContainText("already in use");
       await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Users" }).click();
+      await page.getByRole("button", { name: "New user" }).click();
+      const form = page.getByRole("dialog");
+      await form.getByLabel("Username").fill("reader");
+      await form.getByLabel("Password").fill(password);
+      await form.getByLabel("Integration Lab").selectOption("viewer");
+      await form.getByRole("button", { name: "Create user" }).click();
+      await expect(page.getByText("integration-lab · viewer")).toBeVisible();
+      await page.getByRole("button", { name: "Audit log" }).click();
+      await expect(page.getByText("user.create")).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
-      await expect(page.getByText("SQLite · schema 1")).toBeVisible();
+      await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
       await page.getByRole("button", { name: "Sign out" }).click();
       await expect(
         page.getByRole("heading", { name: "Welcome back" }),
@@ -90,12 +106,14 @@ test("embedded console runs offline, protects setup and persists the environment
     });
     await page.setViewportSize({ width: 360, height: 800 });
     await run(async () => {
-      await page.getByLabel("Username").fill("alex");
+      await page.getByLabel("Username").fill("reader");
       await page.getByLabel("Password", { exact: true }).fill(password);
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(
         page.getByRole("heading", { name: "Integration Lab" }),
       ).toBeVisible();
+      for (const name of ["Users", "Audit log", "Rename", "New environment"])
+        await expect(page.getByRole("button", { name })).toHaveCount(0);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,

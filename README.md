@@ -2,7 +2,7 @@
 
 Neosco Launcher is a self-hosted console for independent application environments.
 The first development build supports local administrator setup, sign-in, creating
-environments and inspecting their reserved port ranges. Application hosting,
+environments, assigning roles to users and reviewing the audit log. Application hosting,
 deployment, remote access and installers are still on the roadmap.
 
 ## Run locally

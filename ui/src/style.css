@@ -456,3 +456,25 @@ dialog form {
     font-size: 12px;
   }
 }
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--blue);
+}
+select {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+}
+nav {
+  flex-wrap: wrap;
+}
+.env small {
+  color: var(--muted);
+}

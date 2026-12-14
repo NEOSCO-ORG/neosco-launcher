@@ -3,6 +3,7 @@ package state
 
 import (
 	"database/sql"
+	"embed"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +19,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 1
+	SchemaVersion = 2
 )
 
 type Store struct {
@@ -94,7 +95,7 @@ func (s *Store) initialize(fresh bool, seed string) error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if !fresh && (id != applicationID || version != SchemaVersion) {
+	if !fresh && (id != applicationID || version < 1 || version > SchemaVersion) {
 		return errors.New("unrecognized state.db or unsupported schema, choose another data directory")
 	}
 	if fresh {
@@ -117,16 +118,44 @@ func (s *Store) initialize(fresh bool, seed string) error {
 		if _, err = tx.Exec("INSERT INTO settings(id,admin_port) VALUES(1,?)", port); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=%d", applicationID, SchemaVersion)); err != nil {
+		if _, err = tx.Exec(fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=%d", applicationID, 1)); err != nil {
 			return err
 		}
 		if err = tx.Commit(); err != nil {
 			return err
 		}
 	}
-	_, err := s.db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
-	return err
+	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000"); err != nil {
+		return err
+	}
+	if fresh {
+		version = 1
+	}
+	if version == SchemaVersion {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i := version + 1; i <= SchemaVersion; i++ {
+		ddl, err := migrations.ReadFile(fmt.Sprintf("migrations/%03d.sql", i))
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(string(ddl)); err != nil {
+			return fmt.Errorf("migration %d: %w", i, err)
+		}
+	}
+	if _, err = tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", SchemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const schema = `
 CREATE TABLE settings(
@@ -166,7 +195,7 @@ type Account struct {
 
 func (s *Store) Admin() (*Account, error) {
 	a := new(Account)
-	err := s.db.QueryRow("SELECT username,salt,hash FROM administrator WHERE id=1").Scan(&a.Username, &a.Salt, &a.Hash)
+	err := s.db.QueryRow("SELECT username,salt,hash FROM users WHERE global_admin=1 AND disabled=0 LIMIT 1").Scan(&a.Username, &a.Salt, &a.Hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -179,7 +208,13 @@ func (s *Store) Claim(a Account) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("INSERT INTO administrator VALUES(1,?,?,?)", a.Username, a.Salt, a.Hash); err != nil {
+	result, err := tx.Exec("INSERT INTO users(username,salt,hash,global_admin) SELECT ?,?,?,1 WHERE NOT EXISTS (SELECT 1 FROM users)", a.Username, a.Salt, a.Hash)
+	if err == nil {
+		if n, _ := result.RowsAffected(); n != 1 {
+			return errors.New("setup already completed")
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'setup','launcher')", a.Username); err != nil {

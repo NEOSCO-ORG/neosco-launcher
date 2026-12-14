@@ -1,0 +1,186 @@
+package state
+
+import (
+	"database/sql"
+	"errors"
+)
+
+type Identity struct {
+	Username string            `json:"username"`
+	Global   bool              `json:"global"`
+	Disabled bool              `json:"disabled"`
+	Roles    map[string]string `json:"roles"`
+	Revision int               `json:"-"`
+}
+
+func (u Identity) Role(env string) string {
+	if u.Disabled {
+		return ""
+	}
+	if u.Global {
+		return "admin"
+	}
+	return u.Roles[env]
+}
+
+func (s *Store) Lookup(username string) (Account, Identity, error) {
+	var a Account
+	var u Identity
+	u.Roles = map[string]string{}
+	err := s.db.QueryRow("SELECT username,salt,hash,global_admin,disabled,revision FROM users WHERE username=?", username).Scan(&a.Username, &a.Salt, &a.Hash, &u.Global, &u.Disabled, &u.Revision)
+	if err != nil {
+		return a, u, err
+	}
+	u.Username = a.Username
+	rows, err := s.db.Query("SELECT environment,role FROM roles WHERE username=?", username)
+	if err != nil {
+		return a, u, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, role string
+		if err = rows.Scan(&key, &role); err != nil {
+			return a, u, err
+		}
+		u.Roles[key] = role
+	}
+	return a, u, rows.Err()
+}
+
+func (s *Store) Users() ([]Identity, error) {
+	rows, err := s.db.Query("SELECT username FROM users ORDER BY username")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	users := []Identity{}
+	for _, name := range names {
+		_, u, err := s.Lookup(name)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, nil
+}
+
+var ErrMissing = errors.New("record not found")
+var ErrInvalid = errors.New("invalid settings")
+
+func (s *Store) change(actor, action, target string, apply func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = apply(tx); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,?,?)", actor, action, target); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ConfigureUser replaces all grants atomically. Any edit invalidates prior sessions.
+func (s *Store) ConfigureUser(actor string, u Identity, credentials *Account, create bool) error {
+	if actor == u.Username || (create && credentials == nil) || (u.Global && len(u.Roles) != 0) {
+		return ErrInvalid
+	}
+	action := "user.update"
+	if create {
+		action = "user.create"
+	} else if credentials != nil {
+		action = "user.reset-password"
+	} else if u.Disabled {
+		action = "user.disable"
+	}
+	return s.change(actor, action, u.Username, func(tx *sql.Tx) error {
+		if create {
+			result, err := tx.Exec("INSERT INTO users(username,salt,hash,global_admin,disabled) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING", u.Username, credentials.Salt, credentials.Hash, u.Global, u.Disabled)
+			if err != nil {
+				return err
+			}
+			if n, _ := result.RowsAffected(); n == 0 {
+				return ErrDuplicate
+			}
+		} else {
+			result, err := tx.Exec("UPDATE users SET global_admin=?,disabled=?,revision=revision+1 WHERE username=?", u.Global, u.Disabled, u.Username)
+			if err != nil {
+				return err
+			}
+			if n, _ := result.RowsAffected(); n == 0 {
+				return ErrMissing
+			}
+			if credentials != nil {
+				if _, err = tx.Exec("UPDATE users SET salt=?,hash=? WHERE username=?", credentials.Salt, credentials.Hash, u.Username); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.Exec("DELETE FROM roles WHERE username=?", u.Username); err != nil {
+				return err
+			}
+		}
+		for env, role := range u.Roles {
+			if role != "admin" && role != "operator" && role != "viewer" {
+				return ErrInvalid
+			}
+			if _, err := tx.Exec("INSERT INTO roles VALUES(?,?,?)", u.Username, env, role); err != nil {
+				return ErrInvalid
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) RenameEnvironment(actor, key, name string) error {
+	return s.change(actor, "environment.rename", key, func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE environments SET name=? WHERE key=?", name, key)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return ErrMissing
+		}
+		return nil
+	})
+}
+
+type Event struct {
+	Time   string `json:"time"`
+	Actor  string `json:"actor"`
+	Action string `json:"action"`
+	Target string `json:"target"`
+}
+
+func (s *Store) Record(actor, action, target string) error {
+	_, err := s.db.Exec("INSERT INTO audit(actor,action,target) VALUES(?,?,?)", actor, action, target)
+	return err
+}
+func (s *Store) Audit() ([]Event, error) {
+	rows, err := s.db.Query("SELECT occurred_at,actor,action,target FROM audit ORDER BY id DESC LIMIT 200")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Event{}
+	for rows.Next() {
+		var e Event
+		if err = rows.Scan(&e.Time, &e.Actor, &e.Action, &e.Target); err != nil {
+			return nil, err
+		}
+		items = append(items, e)
+	}
+	return items, rows.Err()
+}

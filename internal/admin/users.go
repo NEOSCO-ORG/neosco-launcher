@@ -1,0 +1,108 @@
+package admin
+
+import (
+	"crypto/rand"
+	"errors"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+func denied(w http.ResponseWriter) {
+	fail(w, 403, "forbidden", "You do not have access to this operation.")
+}
+
+func (s *Server) global(next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+	return s.protect(func(w http.ResponseWriter, r *http.Request, v session) {
+		if !v.identity.Global {
+			denied(w)
+			return
+		}
+		next(w, r, v)
+	})
+}
+
+func (s *Server) users(w http.ResponseWriter, r *http.Request, v session) {
+	users, err := s.db.Users()
+	if err != nil {
+		fail(w, 500, "state", "Cannot load users.")
+		return
+	}
+	respond(w, 200, users)
+}
+func (s *Server) audit(w http.ResponseWriter, r *http.Request, v session) {
+	events, err := s.db.Audit()
+	if err != nil {
+		fail(w, 500, "state", "Cannot load audit.")
+		return
+	}
+	respond(w, 200, events)
+}
+
+func (s *Server) configureUser(w http.ResponseWriter, r *http.Request, v session) {
+	var req struct {
+		state.Identity
+		Create   bool
+		Password string
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !usernamePattern.MatchString(req.Username) || req.Username == v.user || ((req.Create || req.Password != "") && (utf8.RuneCountInString(req.Password) < 12 || len(req.Password) > 512)) {
+		fail(w, 400, "user", "Choose a different account with a valid name and a password of at least 12 characters.")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Another administrator may have revoked this session while we waited.
+	_, actor, err := s.db.Lookup(v.user)
+	if err != nil || actor.Revision != v.identity.Revision || actor.Disabled || !actor.Global {
+		denied(w)
+		return
+	}
+	var credentials *state.Account
+	if req.Password != "" {
+		salt := make([]byte, 16)
+		rand.Read(salt)
+		credentials = &state.Account{Username: req.Username, Salt: salt, Hash: passwordHash(req.Password, salt)}
+	}
+	err = s.db.ConfigureUser(v.user, req.Identity, credentials, req.Create)
+	switch {
+	case errors.Is(err, state.ErrDuplicate):
+		fail(w, 409, "duplicate", "Username already in use.")
+	case errors.Is(err, state.ErrInvalid), errors.Is(err, state.ErrMissing):
+		fail(w, 400, "user", "Check username, environment and role.")
+	case err != nil:
+		fail(w, 500, "state", "Unable to save user.")
+	default:
+		w.WriteHeader(204)
+	}
+}
+func (s *Server) renameEnvironment(w http.ResponseWriter, r *http.Request, v session) {
+	key := r.PathValue("key")
+	if v.identity.Role(key) != "admin" {
+		denied(w)
+		return
+	}
+	var req struct{ Name string }
+	if !decode(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > 80 {
+		fail(w, 400, "name", "Enter a name of up to 80 characters.")
+		return
+	}
+	err := s.db.RenameEnvironment(v.user, key, name)
+	if errors.Is(err, state.ErrMissing) {
+		fail(w, 404, "environment", "Environment not found.")
+		return
+	}
+	if err != nil {
+		fail(w, 500, "state", "Unable to update environment.")
+		return
+	}
+	w.WriteHeader(204)
+}
