@@ -1351,10 +1351,17 @@ the ad hoc signature, copied and launched the app, reattached to its engine,
 removed the app and preserved the state database and port plan. The DMG build
 uses an explicit size after the initial hosted run failed with `hdiutil: create
 failed - No space left on device`. The acceptance workflow uses a disposable
-update key and never publishes or uses release signing material. A tag-driven
-publication run, Apple notarization, Windows Authenticode and a published asset
-set remain untested; no published asset or platform signature can be inferred
-from these checks.
+update key and never publishes or uses release signing material.
+
+The tag-driven release workflow has published `v0.7.0` and `v0.7.1` with a
+protected Ed25519 signing identity. Both runs verified the draft before
+publication, re-downloaded and checked the published assets and digests, and
+mounted the downloaded DMG on macOS. The `v0.7.1` release applies the existing
+archive-branch WN logo to the console and favicon, desktop windows, tray and
+status views, macOS app and DMG, Windows installer and uninstaller, and Linux
+packages and desktop entries. The hosted checks and desktop acceptance pass on
+that revision. Apple notarization and Windows Authenticode still require
+platform signing credentials and separate verification.
 
 ## Offline recovery verification
 
