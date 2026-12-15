@@ -2,8 +2,22 @@ import { useState } from "react";
 import { Plus, X } from "lucide-react";
 
 const names = new Intl.DisplayNames(["en"], { type: "region" });
+// The engine also accepts historical codes. Never silently change an
+// existing policy to the region today's locale data associates with a code.
+function currentRegion(code: string) {
+  return new Intl.Locale("und-" + code).region === code;
+}
 function country(code: string) {
-  return names.of(code) ?? code;
+  return currentRegion(code)
+    ? (names.of(code) ?? code)
+    : code + " (legacy code)";
+}
+function countrySearch(value: string) {
+  return value
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Mark}/gu, "")
+    .toLowerCase();
 }
 export function countryList(values: string[]) {
   return values.map(country).join(", ") || "No countries selected";
@@ -26,14 +40,16 @@ export function Countries({
   const [search, filter] = useState("");
   const [selected, set] = useState(initial);
   const [countries] = useState(() =>
-    options
-      .map((code) => ({ code, label: country(code) }))
+    [...new Set([...options.filter(currentRegion), ...initial])]
+      .map((code) => {
+        const label = country(code);
+        return { code, label, search: countrySearch(label) };
+      })
       .sort((a, b) => a.label.localeCompare(b.label, "en")),
   );
-  const q = search.trim().toLowerCase();
+  const q = countrySearch(search);
   const visible = countries.filter(
-    ({ code, label }) =>
-      code.toLowerCase() === q || label.toLowerCase().includes(q),
+    ({ code, search }) => code.toLowerCase() === q || search.includes(q),
   );
   function toggle(code: string) {
     set(

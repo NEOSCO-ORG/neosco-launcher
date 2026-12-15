@@ -317,9 +317,22 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("Policy saved")).toBeVisible();
       await page.getByRole("checkbox", { name: "Denied addresses" }).uncheck();
       await page.getByRole("checkbox", { name: "Allowed countries" }).check();
-      await page
-        .getByRole("searchbox", { name: "Search allowed countries" })
-        .fill("Canada");
+      const searchCountries = page.getByRole("searchbox", {
+        name: "Search allowed countries",
+      });
+      await searchCountries.fill("Germany");
+      const countryList = page.getByRole("group", {
+        name: "Allowed countries selection",
+      });
+      await expect(countryList.getByRole("checkbox")).toHaveCount(1);
+      await expect(
+        countryList.getByRole("checkbox", { name: /Germany.*DE/ }),
+      ).toBeVisible();
+      await searchCountries.fill("Curacao");
+      await expect(
+        countryList.getByRole("checkbox", { name: /Curaçao.*CW/ }),
+      ).toBeVisible();
+      await searchCountries.fill("Canada");
       await page.getByRole("checkbox", { name: /Canada.*CA/ }).check();
       await page.getByRole("checkbox", { name: "Denied countries" }).check();
       await page

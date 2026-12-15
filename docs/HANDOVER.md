@@ -1370,7 +1370,9 @@ metric paths; tests cover fallback, reserved paths and browser reloads.
 
 The policy editor groups overrides by purpose. The engine supplies selectable
 country codes from the policy validator even before network data is available.
-The console shows region names, conflicts, proposed changes and affected routes.
+New choices omit historical aliases. Existing legacy codes remain visible
+and retain their original values. Search ignores accents. The console shows
+region names, conflicts, proposed changes and affected routes.
 A changed policy revision requires reloading the editor before applying edits.
 Links to removed scopes offer an explicit return to an available policy.
 
