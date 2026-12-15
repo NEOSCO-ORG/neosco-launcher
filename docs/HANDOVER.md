@@ -1291,9 +1291,20 @@ index, archive, integrity and freshness checks as Artifact Keeper.
 The [release procedure](RELEASING.md) uses an explicit workflow dispatch on a
 version tag. Linux packaging, all five engine compilation targets, signing
 fixtures, workflow lint and the digest inventory test were checked locally.
-The native Windows installer, universal desktop build and mounted DMG still
-need their runner checks. No published asset or platform signature can be
-inferred from the local checks.
+Hosted package acceptance at `87feca2` and `4f77b10` passed on macOS and
+Windows. Windows extracted and ran the portable engine from the ZIP, installed
+and launched the per-user installer, attached to the already-running packaged
+engine on a second launch, uninstalled cleanly and preserved the operator state
+database and port plan. macOS mounted the DMG, verified universal `x86_64` and
+`arm64` desktop and engine binaries, the absence of terminal helper scripts and
+the ad hoc signature, copied and launched the app, reattached to its engine,
+removed the app and preserved the state database and port plan. The DMG build
+uses an explicit size after the initial hosted run failed with `hdiutil: create
+failed - No space left on device`. The acceptance workflow uses a disposable
+update key and never publishes or uses release signing material. A tag-driven
+publication run, Apple notarization, Windows Authenticode and a published asset
+set remain untested; no published asset or platform signature can be inferred
+from these checks.
 
 ## Offline recovery verification
 

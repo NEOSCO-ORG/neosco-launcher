@@ -5,8 +5,9 @@ The first development build supports local administrator setup, sign-in, creatin
 environments, assigning roles to users and reviewing the audit log. You can also serve
 static applications and HTTP processes, inspect health and enable maintenance.
 Verified sites and HTTP processes support explicit deployment and rollback.
-Linked launchers can be managed through an explicit fleet relay. Installers
-and platform distribution packages remain on the roadmap.
+Linked launchers can be managed through an explicit fleet relay. Desktop and
+headless packaging workflows are available; platform signing remains in
+progress.
 
 ## Run locally
 

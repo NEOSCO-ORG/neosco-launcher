@@ -59,6 +59,16 @@ registered service. The operator confirmation and request handling are
 tested separately by the admin API suite. This drill does not use any
 release signing material or publish to a release origin.
 
+The Desktop package acceptance workflow runs on main pushes affecting the
+desktop or packaging inputs and can be started manually. On disposable hosted
+runners it builds a temporary update identity, verifies the portable archives
+and universal binaries, mounts the DMG, installs the Windows per-user package,
+launches both desktop applications, confirms the bundled engine starts and is
+reused on a second launch, then removes the package and verifies that operator
+state and the port plan remain intact. It never uses release signing keys or
+publishes an artifact. Platform trust still requires Apple notarization and
+Windows Authenticode signing credentials.
+
 To repeat the certificate drill with an existing engine, install the two
 [Pebble test tools](https://github.com/letsencrypt/pebble) on PATH and run
 `python3 -B packaging/verify_acme.py bin/neosco-launcher`. All listeners

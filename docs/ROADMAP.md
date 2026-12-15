@@ -82,7 +82,7 @@ choices, downloads, service installation offer, persisted logs and explicit
 one-time browser sign-in. SQL Server and Oracle database support is delivered
 with native connection queries, schema browsing, backups, restores, retention
 and tool diagnostics. The [release workflow](RELEASING.md) builds packages and verifies published
-assets. Native release drills and platform signing remain pending. Maintain a single version identity across packages.
+assets, and hosted desktop acceptance mounts the universal macOS app and exercises the Windows installer. Platform signing and a published production release remain pending. Maintain a single version identity across packages.
 
 | Target | Deliverables |
 |---|---|
