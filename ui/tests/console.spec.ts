@@ -24,6 +24,9 @@ function authenticator(seed: string) {
 test("embedded console runs offline, protects setup and persists the environment", async ({
   page,
 }) => {
+  // This scenario covers setup, process lifecycle and a second engine boot.
+  // Give it a larger total budget without extending individual assertions.
+  test.slow();
   const binary = resolve("../bin/neosco-launcher");
   const dir = await mkdtemp(join(tmpdir(), "neosco-test-"));
   const source = await sourceFixture(dir);
@@ -33,6 +36,9 @@ test("embedded console runs offline, protects setup and persists the environment
     NEOSCO_DATA_DIR: join(dir, "data"),
     NEOSCO_PUBLIC_PORT: "0",
     NEOSCO_ADMIN_PORT: "20004",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
   };
   const site = join(dir, "site");
   await mkdir(site);
@@ -464,6 +470,8 @@ test("embedded console runs offline, protects setup and persists the environment
       await editor.getByLabel("Maximum attempts").fill("4");
       await editor.getByLabel("Stop signal").selectOption("INT");
       await editor.getByLabel("Graceful stop timeout").fill("5");
+      await editor.getByLabel("Startup readiness timeout").fill("65");
+      await editor.getByLabel("Request drain timeout").fill("9");
       await editor.getByLabel("Monitor resident memory").check();
       await expect(
         editor.getByLabel("Restart on sustained high memory"),
@@ -473,6 +481,12 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Save and reset attempts" })
         .click();
       await expect(service.getByText(/0 of 4 attempts used/)).toBeVisible();
+      await service.getByRole("button", { name: "Recovery settings" }).click();
+      await expect(editor.getByLabel("Startup readiness timeout")).toHaveValue(
+        "65",
+      );
+      await expect(editor.getByLabel("Request drain timeout")).toHaveValue("9");
+      await page.keyboard.press("Escape");
       await service.getByRole("button", { name: "Shared grants" }).click();
       await page.getByRole("button", { name: "Grant APP_SHARED" }).click();
       await expect(
