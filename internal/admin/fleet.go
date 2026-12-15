@@ -717,9 +717,10 @@ func (s *Server) fleetWaitReady(ctx context.Context, t fleetTarget, actor, versi
 
 func (s *Server) fleetUpdateApply(w http.ResponseWriter, r *http.Request, v session) {
 	var req struct {
-		Keys    []string `json:"keys"`
-		Version string   `json:"version"`
-		Confirm bool     `json:"confirm"`
+		Keys        []string          `json:"keys"`
+		Version     string            `json:"version"`
+		SHA256ByKey map[string]string `json:"sha256ByKey"`
+		Confirm     bool              `json:"confirm"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -745,6 +746,16 @@ func (s *Server) fleetUpdateApply(w http.ResponseWriter, r *http.Request, v sess
 		}
 		return
 	}
+	// Version-only clients retain the original API. A reviewed batch must
+	// pin every selected target before the first spoke can be restarted.
+	if req.SHA256ByKey != nil {
+		for _, target := range targets {
+			if len(req.SHA256ByKey) != len(targets) || !update.ValidDigest(req.SHA256ByKey[target.sp.Key]) {
+				fail(w, 400, "digests", "Supply a reviewed SHA-256 for each selected launcher.")
+				return
+			}
+		}
+	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(len(targets)) * 5 * time.Minute))
 	summary := fleetUpdateSummary{Version: version, Results: make([]fleetUpdateTargetResult, len(targets))}
 	failed := false
@@ -762,10 +773,12 @@ func (s *Server) fleetUpdateApply(w http.ResponseWriter, r *http.Request, v sess
 			result.Status, result.Message, failed = "failed", err.Error(), true
 		} else if check.Error != "" {
 			result.Status, result.Message, failed = "failed", check.Error, true
-		} else if !check.Available || check.Version != version || check.SHA256 == "" {
+		} else if !check.Available || check.Version != version || !update.ValidDigest(check.SHA256) {
 			result.Status = "failed"
 			result.Message = fmt.Sprintf("Version %s is not available on this linked launcher.", version)
 			failed = true
+		} else if req.SHA256ByKey != nil && check.SHA256 != req.SHA256ByKey[t.sp.Key] {
+			result.Status, result.Message, failed = "failed", "The build changed since review. Check update metadata again.", true
 		} else if err = s.fleetUpdateApplyTarget(r.Context(), t, v.user, check.Version, check.SHA256); err != nil {
 			result.Status, result.Message, failed = "failed", err.Error(), true
 		} else if err = s.fleetWaitReady(r.Context(), t, v.user, version); err != nil {

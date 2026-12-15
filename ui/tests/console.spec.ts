@@ -944,6 +944,64 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText("Hub and spoke", { exact: true }),
       ).toBeVisible();
+      const reviewBatch = page.getByRole("button", {
+        name: "Review bulk update",
+      });
+      await expect(reviewBatch).toBeDisabled();
+      const fleetCheck = "**/api/v1/fleet/updates/check";
+      const fleetApply = "**/api/v1/fleet/updates/apply";
+      const buildHash = "c".repeat(64);
+      await page.route(fleetCheck, (route) =>
+        route.fulfill({
+          json: [
+            {
+              key: "remote-lab",
+              name: "Remote lab",
+              result: { version: "1.2.3", available: true, sha256: buildHash },
+            },
+          ],
+        }),
+      );
+      await page.route(fleetApply, (route) =>
+        route.fulfill({
+          json: {
+            complete: true,
+            updated: 1,
+            failed: 0,
+            paused: 0,
+            results: [],
+          },
+        }),
+      );
+      await page.getByRole("button", { name: "Check update metadata" }).click();
+      await expect(reviewBatch).toBeEnabled();
+      await page.getByLabel("Target version").fill("1.2.4");
+      await expect(reviewBatch).toBeDisabled();
+      await page.getByLabel("Target version").fill("1.2.3");
+      await reviewBatch.click();
+      const batchDialog = page.getByRole("dialog", {
+        name: "Bulk launcher update",
+      });
+      await expect(batchDialog).toContainText(buildHash);
+      await batchDialog.getByRole("checkbox").check();
+      await batchDialog.getByRole("button", { name: "Close" }).click();
+      await reviewBatch.click();
+      await expect(batchDialog.getByRole("checkbox")).not.toBeChecked();
+      await batchDialog.getByRole("checkbox").check();
+      const sentBatch = page.waitForRequest(fleetApply);
+      await batchDialog
+        .getByRole("button", { name: "Confirm bulk update" })
+        .click();
+      expect((await sentBatch).postDataJSON()).toEqual({
+        keys: ["remote-lab"],
+        version: "1.2.3",
+        sha256ByKey: { "remote-lab": buildHash },
+        confirm: true,
+      });
+      await expect(batchDialog).not.toBeVisible();
+      await expect(reviewBatch).toBeDisabled();
+      await page.unroute(fleetApply);
+      await page.unroute(fleetCheck);
       await page.getByLabel("Active launcher").selectOption("remote-lab");
       await expect(page.getByText("Remote launcher")).toBeVisible();
       await expect(

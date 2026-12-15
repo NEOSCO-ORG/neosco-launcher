@@ -33,6 +33,10 @@ var (
 )
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ValidDigest reports whether a digest uses the signed artifact's SHA-256 format.
+func ValidDigest(s string) bool { return digestPattern.MatchString(s) }
+
 var commitPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 var archPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
@@ -151,7 +155,7 @@ func validManifest(m Manifest) bool {
 	}
 	seen := map[string]bool{}
 	for _, a := range m.Artifacts {
-		if a.OS != "*" && !archPattern.MatchString(a.OS) || a.Arch != "*" && !archPattern.MatchString(a.Arch) || a.Size < 1 || a.Size > 256<<20 || !digestPattern.MatchString(a.SHA256) || len(a.Path) == 0 || len(a.Path) > 200 || strings.ContainsAny(a.Path, "\\\x00\r\n") || strings.HasPrefix(a.Path, "/") || !filepath.IsLocal(filepath.FromSlash(a.Path)) || strings.Contains(a.Path, "..") {
+		if a.OS != "*" && !archPattern.MatchString(a.OS) || a.Arch != "*" && !archPattern.MatchString(a.Arch) || a.Size < 1 || a.Size > 256<<20 || !ValidDigest(a.SHA256) || len(a.Path) == 0 || len(a.Path) > 200 || strings.ContainsAny(a.Path, "\\\x00\r\n") || strings.HasPrefix(a.Path, "/") || !filepath.IsLocal(filepath.FromSlash(a.Path)) || strings.Contains(a.Path, "..") {
 			return false
 		}
 		key := a.OS + "/" + a.Arch

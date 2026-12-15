@@ -1435,3 +1435,28 @@ The final stop explicitly requests stop-all. After uninstall the stopped
 application must remain in SQLite and the failed candidate's change must
 be absent. The drill refuses an existing service registration. Ordinary Go
 test runs skip the native drill and never register a service.
+
+## Fleet update review
+
+The console requires a successful check for the selected version on each
+target. It displays the per-platform digests, resets the checkbox on reopen
+and submits the reviewed map. The hub validates the complete map before
+starting and compares each digest again before instructing that spoke to
+update. A mismatch pauses the remaining rollout. Version-only clients keep
+their existing API behavior.
+
+A disposable Linux drill ran two engines and OpenTelemetry Collector
+Contrib 0.166.0 in separate containers on an internal network. It checked
+custom CA trust, an address allowlist, HTTP and relay chaining refusal,
+remote mutation with independent state, spoke audit and revocation. The
+collector received OTLP metrics, spans and logs without the synthetic
+request marker or bearer value. After the hub and collector stopped, the
+spoke reported the export failure and kept serving its site.
+
+A separate loopback drill ran one hub and three portable engines with a
+temporary HTTPS origin and signing key. A mismatched reviewed digest stopped
+the first target. With matching digests the first spoke installed the
+healthy build, the second committed a test database change and failed
+readiness, then recovered its previous executable and database. The third
+retained its original PID. All three reported ready afterwards. These were
+isolated processes on one Linux machine, without a production rollout.

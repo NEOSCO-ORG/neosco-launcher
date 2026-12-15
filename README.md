@@ -1341,7 +1341,11 @@ environment/application counts, maintenance and incident totals from
 launcher.
 
 **Bulk launcher updates** on the Fleet page explicitly check signed update
-metadata and apply one selected launcher version sequentially. Each spoke
+metadata and apply one selected launcher version sequentially. The console
+shows each target's SHA-256 and submits those values as `sha256ByKey` with
+the selected keys. A change to a reviewed build pauses the rollout before
+that target restarts. API clients that omit this optional map select by
+version and use the signed build available at execution time. Each spoke
 verifies, self-checks and rolls back independently through its own update
 path; the hub waits for each target to report readiness before moving to the
 next and marks remaining targets paused after a failure. There is no bulk

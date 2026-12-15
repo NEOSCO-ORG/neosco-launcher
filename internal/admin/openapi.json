@@ -1664,6 +1664,14 @@
                     },
                     "description": "Selected linked launcher keys; empty selects all."
                   },
+                  "sha256ByKey": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "description": "Optional reviewed artifact digest for every selected launcher, indexed by key. A changed digest pauses the rollout."
+                  },
                   "version": {
                     "type": "string",
                     "description": "Launcher version without a leading v."

@@ -363,6 +363,15 @@ func TestFleetBulkUpdates(t *testing.T) {
 	}
 	request(t, hub, "fleet/updates/apply", `{"keys":["one","two"],"version":"v0.9.0","confirm":true}`, owner, csrf, 400)
 	request(t, hub, "fleet/updates/apply", `{"keys":["one"],"version":"0.9.0","confirm":false}`, owner, csrf, 400)
+	// A different build may be signed for the same version after review.
+	pinned := `{"keys":["one","two"],"version":"0.9.0","confirm":true,"sha256ByKey":{"one":"` + strings.Repeat("c", 64) + `","two":"` + strings.Repeat("b", 64) + `"}}`
+	request(t, hub, "fleet/updates/apply", strings.Replace(pinned, `"one":"`, `"other":"`, 1), owner, csrf, 400)
+	request(t, hub, "fleet/updates/apply", strings.Replace(pinned, strings.Repeat("c", 64), "invalid", 1), owner, csrf, 400)
+	changed := request(t, hub, "fleet/updates/apply", pinned, owner, csrf, 200)
+	if !strings.Contains(changed.Body.String(), "changed since review") || !strings.Contains(changed.Body.String(), `"paused":1`) ||
+		fakes[0].applyCalls.Load() != 0 || fakes[1].applyCalls.Load() != 0 {
+		t.Fatal("applied or advanced past changed build", changed.Body.String())
+	}
 	applied := request(t, hub, "fleet/updates/apply", `{"keys":["one","two","three"],"version":"0.9.0","confirm":true}`, owner, csrf, 200)
 	var summary fleetUpdateSummary
 	if err := json.Unmarshal(applied.Body.Bytes(), &summary); err != nil || summary.Updated != 1 || summary.Failed != 1 || summary.Paused != 1 || summary.Complete || len(summary.Results) != 3 {
@@ -379,7 +388,7 @@ func TestFleetBulkUpdates(t *testing.T) {
 		t.Fatal("bulk update not audited", audit)
 	}
 	// Success path with readiness confirmed independently.
-	onlyOne := request(t, hub, "fleet/updates/apply", `{"keys":["one"],"version":"0.9.0","confirm":true}`, owner, csrf, 200)
+	onlyOne := request(t, hub, "fleet/updates/apply", `{"keys":["one"],"version":"0.9.0","confirm":true,"sha256ByKey":{"one":"`+strings.Repeat("b", 64)+`"}}`, owner, csrf, 200)
 	summary = fleetUpdateSummary{}
 	if err := json.Unmarshal(onlyOne.Body.Bytes(), &summary); err != nil || summary.Updated != 1 || summary.Failed != 0 || !summary.Complete {
 		t.Fatal("single bulk apply", onlyOne.Body.String(), err)

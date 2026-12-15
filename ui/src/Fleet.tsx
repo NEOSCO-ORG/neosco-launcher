@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
@@ -331,30 +331,55 @@ function BulkUpdates({
   spokes: Spoke[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState(() =>
+    spokes.map((spoke) => spoke.key),
+  );
   const [version, setVersion] = useState("");
-  useEffect(() => {
-    setSelected(spokes.map((spoke) => spoke.key));
-  }, [spokes]);
   const check = useMutation({
     mutationFn: () =>
       api<CheckRow[]>("fleet/updates/check", { keys: selected }, session.csrf),
     onSuccess: (rows) => {
-      if (!version) {
-        const available = rows.find((row) => row.result.available);
-        if (available?.result.version) setVersion(available.result.version);
-      }
+      const available = rows.find((row) => row.result.available);
+      setVersion(available?.result.version ?? "");
     },
   });
+  const reviewed = selected.flatMap((key) => {
+    const row = check.data?.find((item) => item.key === key);
+    const result = row?.result;
+    if (
+      !row ||
+      !result?.available ||
+      result.error ||
+      result.version !== version ||
+      !result.sha256 ||
+      !/^[a-f0-9]{64}$/.test(result.sha256)
+    )
+      return [];
+    return [{ key, name: row.name, sha256: result.sha256 }];
+  });
+  const canReview =
+    !check.isPending &&
+    !!version &&
+    selected.length > 0 &&
+    reviewed.length === selected.length;
   const apply = useMutation({
     mutationFn: () =>
       api<UpdateSummary>(
         "fleet/updates/apply",
-        { keys: selected, version, confirm: true },
+        {
+          keys: selected,
+          version,
+          sha256ByKey: Object.fromEntries(
+            reviewed.map(({ key, sha256 }) => [key, sha256]),
+          ),
+          confirm: true,
+        },
         session.csrf,
       ),
     onSuccess: async () => {
       dialog.current?.close();
+      check.reset();
+      setVersion("");
       await queries.invalidateQueries({ queryKey: ["fleet-overview"] });
     },
   });
@@ -380,7 +405,10 @@ function BulkUpdates({
         <p>Add a linked launcher to enable fleet updates.</p>
       ) : (
         <>
-          <fieldset className="fleet-targets">
+          <fieldset
+            className="fleet-targets"
+            disabled={apply.isPending || check.isPending}
+          >
             <legend>Targets</legend>
             {spokes.map((spoke) => (
               <label className="toggle" key={spoke.key}>
@@ -396,7 +424,9 @@ function BulkUpdates({
           <div className="actions">
             <button
               type="button"
-              disabled={check.isPending || selected.length === 0}
+              disabled={
+                apply.isPending || check.isPending || selected.length === 0
+              }
               onClick={() => check.mutate()}
             >
               {check.isPending ? "Checking…" : "Check update metadata"}
@@ -412,15 +442,22 @@ function BulkUpdates({
             <button
               type="button"
               className="primary"
-              disabled={apply.isPending || selected.length === 0 || !version}
+              disabled={apply.isPending || !canReview}
               onClick={() => {
                 apply.reset();
+                dialog.current?.querySelector("form")?.reset();
                 dialog.current?.showModal();
               }}
             >
               Review bulk update
             </button>
           </div>
+          {selected.length > 0 && !canReview && !check.isPending && (
+            <p className="hint">
+              Check update metadata and select launchers offering the same
+              target version.
+            </p>
+          )}
           <Feedback error={check.error ?? apply.error} />
           {check.data && (
             <div className="rows">
@@ -459,7 +496,7 @@ function BulkUpdates({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                apply.mutate();
+                if (canReview && !apply.isPending) apply.mutate();
               }}
             >
               <div className="titlebar">
@@ -479,6 +516,12 @@ function BulkUpdates({
                 restarts through its own host service if configured. Remaining
                 targets pause after a failure.
               </p>
+              {reviewed.map(({ key, name, sha256 }) => (
+                <p key={key}>
+                  {name} ({key}) · SHA-256{" "}
+                  <code style={{ overflowWrap: "anywhere" }}>{sha256}</code>
+                </p>
+              ))}
               <label className="toggle">
                 <input type="checkbox" name="confirm" required />I confirm the
                 explicit bulk launcher update
@@ -486,7 +529,7 @@ function BulkUpdates({
               <Feedback error={apply.error} />
               <button
                 className="primary"
-                disabled={apply.isPending}
+                disabled={apply.isPending || !canReview}
                 aria-label="Confirm bulk update"
               >
                 {apply.isPending ? "Updating…" : "Confirm bulk update"}
@@ -748,7 +791,13 @@ export function Fleet({ session }: { session: Session }) {
           </div>
         )}
       </section>
-      <BulkUpdates session={session} spokes={spokeList} />
+      <BulkUpdates
+        key={JSON.stringify(
+          spokeList.map(({ key, url, updated }) => [key, url, updated]),
+        )}
+        session={session}
+        spokes={spokeList}
+      />
     </>
   );
 }
