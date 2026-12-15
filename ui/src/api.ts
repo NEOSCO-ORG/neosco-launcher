@@ -39,6 +39,7 @@ function localRoute(route: string) {
     route === "login-link" ||
     route === "fleet" ||
     route.startsWith("fleet/") ||
+    route === "rum" ||
     route === "totp" ||
     route.startsWith("totp/")
   );

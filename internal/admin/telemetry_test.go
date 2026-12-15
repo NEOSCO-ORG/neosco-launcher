@@ -37,3 +37,34 @@ func TestTelemetrySettings(t *testing.T) {
 		t.Fatal("still enabled")
 	}
 }
+
+func TestBrowserRUMEndpoint(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	request(t, s, "rum", "", "", "", 401)
+	config := request(t, s, "rum", "", owner, csrf, 200)
+	if strings.Contains(config.Body.String(), "true") {
+		t.Fatal("RUM enabled by default", config.Body.String())
+	}
+	body := `{"action":"enable","settings":{"endpoint":"https://collector.example.test","token":"aW5mb0BleGFtcGxlLnRlc3Q6dG9rZW4=","auth":"basic","level":"info","sample":25,"rum":true}}`
+	enabled := request(t, s, "telemetry", body, owner, csrf, 200)
+	if !strings.Contains(enabled.Body.String(), `"rum":true`) || !strings.Contains(enabled.Body.String(), `"auth":"basic"`) {
+		t.Fatal("RUM status missing", enabled.Body.String())
+	}
+	config = request(t, s, "rum", "", owner, csrf, 200)
+	if !strings.Contains(config.Body.String(), `"enabled":true`) || strings.Contains(config.Body.String(), "aW5mb") {
+		t.Fatal("RUM config response", config.Body.String())
+	}
+	before := s.events.next
+	request(t, s, "rum", `{"session":"short","events":[]}`, owner, csrf, 204)
+	request(t, s, "rum", `{"session":"session-123","events":[{"kind":"pageview","name":"/neosco-launcher/environments"}]}`, owner, csrf, 204)
+	if s.events.next != before {
+		t.Fatal("browser RUM published a mutation event")
+	}
+	request(t, s, "rum", `{"session":"session-123","events":[{"kind":"bad","name":"/"}]}`, owner, csrf, 400)
+}

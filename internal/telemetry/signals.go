@@ -29,8 +29,31 @@ func labels(env, app string, status int) []*common.KeyValue {
 }
 
 var service = &resource.Resource{Attributes: []*common.KeyValue{attr("service.name", "neosco-launcher")}}
+var browserService = &resource.Resource{Attributes: []*common.KeyValue{attr("service.name", "neosco-launcher-browser"), attr("service.namespace", "neosco-launcher")}}
 var scope = &common.InstrumentationScope{Name: "neosco-launcher"}
+var browserScope = &common.InstrumentationScope{Name: "neosco-launcher-browser"}
 var started = uint64(time.Now().UnixNano())
+
+func browserAttributes(event rumEvent) []*common.KeyValue {
+	attributes := []*common.KeyValue{
+		attr("browser.session.id", event.session),
+		attr("browser.event.kind", event.kind),
+		attr("browser.name", event.name),
+	}
+	if event.detail != "" {
+		attributes = append(attributes, attr("browser.detail", event.detail))
+	}
+	if event.value != 0 || event.kind == "web_vital" {
+		attributes = append(attributes, &common.KeyValue{Key: "browser.value", Value: &common.AnyValue{Value: &common.AnyValue_DoubleValue{DoubleValue: event.value}}})
+	}
+	if event.status > 0 {
+		attributes = append(attributes, &common.KeyValue{Key: "browser.status", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: int64(event.status)}}})
+	}
+	if event.duration > 0 {
+		attributes = append(attributes, &common.KeyValue{Key: "browser.duration_ms", Value: &common.AnyValue{Value: &common.AnyValue_DoubleValue{DoubleValue: event.duration}}})
+	}
+	return attributes
+}
 
 // The OTLP data messages use the same field 1 resource lists as export requests.
 func metricsData(points []Point) *metrics.MetricsData {
@@ -60,21 +83,40 @@ func metricsData(points []Point) *metrics.MetricsData {
 	}
 	return &metrics.MetricsData{ResourceMetrics: []*metrics.ResourceMetrics{{Resource: service, ScopeMetrics: []*metrics.ScopeMetrics{group}}}}
 }
-func traceData(events []event) *trace.TracesData {
-	group := &trace.ScopeSpans{Scope: scope}
-	for _, v := range events {
-		span := &trace.Span{TraceId: v.trace, SpanId: v.span, ParentSpanId: v.parent, Name: v.name, Kind: trace.Span_SPAN_KIND_INTERNAL, StartTimeUnixNano: v.start, EndTimeUnixNano: v.end, Attributes: labels(v.env, v.app, v.status)}
-		if v.name == "http.request" {
-			span.Kind = trace.Span_SPAN_KIND_SERVER
+func traceData(events []event, rum []rumEvent) *trace.TracesData {
+	data := &trace.TracesData{}
+	if len(events) > 0 {
+		group := &trace.ScopeSpans{Scope: scope}
+		for _, v := range events {
+			span := &trace.Span{TraceId: v.trace, SpanId: v.span, ParentSpanId: v.parent, Name: v.name, Kind: trace.Span_SPAN_KIND_INTERNAL, StartTimeUnixNano: v.start, EndTimeUnixNano: v.end, Attributes: labels(v.env, v.app, v.status)}
+			if v.name == "http.request" {
+				span.Kind = trace.Span_SPAN_KIND_SERVER
+			}
+			if v.failed {
+				span.Status = &trace.Status{Code: trace.Status_STATUS_CODE_ERROR}
+			}
+			group.Spans = append(group.Spans, span)
 		}
-		if v.failed {
-			span.Status = &trace.Status{Code: trace.Status_STATUS_CODE_ERROR}
-		}
-		group.Spans = append(group.Spans, span)
+		data.ResourceSpans = append(data.ResourceSpans, &trace.ResourceSpans{Resource: service, ScopeSpans: []*trace.ScopeSpans{group}})
 	}
-	return &trace.TracesData{ResourceSpans: []*trace.ResourceSpans{{Resource: service, ScopeSpans: []*trace.ScopeSpans{group}}}}
+	if len(rum) > 0 {
+		group := &trace.ScopeSpans{Scope: browserScope}
+		for _, event := range rum {
+			span := &trace.Span{TraceId: event.trace, SpanId: event.span, Name: "rum." + event.kind, Kind: trace.Span_SPAN_KIND_INTERNAL, StartTimeUnixNano: event.start, EndTimeUnixNano: event.end, Attributes: browserAttributes(event)}
+			if event.kind == "request" {
+				span.Kind = trace.Span_SPAN_KIND_CLIENT
+			}
+			if event.kind == "error" || event.status >= 400 {
+				span.Status = &trace.Status{Code: trace.Status_STATUS_CODE_ERROR}
+			}
+			group.Spans = append(group.Spans, span)
+		}
+		data.ResourceSpans = append(data.ResourceSpans, &trace.ResourceSpans{Resource: browserService, ScopeSpans: []*trace.ScopeSpans{group}})
+	}
+	return data
 }
-func logData(events []event, level string) *logs.LogsData {
+func logData(events []event, rum []rumEvent, level string) *logs.LogsData {
+	data := &logs.LogsData{}
 	group := &logs.ScopeLogs{Scope: scope}
 	for _, v := range events {
 		if !v.failed && level == "error" {
@@ -87,8 +129,22 @@ func logData(events []event, level string) *logs.LogsData {
 		}
 		group.LogRecords = append(group.LogRecords, record)
 	}
-	if len(group.LogRecords) == 0 {
+	if len(group.LogRecords) > 0 {
+		data.ResourceLogs = append(data.ResourceLogs, &logs.ResourceLogs{Resource: service, ScopeLogs: []*logs.ScopeLogs{group}})
+	}
+	browserGroup := &logs.ScopeLogs{Scope: browserScope}
+	for _, event := range rum {
+		if event.kind != "error" && event.status < 400 {
+			continue
+		}
+		record := &logs.LogRecord{TimeUnixNano: event.end, TraceId: event.trace, SpanId: event.span, Body: text("rum." + event.kind), SeverityNumber: logs.SeverityNumber_SEVERITY_NUMBER_ERROR, SeverityText: "ERROR", Attributes: browserAttributes(event)}
+		browserGroup.LogRecords = append(browserGroup.LogRecords, record)
+	}
+	if len(browserGroup.LogRecords) > 0 {
+		data.ResourceLogs = append(data.ResourceLogs, &logs.ResourceLogs{Resource: browserService, ScopeLogs: []*logs.ScopeLogs{browserGroup}})
+	}
+	if len(data.ResourceLogs) == 0 {
 		return nil
 	}
-	return &logs.LogsData{ResourceLogs: []*logs.ResourceLogs{{Resource: service, ScopeLogs: []*logs.ScopeLogs{group}}}}
+	return data
 }

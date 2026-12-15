@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -26,24 +28,57 @@ import (
 type Settings struct {
 	Endpoint    string `json:"endpoint"`
 	Token       string `json:"token"`
+	Auth        string `json:"auth,omitempty"`
 	Sample      int    `json:"sample"`
 	TrustParent bool   `json:"trustParent"`
 	Inject      bool   `json:"injectApps"`
+	Rum         bool   `json:"rum"`
 	Level       string `json:"level"`
+}
+
+func (c Settings) authMode() string {
+	if c.Auth == "" {
+		return "bearer"
+	}
+	return c.Auth
 }
 
 func (c Settings) Valid() bool {
 	u, err := url.Parse(c.Endpoint)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && len(c.Endpoint) <= 2048 && len(c.Token) <= 4096 && !strings.ContainsAny(c.Token, "\n\r\x00") && c.Sample >= 0 && c.Sample <= 100 && (c.Level == "info" || c.Level == "error")
+	mode := c.authMode()
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && len(c.Endpoint) <= 2048 && len(c.Token) <= 4096 && !strings.ContainsAny(c.Token, "\n\r\x00") && (mode == "bearer" || mode == "basic") && c.Sample >= 0 && c.Sample <= 100 && (c.Level == "info" || c.Level == "error")
+}
+
+func (c Settings) authorization() string {
+	token := strings.TrimSpace(c.Token)
+	if token == "" {
+		return ""
+	}
+	if c.authMode() == "basic" {
+		if strings.HasPrefix(strings.ToLower(token), "basic ") {
+			token = strings.TrimSpace(token[6:])
+		}
+		if strings.Contains(token, ":") {
+			token = base64.StdEncoding.EncodeToString([]byte(token))
+		}
+		return "Basic " + token
+	}
+	if strings.HasPrefix(strings.ToLower(token), "bearer ") {
+		return "Bearer " + strings.TrimSpace(token[7:])
+	}
+	return "Bearer " + token
 }
 
 type Status struct {
 	Enabled     bool   `json:"enabled"`
 	State       string `json:"state"`
+	Message     string `json:"message,omitempty"`
+	Auth        string `json:"auth"`
 	Dropped     uint64 `json:"dropped"`
 	Sample      int    `json:"sample"`
 	TrustParent bool   `json:"trustParent"`
 	Inject      bool   `json:"injectApps"`
+	Rum         bool   `json:"rum"`
 	Level       string `json:"level"`
 	LastAttempt int64  `json:"lastAttempt"`
 }
@@ -53,11 +88,12 @@ type session struct {
 	cancel context.CancelFunc
 }
 type Exporter struct {
-	edit    sync.Mutex
-	mu      sync.Mutex
-	current *session
-	queue   []event
-	status  Status
+	edit     sync.Mutex
+	mu       sync.Mutex
+	current  *session
+	queue    []event
+	rumQueue []rumEvent
+	status   Status
 }
 
 var ErrSettings = errors.New("check the HTTPS collector URL, sampling percentage and log level")
@@ -79,11 +115,12 @@ func (e *Exporter) apply(c *Settings) {
 	}
 	e.current = nil
 	e.queue = nil
+	e.rumQueue = nil
 	e.status = Status{}
 	if c != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		e.current = &session{*c, ctx, cancel}
-		e.status = Status{Enabled: true, State: "pending", Sample: c.Sample, TrustParent: c.TrustParent, Inject: c.Inject, Level: c.Level}
+		e.status = Status{Enabled: true, State: "pending", Auth: c.authMode(), Sample: c.Sample, TrustParent: c.TrustParent, Inject: c.Inject, Rum: c.Rum, Level: c.Level}
 	}
 }
 
@@ -106,8 +143,9 @@ func (e *Exporter) ProcessEnv(env, app string) ([]string, string) {
 		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
 		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=neosco-launcher,deployment.environment=" + env,
 	}
-	if current.config.Token != "" {
-		vars = append(vars, "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20"+url.PathEscape(current.config.Token))
+	if header := current.config.authorization(); header != "" {
+		value := strings.ReplaceAll(url.QueryEscape(header), "+", "%20")
+		vars = append(vars, "OTEL_EXPORTER_OTLP_HEADERS=Authorization="+value)
 	}
 	return vars, current.config.Token
 }
@@ -241,8 +279,8 @@ func (e *Exporter) Run(ctx context.Context, transport http.RoundTripper, collect
 }
 func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, collect func() []Point) {
 	e.mu.Lock()
-	current, batch := e.current, e.queue
-	e.queue = nil
+	current, batch, rumBatch := e.current, e.queue, e.rumQueue
+	e.queue, e.rumQueue = nil, nil
 	e.mu.Unlock()
 	if current == nil {
 		return
@@ -252,38 +290,82 @@ func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, colle
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
 	client := http.Client{Transport: transport, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	failure := ""
+	fail := func(signal string, err error) {
+		if failure != "" {
+			return
+		}
+		if err == nil {
+			failure = signal + ": export failed"
+		} else {
+			failure = signal + ": " + err.Error()
+		}
+	}
 	send := func(signal string, data proto.Message) bool {
 		raw, err := proto.Marshal(data)
 		if err != nil || len(raw) > 4<<20 {
+			fail(signal, errors.New("payload too large"))
 			return false
 		}
 		req, err := http.NewRequestWithContext(job, "POST", strings.TrimRight(current.config.Endpoint, "/")+"/v1/"+signal, bytes.NewReader(raw))
 		if err != nil {
+			fail(signal, errors.New("invalid request"))
 			return false
 		}
 		req.Header.Set("Content-Type", "application/x-protobuf")
-		if current.config.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+current.config.Token)
+		if header := current.config.authorization(); header != "" {
+			req.Header.Set("Authorization", header)
 		}
 		res, err := client.Do(req)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				fail(signal, errors.New("request timed out"))
+			} else {
+				fail(signal, errors.New("collector unreachable"))
+			}
 			return false
 		}
 		defer res.Body.Close()
-		kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-		if res.StatusCode != 200 || kind != "application/x-protobuf" {
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			fail(signal, fmt.Errorf("HTTP %d", res.StatusCode))
 			return false
 		}
+		kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 		body, err := io.ReadAll(io.LimitReader(res.Body, 65537))
-		return err == nil && len(body) <= 65536 && accepted(body)
+		if err != nil || len(body) > 65536 {
+			fail(signal, errors.New("invalid response"))
+			return false
+		}
+		if (kind == "application/x-protobuf" || kind == "application/protobuf") && len(body) > 0 && !accepted(body) {
+			fail(signal, errors.New("collector reported partial failure"))
+			return false
+		}
+		return true
 	}
 	points := collect()
-	ok := len(points) > 0 && send("metrics", metricsData(points))
-	if len(batch) > 0 {
-		ok = send("traces", traceData(batch)) && ok
-		if logs := logData(batch, current.config.Level); logs != nil {
-			ok = send("logs", logs) && ok
+	sent := false
+	ok := true
+	if len(points) > 0 {
+		sent = true
+		if !send("metrics", metricsData(points)) {
+			ok = false
 		}
+	}
+	if len(batch) > 0 || len(rumBatch) > 0 {
+		sent = true
+		if !send("traces", traceData(batch, rumBatch)) {
+			ok = false
+		}
+	}
+	if logs := logData(batch, rumBatch, current.config.Level); logs != nil {
+		sent = true
+		if !send("logs", logs) {
+			ok = false
+		}
+	}
+	if !sent {
+		fail("export", errors.New("no signals collected"))
+		ok = false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -291,8 +373,10 @@ func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, colle
 		return
 	}
 	e.status.State = "accepted"
+	e.status.Message = ""
 	if !ok {
 		e.status.State = "failed"
+		e.status.Message = failure
 	}
 	e.status.LastAttempt = time.Now().Unix()
 }

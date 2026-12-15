@@ -14,6 +14,8 @@ func deferredMutation(pattern string) bool {
 	case "POST " + api + "traffic",
 		"POST " + api + "error-pages",
 		"POST " + api + "login-link",
+		"POST " + api + "logout",
+		"POST " + api + "rum",
 		"POST " + api + "update-shutdown":
 		return true
 	}

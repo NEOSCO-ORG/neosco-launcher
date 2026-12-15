@@ -627,17 +627,36 @@ remain pending.
 OTLP export defaults to off and uses an encrypted record in the existing
 vault. A single background worker posts bounded batches every 15 seconds.
 The queue holds at most 1,024 sampled events. Counters and gauges share
-the Prometheus snapshot. A collector failure is visible in Diagnostics.
-The worker does not retry or persist batches. The launcher cancels in-flight
-requests when configuration changes. Already accepted data stays with the
-collector.
+the Prometheus snapshot. A collector failure is visible in Diagnostics and
+as a sanitized status message. The worker does not retry or persist batches.
+The launcher cancels in-flight requests when configuration changes. Already
+accepted data stays with the collector.
 
-Traces cover routed requests, health checks, process actions, deployment,
-rollback, release discovery and index reads, SQL operations, backups and
-restores. Logs contain fixed operation names, severity, identifiers and
-status. Tests use a local TLS endpoint and decode all three protobuf signal
-types. No external collector was contacted. Application-side exporter
-injection and instrumentation for future update operations remain pending.
+Collector settings support `bearer` (default) and `basic` authorization modes.
+Bearer sends `Authorization: Bearer <token>`; Basic accepts a Base64
+`email:token` value as-is or Base64-encodes a plain `user:password` value.
+Both are encrypted and write-only. OTLP exports accept any 2xx response;
+protobuf partial-success bodies are still checked when present. Traces cover
+routed requests, health checks, process actions, deployment, rollback, release
+discovery and index reads, SQL operations, backups and restores. Logs contain
+fixed operation names, severity, identifiers and status.
+
+Launcher browser RUM is an opt-in `rum` setting (default on for a newly
+enabled collector) using the same collector endpoint and authorization.
+Signed-in console sessions read `GET api/v1/rum` (enabled/version only) and
+post bounded batches to `POST api/v1/rum` with the normal CSRF check; the
+endpoint never publishes mutation SSE events. Browser events carry
+page views, web vitals (TTFB, DCL, LCP, CLS, FID, long tasks), sanitized error
+categories, and failed/slow launcher API request paths, methods, status and
+duration. The queue is bounded at 512 events and exports under the
+`neosco-launcher-browser` service resource as `rum.*` spans plus error logs.
+No form values, request bodies, headers, query values, error messages or
+credentials are collected, and collector credentials remain server-side.
+Tests cover Basic/Bearer encoding, 2xx JSON/empty responses, sanitized failure
+status, RUM validation/bounds, browser spans/logs, admin endpoint auth/config
+and non-publication on the mutation stream. No external collector is contacted
+by automated tests. Application-side exporter injection and instrumentation
+for future update operations remain pending.
 
 ## Template size limits
 
@@ -1027,11 +1046,12 @@ credential non-disclosure and the CLI exchange flow.
 OpenTelemetry settings add an opt-in `injectApps` flag. When enabled, the
 exporter supplies `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_RESOURCE_ATTRIBUTES` and an
-encoded `OTEL_EXPORTER_OTLP_HEADERS` bearer token for newly launched process
-applications. Explicit process secrets with matching names win, the token is
-added to log redaction values, and status responses never expose the endpoint
-or token. Tests cover opt-in gating, key validation, generated variables,
-redaction of the credential in captured process output and the browser form.
+encoded `OTEL_EXPORTER_OTLP_HEADERS` Authorization value matching the chosen
+Bearer or Basic mode for newly launched process applications. Explicit process
+secrets with matching names win, the credential is added to log redaction
+values, and status responses never expose the endpoint or token. Tests cover
+opt-in gating, key validation, generated variables, redaction of the credential
+in captured process output and the browser form.
 
 ## Signed launcher updates
 

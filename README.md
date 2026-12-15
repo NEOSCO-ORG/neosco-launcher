@@ -827,12 +827,16 @@ state access. Neither probe reports application readiness.
 ### Optional OpenTelemetry export
 
 A global administrator can open **Metrics → OpenTelemetry** and enter an
-HTTPS collector base URL and optional bearer token. Both values are encrypted
-and write-only. The launcher adds `/v1/metrics`, `/v1/traces` and `/v1/logs`
-and uses [OTLP/HTTP binary protobuf](https://opentelemetry.io/docs/specs/otlp/#otlphttp).
-Use a collector that accepts all three signals. A change takes effect without
-restarting applications. Replacing or disabling the collector discards queued
-events and cancels delivery. Recovery restores leave export disabled.
+HTTPS collector base URL and an optional token or credential. Choose **Bearer
+token** for an `Authorization: Bearer` header, or **Basic credential** for an
+`Authorization: Basic` header; a Base64 `email:token` value is sent as-is and a
+plain `user:password` value is Base64-encoded. Both values are encrypted and
+write-only. The launcher adds `/v1/metrics`, `/v1/traces` and `/v1/logs` and
+uses [OTLP/HTTP binary protobuf](https://opentelemetry.io/docs/specs/otlp/#otlphttp).
+Use a collector that accepts all three signals, such as an OTLP/HTTP endpoint
+that returns any 2xx response. A change takes effect without restarting
+applications. Replacing or disabling the collector discards queued events and
+cancels delivery. Recovery restores leave export disabled.
 
 The request percentage controls successful HTTP and health check spans.
 Failures and lifecycle events bypass sampling. Choose **Errors** to export
@@ -841,11 +845,21 @@ Logs contain operation names and selected attributes. Application output,
 SQL, request URLs and credentials are excluded. Environment and application
 keys leave the installation when you enable export.
 
+Check **Collect launcher browser RUM** (enabled by default for a new collector)
+to send launcher console page views, web vitals (TTFB, DOM content loaded, LCP,
+CLS, FID and long tasks), JavaScript error categories, and failed or slow
+launcher API request timings through this launcher to the same collector. The
+browser posts bounded events to authenticated `GET/POST /api/v1/rum`; collector
+credentials stay server-side. RUM data uses the `neosco-launcher-browser`
+service resource and never includes form values, request bodies, headers, query
+values, error messages or credentials.
+
 While export is enabled the proxy starts new traces by default and strips
 baggage and trace state. Enable incoming trace ID trust only behind a gateway
-that controls the incoming headers. The previous batch result and queue
-overflow count appear on the Metrics page. Check collector connectivity and
-signal support if the result is failed. Delivery is best effort.
+that controls the incoming headers. The previous batch result, sanitized
+failure reason and queue overflow count appear on the Metrics page. Check
+collector connectivity, URL path and signal support if the result is failed.
+Delivery is best effort.
 
 ### Limit requests to a path
 
@@ -1282,10 +1296,11 @@ credentials are rate-limited and audited as `login-link.rejected`.
 When OpenTelemetry export is enabled, check **Inject OpenTelemetry variables
 into processes** to pass `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_RESOURCE_ATTRIBUTES` and,
-when configured, an `OTEL_EXPORTER_OTLP_HEADERS` bearer value to newly started
-managed processes. Each process receives its own environment and application
-names. Explicit process secrets with the same variable name take precedence.
-The collector token is added to the process log redaction values and is not
+when configured, an `OTEL_EXPORTER_OTLP_HEADERS` Authorization value matching
+the chosen Bearer or Basic authentication mode to newly started managed
+processes. Each process receives its own environment and application names.
+Explicit process secrets with the same variable name take precedence. The
+collector credential is added to the process log redaction values and is not
 shown in status views. Changing telemetry settings affects the next process
 start; running processes are not restarted automatically.
 

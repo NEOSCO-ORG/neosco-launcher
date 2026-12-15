@@ -35,6 +35,23 @@ func (s *Server) telemetry(w http.ResponseWriter, r *http.Request, v session) {
 	respond(w, 200, exporter.Status())
 }
 
+func (s *Server) browserRUM(w http.ResponseWriter, r *http.Request, _ session) {
+	if r.Method == "GET" {
+		status := s.host.Telemetry.Status()
+		respond(w, 200, map[string]any{"enabled": status.Enabled && status.Rum, "version": s.version})
+		return
+	}
+	var batch telemetry.BrowserBatch
+	if !decode(w, r, &batch) {
+		return
+	}
+	if err := s.host.Telemetry.AddBrowser(batch); err != nil {
+		fail(w, 400, "telemetry", err.Error())
+		return
+	}
+	w.WriteHeader(204)
+}
+
 func (s *Server) RunTelemetry(ctx context.Context) {
 	s.host.Telemetry.Run(ctx, s.transport, func() []telemetry.Point {
 		snapshot, err := s.snapshot(state.Identity{Global: true})

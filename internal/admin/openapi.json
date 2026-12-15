@@ -5487,6 +5487,18 @@
                     "injectApps": {
                       "type": "boolean",
                       "description": "Optionally inject OTEL_EXPORTER_OTLP_* variables into managed processes."
+                    },
+                    "rum": {
+                      "type": "boolean",
+                      "description": "Collect launcher browser RUM events through the same collector."
+                    },
+                    "auth": {
+                      "type": "string",
+                      "enum": ["bearer", "basic"]
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Sanitized reason for the latest failed export, when available."
                     }
                   }
                 }
@@ -5553,6 +5565,10 @@
                         "type": "string",
                         "writeOnly": true
                       },
+                      "auth": {
+                        "type": "string",
+                        "enum": ["bearer", "basic"]
+                      },
                       "sample": {
                         "type": "integer",
                         "minimum": 0,
@@ -5571,6 +5587,10 @@
                       "injectApps": {
                         "type": "boolean",
                         "description": "Optionally inject OTEL_EXPORTER_OTLP_* variables into managed processes."
+                      },
+                      "rum": {
+                        "type": "boolean",
+                        "description": "Collect launcher browser RUM events through the same collector."
                       }
                     }
                   }
@@ -5614,6 +5634,18 @@
                     "injectApps": {
                       "type": "boolean",
                       "description": "Optionally inject OTEL_EXPORTER_OTLP_* variables into managed processes."
+                    },
+                    "rum": {
+                      "type": "boolean",
+                      "description": "Collect launcher browser RUM events through the same collector."
+                    },
+                    "auth": {
+                      "type": "string",
+                      "enum": ["bearer", "basic"]
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Sanitized reason for the latest failed export, when available."
                     }
                   }
                 }
@@ -5622,6 +5654,119 @@
           }
         },
         "operationId": "postTelemetry"
+      }
+    },
+    "/rum": {
+      "get": {
+        "summary": "Read whether launcher browser RUM is enabled for this session",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Browser RUM enablement without collector credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getBrowserRum"
+      },
+      "post": {
+        "summary": "Queue bounded launcher browser RUM events for the enabled collector",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["session", "events"],
+                "properties": {
+                  "session": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{8,64}$"
+                  },
+                  "events": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "name"],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["pageview", "web_vital", "error", "request", "interaction"]
+                        },
+                        "name": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "detail": {
+                          "type": "string",
+                          "maxLength": 40
+                        },
+                        "value": {
+                          "type": "number"
+                        },
+                        "durationMs": {
+                          "type": "number"
+                        },
+                        "status": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 599
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "204": {
+            "description": "Events accepted when collection is enabled"
+          }
+        },
+        "operationId": "postBrowserRum"
       }
     },
     "/traffic/countries": {

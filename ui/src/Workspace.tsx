@@ -46,6 +46,7 @@ import { Brand, Local, Feedback } from "./shared";
 import { Access, Audit } from "./Access";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { useLauncherEvents } from "./events";
+import { useLauncherRum } from "./rum";
 function NewEnvironment({
   global,
   csrf,
@@ -376,6 +377,7 @@ export function Workspace({ session }: { session: Session }) {
   const selected = route.environment;
   setRemoteLauncher(launcherKey);
   useLauncherEvents(launcherKey);
+  useLauncherRum(session);
   const activeLauncher = useRef(launcherKey);
   const spokes = useQuery({
     queryKey: ["fleet-spokes"],

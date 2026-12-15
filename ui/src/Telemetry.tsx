@@ -6,10 +6,13 @@ import { Feedback } from "./shared";
 type Status = {
   enabled: boolean;
   state: string;
+  message?: string;
+  auth: string;
   sample: number;
   level: string;
   trustParent: boolean;
   injectApps: boolean;
+  rum: boolean;
   lastAttempt: number;
   dropped: number;
 };
@@ -33,10 +36,12 @@ export function Telemetry({ session }: { session: Session }) {
               settings: {
                 endpoint: input.get("endpoint"),
                 token: input.get("token"),
+                auth: input.get("auth"),
                 level: input.get("level"),
                 sample: Number(input.get("sample")),
                 trustParent: input.has("trustParent"),
                 injectApps: input.has("injectApps"),
+                rum: input.has("rum"),
               },
             }
           : { action: "disable" },
@@ -77,12 +82,18 @@ export function Telemetry({ session }: { session: Session }) {
                     new Date(data.lastAttempt * 1000).toLocaleString()
                   : "Waiting for first export"}{" "}
                 · {data.dropped} events dropped at capacity
+                {data.rum ? " · Launcher browser RUM on" : ""}
               </span>
+              {data.state === "failed" && data.message && (
+                <p role="alert">Last failure: {data.message}</p>
+              )}
             </div>
           )}
           <form
             key={[
               data.enabled,
+              data.auth,
+              data.rum,
               data.sample,
               data.level,
               data.trustParent,
@@ -112,18 +123,29 @@ export function Telemetry({ session }: { session: Session }) {
                 required
               />
             </label>
-            <label>
-              Collector bearer token (optional)
-              <input
-                name="token"
-                type="password"
-                maxLength={4096}
-                autoComplete="new-password"
-              />
-            </label>
+            <div className="policy-fields">
+              <label>
+                Authentication
+                <select name="auth" defaultValue={data.auth || "bearer"}>
+                  <option value="bearer">Bearer token</option>
+                  <option value="basic">Basic credential</option>
+                </select>
+              </label>
+              <label>
+                Collector token or credential (optional)
+                <input
+                  name="token"
+                  type="password"
+                  maxLength={4096}
+                  autoComplete="new-password"
+                />
+              </label>
+            </div>
             <p className="hint">
-              The address and token are write-only. Re-enter both to replace the
-              settings. An empty token removes authentication.
+              The address and credential are write-only. Re-enter both to
+              replace the settings. An empty credential removes authentication.
+              Use Bearer for a token, or Basic for a Base64 email:token
+              credential (paste the encoded value or user:token).
             </p>
             <div className="policy-fields">
               <label>
@@ -161,6 +183,21 @@ export function Telemetry({ session }: { session: Session }) {
               />
               Inject OpenTelemetry variables into processes
             </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="rum"
+                defaultChecked={data.enabled ? data.rum : true}
+              />
+              Collect launcher browser RUM
+            </label>
+            <p className="hint">
+              Browser RUM sends page views, web vitals, JavaScript errors and
+              failed or slow launcher API requests from signed-in console
+              sessions through this launcher to the same collector. It never
+              collects form values, request bodies, headers, query values or
+              credentials.
+            </p>
             <p className="hint">
               Enable trust only when a trusted gateway controls incoming trace
               headers. Sampling applies to successful requests and health

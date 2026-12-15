@@ -217,8 +217,171 @@ func TestProcessTelemetryEnvironment(t *testing.T) {
 	if vars, secret := e.ProcessEnv("lab", "api"); vars != nil || secret != "" {
 		t.Fatal("injection without opt-in")
 	}
+	c.Inject = true
+	c.Auth = "basic"
+	c.Token = "info@example.test:token"
+	e.apply(&c)
+	vars, _ = e.ProcessEnv("lab", "api")
+	if !strings.Contains(strings.Join(vars, "\n"), "Authorization=Basic%20aW5mb0BleGFtcGxlLnRlc3Q6dG9rZW4%3D") {
+		t.Fatal("basic process headers", vars)
+	}
+	if status := e.Status(); status.Auth != "basic" || status.Rum {
+		t.Fatal("unexpected status", status)
+	}
 	e.apply(nil)
 	if vars, _ := e.ProcessEnv("lab", "api"); vars != nil {
 		t.Fatal("injection while disabled")
+	}
+}
+
+func TestAuthorizationModesAndCollectorResponses(t *testing.T) {
+	if (Settings{Endpoint: "https://example.test", Auth: "digest"}).Valid() {
+		t.Fatal("unsupported auth mode accepted")
+	}
+	for _, tc := range []struct{ auth, token, want string }{
+		{"", "token", "Bearer token"},
+		{"bearer", "Bearer token", "Bearer token"},
+		{"basic", "aW5mb0BleGFtcGxlLnRlc3Q6dG9rZW4=", "Basic aW5mb0BleGFtcGxlLnRlc3Q6dG9rZW4="},
+		{"basic", "user:password", "Basic dXNlcjpwYXNzd29yZA=="},
+		{"basic", "Basic dXNlcjpwYXNzd29yZA==", "Basic dXNlcjpwYXNzd29yZA=="},
+	} {
+		got := (Settings{Auth: tc.auth, Token: tc.token}).authorization()
+		if got != tc.want {
+			t.Fatal("authorization", tc, got)
+		}
+	}
+	var e Exporter
+	c := Settings{Endpoint: "https://collector.example.test/api/org", Token: "user:password", Auth: "basic", Level: "info", Rum: true}
+	e.apply(&c)
+	var paths []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.Header.Get("Authorization") != "Basic dXNlcjpwYXNzd29yZA==" {
+			t.Error("wrong authorization", r.Header.Get("Authorization"))
+		}
+		if r.URL.Path == "/api/org/v1/metrics" {
+			w.WriteHeader(503)
+			return
+		}
+		if r.URL.Path == "/api/org/v1/logs" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"accepted":true}`))
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer server.Close()
+	c.Endpoint = server.URL + "/api/org"
+	e.apply(&c)
+	e.flush(t.Context(), server.Client().Transport, func() []Point { return []Point{{Name: "test"}} })
+	if status := e.Status(); status.State != "failed" || status.Message != "metrics: HTTP 503" {
+		t.Fatal("failure status", status)
+	}
+	if len(paths) != 1 || paths[0] != "/api/org/v1/metrics" {
+		t.Fatal("unexpected calls after failure", paths)
+	}
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/api/org/v1/logs" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"accepted":true}`))
+			return
+		}
+		w.WriteHeader(200)
+	})
+	e.flush(t.Context(), server.Client().Transport, func() []Point { return []Point{{Name: "test"}} })
+	if status := e.Status(); status.State != "accepted" || status.Message != "" {
+		t.Fatal("2xx response rejected", status)
+	}
+}
+
+func TestBrowserRUMQueueAndSignals(t *testing.T) {
+	var e Exporter
+	c := Settings{Endpoint: "https://collector.example.test", Level: "error", Rum: false}
+	e.apply(&c)
+	if err := e.AddBrowser(BrowserBatch{Session: "session-123", Events: []BrowserEvent{{Kind: "pageview", Name: "/neosco-launcher/environments"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.rumQueue) != 0 {
+		t.Fatal("queued RUM while disabled")
+	}
+	c.Rum = true
+	e.apply(&c)
+	for _, bad := range []BrowserBatch{
+		{Session: "short", Events: []BrowserEvent{{Kind: "pageview", Name: "/"}}},
+		{Session: "session-123", Events: []BrowserEvent{{Kind: "bad", Name: "/"}}},
+		{Session: "session-123", Events: []BrowserEvent{{Kind: "pageview", Name: "/ bad"}}},
+		{Session: "session-123", Events: []BrowserEvent{{Kind: "request", Name: "/api", Detail: "GET;DROP"}}},
+		{Session: "session-123", Events: []BrowserEvent{{Kind: "web_vital", Name: "lcp", Status: 999}}},
+	} {
+		if err := e.AddBrowser(bad); err != ErrBrowser {
+			t.Fatal("invalid RUM accepted", bad, err)
+		}
+	}
+	if err := e.AddBrowser(BrowserBatch{Session: "session-123", Events: []BrowserEvent{
+		{Kind: "pageview", Name: "/neosco-launcher/environments"},
+		{Kind: "web_vital", Name: "lcp", Value: 12.5},
+		{Kind: "request", Name: "/neosco-launcher/api/v1/overview", Detail: "POST", DurationMS: 1200, Status: 500},
+		{Kind: "error", Name: "/neosco-launcher/environments", Detail: "TypeError"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var traces, logsSeen int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/v1/traces":
+			var data trace.TracesData
+			if proto.Unmarshal(body, &data) != nil || len(data.ResourceSpans) != 1 {
+				t.Error("browser trace resource")
+				return
+			}
+			spans := data.ResourceSpans[0].ScopeSpans[0].Spans
+			if len(spans) != 4 || spans[0].Name != "rum.pageview" || spans[2].Status.GetCode() != trace.Status_STATUS_CODE_ERROR {
+				t.Error("browser trace spans", spans)
+				return
+			}
+			foundService := false
+			for _, attr := range data.ResourceSpans[0].Resource.Attributes {
+				if attr.Key == "service.name" && attr.Value.GetStringValue() == "neosco-launcher-browser" {
+					foundService = true
+				}
+			}
+			if !foundService {
+				t.Error("browser service resource missing")
+			}
+			traces++
+		case "/v1/logs":
+			var data logs.LogsData
+			if proto.Unmarshal(body, &data) != nil || len(data.ResourceLogs) != 1 {
+				t.Error("browser error logs")
+				return
+			}
+			records := data.ResourceLogs[0].ScopeLogs[0].LogRecords
+			if len(records) != 2 || records[0].SeverityText != "ERROR" || records[1].Body.GetStringValue() != "rum.error" {
+				t.Error("browser log records", records)
+				return
+			}
+			logsSeen++
+		default:
+			t.Error("unexpected path", r.URL.Path)
+		}
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+	c.Endpoint = server.URL
+	e.apply(&c)
+	if err := e.AddBrowser(BrowserBatch{Session: "session-123", Events: []BrowserEvent{
+		{Kind: "pageview", Name: "/neosco-launcher/environments"},
+		{Kind: "web_vital", Name: "lcp", Value: 12.5},
+		{Kind: "request", Name: "/neosco-launcher/api/v1/overview", Detail: "POST", DurationMS: 1200, Status: 500},
+		{Kind: "error", Name: "/neosco-launcher/environments", Detail: "TypeError"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	e.flush(t.Context(), server.Client().Transport, func() []Point { return nil })
+	if traces != 1 || logsSeen != 1 || e.Status().State != "accepted" {
+		t.Fatal("RUM flush", traces, logsSeen, e.Status())
 	}
 }

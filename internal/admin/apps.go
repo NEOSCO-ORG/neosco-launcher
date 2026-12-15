@@ -21,6 +21,8 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"service/stop-all", s.localStopAll)
 	s.handleAPI("GET "+api+"telemetry", s.global(s.telemetry))
 	s.handleAPI("POST "+api+"telemetry", s.global(s.telemetry))
+	s.handleAPI("GET "+api+"rum", s.protect(s.browserRUM))
+	s.handleAPI("POST "+api+"rum", s.protect(s.browserRUM))
 	s.routes.HandleFunc("GET "+Base+"metrics", s.scrape)
 	s.handleAPI("GET "+api+"metrics", s.protect(s.metrics))
 	s.handleAPI("POST "+api+"metrics", s.protect(s.metrics))
