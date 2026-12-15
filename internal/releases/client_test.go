@@ -26,3 +26,18 @@ func TestPlatformAndPin(t *testing.T) {
 		}
 	}
 }
+
+func TestConflictsOnlyAtWinningRank(t *testing.T) {
+	a := Artifact{Component: "site", Version: "1.0.0", OS: "*", Arch: "*", SHA: "a"}
+	b, newer := a, a
+	b.SHA = "b"
+	newer.Version = "2.0.0"
+	for _, items := range [][]Artifact{{a, b, newer}, {newer, b, a}, {a, newer, b}} {
+		if item, err := Select(items, "site", "", "linux", "amd64", "", false); err != nil || item.Version != newer.Version {
+			t.Fatal(item, err)
+		}
+		if _, err := Select(items, "site", "", "linux", "amd64", a.Version, false); err != ErrConflict {
+			t.Fatal(err)
+		}
+	}
+}

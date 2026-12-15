@@ -41,25 +41,29 @@ func (t Target) Schema(ctx context.Context) (Result, error) {
 	return t.Run(ctx, Query{SQL: query, Limit: 5000})
 }
 
-// SQL Server and Oracle drivers reject read-only transaction options. Before
-// running a read-only statement on those engines, reject write-capable tokens
-// outside comments, strings and quoted identifiers. The transaction is also
-// never committed for a read-only request, so any missed effect is rolled back.
-func readOnlySafe(text string) bool {
+// statementTokens finds unquoted words in one statement. Only comments
+// and whitespace may follow the final separator.
+func statementTokens(text, engine string) ([]string, string) {
+	if strings.IndexByte(text, 0) >= 0 {
+		return nil, ""
+	}
+	end := len(text)
 	var tokens []string
 	for i := 0; i < len(text); {
 		c := text[i]
 		switch {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f':
+			i++
 		case c == '-' && i+1 < len(text) && text[i+1] == '-':
 			i += 2
-			for i < len(text) && text[i] != '\n' {
+			for i < len(text) && text[i] != '\n' && text[i] != '\r' {
 				i++
 			}
 		case c == '/' && i+1 < len(text) && text[i+1] == '*':
 			i += 2
 			depth := 1
 			for i < len(text) && depth > 0 {
-				if i+1 < len(text) && text[i] == '/' && text[i+1] == '*' {
+				if (engine == "sqlserver" || engine == "postgres") && i+1 < len(text) && text[i] == '/' && text[i+1] == '*' {
 					depth++
 					i += 2
 				} else if i+1 < len(text) && text[i] == '*' && text[i+1] == '/' {
@@ -69,32 +73,39 @@ func readOnlySafe(text string) bool {
 					i++
 				}
 			}
-		case c == '\'' || c == '"' || c == '`':
-			quote := c
-			i++
-			for i < len(text) {
-				if text[i] == quote {
-					if i+1 < len(text) && text[i+1] == quote {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				i++
+			if depth != 0 {
+				return nil, ""
 			}
-		case c == '[':
+		case i > end:
+			return nil, ""
+		case c == ';':
+			if len(tokens) == 0 {
+				return nil, ""
+			}
+			end = i
 			i++
-			for i < len(text) {
-				if text[i] == ']' {
-					if i+1 < len(text) && text[i+1] == ']' {
-						i += 2
-						continue
-					}
-					i++
-					break
+		case c == '\'' || c == '"' || c == '`' && engine == "sqlite" || c == '[' && (engine == "sqlite" || engine == "sqlserver"):
+			if len(tokens) == 0 {
+				return nil, ""
+			}
+			quote := c
+			if c == '[' {
+				quote = ']'
+			}
+			i++
+			for {
+				if i >= len(text) {
+					return nil, ""
 				}
 				i++
+				if text[i-1] != quote {
+					continue
+				}
+				if i < len(text) && text[i] == quote && (quote != ']' || engine == "sqlserver") {
+					i++
+					continue
+				}
+				break
 			}
 		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_':
 			start := i
@@ -108,9 +119,22 @@ func readOnlySafe(text string) bool {
 			}
 			tokens = append(tokens, strings.ToUpper(text[start:i]))
 		default:
+			if len(tokens) == 0 {
+				return nil, ""
+			}
 			i++
 		}
 	}
+	return tokens, strings.TrimSpace(text[:end])
+}
+
+// SQL Server and Oracle drivers reject read-only transaction options.
+func readOnlySafe(text string) bool {
+	tokens, _ := statementTokens(text, "sqlserver")
+	return len(tokens) > 0 && safeTokens(tokens)
+}
+
+func safeTokens(tokens []string) bool {
 	forbidden := map[string]bool{
 		"INSERT": true, "UPDATE": true, "DELETE": true, "MERGE": true, "INTO": true,
 		"CREATE": true, "ALTER": true, "DROP": true, "TRUNCATE": true, "RENAME": true,
@@ -136,12 +160,11 @@ func (t Target) Run(ctx context.Context, q Query) (Result, error) {
 	if q.Timeout == 0 {
 		q.Timeout = 30
 	}
-	text := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(q.SQL), ";"))
-	words := strings.Fields(text)
-	if len(words) == 0 || q.Limit < 1 || q.Limit > 5000 || q.Timeout < 1 || q.Timeout > 120 || strings.ContainsAny(text, ";\x00") {
+	words, text := statementTokens(q.SQL, t.Profile.Engine)
+	if len(words) == 0 || q.Limit < 1 || q.Limit > 5000 || q.Timeout < 1 || q.Timeout > 120 {
 		return result, state.ErrInvalid
 	}
-	verb := strings.ToUpper(words[0])
+	verb := words[0]
 	switch verb {
 	case "SELECT", "WITH":
 	case "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP":
@@ -152,7 +175,7 @@ func (t Target) Run(ctx context.Context, q Query) (Result, error) {
 		return result, state.ErrInvalid
 	}
 	noReadOnlyTx := t.Profile.Engine == "sqlserver" || t.Profile.Engine == "oracle"
-	if !q.Write && noReadOnlyTx && !readOnlySafe(text) {
+	if !q.Write && noReadOnlyTx && !safeTokens(words) {
 		return result, state.ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(q.Timeout)*time.Second)

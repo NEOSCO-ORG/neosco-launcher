@@ -261,6 +261,7 @@ func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) 
 func Select(items []Artifact, component, variant, os, arch, pin string, prerelease bool) (Artifact, error) {
 	var best Artifact
 	rank := -1
+	conflict := false
 	for _, item := range items {
 		if item.Component != component || item.Variant != variant || pin != "" && item.Version != pin || !prerelease && semver.Prerelease("v"+item.Version) != "" {
 			continue
@@ -277,15 +278,19 @@ func Select(items []Artifact, component, variant, os, arch, pin string, prerelea
 		}
 		cmp := semver.Compare("v"+item.Version, "v"+best.Version)
 		if score == rank && cmp == 0 && item.SHA != best.SHA {
-			return Artifact{}, ErrConflict
+			conflict = true
 		}
 		if score > rank || score == rank && cmp > 0 {
 			best = item
 			rank = score
+			conflict = false
 		}
 	}
 	if rank < 0 {
 		return Artifact{}, ErrMissing
+	}
+	if conflict {
+		return Artifact{}, ErrConflict
 	}
 	return best, nil
 }
