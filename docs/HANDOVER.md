@@ -1287,3 +1287,11 @@ fixtures, workflow lint and the digest inventory test were checked locally.
 The native Windows installer, universal desktop build and mounted DMG still
 need their runner checks. No published asset or platform signature can be
 inferred from the local checks.
+
+## Offline recovery verification
+
+The reset-override CLI repairs a single scoped traffic field while the launcher
+is stopped. The regression test preserves a neighboring field and the parent
+scope. A local helper drill using both revisions opened schema 41, migrated to
+44 and simulated a readiness failure. The schema 41 reader reopened the
+restored snapshot without changing its normal schema version guard.

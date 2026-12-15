@@ -112,14 +112,18 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|recover --username NAME|backup --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|recover --username NAME|backup --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
 		return nil
-	case "serve", "setup-code", "login-url", "rotate-key", "recover", "backup", "restore":
+	case "serve", "setup-code", "login-url", "rotate-key", "reset-override", "recover", "backup", "restore":
 	default:
 		return errors.New("unknown command, see --help")
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	var username, file string
+	var username, file, scope, field string
+	if command == "reset-override" {
+		flags.StringVar(&scope, "scope", "", "traffic scope (*, environment or environment/application)")
+		flags.StringVar(&field, "field", "", "exact traffic policy field name")
+	}
 	if command == "backup" || command == "restore" {
 		flags.StringVar(&file, "file", "", "encrypted recovery bundle")
 	}
@@ -143,7 +147,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "backup" || command == "restore" {
 		return bundle(command, *dir, file, out)
 	}
-	if command == "rotate-key" || command == "recover" {
+	if command == "rotate-key" || command == "recover" || command == "reset-override" {
 		if _, err := os.Stat(filepath.Join(*dir, "state.db")); err != nil {
 			return errors.New("choose an existing data directory")
 		}
@@ -152,6 +156,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		defer db.Close()
+		if command == "reset-override" {
+			return resetOverride(db, scope, field)
+		}
 		if command == "recover" {
 			if username == "" || !term.IsTerminal(int(os.Stdin.Fd())) {
 				return errors.New("use --username and an interactive terminal")

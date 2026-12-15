@@ -1297,3 +1297,18 @@ space reserves after accounting for estimated space needed.
 
 Set a reserve to zero to rely on the other reserve. These settings do not
 change update signature verification or the runtime download limits.
+
+### Repair one traffic override offline
+
+Stop the launcher first. Choose the exact settings field and scope. The scope is
+`*` for a global setting, an environment key or an environment/application pair.
+For example, the following command restores the inherited request limit on one
+application.
+
+```sh
+neosco-launcher reset-override --data-dir ./data --scope lab/site --field perMinute
+```
+
+The command checks the remaining policy, preserves unrelated overrides and
+records the change in the audit log. Restart the launcher to use the repaired
+settings. A missing field or a running engine leaves the setting unchanged.
