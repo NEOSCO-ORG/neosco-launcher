@@ -53,6 +53,21 @@ func TestManifestVerification(t *testing.T) {
 	if err != nil || got.Version != "0.2.0" || got.Artifacts[0].SHA256 != sha {
 		t.Fatal(got, err)
 	}
+	signedData, err := SignEnvelope(m, private)
+	if err != nil {
+		t.Fatal("sign envelope", err)
+	}
+	if got, err = ParseEnvelope(signedData, public); err != nil || got.Version != m.Version || got.Artifacts[0].SHA256 != sha {
+		t.Fatal("signed envelope", got, err)
+	}
+	if _, err = SignEnvelope(m, ed25519.PrivateKey(make([]byte, ed25519.PrivateKeySize))); !errors.Is(err, ErrMetadata) {
+		t.Fatal("invalid signing key accepted")
+	}
+	badSign := m
+	badSign.Version = "v0.2.0"
+	if _, err = SignEnvelope(badSign, private); !errors.Is(err, ErrMetadata) {
+		t.Fatal("invalid manifest signed")
+	}
 	otherPublic, _, _ := ed25519.GenerateKey(rand.Reader)
 	if _, err = ParseEnvelope(data, otherPublic); !errors.Is(err, ErrSignature) {
 		t.Fatal("wrong key accepted", err)

@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/service"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/update"
@@ -71,6 +73,10 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 400, "confirmation", "Confirm that every managed application will be stopped.")
 		return
 	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Hour)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, 500, "deadline", "Could not begin stopping applications.")
+		return
+	}
 	summary, err := s.host.StopAll(r.Context(), v.user)
 	if err != nil {
 		appError(w, err)
@@ -95,6 +101,10 @@ func (s *Server) localStopAll(w http.ResponseWriter, r *http.Request) {
 	}
 	if !req.Confirm {
 		fail(w, 400, "confirmation", "Confirm that every managed application will be stopped.")
+		return
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Hour)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, 500, "deadline", "Could not begin stopping applications.")
 		return
 	}
 	summary, err := s.host.StopAll(r.Context(), "local-cli")

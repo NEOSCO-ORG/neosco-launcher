@@ -133,6 +133,27 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 	if !decode(w, r, &req) {
 		return
 	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(4 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, 500, "deadline", "Could not begin update.")
+		return
+	}
+	// Keep ownership of the single on-disk plan through helper handoff.
+	s.mu.Lock()
+	if s.applyingUpdate {
+		s.mu.Unlock()
+		fail(w, 409, "busy", "An update is already in progress.")
+		return
+	}
+	s.applyingUpdate = true
+	s.mu.Unlock()
+	dispatched := false
+	defer func() {
+		if !dispatched {
+			s.mu.Lock()
+			s.applyingUpdate = false
+			s.mu.Unlock()
+		}
+	}()
 	target := req.Version
 	if target == "" {
 		target = "launcher"
@@ -282,6 +303,7 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 		fail(w, 500, "helper", "Could not start the update helper. The running launcher was not changed.")
 		return
 	}
+	dispatched = true
 	_ = s.db.RecordOutcome(v.user, "update.apply", manifest.Version, state.OutcomeSuccess)
 	respond(w, 202, map[string]any{"status": "restarting", "version": manifest.Version, "sha256": artifact.SHA256})
 }

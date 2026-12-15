@@ -175,6 +175,10 @@ func TestUpdateApplyAPI(t *testing.T) {
 	if !strings.Contains(applied.Body.String(), `"status":"restarting"`) || spawned != 1 || spawnedPlan == "" {
 		t.Fatal("apply response", applied.Body.String(), spawned, spawnedPlan)
 	}
+	request(t, s, "updates/apply", body, owner, csrf, 409)
+	if spawned != 1 {
+		t.Fatal("duplicate update helper")
+	}
 	plan, err := update.LoadPlan(spawnedPlan)
 	if err != nil || plan.Version != "0.2.0" || plan.PreviousVersion != "test" || plan.SHA256 != sha || plan.Executable != exe || plan.WatchdogSeconds != 5 || plan.ParentPID != os.Getpid() {
 		t.Fatal("saved plan", plan, err)

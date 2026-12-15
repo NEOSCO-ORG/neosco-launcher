@@ -1194,16 +1194,11 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": 204
-              }
-            }
-          },
           "default": {
             "$ref": "#/components/responses/Error"
+          },
+          "204": {
+            "description": "Saved. No response body."
           }
         },
         "operationId": "configureFleetSpoke"
@@ -1252,16 +1247,11 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": 204
-              }
-            }
-          },
           "default": {
             "$ref": "#/components/responses/Error"
+          },
+          "204": {
+            "description": "Saved. No response body."
           }
         },
         "operationId": "removeFleetSpoke"
@@ -1528,16 +1518,11 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": 204
-              }
-            }
-          },
           "default": {
             "$ref": "#/components/responses/Error"
+          },
+          "204": {
+            "description": "Saved. No response body."
           }
         },
         "operationId": "revokeFleetLink"

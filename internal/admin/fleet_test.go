@@ -290,6 +290,7 @@ func TestFleetBulkUpdates(t *testing.T) {
 		applied                atomic.Bool
 		failApply              bool
 		delayStatus            bool
+		degraded               atomic.Bool
 	}
 	fakes := []*fakeSpoke{{}, {failApply: true}, {delayStatus: true}}
 	servers := make([]*httptest.Server, len(fakes))
@@ -334,7 +335,11 @@ func TestFleetBulkUpdates(t *testing.T) {
 				if fake.applied.Load() && !fake.delayStatus {
 					version = "0.9.0"
 				}
-				fmt.Fprintf(w, `{"version":%q,"schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`, version)
+				health := "ready"
+				if fake.degraded.Load() {
+					health = "degraded"
+				}
+				fmt.Fprintf(w, `{"version":%q,"schema":42,"health":%q,"environments":1,"applications":1,"running":1,"checkedAt":1}`, version, health)
 			default:
 				w.WriteHeader(404)
 			}
@@ -381,6 +386,13 @@ func TestFleetBulkUpdates(t *testing.T) {
 	}
 	// Readiness timeout pauses remaining targets.
 	hub.fleetReadyTimeout = 150_000_000
+	fakes[0].degraded.Store(true)
+	before := fakes[1].applyCalls.Load()
+	degraded := request(t, hub, "fleet/updates/apply", `{"keys":["one","two"],"version":"0.9.0","confirm":true}`, owner, csrf, 200)
+	if !strings.Contains(degraded.Body.String(), "degraded") || fakes[1].applyCalls.Load() != before {
+		t.Fatal("advanced through degraded node", degraded.Body.String())
+	}
+	fakes[0].degraded.Store(false)
 	// Flip one into a target that reports the old version to simulate readiness failure.
 	fakes[0].delayStatus = true
 	// A fresh spoke key reusing the same server.

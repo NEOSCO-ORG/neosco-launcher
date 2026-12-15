@@ -91,6 +91,22 @@ func ValidateURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// SignEnvelope validates a manifest and returns a canonical signed envelope.
+func SignEnvelope(manifest Manifest, privateKey ed25519.PrivateKey) ([]byte, error) {
+	if len(privateKey) != ed25519.PrivateKeySize || !privateKey.Equal(ed25519.NewKeyFromSeed(privateKey.Seed())) || !validManifest(manifest) {
+		return nil, ErrMetadata
+	}
+	payload, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, ErrMetadata
+	}
+	signature := ed25519.Sign(privateKey, payload)
+	return json.Marshal(envelope{
+		Payload:   base64.StdEncoding.EncodeToString(payload),
+		Signature: base64.StdEncoding.EncodeToString(signature),
+	})
+}
+
 func ParseEnvelope(data []byte, publicKey ed25519.PublicKey) (Manifest, error) {
 	if len(publicKey) != ed25519.PublicKeySize {
 		return Manifest{}, ErrKey

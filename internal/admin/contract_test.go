@@ -27,6 +27,12 @@ func TestPublishedContract(t *testing.T) {
 	if err = json.Unmarshal(w.Body.Bytes(), &spec); err != nil || spec.OpenAPI != "3.1.0" {
 		t.Fatal("invalid contract", err)
 	}
+	for _, path := range []string{"/fleet/spokes/configure", "/fleet/spokes/remove", "/fleet/links/revoke"} {
+		var op struct{ Responses map[string]json.RawMessage }
+		if json.Unmarshal(spec.Paths[path]["post"], &op) != nil || op.Responses["204"] == nil || op.Responses["200"] != nil {
+			t.Errorf("expected no-content response for %s", path)
+		}
+	}
 	routes := map[string]bool{}
 	for path, methods := range spec.Paths {
 		for method := range methods {

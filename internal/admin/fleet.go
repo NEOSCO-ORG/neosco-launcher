@@ -661,7 +661,7 @@ func (s *Server) fleetUpdateApplyTarget(ctx context.Context, t fleetTarget, acto
 	if err != nil {
 		return errors.New(fleetCallMessage(err))
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	callCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	if err = relayCall(callCtx, client, "POST", "updates/apply", map[string]any{
 		"version": version,
@@ -692,13 +692,13 @@ func (s *Server) fleetWaitReady(ctx context.Context, t fleetTarget, actor, versi
 		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		status, err := s.fleetNodeStatus(callCtx, t, actor)
 		cancel()
-		if err == nil && update.VersionMatches(status.Version, version) && status.Health != "" {
+		if err == nil && update.VersionMatches(status.Version, version) && status.Health == "ready" {
 			return nil
 		}
 		if err != nil {
 			last = fleetCallMessage(err)
 		} else {
-			last = fmt.Sprintf("linked launcher reports version %s", status.Version)
+			last = fmt.Sprintf("linked launcher reports version %s, health %s", status.Version, status.Health)
 		}
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
 			break
@@ -745,7 +745,7 @@ func (s *Server) fleetUpdateApply(w http.ResponseWriter, r *http.Request, v sess
 		}
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Minute))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(len(targets)) * 5 * time.Minute))
 	summary := fleetUpdateSummary{Version: version, Results: make([]fleetUpdateTargetResult, len(targets))}
 	failed := false
 	for i, t := range targets {

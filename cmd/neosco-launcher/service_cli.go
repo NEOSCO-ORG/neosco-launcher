@@ -216,7 +216,7 @@ func stopAllRuntime(path string) (stopAllResponse, error) {
 	req.Header.Set("Origin", "http://"+base.Host)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Neosco-Local-Token", rt.LocalToken)
-	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Timeout: time.Hour, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		return result, errors.New("cannot reach the running launcher")
