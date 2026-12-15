@@ -15,6 +15,7 @@ type Props = {
   environment: string;
   apps: { key: string }[];
   windows: WindowEntry[];
+  onlyApp?: string;
 };
 function local(value: Date) {
   return new Date(value.getTime() - value.getTimezoneOffset() * 60000)
@@ -27,12 +28,36 @@ function instant(raw: string) {
     throw new Error("Choose a valid local time.");
   return value.getTime() / 1000;
 }
-export function Maintenance({ session, environment, apps, windows }: Props) {
+export function Maintenance({
+  session,
+  environment,
+  apps,
+  windows,
+  onlyApp,
+}: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [all, choose] = useState(true);
+  const [entire, choose] = useState(true);
+  const all = !onlyApp && entire;
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const from = new Date(start).getTime();
+  const until = new Date(end).getTime();
+  const scope = selected.filter((key) => apps.some((app) => app.key === key));
+  const now = Date.now() / 1000;
+  const minutes = Math.ceil((until - Math.max(from, now * 1000)) / 60000);
+  const problem =
+    !start || !end
+      ? "Choose both times."
+      : until <= from
+        ? "The end must be later than the start."
+        : until <= now * 1000
+          ? "Choose an end time in the future."
+          : !all && !onlyApp && !scope.length
+            ? "Select at least one application or choose the entire environment."
+            : "";
   const admin = session.global || session.roles[environment] === "admin";
   const operator = admin || session.roles[environment] === "operator";
-  const now = Date.now() / 1000;
   const submit = useMutation({
     mutationFn: (input: FormData | { action: string; id: string }) => {
       const payload =
@@ -40,7 +65,7 @@ export function Maintenance({ session, environment, apps, windows }: Props) {
           ? {
               action: "schedule",
               all,
-              apps: input.getAll("apps"),
+              apps: onlyApp ? [onlyApp] : input.getAll("apps"),
               starts: instant(String(input.get("start"))),
               ends: instant(String(input.get("end"))),
             }
@@ -63,6 +88,10 @@ export function Maintenance({ session, environment, apps, windows }: Props) {
           onClick={() => {
             submit.reset();
             choose(true);
+            setSelected([]);
+            const now = new Date();
+            setStart(local(now));
+            setEnd(local(new Date(now.getTime() + 3600000)));
             ref.current?.showModal();
           }}
         >
@@ -97,7 +126,8 @@ export function Maintenance({ session, environment, apps, windows }: Props) {
               type="datetime-local"
               name="start"
               required
-              defaultValue={local(new Date())}
+              value={start}
+              onChange={(e) => setStart(e.target.value)}
             />
           </label>
           <label>
@@ -106,21 +136,46 @@ export function Maintenance({ session, environment, apps, windows }: Props) {
               type="datetime-local"
               name="end"
               required
-              defaultValue={local(new Date(Date.now() + 3600000))}
+              value={end}
+              min={start}
+              onChange={(e) => setEnd(e.target.value)}
             />
           </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={all}
-              onChange={(e) => choose(e.target.checked)}
-            />
-            Entire environment
-          </label>
+          {onlyApp ? (
+            <p>
+              Only{" "}
+              <strong>
+                {environment}/{onlyApp}
+              </strong>{" "}
+              will stop serving requests during this window.
+            </p>
+          ) : (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={all}
+                onChange={(e) => choose(e.target.checked)}
+              />
+              Entire environment
+            </label>
+          )}
           {!all &&
+            !onlyApp &&
             apps.map((a) => (
               <label className="toggle" key={a.key}>
-                <input type="checkbox" name="apps" value={a.key} />
+                <input
+                  type="checkbox"
+                  name="apps"
+                  value={a.key}
+                  checked={scope.includes(a.key)}
+                  onChange={(e) =>
+                    setSelected(
+                      e.target.checked
+                        ? [...scope, a.key]
+                        : scope.filter((v) => v !== a.key),
+                    )
+                  }
+                />
                 {a.key}
               </label>
             ))}
@@ -128,8 +183,26 @@ export function Maintenance({ session, environment, apps, windows }: Props) {
             Traffic reopens after the window ends and the application passes its
             readiness check. Independent holds remain in effect.
           </p>
+          {problem ? (
+            <p className="error" role="alert">
+              {problem}
+            </p>
+          ) : (
+            <p className="hint" role="status">
+              {from <= now * 1000
+                ? "Starts immediately"
+                : "Scheduled for later"}{" "}
+              · {minutes.toLocaleString()}{" "}
+              {minutes === 1 ? "minute" : "minutes"}
+              {!onlyApp &&
+                " · " +
+                  (all
+                    ? "All applications in " + environment
+                    : scope.join(", "))}
+            </p>
+          )}
           <Feedback error={submit.error} />
-          <button className="primary" disabled={submit.isPending}>
+          <button className="primary" disabled={submit.isPending || !!problem}>
             Schedule window
           </button>
         </form>

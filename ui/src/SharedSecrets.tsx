@@ -1,3 +1,4 @@
+import { VariableName } from "./FormFields";
 import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -80,13 +81,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
           {!item && (
             <label>
               Variable name
-              <input
-                name="name"
-                required
-                maxLength={64}
-                pattern="[A-Z][A-Z0-9_]*"
-                placeholder="APP_TOKEN"
-              />
+              <VariableName name="name" placeholder="APP_TOKEN" />
             </label>
           )}
           {!clear && (

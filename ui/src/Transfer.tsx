@@ -1,3 +1,4 @@
+import { KeyField } from "./FormFields";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -208,11 +209,9 @@ export function Transfer({
               </label>
               <label>
                 New environment key
-                <input
+                <KeyField
+                  reserved
                   name="key"
-                  maxLength={40}
-                  pattern="[a-z][a-z0-9\-]*"
-                  required
                   defaultValue={
                     collision
                       ? template.key.slice(0, 35) + "-copy"

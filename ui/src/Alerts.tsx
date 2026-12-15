@@ -1,3 +1,4 @@
+import { KeyField } from "./FormFields";
 import { Telegram } from "./Telegram";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -115,12 +116,7 @@ function Editor({
           {!item && (
             <label>
               Destination key
-              <input
-                required
-                name="name"
-                pattern="[a-z][a-z0-9\-]{0,39}"
-                maxLength={40}
-              />
+              <KeyField name="name" />
             </label>
           )}
           <label>
@@ -160,6 +156,8 @@ function Editor({
                 <label>
                   Telegram bot token
                   <input
+                    pattern="[0-9]+:[A-Za-z0-9_\-]{20,128}"
+                    title="Paste the full bot token including its numeric prefix."
                     type="password"
                     required
                     autoComplete="new-password"
@@ -170,7 +168,8 @@ function Editor({
                   Numeric chat ID
                   <input
                     name="chat"
-                    pattern="-?[1-9][0-9]*"
+                    pattern="-?[1-9][0-9]{0,18}"
+                    title="Use the numeric chat ID, including the minus sign for a group."
                     required
                     autoComplete="off"
                   />
@@ -184,6 +183,8 @@ function Editor({
                     type="password"
                     autoComplete="new-password"
                     name="url"
+                    pattern="https://[^\s#]+"
+                    title="Paste the HTTPS webhook address."
                     required
                   />
                 </label>

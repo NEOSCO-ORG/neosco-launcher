@@ -1,3 +1,4 @@
+import { KeyField, PublicAPI, BaseURL } from "./FormFields";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -109,13 +110,7 @@ function APIEndpoint({
         <>
           <label>
             External API URL
-            <input
-              type="url"
-              name="api"
-              required
-              pattern="https://.+"
-              placeholder="https://example.test/api"
-            />
+            <BaseURL name="api" placeholder="https://example.test/api" />
           </label>
           <label className="toggle">
             <input
@@ -135,6 +130,8 @@ function APIEndpoint({
             <input
               key={choice}
               name="api"
+              pattern="/(?!/).*"
+              title="Start with a single slash, for example /api."
               placeholder="/api"
               defaultValue={choice === current?.apiApp ? current.api : ""}
             />
@@ -259,7 +256,10 @@ export function Deployment({
       ),
     onSuccess: async () => {
       dialog.current?.close();
-      await queries.invalidateQueries({ queryKey: ["apps", env.key] });
+      await Promise.all([
+        queries.invalidateQueries({ queryKey: ["apps", env.key] }),
+        queries.invalidateQueries({ queryKey: ["overview"] }),
+      ]);
     },
   });
   const action = apply
@@ -500,12 +500,12 @@ export function Deployment({
             <>
               <label>
                 Application key
-                <input name="app" required placeholder="site" maxLength={40} />
+                <KeyField name="app" placeholder="site" />
               </label>
               {!compatibility?.api && (
                 <label>
                   Public API URL (optional)
-                  <input name="api" />
+                  <PublicAPI />
                 </label>
               )}
               <label className="toggle">

@@ -1,3 +1,4 @@
+import { KeyField } from "./FormFields";
 import { NetworkList } from "./NetworkList";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -144,11 +145,8 @@ function SpokeEditor({
           </div>
           <label>
             Launcher key
-            <input
+            <KeyField
               name="key"
-              required
-              maxLength={40}
-              pattern="[a-z][a-z0-9\-]*"
               disabled={Boolean(editing)}
               defaultValue={editing?.key}
               placeholder="spoke-one"
@@ -325,6 +323,19 @@ function LinkEditor({ session }: { session: Session }) {
   );
 }
 
+function checkedVersions(rows: CheckRow[]) {
+  return new Set(
+    rows.flatMap(({ result }) =>
+      result.available &&
+      !result.error &&
+      result.version &&
+      /^[a-f0-9]{64}$/.test(result.sha256 ?? "")
+        ? [result.version]
+        : [],
+    ),
+  );
+}
+
 function BulkUpdates({
   session,
   spokes,
@@ -341,10 +352,11 @@ function BulkUpdates({
     mutationFn: () =>
       api<CheckRow[]>("fleet/updates/check", { keys: selected }, session.csrf),
     onSuccess: (rows) => {
-      const available = rows.find((row) => row.result.available);
-      setVersion(available?.result.version ?? "");
+      const versions = [...checkedVersions(rows)];
+      setVersion(versions.length === 1 ? versions[0]! : "");
     },
   });
+  const versions = checkedVersions(check.data ?? []);
   const reviewed = selected.flatMap((key) => {
     const row = check.data?.find((item) => item.key === key);
     const result = row?.result;
@@ -437,11 +449,22 @@ function BulkUpdates({
             </button>
             <label>
               Target version
-              <input
-                value={version}
-                onChange={(e) => setVersion(e.target.value.trim())}
-                placeholder="0.9.0"
-              />
+              <select
+                value={versions.has(version) ? version : ""}
+                onChange={(e) => setVersion(e.target.value)}
+                disabled={!versions.size || check.isPending || apply.isPending}
+              >
+                <option value="">
+                  {!check.data
+                    ? "Check for updates"
+                    : versions.size
+                      ? "Choose a version"
+                      : "No verified updates"}
+                </option>
+                {[...versions].map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
             </label>
             <button
               type="button"
@@ -458,8 +481,9 @@ function BulkUpdates({
           </div>
           {selected.length > 0 && !canReview && !check.isPending && (
             <p className="hint">
-              Check update metadata and select launchers offering the same
-              target version.
+              {check.data && version
+                ? "Select launchers offering this version. Check again if you added another launcher."
+                : "Check for updates, then choose a version offered by every selected launcher."}
             </p>
           )}
           <Feedback error={check.error ?? apply.error} />

@@ -1,3 +1,4 @@
+import { KeyField, BaseURL } from "./FormFields";
 import { Deployment, type Compatibility } from "./Deployment";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -93,20 +94,16 @@ function Connect({
           </div>
           <label>
             Source key
-            <input
-              required
+            <KeyField
               name="name"
               readOnly={!!source}
               defaultValue={source?.name}
               placeholder="builds"
-              maxLength={40}
             />
           </label>
           <label>
             Base URL
-            <input
-              required
-              type="url"
+            <BaseURL
               name="url"
               readOnly={!!source}
               defaultValue={source?.url}
@@ -133,6 +130,9 @@ function Connect({
               <input
                 required
                 name="repository"
+                maxLength={128}
+                pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
+                title="Use a repository key starting with a letter or digit."
                 defaultValue={source?.repository}
                 readOnly={!!source}
               />

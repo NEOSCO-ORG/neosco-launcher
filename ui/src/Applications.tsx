@@ -1,3 +1,5 @@
+import { ProcessVariables, readVariables } from "./ProcessVariables";
+import { KeyField, VariableName, PublicAPI, HealthPath } from "./FormFields";
 import { navigateRoute } from "./navigation";
 import { EnvironmentControls } from "./EnvironmentControls";
 import { Supervision, type Policy, type Recovery } from "./Supervision";
@@ -76,6 +78,7 @@ const refresh = (env: Environment) =>
   queries.invalidateQueries({ queryKey: ["apps", env.key] });
 function RouteEditor({ session, env, route }: Props & { route: Route }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [needsHost, setNeedsHost] = useState(false);
   const save = useMutation({
     mutationFn: (fields: FormData) =>
       api(
@@ -100,6 +103,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
       <button
         onClick={() => {
           save.reset();
+          setNeedsHost(!!route.canonical && route.canonical !== "off");
           dialog.current?.showModal();
         }}
       >
@@ -133,33 +137,38 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
           </p>
           <label>
             Public alias
-            <input
-              required
-              name="alias"
-              maxLength={40}
-              defaultValue={route.alias}
-            />
+            <KeyField reserved name="alias" defaultValue={route.alias} />
           </label>
           <label>
-            Hostname (optional)
+            {needsHost
+              ? "Hostname (required for this action)"
+              : "Hostname (optional)"}
             <input
               name="domain"
+              required={needsHost}
+              pattern={String.raw`(?![0-9]+(?:\.[0-9]+){3}\.?$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.?`}
+              maxLength={253}
+              title="Enter a hostname such as app.example.test without a scheme, port or path."
               placeholder="app.example.test"
               defaultValue={route.domain}
             />
           </label>
           <label>
             Path-alias requests
-            <select name="canonical" defaultValue={route.canonical || "off"}>
+            <select
+              name="canonical"
+              onChange={(e) => setNeedsHost(e.target.value !== "off")}
+              defaultValue={route.canonical || "off"}
+            >
               <option value="off">Serve through path alias</option>
               <option value="redirect">Redirect to primary domain</option>
               <option value="not-found">Return 404</option>
             </select>
           </label>
           <p className="hint">
-            Requires the hostname above. Applies only when the request arrived
-            through a path alias, environment alias or fallback address. The
-            primary domain continues to serve the application.
+            Redirect and return 404 require a hostname. They apply to requests
+            using an alias or fallback address. The primary domain still serves
+            the application.
           </p>
           {route.app && (
             <>
@@ -205,20 +214,8 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
     </>
   );
 }
-function readVariables(value: FormDataEntryValue | null) {
-  const variables = new Map<string, string>();
-  for (const line of String(value ?? "").split(/\r?\n/)) {
-    if (!line) continue;
-    const pos = line.indexOf("=");
-    const key = line.slice(0, pos);
-    if (pos < 1 || !/^[A-Z][A-Z0-9_]{0,63}$/.test(key) || variables.has(key)) {
-      throw new Error("Use one unique uppercase NAME=value per line.");
-    }
-    variables.set(key, line.slice(pos + 1));
-  }
-  return Object.fromEntries(variables);
-}
 function Editor({ session, env, app }: Props & { app?: App }) {
+  const [editorId, resetEditor] = useState(0);
   const [probe, setProbe] = useState(app?.desired?.probe || "http");
   const [kind, setKind] = useState(app?.kind ?? "static");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -236,7 +233,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   path: form.get("path"),
                   logging: app?.desired?.logging,
                   workingDir: form.get("workingDir"),
-                  variables: readVariables(form.get("variables")),
+                  variables: readVariables(form),
                   dataDir: form.get("dataDir"),
                   probe,
                   health: form.get("health") ?? "",
@@ -267,6 +264,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
       <button
         className={app ? "" : "primary"}
         onClick={() => {
+          resetEditor((id) => id + 1);
           setKind(app?.kind ?? "static");
           setProbe(app?.desired?.probe || "http");
           save.reset();
@@ -306,13 +304,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
           {!app && (
             <label>
               Application key
-              <input
-                name="key"
-                required
-                maxLength={40}
-                pattern="[a-z][a-z0-9\-]*"
-                placeholder="site"
-              />
+              <KeyField name="key" placeholder="site" />
             </label>
           )}
           {!app && (
@@ -343,25 +335,24 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   placeholder="Existing absolute path"
                 />
               </label>
-              <label>
-                Environment variables (one NAME=value per line)
-                <textarea
-                  name="variables"
-                  rows={3}
-                  defaultValue={Object.entries(app?.desired?.variables ?? {})
-                    .map(([key, value]) => key + "=" + value)
-                    .join("\n")}
-                />
-              </label>
-              <p className="hint">
-                Plain text only. Use secret grants for sensitive values. Grants
-                take precedence.
-              </p>
+              <ProcessVariables
+                key={editorId}
+                initial={app?.desired?.variables}
+              />
               <label>
                 Arguments (one per line)
                 <textarea
                   rows={3}
                   name="args"
+                  spellCheck={false}
+                  onInput={(e) =>
+                    e.currentTarget.setCustomValidity(
+                      e.currentTarget.value.split("\n").filter(Boolean).length >
+                        128
+                        ? "Use at most 128 arguments, one per line."
+                        : "",
+                    )
+                  }
                   defaultValue={app?.desired?.args?.join("\n")}
                 />
               </label>
@@ -388,11 +379,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               {probe === "http" ? (
                 <label>
                   Health path
-                  <input
-                    required
-                    name="health"
-                    defaultValue={app?.desired?.health || "/"}
-                  />
+                  <HealthPath defaultValue={app?.desired?.health || "/"} />
                 </label>
               ) : (
                 <p className="hint">
@@ -431,11 +418,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               </p>
               <label>
                 Public API URL (optional)
-                <input
-                  name="api"
-                  defaultValue={app?.desired?.api}
-                  placeholder="/example/api/"
-                />
+                <PublicAPI defaultValue={app?.desired?.api} />
               </label>
               <label className="toggle">
                 <input
@@ -542,12 +525,9 @@ function Secrets({ env, app, session }: Props & { app: App }) {
           ) : null}
           <label>
             Variable name
-            <input
-              required
+            <VariableName
               value={name}
               onChange={(e) => setName(e.target.value)}
-              pattern="[A-Z][A-Z0-9_]*"
-              maxLength={64}
               placeholder="APP_SECRET"
             />
           </label>
@@ -679,6 +659,7 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
   return (
     <>
       <button
+        className="danger-action"
         onClick={() => {
           remove.reset();
           dialog.current?.showModal();
@@ -698,7 +679,9 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
           }}
         >
           <div className="titlebar">
-            <h2>Delete {app.key}</h2>
+            <h2>
+              Delete {app.key} from {env.name}
+            </h2>
             <button
               type="button"
               aria-label="Close"
@@ -1183,7 +1166,10 @@ function Item({
               />
             )
           ) : app.desired && !app.desired.path ? (
-            <span>Set a local path or deploy a compatible package</span>
+            <span>
+              Set a local path in Settings or deploy a compatible package from
+              Release sources.
+            </span>
           ) : app.desired?.args?.some((arg) => arg.includes("{release}")) ? (
             <span>Deploy from Release sources</span>
           ) : (
@@ -1359,6 +1345,14 @@ export function Applications({
               paused={data.paused}
               focused
             />
+            <Maintenance
+              key={"maintenance/" + application}
+              session={session}
+              environment={env.key}
+              onlyApp={application}
+              apps={[focused]}
+              windows={data.windows.filter((w) => w.app === application)}
+            />
             {canBrowse && (
               <button
                 className="back"
@@ -1454,6 +1448,10 @@ export function Applications({
       {data?.missing && data.missing.length > 0 && (
         <section className="site">
           <h2>Connection setup</h2>
+          <p>
+            Complete the missing connections below before starting these
+            applications.
+          </p>
           {data.missing.map((item) => (
             <p key={item.app + "/" + item.name}>
               {item.app === "@database"

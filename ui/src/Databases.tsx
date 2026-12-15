@@ -1,3 +1,4 @@
+import { KeyField } from "./FormFields";
 import { Backups } from "./Backups";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -103,12 +104,7 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
             <>
               <label>
                 Database key
-                <input
-                  name="key"
-                  required
-                  maxLength={40}
-                  pattern="[a-z][a-z0-9\-]*"
-                />
+                <KeyField name="key" />
               </label>
               <label>
                 Engine
@@ -135,7 +131,14 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
               <legend>Connection</legend>
               <label>
                 Host
-                <input name="host" defaultValue={profile?.host} required />
+                <input
+                  name="host"
+                  defaultValue={profile?.host}
+                  required
+                  placeholder="db.example.test"
+                  pattern="[A-Za-z0-9][A-Za-z0-9.\-]{0,252}|[A-Fa-f0-9.]*:[A-Fa-f0-9:.]+"
+                  title="Enter a hostname or IP address. Set the port separately."
+                />
               </label>
               <label>
                 Port
@@ -161,6 +164,7 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
                 {engine === "oracle" ? "Service name" : "Database name"}
                 <input
                   name="database"
+                  maxLength={128}
                   defaultValue={profile?.database}
                   required
                 />
@@ -169,6 +173,7 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
                 Username
                 <input
                   name="user"
+                  maxLength={128}
                   autoComplete="off"
                   defaultValue={profile?.user}
                   required

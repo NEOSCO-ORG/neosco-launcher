@@ -420,7 +420,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("Schedule disabled")).toBeVisible();
       await page.getByLabel("Interval in hours").fill("12");
       await page.getByLabel("Encrypt scheduled backups").check();
-      await page.getByLabel("Schedule passphrase").fill(randomUUID());
+      const scheduleKey = randomUUID();
+      await page.getByLabel("Schedule passphrase").fill(scheduleKey);
+      await page.getByLabel("Confirm passphrase").fill(scheduleKey);
       await page.getByRole("button", { name: "Save schedule" }).click();
       await expect(page.getByText(/Every 12 h.*Encrypted/)).toBeVisible();
       await page.getByRole("button", { name: "Disable schedule" }).click();
@@ -433,6 +435,14 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("dialog")
         .getByLabel("Backup passphrase")
         .fill(backupKey);
+      const confirmKey = page
+        .getByRole("dialog")
+        .getByLabel("Confirm passphrase");
+      await confirmKey.fill(randomUUID());
+      await expect(
+        page.locator("dialog[open] input[data-repeat]:invalid"),
+      ).toHaveCount(1);
+      await confirmKey.fill(backupKey);
       await page.getByRole("button", { name: "Save backup" }).click();
       await page.getByRole("button", { name: "Restore database" }).click();
       await page
@@ -502,6 +512,17 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Applications", exact: true })
         .click();
       await page.getByRole("button", { name: "New application" }).click();
+      await page.getByLabel("Application key").fill("Bad Name");
+      await expect(
+        page
+          .getByText(/Start with a lowercase letter/)
+          .filter({ visible: true }),
+      ).toBeVisible();
+      await page.getByLabel("Public API URL").fill("//bad.test");
+      await expect(
+        page.locator("dialog[open] input[name=api]:invalid"),
+      ).toHaveCount(1);
+      await page.getByLabel("Public API URL").fill("");
       await page.getByLabel("Application key").fill("site");
       await page.getByLabel("Site directory").fill(site);
       await page.getByRole("button", { name: "Create application" }).click();
@@ -514,6 +535,17 @@ test("embedded console runs offline, protects setup and persists the environment
         "local fixture",
       );
       await page.getByRole("button", { name: "Schedule downtime" }).click();
+      const schedule = page.getByRole("button", { name: "Schedule window" });
+      await page.getByLabel("Entire environment").uncheck();
+      await expect(schedule).toBeDisabled();
+      await page.getByLabel("Entire environment").check();
+      const endTime = await page.getByLabel("Window ends").inputValue();
+      await page
+        .getByLabel("Window ends")
+        .fill(await page.getByLabel("Window starts").inputValue());
+      await expect(schedule).toBeDisabled();
+      await page.getByLabel("Window ends").fill(endTime);
+      await expect(schedule).toBeEnabled();
       await page.getByRole("button", { name: "Schedule window" }).click();
       await expect(
         page.getByText("Entire environment · Active now"),
@@ -524,6 +556,23 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByText("Entire environment · Active now"),
       ).toHaveCount(0);
       expect((await page.request.get(target)).status()).toBe(200);
+      await page.getByRole("button", { name: "site", exact: true }).click();
+      await page.getByRole("button", { name: "Schedule downtime" }).click();
+      await expect(page.getByLabel("Entire environment")).toHaveCount(0);
+      const scheduleRequest = page.waitForRequest(
+        (r) => r.url().endsWith("/maintenance") && r.method() === "POST",
+      );
+      await page.getByRole("button", { name: "Schedule window" }).click();
+      expect((await scheduleRequest).postDataJSON()).toMatchObject({
+        all: false,
+        apps: ["site"],
+      });
+      await expect(page.getByText("site · Active now")).toBeVisible();
+      await page.getByRole("button", { name: "Cancel window" }).click();
+      await expect(page.getByText("site · Active now")).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "All apps in Integration Lab" })
+        .click();
       await page
         .getByRole("button", { name: "Stop environment", exact: true })
         .click();
@@ -555,6 +604,18 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         editor.getByLabel("Executable", { exact: true }),
       ).toHaveValue(process.execPath);
+      await editor.getByLabel("Health path").fill("//invalid");
+      await expect(editor.locator("input[name=health]:invalid")).toHaveCount(1);
+      await editor.getByLabel("Health path").fill("/health");
+      await editor.getByRole("button", { name: "Add variable" }).click();
+      await editor.getByLabel("Variable name 1").fill("app_mode");
+      await editor.getByLabel("Variable value 1").fill("mode=check");
+      await editor.getByRole("button", { name: "Add variable" }).click();
+      await editor.getByLabel("Variable name 2").fill("APP_MODE");
+      await expect(editor.locator("input[name=variable]:invalid")).toHaveCount(
+        2,
+      );
+      await editor.getByRole("button", { name: "Remove variable 2" }).click();
       await editor.getByLabel("Safe to run two instances at once").check();
       await editor.getByLabel("Health check").selectOption("process");
       await expect(editor.getByText(/Workers do not serve/)).toBeVisible();
@@ -569,6 +630,16 @@ test("embedded console runs offline, protects setup and persists the environment
       const service = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
+      await service
+        .getByRole("button", { name: "Settings", exact: true })
+        .click();
+      await expect(editor.getByLabel("Variable name 1")).toHaveValue(
+        "APP_MODE",
+      );
+      await expect(editor.getByLabel("Variable value 1")).toHaveValue(
+        "mode=check",
+      );
+      await editor.getByRole("button", { name: "Close", exact: true }).click();
       await service.getByRole("button", { name: "Recovery settings" }).click();
       await editor.getByLabel("Startup behavior").selectOption("always");
       await expect(
@@ -603,7 +674,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.keyboard.press("Escape");
       await service.getByRole("button", { name: "Secrets (0)" }).click();
       const secret = randomUUID();
-      await page.getByLabel("Variable name").fill("APP_SECRET");
+      await editor.getByLabel("Variable name").fill("APP_SECRET");
       await page.getByLabel("Secret value").fill(secret);
       await page.getByRole("button", { name: "Assign secret" }).click();
       await expect(
@@ -820,6 +891,13 @@ test("embedded console runs offline, protects setup and persists the environment
         .click();
       const routeDialog = page.getByRole("dialog", { name: "Public route" });
       await routeDialog
+        .getByLabel("Path-alias requests")
+        .selectOption("redirect");
+      await expect(
+        routeDialog.locator("input[name=domain]:invalid"),
+      ).toHaveCount(1);
+      await routeDialog.getByLabel("Path-alias requests").selectOption("off");
+      await routeDialog
         .getByLabel("Hostname (optional)")
         .fill("disposable.test");
       await routeDialog
@@ -921,6 +999,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await form.getByLabel("Username").fill("reader");
       await form.getByLabel("Password").fill(password);
       await form.getByLabel("Integration Lab").selectOption("viewer");
+      await form.getByLabel("Global administrator").check();
+      await form.getByLabel("Global administrator").uncheck();
+      await expect(form.getByLabel("Integration Lab")).toHaveValue("viewer");
       await form.getByRole("button", { name: "Create user" }).click();
       await expect(page.getByText("integration-lab · viewer")).toBeVisible();
       await page.getByRole("button", { name: "Audit log" }).click();
@@ -964,6 +1045,13 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByLabel("Show Integration Lab on the public status page")
         .check();
       await page.getByLabel("Show site (static)").check();
+      const showLab = page.getByLabel(
+        "Show Integration Lab on the public status page",
+      );
+      await showLab.uncheck();
+      await expect(page.getByLabel("Show site (static)")).toBeDisabled();
+      await showLab.check();
+      await expect(page.getByLabel("Show site (static)")).toBeChecked();
       await page.getByLabel("Enable public status page").check();
       await page.getByRole("button", { name: "Save public status" }).click();
       await expect(page.getByRole("status")).toContainText(
@@ -983,6 +1071,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Metrics", exact: true }),
       ).toBeVisible();
+      await page
+        .getByLabel("Collector base URL")
+        .fill("http://collector.example.test");
+      await expect(page.locator("input[name=endpoint]:invalid")).toHaveCount(1);
       await page.getByLabel("Collector base URL").fill(source.url);
       await page
         .getByLabel("Collector token or credential (optional)")
@@ -1096,9 +1188,13 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await page.getByRole("button", { name: "Check update metadata" }).click();
       await expect(reviewBatch).toBeEnabled();
-      await page.getByLabel("Target version").fill("1.2.4");
+      const targetVersion = page.getByLabel("Target version");
+      await expect(
+        targetVersion.getByRole("option", { name: "1.2.4" }),
+      ).toHaveCount(0);
+      await targetVersion.selectOption("");
       await expect(reviewBatch).toBeDisabled();
-      await page.getByLabel("Target version").fill("1.2.3");
+      await targetVersion.selectOption("1.2.3");
       await reviewBatch.click();
       const batchDialog = page.getByRole("dialog", {
         name: "Bulk launcher update",
@@ -1350,6 +1446,11 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("button", { name: "Stop", exact: true }),
       ).toHaveCount(0);
+      await expect(
+        page
+          .getByRole("combobox", { name: "Go to section" })
+          .getByRole("option", { name: "Users" }),
+      ).toHaveCount(0);
       await page.getByRole("button", { name: "Search workspace" }).click();
       await page
         .getByRole("combobox", {
@@ -1360,11 +1461,17 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page).toHaveURL(
         /environments\/integration-lab\/apps\/site$/,
       );
+      await expect(page.getByRole("article")).toHaveCount(1);
+      await expect(
+        page.getByRole("button", { name: "Schedule downtime" }),
+      ).toHaveCount(0);
       await page.goBack();
       await expect(
         page.getByRole("heading", { name: "service", exact: true }),
       ).toBeVisible();
+      await expect(page.getByRole("article")).toHaveCount(1);
       await page.goBack();
+      await expect(page.getByRole("article")).toHaveCount(0);
       await page.getByRole("button", { name: "Applications" }).click();
       await expect(page.getByText("Healthy", { exact: true })).toHaveCount(3);
       await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);

@@ -1,3 +1,4 @@
+import { UsernameField } from "./FormFields";
 import { useState, type SubmitEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -87,13 +88,9 @@ export function SignIn({ session }: { session: Session }) {
             )}
             <label>
               Username
-              <input
+              <UsernameField
                 name="username"
                 autoComplete="username"
-                required
-                maxLength={48}
-                pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"
-                title="Start with a letter or digit. Use letters, numbers, periods, underscores or hyphens."
                 placeholder="Enter your username"
               />
             </label>

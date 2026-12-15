@@ -1,3 +1,4 @@
+import { BaseURL } from "./FormFields";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, queries, type Session } from "./api";
@@ -116,13 +117,11 @@ export function Telemetry({ session }: { session: Session }) {
           >
             <label>
               Collector base URL
-              <input
-                type="url"
+              <BaseURL
                 name="endpoint"
                 placeholder="https://collector.example.test"
                 autoComplete="off"
                 maxLength={2048}
-                required
               />
             </label>
             <div className="policy-fields">

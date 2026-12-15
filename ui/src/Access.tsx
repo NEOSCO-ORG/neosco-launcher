@@ -1,3 +1,4 @@
+import { UsernameField } from "./FormFields";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
@@ -81,12 +82,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
           {!user && (
             <label>
               Username
-              <input
-                name="username"
-                required
-                maxLength={48}
-                autoComplete="off"
-              />
+              <UsernameField name="username" autoComplete="off" />
             </label>
           )}
           <label>
@@ -108,12 +104,20 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
             />
             Global administrator
           </label>
-          {global ? (
+          {!global && (
+            <p className="hint">
+              Viewers can check status. Operators can also start and stop
+              applications. Admins can change environment settings and access
+              rules.
+            </p>
+          )}
+          {global && (
             <p className="hint">
               Full control of this launcher and all environments.
             </p>
-          ) : (
-            environments.map((e) => (
+          )}
+          <div className="role-list" hidden={global}>
+            {environments.map((e) => (
               <label key={e.key}>
                 {e.name}
                 <select
@@ -126,8 +130,8 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
                   <option value="admin">Admin</option>
                 </select>
               </label>
-            ))
-          )}
+            ))}
+          </div>
           {user && (
             <>
               <label className="toggle">

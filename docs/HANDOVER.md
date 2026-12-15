@@ -1379,6 +1379,15 @@ The Metrics screen uses `/monitoring` under the console base. The separate
 screens, a grouped section selector exposes the complete permitted menu.
 Section shortcuts move keyboard focus without discarding form values.
 
+On the focused app page, downtime requests always specify that app and
+send `all: false`. Only the environment page offers a whole-environment
+window. Times are initialized when the dialog opens. Editors check keys,
+hostnames, API paths, connection addresses and time ranges before submission.
+Process variable names and values are entered separately. New encrypted
+backups and new scheduled backup keys require a matching passphrase confirmation
+that stays in the form. Fleet version choices come from checked metadata.
+The review still requires a matching version and digest for every target.
+
 The browser remembers the system, dark or light appearance. Reload pending
 changes processes running local applications one at a time. The result for each
 changed application explains whether it reloaded, failed or requires review.

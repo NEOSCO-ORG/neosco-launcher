@@ -1,3 +1,4 @@
+import { KeyField } from "./FormFields";
 import { AppDirectory } from "./AppDirectory";
 import { WorkspaceTools } from "./WorkspaceTools";
 import { Metrics } from "./Metrics";
@@ -164,18 +165,16 @@ function NewEnvironment({
             <>
               <label>
                 Environment key
-                <input
-                  required
-                  pattern="[a-z][a-z0-9\-]*"
-                  maxLength={40}
+                <KeyField
+                  reserved
                   value={key}
                   onChange={(e) => setCustom(e.target.value)}
                   placeholder="local-testing"
                 />
               </label>
               <p className="hint">
-                Use a lowercase key starting with a letter. A port block will be
-                reserved for this environment.
+                The key appears in the URL. The launcher reserves a block of
+                ports for this environment.
               </p>
             </>
           )}

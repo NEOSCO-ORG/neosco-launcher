@@ -21,6 +21,29 @@ type Props = {
   network: boolean;
 };
 
+// Confirmation stays in the form. Only the original passphrase is sent.
+function ConfirmPassphrase() {
+  return (
+    <label>
+      Confirm passphrase
+      <input type="password" data-repeat autoComplete="new-password" />
+    </label>
+  );
+}
+function matchingPassphrases(form: HTMLFormElement) {
+  const original = form.querySelector<HTMLInputElement>(
+    'input[name="password"]',
+  );
+  const repeat = form.querySelector<HTMLInputElement>("input[data-repeat]");
+  if (!original || !repeat) return true;
+  repeat.setCustomValidity(
+    original.value === repeat.value
+      ? ""
+      : "The passphrases do not match. Enter the same passphrase twice.",
+  );
+  return repeat.validity.valid;
+}
+
 function Action({
   session,
   path,
@@ -82,8 +105,11 @@ function Action({
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
+          onInput={(e) => matchingPassphrases(e.currentTarget)}
           onSubmit={(e) => {
             e.preventDefault();
+            if (!matchingPassphrases(e.currentTarget))
+              return void e.currentTarget.reportValidity();
             save.mutate(new FormData(e.currentTarget));
           }}
         >
@@ -148,6 +174,7 @@ function Action({
                   autoComplete="new-password"
                 />
               </label>
+              {!restore && <ConfirmPassphrase />}
               <p className="hint">
                 Use at least 16 characters. The original passphrase is required
                 for recovery and is never saved.
@@ -277,14 +304,24 @@ function ScheduleForm({
         session.csrf,
       ),
     onSuccess: async () => {
-      if (password.current) password.current.value = "";
+      if (password.current) {
+        password.current.value = "";
+        const repeat =
+          password.current.form?.querySelector<HTMLInputElement>(
+            "input[data-repeat]",
+          );
+        if (repeat) repeat.value = "";
+      }
       await queries.invalidateQueries({ queryKey: ["schedule", path] });
     },
   });
   return (
     <form
+      onInput={(e) => matchingPassphrases(e.currentTarget)}
       onSubmit={(e) => {
         e.preventDefault();
+        if (!matchingPassphrases(e.currentTarget))
+          return void e.currentTarget.reportValidity();
         change.mutate(new FormData(e.currentTarget));
       }}
     >
@@ -335,9 +372,12 @@ function ScheduleForm({
               required={!plan.encrypted}
             />
           </label>
+          <ConfirmPassphrase />
           <p className="hint">
-            {plan.encrypted && "Leave blank to keep the current key. "}Use at
-            least 16 characters. Keep the original passphrase for each backup.
+            {plan.encrypted &&
+              "Leave both fields blank to keep the current key. "}
+            Use at least 16 characters. Keep the original passphrase for each
+            backup.
           </p>
         </>
       )}
