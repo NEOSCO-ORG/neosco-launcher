@@ -8,20 +8,21 @@ import (
 )
 
 type Config struct {
-	WorkingDir      string     `json:"workingDir,omitempty"`
-	DataDir         string     `json:"dataDir,omitempty"`
-	Logging         *LogPolicy `json:"logging,omitempty"`
-	Package         string     `json:"package,omitempty"`
-	ReleaseParallel bool       `json:"releaseParallel,omitempty"`
-	Parallel        bool       `json:"parallel,omitempty"`
-	Release         *Release   `json:"release,omitempty"`
-	Args            []string   `json:"args,omitempty"`
-	Probe           string     `json:"probe,omitempty"`
-	Health          string     `json:"health,omitempty"`
-	Kind            string     `json:"kind"`
-	Path            string     `json:"path"`
-	API             string     `json:"api,omitempty"`
-	SPA             bool       `json:"spa,omitempty"`
+	Variables       map[string]string `json:"variables,omitempty"`
+	WorkingDir      string            `json:"workingDir,omitempty"`
+	DataDir         string            `json:"dataDir,omitempty"`
+	Logging         *LogPolicy        `json:"logging,omitempty"`
+	Package         string            `json:"package,omitempty"`
+	ReleaseParallel bool              `json:"releaseParallel,omitempty"`
+	Parallel        bool              `json:"parallel,omitempty"`
+	Release         *Release          `json:"release,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	Probe           string            `json:"probe,omitempty"`
+	Health          string            `json:"health,omitempty"`
+	Kind            string            `json:"kind"`
+	Path            string            `json:"path"`
+	API             string            `json:"api,omitempty"`
+	SPA             bool              `json:"spa,omitempty"`
 }
 type Process struct {
 	Job        string
@@ -190,6 +191,14 @@ func (s *Store) SetDisplayName(actor, env, key, name string) error {
 }
 
 func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) error {
+	if len(c.Variables) > 64 || c.Kind != "process" && len(c.Variables) > 0 {
+		return ErrInvalid
+	}
+	for name, value := range c.Variables {
+		if !validVariable(name) || len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+			return ErrInvalid
+		}
+	}
 	data, err := json.Marshal(c)
 	if err != nil {
 		return err

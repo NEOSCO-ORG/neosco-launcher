@@ -15,6 +15,7 @@ import { Feedback } from "./shared";
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
   workingDir?: string;
+  variables?: Record<string, string>;
   dataDir?: string;
   logging?: LogPolicy;
   parallel?: boolean;
@@ -203,6 +204,19 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
     </>
   );
 }
+function readVariables(value: FormDataEntryValue | null) {
+  const variables = new Map<string, string>();
+  for (const line of String(value ?? "").split(/\r?\n/)) {
+    if (!line) continue;
+    const pos = line.indexOf("=");
+    const key = line.slice(0, pos);
+    if (pos < 1 || !/^[A-Z][A-Z0-9_]{0,63}$/.test(key) || variables.has(key)) {
+      throw new Error("Use one unique uppercase NAME=value per line.");
+    }
+    variables.set(key, line.slice(pos + 1));
+  }
+  return Object.fromEntries(variables);
+}
 function Editor({ session, env, app }: Props & { app?: App }) {
   const [probe, setProbe] = useState(app?.desired?.probe || "http");
   const [kind, setKind] = useState(app?.kind ?? "static");
@@ -221,6 +235,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   path: form.get("path"),
                   logging: app?.desired?.logging,
                   workingDir: form.get("workingDir"),
+                  variables: readVariables(form.get("variables")),
                   dataDir: form.get("dataDir"),
                   probe,
                   health: form.get("health") ?? "",
@@ -324,6 +339,20 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   placeholder="Existing absolute path"
                 />
               </label>
+              <label>
+                Environment variables (one NAME=value per line)
+                <textarea
+                  name="variables"
+                  rows={3}
+                  defaultValue={Object.entries(app?.desired?.variables ?? {})
+                    .map(([key, value]) => key + "=" + value)
+                    .join("\n")}
+                />
+              </label>
+              <p className="hint">
+                Plain text only. Use secret grants for sensitive values. Grants
+                take precedence.
+              </p>
               <label>
                 Arguments (one per line)
                 <textarea

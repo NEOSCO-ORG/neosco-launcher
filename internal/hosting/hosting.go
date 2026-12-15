@@ -564,11 +564,15 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 	h.routesMu.Unlock()
 	if action == "reload" && a.Active.Kind == "process" {
 		if prior != nil {
+			seconds := a.Supervision.DrainSeconds
+			if seconds == 0 {
+				seconds = 3
+			}
 			drained := make(chan struct{})
 			go func() { prior.Wait(); close(drained) }()
 			select {
 			case <-drained:
-			case <-time.After(3 * time.Second):
+			case <-time.After(time.Duration(seconds) * time.Second):
 			}
 		}
 		if err := h.reconcile(a); err != nil {

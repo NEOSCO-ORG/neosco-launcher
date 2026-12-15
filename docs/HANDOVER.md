@@ -1261,3 +1261,11 @@ changes processes running local applications one at a time. The result for each
 changed application explains whether it reloaded, failed or requires review.
 This operation skips holds, scheduled maintenance, stops, release-managed
 applications and processes that require an interruption.
+
+## Process configuration
+
+A global administrator can set non-sensitive process variables in the process
+editor. Use uppercase names and one assignment per line. Host-reserved names
+are rejected. Explicit secret grants take precedence. Plain values stay out
+of portable templates. Supervision accepts a request drain timeout of 1 to
+120 seconds per process, defaulting to three seconds for existing settings.

@@ -23,6 +23,9 @@ func TestHTTPFixture(t *testing.T) {
 	}
 	fmt.Println("fixture started")
 	if os.Getenv("PORT") != "0" {
+		if os.Getenv("APP_MODE") != "test=enabled" {
+			t.Fatal("missing plain environment")
+		}
 		file := os.Getenv("APP_FILE")
 		data, err := os.ReadFile(file)
 		if err != nil || !filepath.IsAbs(file) || string(data) != "test content" {
@@ -80,6 +83,11 @@ func TestProcessRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := state.Config{Kind: "process", Path: exe, Args: []string{"-test.run=^TestHTTPFixture$", "--", "fixture"}, Health: "/ready", Parallel: true}
+	cfg.Variables = map[string]string{"PORT": "invalid"}
+	if err = h.Configure("tester", envKey, "api", cfg, true); err != state.ErrInvalid {
+		t.Fatal("reserved variable", err)
+	}
+	cfg.Variables = map[string]string{"APP_MODE": "test=enabled", "APP_FILE": "overridden"}
 	if err = h.Configure("tester", envKey, "api", cfg, true); err != nil {
 		t.Fatal(err)
 	}

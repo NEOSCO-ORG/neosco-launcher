@@ -289,7 +289,16 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 	for _, entry := range otelVars {
 		name, _, _ := strings.Cut(entry, "=")
 		if _, overridden := secrets[name]; !overridden {
+			if _, configured := a.Desired.Variables[name]; configured {
+				continue
+			}
 			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	// Explicit secret delivery always takes precedence over ordinary values.
+	for name, value := range a.Desired.Variables {
+		if _, secret := secrets[name]; !secret {
+			cmd.Env = append(cmd.Env, name+"="+value)
 		}
 	}
 	for name, value := range secrets {

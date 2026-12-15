@@ -6563,6 +6563,11 @@
           "logging": {
             "$ref": "#/components/schemas/LogPolicy"
           },
+          "variables": {
+            "type": "object",
+            "maxProperties": 64,
+            "additionalProperties": { "type": "string", "maxLength": 4096 }
+          },
           "workingDir": {
             "type": "string",
             "description": "Existing absolute path on the host. Omitted from portable definitions."
@@ -7353,6 +7358,12 @@
               "INT"
             ],
             "description": "Unix process group signal. Defaults to TERM."
+          },
+          "drainSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 120,
+            "description": "Seconds to drain requests on a parallel switch. Zero uses three seconds."
           },
           "stopSeconds": {
             "type": "integer",
