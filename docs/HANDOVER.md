@@ -1431,24 +1431,28 @@ uses an explicit size after the initial hosted run failed with `hdiutil: create
 failed - No space left on device`. The acceptance workflow uses a disposable
 update key and never publishes or uses release signing material.
 
-The tag-driven release workflow has published `v0.7.0`, `v0.7.1` and `v0.7.2`
-with a protected Ed25519 signing identity. Each run verified the draft before
-publication, re-downloaded and checked the published assets and digests, and
-built the release from the reviewed tag. The `v0.7.1` release applies the
-existing archive-branch WN logo to the console and favicon, desktop windows,
-tray and status views, macOS app and DMG, Windows installer and uninstaller,
-and Linux packages and desktop entries. The `v0.7.2` release at `4fd199f` fixes
-admin allowlist lockout recovery and desktop readiness, defaults signed updates
-to the GitHub Releases feed with bounded release-asset redirects, downloads
-IPDeny country blocks automatically with attribution, and prompts for macOS
-administrator authorization from the desktop service installer while running
-the LaunchDaemon as the data-directory owner. Both `v0.7.2` Linux archives and
-DEB/RPM artifacts, all release checksums, the signed `update.json` envelope and
-its five artifact digests, and the portable Linux executable identity
-(`0.7.2+4fd199fdd6bf`) were verified after publication; the macOS build job
-mounted and verified the universal DMG before publication. Apple notarization
-and Windows Authenticode still require platform signing credentials and
-separate verification.
+The tag-driven release workflow has published `v0.7.0`, `v0.7.1`, `v0.7.2`
+and `v0.7.3` with a protected Ed25519 signing identity. Each run verified the
+draft before publication, re-downloaded and checked the published assets and
+digests, and built the release from the reviewed tag. The `v0.7.1` release
+applies the existing archive-branch WN logo to the console and favicon, desktop
+windows, tray and status views, macOS app and DMG, Windows installer and
+uninstaller, and Linux packages and desktop entries. The `v0.7.2` release at
+`4fd199f` fixes admin allowlist lockout recovery and desktop readiness, defaults
+signed updates to the GitHub Releases feed with bounded release-asset redirects,
+downloads IPDeny country blocks automatically with attribution, and prompts for
+macOS administrator authorization from the desktop service installer while
+running the LaunchDaemon as the data-directory owner. The `v0.7.3` release at
+`6a6658f` adds path-based console deep links and refresh/back navigation,
+SSE invalidation synchronization across open console views with clean stream
+shutdown, Bearer/Basic OpenTelemetry collector authorization and sanitized
+failure reasons, and launcher browser RUM through the same OTLP collector. All
+`v0.7.3` release checksums, Linux archives, DEB/RPM artifacts, signed
+`update.json` envelope and portable Linux identity (`0.7.3+6a6658fc706b`) were
+verified after publication, and the macOS build plus post-publish verification
+job mounted and checked the universal DMG. Apple notarization and Windows
+Authenticode still require platform signing credentials and separate
+verification.
 
 ## Offline recovery verification
 
