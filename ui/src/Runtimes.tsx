@@ -4,7 +4,19 @@ import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
-type Runtime = { name: "java" | "node"; version?: string; path: string };
+type Distribution = "java" | "node" | "corretto";
+type Runtime = {
+  name: "java" | "node";
+  version?: string;
+  path: string;
+  provider?: "java" | "corretto";
+};
+const distributions = {
+  java: "Eclipse Temurin JRE",
+  corretto: "Amazon Corretto JDK",
+  node: "Node.js runtime",
+} as const;
+const javaLTS = ["17", "21", "25"];
 const title = (item: Runtime) =>
   (item.name === "java" ? "Java" : "Node.js") +
   " " +
@@ -67,10 +79,10 @@ export function RuntimeList({ session }: { session: Session }) {
         </button>
       </div>
       <p>
-        Version labels come from local installation metadata. Verify the path
-        before selecting a runtime.
+        Check for a newer release in the same major version. Installs keep your
+        existing files and running applications unchanged.
       </p>
-      <Install session={session} />
+      <Install session={session} inventory={data ?? []} />
       <Feedback error={error} />
       {data?.length === 0 && (
         <span>
@@ -79,10 +91,12 @@ export function RuntimeList({ session }: { session: Session }) {
         </span>
       )}
       {data?.map((item) => (
-        <div className="release" key={item.path}>
-          <strong>{title(item)}</strong>
-          <code>{item.path}</code>
-        </div>
+        <InventoryItem
+          key={JSON.stringify(item)}
+          item={item}
+          inventory={data}
+          session={session}
+        />
       ))}
     </section>
   );
@@ -158,22 +172,49 @@ export function RuntimeEditor({
 }
 
 type Package = { name: string; version: string; url: string; digest: string };
-function Install({ session }: { session: Session }) {
-  const [name, select] = useState("java");
-  const [version, change] = useState("");
+
+type InstallProps = { session: Session; inventory: Runtime[] };
+type Selection = { name: Distribution; version: string };
+
+// Compare release numbers numerically, including a fourth Java security
+// component. Missing local build metadata must not trigger a reinstall.
+function release(version?: string) {
+  if (!version) return null;
+  const legacy = /^1\.8\.0_(\d+)(?:-b\d+)?$/.exec(version);
+  if (legacy) return [8, 0, Number(legacy[1])];
+  const parts = /^(\d{1,3}(?:\.\d{1,6}){0,5})(?:\+\d+)?(?:-LTS)?$/.exec(
+    version,
+  );
+  return parts ? parts[1]!.split(".").map(Number) : null;
+}
+
+function compare(a: number[], b: number[]) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const delta = (a[i] ?? 0) - (b[i] ?? 0);
+    if (delta) return delta;
+  }
+  return 0;
+}
+
+function useDistribution(session: Session) {
   const inspect = useMutation({
-    mutationFn: () =>
+    mutationFn: (selection: Selection) =>
       api<Package>(
         "runtimes",
-        { action: "inspect", name, version },
+        { action: "inspect", ...selection },
         session.csrf,
       ),
   });
   const install = useMutation({
-    mutationFn: (digest: string) =>
+    mutationFn: ({ selection, pkg }: { selection: Selection; pkg: Package }) =>
       api<Runtime>(
         "runtimes",
-        { action: "install", name, version, digest },
+        {
+          action: "install",
+          name: selection.name,
+          version: selection.name === "node" ? pkg.version : selection.version,
+          digest: pkg.digest,
+        },
         session.csrf,
       ),
     onSuccess: async () => {
@@ -181,74 +222,233 @@ function Install({ session }: { session: Session }) {
       await queries.invalidateQueries({ queryKey: ["runtimes"] });
     },
   });
-  const busy = install.isPending || inspect.isPending;
+  function reset() {
+    inspect.reset();
+    install.reset();
+  }
+  return {
+    inspect,
+    install,
+    reset,
+    busy: inspect.isPending || install.isPending,
+  };
+}
+
+function InventoryItem({
+  session,
+  item,
+  inventory,
+}: InstallProps & { item: Runtime }) {
+  const action = useDistribution(session);
+  const current = release(item.version);
+  const major = String(current?.[0]);
+  const [name, select] = useState<Distribution>(item.provider ?? item.name);
+  return (
+    <div className="release" role="group" aria-label={title(item)}>
+      <div className="titlebar">
+        <strong>
+          {title(item)}
+          {item.provider &&
+            (item.provider === "java" ? " · Temurin" : " · Corretto")}
+        </strong>
+        {current && (
+          <div className="actions">
+            {item.name === "java" &&
+              (javaLTS.includes(major) ? (
+                <select
+                  aria-label={"Check " + title(item) + " against"}
+                  value={name}
+                  disabled={action.busy}
+                  onChange={(e) => {
+                    action.reset();
+                    select(e.target.value as Distribution);
+                  }}
+                >
+                  <option value="java">{distributions.java}</option>
+                  <option value="corretto">{distributions.corretto}</option>
+                </select>
+              ) : (
+                <small>{distributions[name]}</small>
+              ))}
+            <button
+              disabled={action.busy}
+              onClick={() => {
+                action.install.reset();
+                action.inspect.mutate({ name, version: major });
+              }}
+            >
+              {action.inspect.isPending ? "Checking…" : "Check for update"}
+            </button>
+          </div>
+        )}
+      </div>
+      <code>{item.path}</code>
+      {!current && (
+        <small>
+          Cannot identify a stable version from local files. Choose a version
+          under Install a runtime.
+        </small>
+      )}
+      <Review action={action} inventory={inventory} current={current} />
+    </div>
+  );
+}
+
+function Review({
+  action,
+  inventory,
+  current,
+}: {
+  action: ReturnType<typeof useDistribution>;
+  inventory: Runtime[];
+  current?: number[] | null;
+}) {
+  const { inspect, install, busy } = action;
+  const pkg = inspect.data;
+  const selection = inspect.variables;
+  if (install.isSuccess)
+    return (
+      <div role="status">
+        <strong>Installed {title(install.data)}</strong>
+        <p>
+          Choose this path in the application's Runtime or executable settings
+          when ready.
+        </p>
+        <code>{install.data.path}</code>
+      </div>
+    );
+  if (!pkg || !selection) return <Feedback error={inspect.error} />;
+  const available = release(pkg.version);
+  const label = distributions[selection.name] + " " + pkg.version;
+  if (current) {
+    if (!available || current[0] !== available[0])
+      return (
+        <span role="alert">
+          Cannot compare the returned version safely. Check the distribution
+          before installing manually.
+        </span>
+      );
+    if (compare(available, current) <= 0)
+      return (
+        <span role="status">
+          No newer release found. Latest checked: {label}.
+        </span>
+      );
+  }
+  const existing = inventory.find((other) => {
+    if (other.name !== pkg.name) return false;
+    if (other.path.split(/[\\/]/).includes(pkg.digest)) return true;
+    const otherVersion = release(other.version);
+    return (
+      current &&
+      otherVersion &&
+      available &&
+      compare(available, otherVersion) === 0 &&
+      (other.name === "node" || other.provider === selection.name)
+    );
+  });
+  if (existing)
+    return (
+      <div role="status">
+        <strong>{label} is already installed.</strong>
+        <p>
+          Choose this path in the application's Runtime or executable settings.
+        </p>
+        <code>{existing.path}</code>
+      </div>
+    );
+  return (
+    <div className="release">
+      <strong>{label}</strong>
+      <code>{pkg.url}</code>
+      <code>SHA-256 {pkg.digest}</code>
+      <p className="hint">
+        Installs a separate copy. Applications keep their current runtime until
+        you change their settings.
+      </p>
+      <Feedback error={install.error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={busy}
+        onClick={() => install.mutate({ pkg, selection })}
+      >
+        {install.isPending ? "Installing…" : "Approve and install"}
+      </button>
+    </div>
+  );
+}
+
+function Install({ session, inventory }: InstallProps) {
+  const [name, select] = useState<Distribution>("java");
+  const [version, change] = useState("");
+  const action = useDistribution(session);
   return (
     <details>
       <summary>Install a runtime</summary>
       <form
-        onChange={() => {
-          inspect.reset();
-          install.reset();
-        }}
+        onChange={action.reset}
         onSubmit={(e) => {
           e.preventDefault();
-          inspect.mutate();
+          action.install.reset();
+          action.inspect.mutate({ name, version });
         }}
       >
         <label>
           Distribution
           <select
-            disabled={busy}
+            disabled={action.busy}
             value={name}
             onChange={(e) => {
-              select(e.target.value);
+              select(e.target.value as Distribution);
               change("");
             }}
           >
-            <option value="java">Eclipse Temurin JRE</option>
-            <option value="node">Node.js runtime</option>
+            {Object.entries(distributions).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
           </select>
         </label>
         <label>
-          {name === "java" ? "Java major version" : "Exact Node.js version"}
-          <input
-            value={version}
-            disabled={busy}
-            onChange={(e) => change(e.target.value.trim())}
-            placeholder={name === "java" ? "21" : "24.11.1"}
-            required
-          />
+          {name === "node" ? "Exact Node.js version" : "Java major version"}
+          {name === "corretto" ? (
+            <select
+              required
+              value={version}
+              disabled={action.busy}
+              onChange={(e) => change(e.target.value)}
+            >
+              <option value="">Choose Java version</option>
+              {javaLTS.map((v) => (
+                <option value={v} key={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              required
+              value={version}
+              disabled={action.busy}
+              onChange={(e) => change(e.target.value.trim())}
+              placeholder={name === "node" ? "24.11.1" : "21"}
+            />
+          )}
         </label>
         <p className="hint">
-          Inspection contacts{" "}
-          {name === "java"
-            ? "Adoptium for the latest JRE in this major version"
-            : "nodejs.org for the selected version"}
-          . Installation verifies the published checksum and keeps existing
-          versions. No application changes automatically.
+          {name === "corretto"
+            ? "Check Amazon for the latest JDK. Windows requires x64."
+            : name === "java"
+              ? "Check Adoptium for the latest JRE in this major version."
+              : "Check nodejs.org for this exact version."}{" "}
+          The launcher verifies the published checksum before installing.
         </p>
-        <button disabled={busy}>
-          {inspect.isPending ? "Inspecting…" : "Inspect distribution"}
+        <button disabled={action.busy}>
+          {action.inspect.isPending ? "Inspecting…" : "Inspect distribution"}
         </button>
-        {inspect.data && (
-          <div className="release">
-            <strong>{inspect.data.version}</strong>
-            <code>{inspect.data.url}</code>
-            <code>SHA-256 {inspect.data.digest}</code>
-            <button
-              type="button"
-              className="primary"
-              disabled={busy}
-              onClick={() => install.mutate(inspect.data.digest)}
-            >
-              {install.isPending ? "Installing…" : "Approve and install"}
-            </button>
-          </div>
-        )}
-        {install.isSuccess && (
-          <p role="status">Installed {title(install.data)}</p>
-        )}
-        <Feedback error={inspect.error ?? install.error} />
+        <Review action={action} inventory={inventory} />
       </form>
     </details>
   );

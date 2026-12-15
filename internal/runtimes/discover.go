@@ -14,9 +14,10 @@ import (
 )
 
 type Runtime struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Version string `json:"version,omitempty"`
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Version  string `json:"version,omitempty"`
+	Provider string `json:"provider,omitempty"`
 }
 
 func Discover(dataDir string) []Runtime {
@@ -42,7 +43,7 @@ func Discover(dataDir string) []Runtime {
 		for _, name := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
 			if root := os.Getenv(name); filepath.IsAbs(root) {
 				dirs = append(dirs, filepath.Join(root, "nodejs"))
-				for _, vendor := range []string{"Java", "Eclipse Adoptium", "Microsoft"} {
+				for _, vendor := range []string{"Java", "Eclipse Adoptium", "Microsoft", "Amazon Corretto"} {
 					patterns = append(patterns, filepath.Join(root, vendor, "*", "bin"))
 				}
 			}
@@ -82,7 +83,9 @@ func discover(dirs []string) []Runtime {
 				continue
 			}
 			seen[key] = true
-			out = append(out, Runtime{Name: kind, Path: path, Version: version(kind, filepath.Dir(filepath.Dir(path)))})
+			item := Runtime{Name: kind, Path: path}
+			item.readVersion(filepath.Dir(filepath.Dir(path)))
+			out = append(out, item)
 		}
 	}
 	slices.SortFunc(out, func(a, b Runtime) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Path, b.Path)) })
@@ -92,36 +95,58 @@ func discover(dirs []string) []Runtime {
 var javaVersion = regexp.MustCompile(`(?m)^JAVA_VERSION="([a-zA-Z0-9._+-]{1,64})"\r?$`)
 var nodeVersion = regexp.MustCompile(`(?m)^#define[ \t]+NODE_(MAJOR|MINOR|PATCH)_VERSION[ \t]+([0-9]{1,6})\r?$`)
 
-func version(kind, root string) string {
+var javaProvider = regexp.MustCompile(`(?m)^IMPLEMENTOR="(Amazon\.com Inc\.|Eclipse Adoptium)"\r?$`)
+
+func (item *Runtime) readVersion(root string) {
+	kind := item.Name
 	path := filepath.Join(root, "release")
 	if kind == "node" {
 		path = filepath.Join(root, "include", "node", "node_version.h")
 	}
 	info, err := os.Lstat(path)
+	managedVersion := kind == "node" && os.IsNotExist(err) && digestPattern.MatchString(filepath.Base(root))
+	if managedVersion {
+		path = filepath.Join(root, ".neosco-node-version")
+		info, err = os.Lstat(path)
+	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
-		return ""
+		return
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 65536))
 	if err != nil {
-		return ""
+		return
+	}
+	if managedVersion {
+		if nodeRelease.Match(data) {
+			item.Version = string(data)
+		}
+		return
 	}
 	if kind == "java" {
 		if m := javaVersion.FindSubmatch(data); m != nil {
-			return string(m[1])
+			item.Version = string(m[1])
 		}
-		return ""
+		if m := javaProvider.FindSubmatch(data); m != nil {
+			switch string(m[1]) {
+			case "Amazon.com Inc.":
+				item.Provider = "corretto"
+			case "Eclipse Adoptium":
+				item.Provider = "java"
+			}
+		}
+		return
 	}
 	parts := map[string]string{}
 	for _, m := range nodeVersion.FindAllSubmatch(data, -1) {
 		parts[string(m[1])] = string(m[2])
 	}
 	if len(parts) != 3 {
-		return ""
+		return
 	}
-	return parts["MAJOR"] + "." + parts["MINOR"] + "." + parts["PATCH"]
+	item.Version = parts["MAJOR"] + "." + parts["MINOR"] + "." + parts["PATCH"]
 }

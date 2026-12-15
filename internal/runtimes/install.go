@@ -65,8 +65,11 @@ func Resolve(ctx context.Context, transport http.RoundTripper, name, version str
 		return pkg, ErrDistribution
 	}
 	switch name {
+	case "corretto":
+		return resolveCorretto(ctx, transport, version, osName, arch)
 	case "node":
-		if !nodeRelease.MatchString(version) {
+		latest := major.MatchString(version)
+		if !latest && !nodeRelease.MatchString(version) {
 			return pkg, ErrDistribution
 		}
 		ext := ".tar.gz"
@@ -75,7 +78,10 @@ func Resolve(ctx context.Context, transport http.RoundTripper, name, version str
 			ext = ".zip"
 		}
 		base := "https://nodejs.org/dist/v" + version + "/"
-		file := "node-v" + version + "-" + osName + "-" + arch + ext
+		if latest {
+			base = "https://nodejs.org/dist/latest-v" + version + ".x/"
+		}
+		suffix := "-" + osName + "-" + arch + ext
 		f, err := fetch(ctx, transport, base+"SHASUMS256.txt")
 		if err != nil {
 			return pkg, err
@@ -87,8 +93,15 @@ func Resolve(ctx context.Context, transport http.RoundTripper, name, version str
 		}
 		for _, line := range strings.Split(string(data), "\n") {
 			parts := strings.Fields(line)
-			if len(parts) == 2 && parts[1] == file && digestPattern.MatchString(parts[0]) {
-				return Package{name, version, base + file, parts[0]}, nil
+			if len(parts) != 2 || !digestPattern.MatchString(parts[0]) {
+				continue
+			}
+			exact := strings.TrimSuffix(strings.TrimPrefix(parts[1], "node-v"), suffix)
+			if !nodeRelease.MatchString(exact) || parts[1] != "node-v"+exact+suffix {
+				continue
+			}
+			if exact == version || (latest && strings.HasPrefix(exact, version+".")) {
+				return Package{name, exact, "https://nodejs.org/dist/v" + exact + "/" + parts[1], parts[0]}, nil
 			}
 		}
 	case "java":
@@ -161,6 +174,10 @@ func Install(ctx context.Context, transport http.RoundTripper, dataDir, name, ve
 	if !digestPattern.MatchString(digest) {
 		return zero, ErrDistribution
 	}
+	if name == "node" && !nodeRelease.MatchString(version) {
+		// Approval is pinned to the exact release returned by inspection.
+		return zero, ErrDistribution
+	}
 	pkg, err := Resolve(ctx, transport, name, version)
 	if err != nil {
 		return zero, err
@@ -212,15 +229,29 @@ func Install(ctx context.Context, transport http.RoundTripper, dataDir, name, ve
 	if _, err = archive.Seek(0, 0); err != nil {
 		return zero, ErrStorage
 	}
-	if err = releases.Extract(ctx, stage, pkg.URL, archive, n, limits, projection(name)); err != nil {
+	if err = releases.Extract(ctx, stage, pkg.URL, archive, n, limits, projection(pkg.Name)); err != nil {
 		return zero, err
 	}
 	entries := discover([]string{filepath.Join(stage, "bin")})
-	if len(entries) != 1 || entries[0].Name != name || ctx.Err() != nil {
+	if len(entries) != 1 || entries[0].Name != pkg.Name || ctx.Err() != nil {
 		return zero, ErrDistribution
 	}
-	if entries[0].Version != "" && name == "node" && entries[0].Version != version {
-		return zero, releases.ErrIntegrity
+	if name == "node" {
+		// Windows ZIPs may omit the C header used by local discovery.
+		// Retain the exact verified version across rescans in that case.
+		if entries[0].Version == "" {
+			if err := os.WriteFile(filepath.Join(stage, ".neosco-node-version"), []byte(pkg.Version), 0600); err != nil {
+				return zero, ErrStorage
+			}
+		} else if entries[0].Version != pkg.Version {
+			return zero, releases.ErrIntegrity
+		}
+	}
+	if name == "corretto" {
+		expected, _, _ := strings.Cut(pkg.Version, "+")
+		if entries[0].Version != expected {
+			return zero, releases.ErrIntegrity
+		}
 	}
 	if err = os.Rename(stage, final); err != nil {
 		return zero, ErrStorage

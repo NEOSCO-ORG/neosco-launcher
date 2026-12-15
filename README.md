@@ -725,9 +725,15 @@ Keep versions referenced by retained releases on disk.
 
 ### Install a private runtime
 
-In **Installation → Install a runtime**, choose a Java major version for
-the latest matching Eclipse Temurin JRE or an exact Node.js release. Inspect
-the distribution first. Review the HTTPS source and SHA-256, then choose
+In **Installation → Installed runtimes**, choose **Check for update** beside a
+known version. The launcher looks for a newer release in the same major
+version and points to a matching installation if one is already available.
+For Java 17, 21 and 25, choose Eclipse Temurin JRE or Amazon Corretto JDK.
+Corretto supports Windows x64 and Linux and macOS on x64 and ARM64.
+These builds have different contents. Keep a JDK if your application uses
+development tools. For a new installation, choose **Install a runtime** and
+enter a Java major version or an exact Node.js version. Inspect the
+distribution first. Review the HTTPS source and SHA-256, then choose
 **Approve and install**. Inspection contacts the publisher. Installation
 checks the publisher metadata again and rejects a changed digest.
 

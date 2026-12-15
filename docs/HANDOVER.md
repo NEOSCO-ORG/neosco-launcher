@@ -534,13 +534,18 @@ settings. See the installation workflow below for managed downloads.
 
 ## Explicit runtime installation
 
-Global administrators can inspect official Node.js or Adoptium metadata,
+Global administrators can inspect Node.js, Adoptium or Amazon Corretto metadata,
 approve the displayed checksum and install side by side. The API takes a
 version and approved digest. The engine constructs distribution URLs and
 restricts redirects to the GitHub release asset host for Temurin. Archive
 extraction shares the release bounds and path checks. Node.js selection
 retains only the executable, license and version header where present.
-The JRE retains its distribution files except redundant legal notice links.
+Java retains its distribution files except redundant legal notice links.
+Corretto inspection pins the versioned archive on the publisher's host and
+requires a published SHA-256. The supported JDK lines are 17, 21 and 25.
+A Node.js major resolves through its release line's checksum file. Approval
+and installation use the exact release. The console compares numeric version
+components and skips incomplete local metadata. No automatic switches occur.
 The launcher never removes an existing runtime.
 
 Tests reject changed approvals, tampered downloads, duplicate installs and

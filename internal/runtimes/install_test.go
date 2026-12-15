@@ -91,6 +91,9 @@ func TestInstallDigest(t *testing.T) {
 	if content, err := os.ReadFile(item.Path); err != nil || string(content) != "fixture" {
 		t.Fatal("failed to install")
 	}
+	if !slices.ContainsFunc(Discover(dir), func(r Runtime) bool { return r.Path == item.Path && r.Version == "24.1.0" }) {
+		t.Fatal("missing local version after rescan")
+	}
 	install(digest, ErrInstalled)
 	files, err := os.ReadDir(filepath.Join(dir, "runtimes"))
 	if err != nil || len(files) != 1 {
@@ -101,18 +104,21 @@ func TestLiveInstall(t *testing.T) {
 	if os.Getenv("NEOSCO_TEST_RUNTIMES") != "1" {
 		t.Skip("requires public distribution access")
 	}
-	for name, version := range map[string]string{"node": "24.11.1", "java": "21"} {
+	for name, version := range map[string]string{"node": "24", "java": "21", "corretto": "25"} {
 		t.Run(name, func(t *testing.T) {
 			pkg, err := Resolve(t.Context(), nil, name, version)
 			if err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
+			if name == "node" {
+				version = pkg.Version
+			}
 			item, err := Install(t.Context(), nil, dir, name, version, pkg.Digest)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if item.Name != name || item.Version == "" {
+			if item.Name != pkg.Name || item.Version == "" || (name == "corretto" && item.Provider != "corretto") {
 				t.Fatal("runtime metadata")
 			}
 			if !slices.ContainsFunc(Discover(dir), func(i Runtime) bool { return i.Path == item.Path }) {
@@ -130,5 +136,70 @@ func TestLiveInstall(t *testing.T) {
 			}
 			t.Log(item.Name, item.Version)
 		})
+	}
+}
+
+func TestResolveNodeMajor(t *testing.T) {
+	arch := map[string]string{"amd64": "x64", "arm64": "arm64"}[runtime.GOARCH]
+	if arch == "" {
+		t.Skip("unsupported architecture")
+	}
+	osName, ext := runtime.GOOS, ".tar.gz"
+	if osName == "windows" {
+		osName, ext = "win", ".zip"
+	}
+	suffix := "-" + osName + "-" + arch + ext
+	sum := strings.Repeat("a", 64)
+	fake := fixture(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt" {
+			t.Fatal("unexpected URL", r.URL)
+		}
+		data := sum + "  node-v25.0.1" + suffix + "\n" + sum + "  node-v24.1.0-rc.1" + suffix + "\n" + sum + "  node-v24.10.2" + suffix + "\n"
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})
+	pkg, err := Resolve(t.Context(), fake, "node", "24")
+	if err != nil || pkg.Version != "24.10.2" || pkg.URL != "https://nodejs.org/dist/v24.10.2/node-v24.10.2"+suffix || pkg.Digest != sum {
+		t.Fatal(pkg, err)
+	}
+	if _, err = Install(t.Context(), fake, t.TempDir(), "node", "24", sum); err != ErrDistribution {
+		t.Fatal("floating install accepted")
+	}
+}
+
+func TestCorrettoPinnedWindowsArchive(t *testing.T) {
+	sum := strings.Repeat("b", 64)
+	const alias = "amazon-corretto-25-x64-windows-jdk.zip"
+	const path = "/downloads/resources/25.0.5.1.2/amazon-corretto-25.0.5.1.2-windows-x64-jdk.zip"
+	location := path
+	fake := fixture(func(r *http.Request) (*http.Response, error) {
+		res := &http.Response{StatusCode: 200, Request: r, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(sum))}
+		switch r.Method + " " + r.URL.String() {
+		case "HEAD https://corretto.aws/downloads/latest/" + alias:
+			res.StatusCode = 302
+			res.Header.Set("Location", location)
+		case "GET https://corretto.aws/downloads/latest_sha256/" + alias:
+		default:
+			t.Fatal("unexpected download", r.URL)
+		}
+		return res, nil
+	})
+	resolve := func() (Package, error) { return resolveCorretto(t.Context(), fake, "25", "windows", "x64") }
+	pkg, err := resolve()
+	if err != nil || pkg.Name != "java" || pkg.Version != "25.0.5.1+2" || pkg.Digest != sum || pkg.URL != correttoHost+path {
+		t.Fatal(pkg, err)
+	}
+	location = strings.ReplaceAll(path, "25.0.5.1.2", "25.0.5.0.10")
+	if plain, err := resolve(); err != nil || plain.Version != "25.0.5+10" {
+		t.Fatal("zero patch", plain, err)
+	}
+	for _, location = range []string{"https://other.example" + path, path + "?x=1", strings.ReplaceAll(path, "25.", "21."), strings.ReplaceAll(path, "x64", "arm64")} {
+		if _, err := resolve(); err != ErrDistribution {
+			t.Fatal("unexpected redirect accepted", location)
+		}
+	}
+	location = path
+	sum = strings.Repeat("c", 32)
+	if _, err := resolve(); err != ErrDistribution {
+		t.Fatal("short digest accepted")
 	}
 }

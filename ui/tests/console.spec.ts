@@ -1423,6 +1423,95 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("alert").filter({ hasText: "selected distribution" }),
       ).toBeVisible();
+      const runtimesURL = "**/api/v1/runtimes";
+      const runtimeItems = [
+        {
+          name: "java",
+          provider: "java",
+          version: "25.0.4.1",
+          path: "/system/old/bin/java",
+        },
+        {
+          name: "java",
+          provider: "java",
+          version: "25.0.5.1",
+          path: "/managed/current/bin/java",
+        },
+        { name: "java", path: "/usr/bin/java" },
+        { name: "node", version: "24.9.1", path: "/system/bin/node" },
+      ];
+      const runtimeRequests: unknown[] = [];
+      const runtimeDigest = "d".repeat(64);
+      await page.route(runtimesURL, (route) => {
+        if (route.request().method() === "GET")
+          return route.fulfill({ json: runtimeItems });
+        const request = route.request().postDataJSON();
+        runtimeRequests.push(request);
+        if (request.action === "install") {
+          const installed = {
+            name: "node",
+            version: "24.10.0",
+            path: "/managed/new/bin/node",
+          };
+          runtimeItems.push(installed);
+          return route.fulfill({ status: 201, json: installed });
+        }
+        const isNode = request.name === "node";
+        return route.fulfill({
+          json: {
+            name: isNode ? "node" : "java",
+            version: isNode ? "24.10.0" : "25.0.5.1+2-LTS",
+            url: "https://example.test/archive.zip",
+            digest: runtimeDigest,
+          },
+        });
+      });
+      await page.getByRole("button", { name: "Rescan", exact: true }).click();
+      const oldJava = page.getByRole("group", { name: "Java 25.0.4.1" });
+      await oldJava.getByRole("button", { name: "Check for update" }).click();
+      await expect(oldJava.getByText(/already installed/)).toBeVisible();
+      await expect(
+        oldJava.getByText("/managed/current/bin/java"),
+      ).toBeVisible();
+      await expect(
+        oldJava.getByRole("button", { name: "Approve and install" }),
+      ).toHaveCount(0);
+      const currentJava = page.getByRole("group", { name: "Java 25.0.5.1" });
+      await currentJava
+        .getByRole("button", { name: "Check for update" })
+        .click();
+      await expect(currentJava.getByText(/No newer release/)).toBeVisible();
+      await expect(
+        page
+          .getByRole("group", { name: /version unknown/ })
+          .getByRole("button"),
+      ).toHaveCount(0);
+      await oldJava.getByRole("combobox").selectOption("corretto");
+      await expect(oldJava.getByText(/already installed/)).toHaveCount(0);
+      await oldJava.getByRole("button", { name: "Check for update" }).click();
+      await expect(oldJava.getByText(/Amazon Corretto JDK 25/)).toBeVisible();
+      await oldJava.getByRole("combobox").selectOption("java");
+      await expect(
+        oldJava.getByRole("button", { name: "Approve and install" }),
+      ).toHaveCount(0);
+      const node = page.getByRole("group", { name: "Node.js 24.9.1" });
+      await node.getByRole("button", { name: "Check for update" }).click();
+      await expect(node.getByText("SHA-256 " + runtimeDigest)).toBeVisible();
+      expect(runtimeRequests).toEqual([
+        { action: "inspect", name: "java", version: "25" },
+        { action: "inspect", name: "java", version: "25" },
+        { action: "inspect", name: "corretto", version: "25" },
+        { action: "inspect", name: "node", version: "24" },
+      ]);
+      await node.getByRole("button", { name: "Approve and install" }).click();
+      await expect(node.getByText("Installed Node.js 24.10.0")).toBeVisible();
+      expect(runtimeRequests.at(-1)).toEqual({
+        action: "install",
+        name: "node",
+        version: "24.10.0",
+        digest: runtimeDigest,
+      });
+      await page.unroute(runtimesURL);
       await page.getByRole("button", { name: "Security" }).click();
       await page.getByLabel("Current password").fill(password);
       await page.getByRole("button", { name: "Set up authenticator" }).click();

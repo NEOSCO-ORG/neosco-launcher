@@ -4766,6 +4766,10 @@
                       "version": {
                         "type": "string"
                       },
+                      "provider": {
+                        "type": "string",
+                        "description": "Recognized Java provider from local installation metadata"
+                      },
                       "path": {
                         "type": "string"
                       }
@@ -4828,12 +4832,13 @@
                     "type": "string",
                     "enum": [
                       "java",
+                      "corretto",
                       "node"
                     ]
                   },
                   "version": {
                     "type": "string",
-                    "description": "Java major or exact Node.js version"
+                    "description": "Java major for Temurin (java) or Amazon Corretto JDK (corretto, 17/21/25). Node.js accepts a major for inspection or an exact version. Use the exact version to install Node.js."
                   },
                   "digest": {
                     "type": "string",
@@ -4884,6 +4889,10 @@
                     },
                     "version": {
                       "type": "string"
+                    },
+                    "provider": {
+                      "type": "string",
+                      "description": "Recognized Java provider from local installation metadata"
                     },
                     "path": {
                       "type": "string"
