@@ -95,16 +95,7 @@ jobs:
       - name: Package Windows archive and installer
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $version = $env:VERSION
-          Copy-Item dist/neosco-launcher-windows-amd64.exe bin/neosco-launcher.exe
-          $expected = "neosco-launcher $version+" + $env:COMMIT.Substring(0,12)
-          if ((& bin/neosco-launcher.exe version) -ne $expected) { throw "Incorrect engine version" }
-          Compress-Archive -Path bin/neosco-launcher.exe,LICENSE -DestinationPath "dist/neosco-launcher-$version-windows-amd64.zip"
-          choco install nsis --yes --no-progress
-          if ($LASTEXITCODE) { throw "NSIS installation failed" }
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DVERSION=$version" packaging/windows.nsi
-          if ($LASTEXITCODE) { throw "Installer creation failed" }
+        run: ./packaging/windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: assets-${{ matrix.platform }}-${{ matrix.arch }}

@@ -10,3 +10,8 @@ lipo "$app/Contents/MacOS/neosco-launcher-desktop" -verify_arch x86_64 arm64
 lipo "$app/Contents/Resources/neosco-launcher" -verify_arch x86_64 arm64
 codesign --verify --deep --strict "$app"
 test "$("$app/Contents/Resources/neosco-launcher" version)" = "neosco-launcher $VERSION+${COMMIT:0:12}"
+if [[ -n "${2:-}" ]]; then
+  test ! -e "$2"
+  ditto "$app" "$2"
+  codesign --verify --deep --strict "$2"
+fi

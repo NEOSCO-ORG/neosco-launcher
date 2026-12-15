@@ -1,0 +1,72 @@
+name: Desktop package acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/desktop-acceptance.yml
+      - desktop/src-tauri/**
+      - packaging/engine.sh
+      - packaging/macos.sh
+      - packaging/verify-mac.sh
+      - packaging/verify_desktop.py
+      - packaging/windows.*
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build console and generate a disposable update identity
+        shell: bash
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          npm --prefix ui run build
+          node - <<'JS' >> "$GITHUB_ENV"
+          const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519')
+          console.log('UPDATE_PUBLIC_KEY=' + publicKey.export({type:'spki', format:'der'}).subarray(-32).toString('base64'))
+          console.log('VERSION=' + require('./desktop/src-tauri/tauri.conf.json').version)
+          JS
+      - name: Package, mount and copy the universal application
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/macos.sh dist
+          bash packaging/verify-mac.sh dist/*.dmg "$RUNNER_TEMP/Neosco Launcher.app"
+      - name: Build Windows engine and desktop
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          bash packaging/engine.sh windows amd64 dist
+          bash packaging/engine.sh windows amd64 bin/owned desktop
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --locked
+      - name: Package Windows archive and installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows.ps1
+      - name: Exercise installed desktop, engine ownership and removal
+        run: python -B packaging/verify_desktop.py
