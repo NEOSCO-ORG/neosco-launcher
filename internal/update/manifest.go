@@ -4,10 +4,13 @@ package update
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -213,26 +216,68 @@ func FetchManifest(ctx context.Context, metadataURL string, publicKey ed25519.Pu
 		return Manifest{}, ErrURL
 	}
 	req.Header.Set("Accept", "application/json")
+	// Keep both attempts within the admin server's write deadline. Only
+	// metadata GETs are retried, never verification or installation.
+	data, retry, err := readMetadata(client, req)
+	if retry && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return Manifest{}, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+		data, _, err = readMetadata(client, req.Clone(ctx))
+	}
+	if err != nil {
+		return Manifest{}, err
+	}
+	return ParseEnvelope(data, publicKey)
+}
+
+// Never include transport errors, response bodies or signed redirect URLs in
+// persisted check results. Keep the reason actionable for offline hosts.
+func metadataFailure(err error) ([]byte, bool, error) {
+	var cert *tls.CertificateVerificationError
+	var dns *net.DNSError
+	var timeout net.Error
+	switch {
+	case errors.Is(err, ErrRedirect):
+		return nil, false, ErrRedirect
+	case errors.Is(err, context.Canceled):
+		return nil, false, context.Canceled
+	case errors.As(err, &cert):
+		return nil, false, fmt.Errorf("%w (TLS certificate verification failed)", ErrConnect)
+	case errors.As(err, &dns):
+		return nil, !dns.IsNotFound, fmt.Errorf("%w (DNS lookup failed)", ErrConnect)
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return nil, true, fmt.Errorf("%w (request timed out)", ErrConnect)
+	default:
+		return nil, true, fmt.Errorf("%w (connection interrupted or refused)", ErrConnect)
+	}
+}
+
+func readMetadata(client *http.Client, req *http.Request) ([]byte, bool, error) {
 	res, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, ErrRedirect) {
-			return Manifest{}, ErrRedirect
-		}
-		return Manifest{}, ErrConnect
+		return metadataFailure(err)
 	}
 	defer res.Body.Close()
-	if res.StatusCode/100 == 3 {
-		return Manifest{}, ErrRedirect
+	status := res.StatusCode
+	if status/100 == 3 {
+		return nil, false, ErrRedirect
 	}
-	if res.StatusCode != 200 {
-		return Manifest{}, ErrConnect
+	if status != http.StatusOK {
+		retry := (status == 408 || status == 500 || status == 502 || status == 503 || status == 504) && res.Header.Get("Retry-After") == ""
+		return nil, retry, fmt.Errorf("%w (HTTP %d)", ErrConnect, status)
 	}
 	const limit = 256 << 10
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(data) > limit {
-		return Manifest{}, ErrMetadata
+	if err != nil {
+		return metadataFailure(err)
 	}
-	return ParseEnvelope(data, publicKey)
+	if len(data) > limit {
+		return nil, false, ErrMetadata
+	}
+	return data, false, nil
 }
 
 func normalizeVersion(version string) string {

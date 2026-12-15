@@ -1648,3 +1648,14 @@ single incident and recovery. Both receivers observed the test, opening
 and recovery in order. The synthetic passwords and signing secret were
 absent from message bodies, target listings, incidents and audit responses.
 These checks used loopback receivers with temporary certificates.
+
+## Installation and update checks
+
+Signed metadata reads retry a temporary network error or selected HTTP
+failures once within the admin request budget. Errors expose the failure
+category or status code while keeping transport details and redirect URLs
+private. Verification failures do not trigger a retry. Desktop installs using
+the default feed link to the checked version's release page. Engine hashes
+and Apply are reserved for portable installs. System package installs direct
+operators to their package manager. The existing ownership checks also apply
+to API requests.

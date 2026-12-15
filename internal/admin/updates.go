@@ -203,7 +203,7 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 	switch update.ManagedOwner(exe) {
 	case "desktop":
 		recordFailure()
-		fail(w, 409, "owner", "This engine is managed by the desktop package. Update through the desktop application.")
+		fail(w, 409, "owner", "This engine is managed by the desktop package. Install the complete desktop package to update the launcher.")
 		return
 	case "package":
 		recordFailure()

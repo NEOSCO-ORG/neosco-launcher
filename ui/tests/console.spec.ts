@@ -1315,19 +1315,23 @@ test("embedded console runs offline, protects setup and persists the environment
       const updatesRoute = "**/api/v1/updates";
       let digest = "a".repeat(64);
       let packageOwned = false;
+      let desktopOwned = false;
+      let updateError = "";
+      let updateURL = "https://updates.example.test/latest.json";
       await page.route(updatesRoute, (route) =>
         route.fulfill({
           json: {
             current: "0.1.0",
-            url: "https://updates.example.test/latest.json",
+            url: updateURL,
             intervalHours: 0,
             keyConfigured: true,
-            desktopManaged: false,
+            desktopManaged: desktopOwned,
             packageManaged: packageOwned,
             serviceManager: "",
             check: {
               available: true,
               version: "0.2.0",
+              error: updateError,
               sha256: digest,
               checkedAt: 1,
             },
@@ -1365,7 +1369,39 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText(/Update through the package manager/),
       ).toBeVisible();
-      await expect(review).toBeDisabled();
+      await expect(review).toHaveCount(0);
+      packageOwned = false;
+      desktopOwned = true;
+      await refreshUpdates();
+      const installer = page.getByRole("link", {
+        name: /Get desktop installer/,
+      });
+      await expect(page.getByText(/part of the desktop app/)).toBeVisible();
+      await expect(installer).toHaveCount(0);
+      await expect(review).toHaveCount(0);
+      updateURL =
+        "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json";
+      await refreshUpdates();
+      await expect(installer).toHaveAttribute(
+        "href",
+        "https://github.com/NEOSCO-ORG/neosco-launcher/releases/tag/v0.2.0",
+      );
+      await expect(page.getByText(digest, { exact: false })).toHaveCount(0);
+      await page.route("**/api/v1/updates/check", (route) => {
+        updateError = "update source is unreachable (HTTP 503)";
+        return route.fulfill({
+          status: 422,
+          json: { code: "update", message: updateError },
+        });
+      });
+      await page.getByRole("button", { name: "Check for updates" }).click();
+      await expect(page.getByText(/HTTP 503/)).toHaveCount(1);
+      await expect(installer).toHaveCount(0);
+      updateError = "";
+      await refreshUpdates();
+      await expect(installer).toBeVisible();
+      await expect(page.getByText(/HTTP 503/)).toHaveCount(0);
+      await page.unroute("**/api/v1/updates/check");
       await page.unroute(updatesRoute);
       await refreshUpdates();
       const sourceProbe = page

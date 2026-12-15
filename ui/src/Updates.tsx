@@ -36,6 +36,7 @@ type View = {
   check?: Check;
   status?: Status;
 };
+const releases = "https://github.com/NEOSCO-ORG/neosco-launcher/releases";
 const statusLabels: Record<Status["state"], string> = {
   restarting: "Restarting",
   succeeded: "Succeeded",
@@ -67,8 +68,9 @@ export function Updates({ session }: { session: Session }) {
     },
   });
   const check = useMutation({
-    mutationFn: () => api<Check>("updates/check", {}, session.csrf),
-    onSuccess: () => refetch(),
+    mutationFn: (_previous: Check | undefined) =>
+      api<Check>("updates/check", {}, session.csrf),
+    onSettled: () => refetch(),
   });
   const apply = useMutation({
     mutationFn: (body: { version: string; sha256: string; confirm: boolean }) =>
@@ -78,7 +80,21 @@ export function Updates({ session }: { session: Session }) {
       await refetch();
     },
   });
-  const available = data?.check && !data.check.error && data.check.available;
+  // A manual failure can precede a stored check (e.g. missing signing key).
+  // A later successful scheduled check supersedes that failure.
+  const failure =
+    check.isError && check.variables === data?.check ? check.error : null;
+  const available =
+    !check.isPending &&
+    !save.isPending &&
+    !failure &&
+    !error &&
+    data?.keyConfigured &&
+    data.check &&
+    !data.check.error &&
+    data.check.available;
+  const github = data?.url === releases + "/latest/download/update.json";
+  const portable = !data?.desktopManaged && !data?.packageManaged;
   const candidate =
     available && data?.check?.version && data.check.sha256
       ? {
@@ -96,18 +112,18 @@ export function Updates({ session }: { session: Session }) {
         <strong>Version {data?.current ?? session.version}</strong>
       </div>
       <p>
-        Check signed launcher updates from{" "}
-        <a
-          href="https://github.com/NEOSCO-ORG/neosco-launcher/releases"
-          target="_blank"
-          rel="noreferrer"
-        >
-          GitHub Releases
-        </a>{" "}
-        manually or on a schedule. Nothing is downloaded or installed until you
-        review the version, digest and release notes and confirm an update.
+        Check for signed releases{" "}
+        {github && (
+          <>
+            on{" "}
+            <a href={releases} target="_blank" rel="noreferrer">
+              GitHub Releases
+            </a>{" "}
+          </>
+        )}
+        manually or on a schedule. Checks never install updates.
       </p>
-      <Feedback error={error ?? save.error ?? check.error ?? apply.error} />
+      <Feedback error={error ?? save.error} />
       {data && (
         <>
           {!data.keyConfigured && (
@@ -118,15 +134,16 @@ export function Updates({ session }: { session: Session }) {
             </p>
           )}
           {data.desktopManaged && (
-            <p role="alert">
-              This engine is managed by the desktop package. Update through the
-              desktop application.
+            <p className="hint">
+              This engine is part of the desktop app. Install the complete
+              desktop package to update both together.
+              {data.serviceManager &&
+                " Stop the host service before replacing the app and start it again before reopening."}
             </p>
           )}
           {data.packageManaged && (
-            <p role="alert">
-              This engine is managed by a system package. Update through the
-              package manager.
+            <p className="hint">
+              Update through the package manager that installed this launcher.
             </p>
           )}
           {data.serviceManager &&
@@ -162,11 +179,15 @@ export function Updates({ session }: { session: Session }) {
               checks never install an update.
             </p>
             <div className="actions">
-              <button disabled={save.isPending}>Save update settings</button>
+              <button
+                disabled={save.isPending || check.isPending || apply.isPending}
+              >
+                Save update settings
+              </button>
               <button
                 type="button"
-                disabled={check.isPending}
-                onClick={() => check.mutate()}
+                disabled={check.isPending || save.isPending || apply.isPending}
+                onClick={() => check.mutate(data.check)}
               >
                 {check.isPending ? "Checking…" : "Check for updates"}
               </button>
@@ -175,55 +196,68 @@ export function Updates({ session }: { session: Session }) {
               <small role="status">Update settings saved</small>
             )}
           </form>
-          {data.check && (
-            <div className="release">
-              {data.check.error ? (
-                <span role="alert">Check failed: {data.check.error}</span>
-              ) : (
-                <>
-                  <strong>
-                    {data.check.available
-                      ? `Version ${data.check.version} available`
-                      : "Launcher is up to date"}
-                  </strong>
-                  <span>
-                    Checked{" "}
-                    {new Date(data.check.checkedAt * 1000).toLocaleString()}
-                    {data.check.nextCheck
-                      ? " · Next " +
-                        new Date(data.check.nextCheck * 1000).toLocaleString()
-                      : ""}
-                  </span>
-                  {data.check.version && (
-                    <code>
-                      {data.check.version}
-                      {data.check.commit ? " · " + data.check.commit : ""}
-                    </code>
-                  )}
-                  {data.check.sha256 && (
-                    <code>SHA-256 {data.check.sha256}</code>
-                  )}
-                  {data.check.notes && <p>{data.check.notes}</p>}
-                </>
-              )}
-              {candidate && (
-                <button
-                  className="primary"
-                  disabled={
-                    apply.isPending ||
-                    data.desktopManaged ||
-                    data.packageManaged ||
-                    !data.keyConfigured
-                  }
-                  onClick={() => {
-                    apply.reset();
-                    dialog.current?.showModal();
-                  }}
-                >
-                  Apply update
-                </button>
-              )}
-            </div>
+          {!check.isPending && failure ? (
+            <Feedback error={failure} />
+          ) : (
+            !check.isPending &&
+            data.check && (
+              <div className="release">
+                {data.check.error ? (
+                  <span role="alert">Check failed: {data.check.error}</span>
+                ) : (
+                  <>
+                    <strong>
+                      {data.check.available
+                        ? `Version ${data.check.version} available`
+                        : "Launcher is up to date"}
+                    </strong>
+                    <span>
+                      Checked{" "}
+                      {new Date(data.check.checkedAt * 1000).toLocaleString()}
+                      {data.check.nextCheck
+                        ? " · Next " +
+                          new Date(data.check.nextCheck * 1000).toLocaleString()
+                        : ""}
+                    </span>
+                    {data.check.version && (
+                      <code>
+                        {data.check.version}
+                        {data.check.commit ? " · " + data.check.commit : ""}
+                      </code>
+                    )}
+                    {portable && data.check.sha256 && (
+                      <code>SHA-256 {data.check.sha256}</code>
+                    )}
+                    {data.check.notes && <p>{data.check.notes}</p>}
+                  </>
+                )}
+                {candidate && data.desktopManaged && github && (
+                  <a
+                    href={
+                      releases +
+                      "/tag/v" +
+                      encodeURIComponent(candidate.version)
+                    }
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Get desktop installer for {candidate.version} ↗
+                  </a>
+                )}
+                {portable && candidate && (
+                  <button
+                    className="primary"
+                    disabled={apply.isPending}
+                    onClick={() => {
+                      apply.reset();
+                      dialog.current?.showModal();
+                    }}
+                  >
+                    Apply update
+                  </button>
+                )}
+              </div>
+            )
           )}
           {data.status && (
             <div className="release">
@@ -257,7 +291,7 @@ export function Updates({ session }: { session: Session }) {
             aria-label="Apply launcher update"
             onClose={() => dialog.current?.querySelector("form")?.reset()}
           >
-            {candidate && (
+            {portable && candidate && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();

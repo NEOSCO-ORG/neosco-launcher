@@ -1353,7 +1353,11 @@ reason. Managed application processes remain running and are re-adopted.
 **Restarting**, **succeeded**, **rolled-back** and **failed** are persisted in
 the update status; a failure never claims that restart succeeded. Engine
 ownership checks refuse desktop-managed or `.app` bundle engines and direct
-the operator to the desktop update path. When
+the operator to the desktop release on GitHub when using the default feed.
+Download the package for your platform and verify its own published checksum.
+For an installed Mac service, quit the desktop app, stop the service, replace
+the app in the same location, then restart the service and reopen the app.
+The engine digest in signed metadata applies only to the engine. When
 `NEOSCO_SERVICE_MANAGER` is `systemd`, `launchd` or `windows`, confirmed
 updates restart through that native service manager instead of starting a
 detached child, and the restarted engine re-adopts surviving applications.

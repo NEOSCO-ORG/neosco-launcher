@@ -6,12 +6,15 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -154,5 +157,52 @@ func TestGitHubRedirectHostAllowlist(t *testing.T) {
 	}
 	if githubReleaseSource("https://github.com/OTHER/neosco-launcher/releases/latest/download/update.json") {
 		t.Fatal("other repository allowed GitHub redirects")
+	}
+}
+
+func TestMetadataFailuresAndRetry(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := signed(public, private, manifestFor("0.3.0", strings.Repeat("a", 64), 12))
+	for _, test := range []struct {
+		name  string
+		first int
+		err   error
+		want  string
+		calls int
+	}{
+		{"temporary", 502, nil, "", 2},
+		{"rate limited", 429, nil, "HTTP 429", 1},
+		{"not found", 404, nil, "HTTP 404", 1},
+		{"timeout", 0, context.DeadlineExceeded, "timed out", 2},
+		{"dns", 0, &net.DNSError{Name: "private", IsNotFound: true}, "DNS lookup failed", 1},
+		{"certificate", 0, &tls.CertificateVerificationError{Err: errors.New("private")}, "TLS certificate", 1},
+		{"service unavailable", 503, nil, "HTTP 503", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if test.err != nil {
+					return nil, test.err
+				}
+				if calls == 1 {
+					res := respond(r, test.first, []byte("private"), "")
+					if test.first == 503 {
+						res.Header.Set("Retry-After", "60")
+					}
+					return res, nil
+				}
+				return respond(r, 200, body, ""), nil
+			})
+			got, err := Check(t.Context(), "0.1.0", DefaultMetadataURL, public, transport, time.Now())
+			if calls != test.calls || strings.Contains(got.Error, "private") ||
+				(test.want == "" && (err != nil || !got.Available)) ||
+				(test.want != "" && (!errors.Is(err, ErrConnect) || !strings.Contains(got.Error, test.want))) {
+				t.Fatalf("calls %d, error %v, result %+v", calls, err, got)
+			}
+		})
 	}
 }
