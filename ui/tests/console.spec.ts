@@ -160,6 +160,21 @@ test("embedded console runs offline, protects setup and persists the environment
       await page
         .getByRole("button", { name: "Environments", exact: true })
         .click();
+      await page.getByLabel("Theme", { exact: true }).selectOption("dark");
+      await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+      await page.reload();
+      await expect(page.getByLabel("Theme", { exact: true })).toHaveValue(
+        "dark",
+      );
+      await page.getByLabel("Theme", { exact: true }).selectOption("system");
+      await page.keyboard.press("Control+k");
+      await page
+        .getByRole("combobox", { name: "Find a section or environment" })
+        .fill("environ");
+      await page.keyboard.press("Enter");
+      await expect(
+        page.getByRole("dialog", { name: "Search workspace" }),
+      ).not.toBeVisible();
       await page.getByRole("button", { name: "New environment" }).click();
       await page
         .getByRole("dialog")

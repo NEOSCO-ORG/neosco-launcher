@@ -1,3 +1,4 @@
+import { WorkspaceTools } from "./WorkspaceTools";
 import { Metrics } from "./Metrics";
 import { Diagnostics, LauncherLogs } from "./Diagnostics";
 import { HostService } from "./HostService";
@@ -464,6 +465,14 @@ export function Workspace({ session }: { session: Session }) {
             {tab}
           </div>
           <div className="launcher-controls">
+            <WorkspaceTools
+              sections={menus.map((m) => m.name)}
+              environments={data?.environments ?? []}
+              navigate={(section, key) => {
+                setTab(section);
+                select(key);
+              }}
+            />
             {session.global && spokes.data && spokes.data.length > 0 && (
               <label className="launcher-switch">
                 Launcher

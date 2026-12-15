@@ -3,6 +3,7 @@ package hosting
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
@@ -35,6 +36,12 @@ func (h *Host) ControlEnvironment(ctx context.Context, actor, env, action string
 		return nil, ErrBusy
 	}
 	defer h.mu.Unlock()
+	if action == "reload" && env != "" {
+		if h.Address == "" || h.Paused(env) {
+			return nil, ErrAction
+		}
+		return h.reloadPending(ctx, actor, env)
+	}
 	if env == "" || (action != "start" && action != "stop" && action != "restart") {
 		return nil, ErrAction
 	}
@@ -123,4 +130,40 @@ func (h *Host) resumeApp(actor string, a state.Application) error {
 		}
 	}
 	return h.activate(actor, a, "start")
+}
+
+// reloadPending holds the same operation lock as an individual reload.
+// A bulk action cannot authorize a release, a stop, or downtime.
+func (h *Host) reloadPending(ctx context.Context, actor, env string) ([]EnvironmentResult, error) {
+	apps, err := h.db.Applications(env)
+	if err != nil {
+		return nil, err
+	}
+	results := []EnvironmentResult{}
+	for _, a := range apps {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		if a.Active == nil || a.SecretRevision == a.AppliedRevision && reflect.DeepEqual(a.Desired, *a.Active) {
+			continue
+		}
+		result := EnvironmentResult{App: a.Key}
+		scheduled, _ := h.Scheduled(env, a.Key)
+		switch {
+		case scheduled || a.Maintenance || a.Stopping:
+			result.Status = "skipped during maintenance or stop"
+		case a.Desired.Release != nil || a.Active.Release != nil:
+			result.Status = "requires release approval"
+		case a.Active.Kind == "process" && (!a.Active.CanOverlap() || !a.Desired.CanOverlap()):
+			result.Status = "requires downtime confirmation"
+		default:
+			if err := h.changeLocked(actor, env, a.Key, "reload"); err != nil {
+				result.Status = "reload failed"
+			} else {
+				result.Status = "reloaded"
+			}
+		}
+		results = append(results, result)
+	}
+	return results, nil
 }

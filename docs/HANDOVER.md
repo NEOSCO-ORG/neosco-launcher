@@ -1252,3 +1252,12 @@ is reported only after that launcher passes readiness. A failed rollback
 keeps the snapshot for operator recovery. Normal startup still rejects a
 database newer than the running launcher. An update that fails before
 shutdown can be retried once the helper has removed its plan.
+
+## Workspace controls
+
+Search opens with Ctrl+K or Command+K and lists visible sections and environments.
+The browser remembers the system, dark or light appearance. Reload pending
+changes processes running local applications one at a time. The result for each
+changed application explains whether it reloaded, failed or requires review.
+This operation skips holds, scheduled maintenance, stops, release-managed
+applications and processes that require an interruption.

@@ -5,6 +5,8 @@ import { SignIn } from "./SignIn";
 import { Workspace } from "./Workspace";
 import { Feedback } from "./shared";
 import "./style.css";
+import { applyTheme } from "./WorkspaceTools";
+applyTheme();
 function App() {
   const { data, error } = useQuery({
     queryKey: ["session"],

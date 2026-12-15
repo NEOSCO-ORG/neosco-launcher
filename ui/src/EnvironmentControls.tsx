@@ -5,7 +5,7 @@ import { api, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type Result = { app: string; status: string };
-type Action = "start" | "stop" | "restart";
+type Action = "start" | "stop" | "restart" | "reload";
 export function EnvironmentControls({
   session,
   env,
@@ -56,6 +56,7 @@ export function EnvironmentControls({
           )}
         {button("stop", paused ? "Retry environment stop" : "Stop environment")}
         {!paused && button("restart", "Restart environment")}
+        {!paused && button("reload", "Reload pending changes")}
       </div>
       <dialog
         ref={dialog}
@@ -74,7 +75,9 @@ export function EnvironmentControls({
                 ? "Start"
                 : action === "stop"
                   ? "Stop"
-                  : "Restart"}{" "}
+                  : action === "reload"
+                    ? "Reload pending changes in"
+                    : "Restart"}{" "}
               {env.name}
             </h2>
             <button
@@ -86,10 +89,11 @@ export function EnvironmentControls({
             </button>
           </div>
           <p>
-            Only applications that were running will resume. Individually
-            stopped applications stay stopped. No release is downloaded.
+            {action === "reload"
+              ? "Reload changed local applications one at a time. Skip stopped applications, maintenance, release approvals and anything requiring downtime."
+              : "Only applications that were running will resume. Individually stopped applications stay stopped. No release is downloaded."}
           </p>
-          {action !== "start" && (
+          {action !== "start" && action !== "reload" && (
             <label className="toggle">
               <input type="checkbox" required name="downtime" />I accept the
               environment interruption
@@ -102,6 +106,9 @@ export function EnvironmentControls({
       </dialog>
       <Feedback error={change.error} />
       {change.isPending && <p role="status">Applying environment action…</p>}
+      {change.data?.length === 0 && action === "reload" && (
+        <p role="status">No pending changes on running applications.</p>
+      )}
       {change.data && (
         <ul aria-label="Application results">
           {change.data.map((r) => (

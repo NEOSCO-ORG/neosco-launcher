@@ -5970,7 +5970,7 @@
     },
     "/environments/{key}/lifecycle": {
       "post": {
-        "summary": "Start, stop or restart an environment as an assigned operator or administrator",
+        "summary": "Start, stop, restart or reload pending changes as an assigned operator or administrator",
         "parameters": [
           {
             "name": "key",
@@ -6012,7 +6012,8 @@
                     "enum": [
                       "start",
                       "stop",
-                      "restart"
+                      "restart",
+                      "reload"
                     ]
                   },
                   "downtime": {

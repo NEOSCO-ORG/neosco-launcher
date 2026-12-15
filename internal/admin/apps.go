@@ -506,7 +506,7 @@ func (s *Server) controlEnvironment(w http.ResponseWriter, r *http.Request, v se
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Action != "start" && !req.Downtime {
+	if req.Action != "start" && req.Action != "reload" && !req.Downtime {
 		fail(w, 409, "downtime", "Confirm the environment interruption first.")
 		return
 	}

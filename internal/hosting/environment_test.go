@@ -95,3 +95,55 @@ func TestEnvironmentGate(t *testing.T) {
 	check("idle", 404)
 	check("held", 503)
 }
+
+func TestReloadPendingOnly(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	must(err)
+	defer db.Close()
+	_, err = db.CreateEnvironment("owner", "lab", "Lab")
+	must(err)
+	h, err := New(db, "example.test")
+	must(err)
+	old := state.Config{Kind: "static", Path: t.TempDir()}
+	next := state.Config{Kind: "static", Path: t.TempDir()}
+	for _, c := range []state.Config{old, next} {
+		must(os.WriteFile(filepath.Join(c.Path, "index.html"), []byte("site"), 0600))
+	}
+	for _, key := range []string{"changed", "held", "idle", "unchanged"} {
+		must(h.Configure("owner", "lab", key, old, true))
+		if key != "idle" {
+			must(h.Change("owner", "lab", key, "start"))
+		}
+		if key == "held" {
+			must(h.Change("owner", "lab", key, "hold"))
+		}
+		if key != "unchanged" {
+			must(h.Configure("owner", "lab", key, next, false))
+		}
+	}
+	process := state.Config{Kind: "process", Path: "local", Probe: "process"}
+	must(db.ConfigureApp("owner", "lab", "serial", process, true))
+	a := readApp(t, db, "lab", "serial")
+	a.Active = &process
+	must(db.Transition("owner", a, "start"))
+	process.Args = []string{"new"}
+	must(db.ConfigureApp("owner", "lab", "serial", process, false))
+	result, err := h.ControlEnvironment(t.Context(), "owner", "lab", "reload", false)
+	must(err)
+	got := map[string]string{}
+	for _, r := range result {
+		got[r.App] = r.Status
+	}
+	if len(got) != 3 || got["changed"] != "reloaded" || got["held"] != "skipped during maintenance or stop" || got["serial"] != "requires downtime confirmation" {
+		t.Fatal(result)
+	}
+	if h.Paused("lab") || readApp(t, db, "lab", "changed").Active.Path != next.Path || readApp(t, db, "lab", "held").Active.Path != old.Path {
+		t.Fatal("unexpected bulk state")
+	}
+}
