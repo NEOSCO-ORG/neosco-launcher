@@ -195,6 +195,12 @@ func Install(ctx context.Context, transport http.RoundTripper, dataDir, name, ve
 	if st, err := os.Lstat(parent); err != nil || !st.IsDir() {
 		return zero, ErrStorage
 	}
+	// Return the same executable path as discovery, including when a data
+	// directory uses a symlink or a Windows short name or case alias.
+	parent, err = filepath.EvalSymlinks(parent)
+	if err != nil {
+		return zero, ErrStorage
+	}
 	final := filepath.Join(parent, digest)
 	if _, err = os.Lstat(final); err == nil {
 		return zero, ErrInstalled

@@ -525,7 +525,9 @@ that an active window serves HTTP 503 and cancellation reopens the route.
 
 The global administrator can inventory Java and Node.js paths and select a
 runtime per process. Discovery canonicalizes symlinks, deduplicates paths and
-reads bounded version metadata from installation files. Missing metadata
+reads bounded version metadata from installation files. Installation returns
+the same canonical executable path as a rescan, including when the data
+directory uses a symlink or a Windows path alias. Missing metadata
 does not hide a valid executable. Custom absolute paths remain supported.
 Changing the desired executable of a packaged process preserves its current
 deployment, pending arguments and release binding. Tests exercise permissions,

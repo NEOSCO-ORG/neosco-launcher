@@ -24,7 +24,28 @@ type fixture func(*http.Request) (*http.Response, error)
 
 func (f fixture) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func TestInstallDigest(t *testing.T) {
-	dir := t.TempDir()
+	testInstallDigest(t, t.TempDir())
+}
+
+func TestInstallDigestAliasedDataDir(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "Data")
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Windows discovery restores the stored casing of each path segment.
+	alias := filepath.Join(root, "data")
+	if runtime.GOOS != "windows" {
+		alias = filepath.Join(root, "link")
+		if err := os.Symlink(real, alias); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testInstallDigest(t, alias)
+}
+
+func testInstallDigest(t *testing.T, dir string) {
+	t.Helper()
 	var buf bytes.Buffer
 	if runtime.GOOS == "windows" {
 		z := zip.NewWriter(&buf)
@@ -91,8 +112,21 @@ func TestInstallDigest(t *testing.T) {
 	if content, err := os.ReadFile(item.Path); err != nil || string(content) != "fixture" {
 		t.Fatal("failed to install")
 	}
-	if !slices.ContainsFunc(Discover(dir), func(r Runtime) bool { return r.Path == item.Path && r.Version == "24.1.0" }) {
-		t.Fatal("missing local version after rescan")
+	canonical, err := filepath.EvalSymlinks(item.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := Discover(dir)
+	index := slices.IndexFunc(inventory, func(r Runtime) bool { return r.Path == canonical })
+	if index < 0 {
+		t.Fatalf("installed executable %q missing after rescan", canonical)
+	}
+	rescanned := inventory[index]
+	if rescanned.Version != "24.1.0" {
+		t.Fatalf("rescanned version = %q, want 24.1.0", rescanned.Version)
+	}
+	if rescanned != item {
+		t.Fatalf("install returned %+v, rescan returned %+v", item, rescanned)
 	}
 	install(digest, ErrInstalled)
 	files, err := os.ReadDir(filepath.Join(dir, "runtimes"))
