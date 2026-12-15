@@ -484,6 +484,19 @@ The bundle includes launcher state and its local key. External key users must
 provide the original key file separately. Back up application files, databases
 and logs independently.
 
+For an offline SQLite snapshot without the master key, stop the engine and
+choose a new file on a private filesystem that supports hard links.
+
+```sh
+./bin/neosco-launcher backup --raw --file launcher-state.db
+```
+
+The raw database exposes configuration, accounts and audit history. Stored
+secrets remain encrypted. Keep the matching master key separately before
+rotating it. The snapshot alone cannot unlock those records. Use the
+passphrase bundle above for the restore command. Neither backup overwrites
+an existing file.
+
 ### Back up a network database
 
 Use the same manual or scheduled workflow with a compatible vendor client

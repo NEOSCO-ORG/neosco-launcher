@@ -110,7 +110,10 @@ credentials and operational configuration out of this repository.
 ## Offline recovery
 
 The [recovery workflow](../README.md#back-up-and-restore-launcher-state) uses
-a consistent SQLite snapshot inside an age passphrase stream. The state limit
+a consistent SQLite snapshot inside an age passphrase stream by default.
+The explicit `backup --raw` option exports SQLite alone through a private
+staging directory and a no-overwrite hard link. It retains ciphertext and
+omits the key. The restore command accepts only a passphrase bundle. The state limit
 is 4 GiB. Restore checks the entire stream, schema identity, database integrity
 and key proof in a private staging directory before publishing the restored
 directory. Use trusted bundles only. Tests restore TOTP after key rotation and

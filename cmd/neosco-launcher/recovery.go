@@ -12,9 +12,15 @@ import (
 	"golang.org/x/term"
 )
 
-func bundle(command, dir, file string, out io.Writer) error {
+func bundle(command, dir, file string, raw bool, out io.Writer) error {
+	if file == "" {
+		return errors.New("choose a new backup file with --file")
+	}
+	if raw {
+		return backupState(dir, file, "", true)
+	}
 	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) || file == "" {
+	if !term.IsTerminal(fd) {
 		return errors.New("use --file and an interactive terminal")
 	}
 	fmt.Fprint(out, "Recovery passphrase ")
@@ -32,7 +38,11 @@ func bundle(command, dir, file string, out io.Writer) error {
 	if err != nil || !bytes.Equal(pass, again) {
 		return errors.New("passphrases do not match")
 	}
-	if _, err = os.Stat(filepath.Join(dir, "state.db")); err != nil {
+	return backupState(dir, file, string(pass), false)
+}
+
+func backupState(dir, file, password string, raw bool) error {
+	if _, err := os.Stat(filepath.Join(dir, "state.db")); err != nil {
 		return errors.New("choose an existing data directory")
 	}
 	db, err := state.Open(dir, "")
@@ -40,5 +50,8 @@ func bundle(command, dir, file string, out io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	return db.Backup(file, string(pass))
+	if raw {
+		return db.RawBackup(file)
+	}
+	return db.Backup(file, password)
 }

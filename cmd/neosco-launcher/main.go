@@ -112,7 +112,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|recover --username NAME|backup --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
 		return nil
 	case "serve", "setup-code", "login-url", "rotate-key", "reset-override", "recover", "backup", "restore":
 	default:
@@ -120,9 +120,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	var username, file, scope, field string
+	var raw bool
 	if command == "reset-override" {
 		flags.StringVar(&scope, "scope", "", "traffic scope (*, environment or environment/application)")
 		flags.StringVar(&field, "field", "", "exact traffic policy field name")
+	}
+	if command == "backup" {
+		flags.BoolVar(&raw, "raw", false, "export a private SQLite snapshot without the master key or bundle encryption")
 	}
 	if command == "backup" || command == "restore" {
 		flags.StringVar(&file, "file", "", "encrypted recovery bundle")
@@ -145,7 +149,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	*dir = resolvedDir
 	if command == "backup" || command == "restore" {
-		return bundle(command, *dir, file, out)
+		return bundle(command, *dir, file, raw, out)
 	}
 	if command == "rotate-key" || command == "recover" || command == "reset-override" {
 		if _, err := os.Stat(filepath.Join(*dir, "state.db")); err != nil {

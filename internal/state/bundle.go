@@ -18,6 +18,30 @@ const maxSnapshot = 4 << 30
 
 var errBundle = errors.New("invalid or incomplete recovery bundle, check the passphrase, master key and file")
 
+// RawBackup exports only SQLite. The operator must separately retain
+// the master key generation matching this snapshot.
+func (s *Store) RawBackup(path string) error {
+	s.vault.RLock()
+	defer s.vault.RUnlock()
+	dir, err := os.MkdirTemp(filepath.Dir(path), ".snapshot-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	snapshot := filepath.Join(dir, "snapshot.db")
+	if _, err = s.db.Exec("VACUUM INTO ?", snapshot); err != nil {
+		return err
+	}
+	if err = os.Chmod(snapshot, 0600); err != nil {
+		return err
+	}
+	// Publish only a complete file and never replace an existing path.
+	if err = os.Link(snapshot, path); err != nil {
+		return err
+	}
+	return s.Record("local-console", "state.backup.raw", "launcher")
+}
+
 // Backup writes a portable age stream with a versioned header followed by one
 // SQLite snapshot. An externally managed key never leaves its original file.
 func (s *Store) Backup(path, password string) error {
