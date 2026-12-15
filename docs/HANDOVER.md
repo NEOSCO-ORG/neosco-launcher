@@ -31,6 +31,14 @@ The compiled binary needs no Node.js process or external web assets.
 Use `neosco-launcher version` to inspect its build identity. The development
 version includes a Git revision when Go can obtain one.
 
+## Console and desktop layout
+
+The console uses a 200 px navigation column on wide screens. Narrow
+windows place the navigation in a horizontally scrollable row and move
+environment actions below the port range. The offline browser scenario
+checks row height and action visibility. The desktop startup, service and
+quit views have their own stylesheet.
+
 ## Local interface
 
 | Entry point | Behavior |

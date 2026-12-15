@@ -218,6 +218,7 @@ function DeleteEnvironment({
   return (
     <>
       <button
+        className="remove-env"
         onClick={() => {
           remove.reset();
           dialog.current?.showModal();
@@ -443,7 +444,7 @@ export function Workspace({ session }: { session: Session }) {
                 setTab(name);
               }}
             >
-              <Icon size={18} />
+              <Icon size={16} />
               {name}
             </button>
           ))}
@@ -606,9 +607,9 @@ export function Workspace({ session }: { session: Session }) {
                       {label && <h2 className="group-title">{label}</h2>}
                       <div className="rows">
                         {items.map((e) => (
-                          <div key={e.key} className="env">
+                          <div key={e.key} className="env environment-row">
                             <div className="badge">
-                              <Layers3 size={21} />
+                              <Layers3 size={17} />
                             </div>
                             <div>
                               <h3>{e.name}</h3>
@@ -619,33 +620,35 @@ export function Workspace({ session }: { session: Session }) {
                             <span>
                               Ports {e.port}–{e.port + data.blockSize - 1}
                             </span>
-                            <button onClick={() => select(e.key)}>
-                              Applications
-                            </button>
-                            {(session.global ||
-                              session.roles?.[e.key] === "admin") && (
-                              <NewEnvironment
-                                global={session.global}
-                                env={e}
-                                csrf={session.csrf}
-                              />
-                            )}
-                            {session.global && (
-                              <>
-                                <MoveBlock
-                                  env={e}
-                                  environments={data.environments}
-                                  firstPort={data.firstPort}
-                                  lastPort={data.lastPort}
-                                  blockSize={data.blockSize}
-                                  csrf={session.csrf}
-                                />
-                                <DeleteEnvironment
+                            <div className="env-actions">
+                              <button onClick={() => select(e.key)}>
+                                Applications
+                              </button>
+                              {(session.global ||
+                                session.roles?.[e.key] === "admin") && (
+                                <NewEnvironment
+                                  global={session.global}
                                   env={e}
                                   csrf={session.csrf}
                                 />
-                              </>
-                            )}
+                              )}
+                              {session.global && (
+                                <>
+                                  <MoveBlock
+                                    env={e}
+                                    environments={data.environments}
+                                    firstPort={data.firstPort}
+                                    lastPort={data.lastPort}
+                                    blockSize={data.blockSize}
+                                    csrf={session.csrf}
+                                  />
+                                  <DeleteEnvironment
+                                    env={e}
+                                    csrf={session.csrf}
+                                  />
+                                </>
+                              )}
+                            </div>
                           </div>
                         ))}
                       </div>

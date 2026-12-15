@@ -199,6 +199,31 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Example group" }),
       ).toBeVisible();
+      // Keep a common row on one line at desktop width, with no clipped
+      // actions when the same global administrator uses a narrow window.
+      const row = page.locator(".environment-row").first();
+      const initialSize = page.viewportSize()!;
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await expect(row).toBeVisible();
+      await expect
+        .poll(() => row.evaluate((e) => e.getBoundingClientRect().height))
+        .toBeLessThanOrEqual(62);
+      await page.setViewportSize({ width: 360, height: 800 });
+      await expect(row.getByRole("button", { name: "Settings" })).toBeVisible();
+      expect(
+        await row.evaluate((e) =>
+          Array.from(e.querySelectorAll(".env-actions > button")).every(
+            (button) => {
+              const rect = button.getBoundingClientRect();
+              return (
+                rect.left >= 0 &&
+                rect.right <= document.documentElement.clientWidth
+              );
+            },
+          ),
+        ),
+      ).toBe(true);
+      await page.setViewportSize(initialSize);
       await page.getByRole("button", { name: "SecOps" }).click();
       await expect(page.getByText(/No networks loaded/)).toBeVisible();
       await writeFile(
