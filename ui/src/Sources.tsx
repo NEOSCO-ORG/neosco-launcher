@@ -5,7 +5,12 @@ import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import { Feedback } from "./shared";
 
-type Source = { name: string; url: string };
+type Source = {
+  name: string;
+  url: string;
+  preferred: boolean;
+  repository?: string;
+};
 type Catalog = { repository: string; channels: string[] };
 type Release = {
   kind: string;
@@ -33,11 +38,16 @@ function Connect({
   onReplace?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [direct, setDirect] = useState(!!source?.repository);
   const [interactive, setInteractive] = useState(false);
   const connect = useMutation({
     gcTime: 0,
     mutationFn: (data: FormData) =>
-      api<Catalog[]>(path, Object.fromEntries(data), session.csrf),
+      api<Catalog[]>(
+        path,
+        { ...Object.fromEntries(data), preferred: data.has("preferred") },
+        session.csrf,
+      ),
     onSuccess: async () => {
       dialog.current?.close();
       onReplace?.();
@@ -104,8 +114,43 @@ function Connect({
             />
           </label>
           <label>
+            Source type
+            <select
+              value={direct ? "direct" : "keeper"}
+              disabled={!!source}
+              onChange={(e) => {
+                setDirect(e.target.value === "direct");
+                setInteractive(false);
+              }}
+            >
+              <option value="keeper">Artifact Keeper</option>
+              <option value="direct">Direct HTTPS catalog</option>
+            </select>
+          </label>
+          {direct && (
+            <label>
+              Repository key
+              <input
+                required
+                name="repository"
+                defaultValue={source?.repository}
+                readOnly={!!source}
+              />
+            </label>
+          )}
+          <label className="toggle">
+            <input
+              type="checkbox"
+              name="preferred"
+              defaultChecked={source?.preferred}
+              disabled={source?.preferred}
+            />
+            Use as default source
+          </label>
+          <label>
             Credential
             <select
+              disabled={direct}
               value={interactive ? "login" : "token"}
               onChange={(e) => setInteractive(e.target.value === "login")}
             >
@@ -334,6 +379,7 @@ export function Sources({
         <section className="site" key={src.name}>
           <div className="titlebar">
             <h2>{src.name}</h2>
+            {src.preferred && <small>Default</small>}
             <Connect
               path={path}
               onReplace={() => show("")}

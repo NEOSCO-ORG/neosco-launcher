@@ -180,3 +180,18 @@ engines are never overwritten by engine self-update. Applications survive quit
 when the operator chooses to leave the engine detached. Desktop packages ship
 the engine as a sidecar and retain their own explicit update path without
 background self-installation.
+
+### Direct HTTPS catalogs
+
+Select **Direct HTTPS catalog** for an authenticated static file server.
+Enter the URL of the directory containing `catalog.json`, an opaque repository
+key and a read token. The launcher sends the bearer token to that HTTPS origin
+and reads `<channel>/index.json` and the approved object path relative to the
+directory. Each source is bound to that one repository. Use a separate named
+source for a different origin or repository. The server must return files
+directly without redirects.
+
+The first configured source is the default. Select **Use as default source**
+when adding a source or replacing a credential to change it. This controls
+listing order and resolution of omitted source names on first deployment.
+It never changes a stored binding.

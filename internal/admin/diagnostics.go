@@ -75,7 +75,7 @@ func (s *Server) connection(ctx context.Context, p probe) diagnostic {
 	var catalogs []releases.Catalog
 	if err == nil {
 		var client *releases.Client
-		client, err = releases.New(src.URL, token, s.transport)
+		client, err = releases.Open(src.URL, token, src.Repository, s.transport)
 		if err == nil {
 			catalogs, err = client.Discover(ctx)
 		}

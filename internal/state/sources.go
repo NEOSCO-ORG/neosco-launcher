@@ -6,15 +6,17 @@ import (
 )
 
 type Source struct {
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Revision int    `json:"-"`
+	Repository string `json:"repository,omitempty"`
+	Preferred  bool   `json:"preferred"`
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	Revision   int    `json:"-"`
 }
 
 var ErrStale = errors.New("stale or conflicting index")
 
 func (s *Store) Sources(env string) ([]Source, error) {
-	rows, err := s.db.Query("SELECT name,url,revision FROM sources WHERE environment=? ORDER BY name", env)
+	rows, err := s.db.Query("SELECT name,url,revision,repository,preferred FROM sources WHERE environment=? ORDER BY preferred DESC,name", env)
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +24,7 @@ func (s *Store) Sources(env string) ([]Source, error) {
 	result := []Source{}
 	for rows.Next() {
 		var source Source
-		if err = rows.Scan(&source.Name, &source.URL, &source.Revision); err != nil {
+		if err = rows.Scan(&source.Name, &source.URL, &source.Revision, &source.Repository, &source.Preferred); err != nil {
 			return nil, err
 		}
 		result = append(result, source)
@@ -30,13 +32,26 @@ func (s *Store) Sources(env string) ([]Source, error) {
 	return result, rows.Err()
 }
 func (s *Store) SetSource(actor, env, name, base, token string) error {
+	return s.ConfigureSource(actor, env, Source{Name: name, URL: base}, token)
+}
+
+func (s *Store) ConfigureSource(actor, env string, src Source, token string) error {
+	name := src.Name
 	if token == "" {
 		return ErrInvalid
 	}
 	s.vault.RLock()
 	defer s.vault.RUnlock()
 	return s.change(actor, "source.configure", env+"/"+name, func(tx *sql.Tx) error {
-		result, err := tx.Exec("INSERT INTO sources(environment,name,url) VALUES(?,?,?) ON CONFLICT(environment,name) DO UPDATE SET revision=revision+1 WHERE url=excluded.url", env, name, base)
+		if src.Preferred {
+			if _, err := tx.Exec("UPDATE sources SET preferred=0 WHERE environment=? AND preferred=1", env); err != nil {
+				return err
+			}
+		}
+		result, err := tx.Exec(`INSERT INTO sources(environment,name,url,repository,preferred)
+ VALUES(?,?,?,?,NOT EXISTS(SELECT 1 FROM sources WHERE environment=? AND preferred=1))
+ ON CONFLICT(environment,name) DO UPDATE SET revision=revision+1,preferred=max(preferred,excluded.preferred)
+ WHERE url=excluded.url AND repository=excluded.repository`, env, name, src.URL, src.Repository, env)
 		if err != nil {
 			return err
 		}
@@ -55,10 +70,10 @@ func (s *Store) SourceCredential(env, name string) (Source, string, error) {
 	}
 	defer tx.Rollback()
 	var src Source
-	if err = tx.QueryRow("SELECT name,url,revision FROM sources WHERE environment=? AND name=?", env, name).Scan(&src.Name, &src.URL, &src.Revision); err != nil {
+	if err = tx.QueryRow("SELECT name,url,revision,repository,preferred FROM sources WHERE environment=? AND (name=? OR (?='' AND preferred=1))", env, name, name).Scan(&src.Name, &src.URL, &src.Revision, &src.Repository, &src.Preferred); err != nil {
 		return Source{}, "", ErrMissing
 	}
-	token, err := s.vault.get(tx, ref{"source", env, name})
+	token, err := s.vault.get(tx, ref{"source", env, src.Name})
 	return src, string(token), err
 }
 func (s *Store) Remember(env string, src Source, repo, channel string, seq int64, hash string) error {

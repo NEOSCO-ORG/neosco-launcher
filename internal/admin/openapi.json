@@ -2789,6 +2789,13 @@
                     "type": "string",
                     "pattern": "^[a-z][a-z0-9-]{0,39}$"
                   },
+                  "repository": {
+                    "type": "string",
+                    "description": "Direct HTTPS catalog key. Omit for Artifact Keeper."
+                  },
+                  "preferred": {
+                    "type": "boolean"
+                  },
                   "url": {
                     "type": "string"
                   },
@@ -6749,6 +6756,8 @@
       "Source": {
         "type": "object",
         "properties": {
+          "repository": { "type": "string" },
+          "preferred": { "type": "boolean" },
           "name": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,39}$"

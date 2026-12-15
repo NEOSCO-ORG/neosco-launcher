@@ -29,7 +29,10 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
-	var req struct{ Name, URL, Token, Username, Password string }
+	var req struct {
+		Name, URL, Token, Username, Password, Repository string
+		Preferred                                        bool
+	}
 	if !decode(w, r, &req) {
 		return
 	}
@@ -38,7 +41,11 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 400, "source", "Choose a lowercase source key and one credential type.")
 		return
 	}
-	client, err := releases.New(req.URL, req.Token, s.transport)
+	if req.Repository != "" && req.Token == "" {
+		fail(w, 400, "source", "A direct HTTPS source requires a read token.")
+		return
+	}
+	client, err := releases.Open(req.URL, req.Token, req.Repository, s.transport)
 	if err != nil {
 		sourceError(w, err)
 		return
@@ -54,11 +61,11 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	catalogs, err := client.Discover(ctx)
 	// A valid reader may be configured before the first catalog is published.
-	if err != nil && err != releases.ErrCatalogMissing && err != releases.ErrCatalogInvalid {
+	if err != nil && (req.Repository != "" || err != releases.ErrCatalogMissing && err != releases.ErrCatalogInvalid) {
 		sourceError(w, err)
 		return
 	}
-	if err = s.db.SetSource(v.user, env, req.Name, req.URL, req.Token); err != nil {
+	if err = s.db.ConfigureSource(v.user, env, state.Source{Name: req.Name, URL: req.URL, Repository: req.Repository, Preferred: req.Preferred}, req.Token); err != nil {
 		sourceError(w, err)
 		return
 	}
@@ -76,7 +83,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request, v session) {
 		sourceError(w, err)
 		return
 	}
-	client, err := releases.New(src.URL, token, s.transport)
+	client, err := releases.Open(src.URL, token, src.Repository, s.transport)
 	if err != nil {
 		sourceError(w, err)
 		return

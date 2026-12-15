@@ -33,13 +33,16 @@ var DefaultLimits = Limits{Download: 512 << 20, Expanded: 2 << 30, Files: 20000}
 // Stage fetches one previously approved entry. The caller owns a successful
 // staging directory. Errors remove only the private temporary work area.
 func (c *Client) Stage(ctx context.Context, parent, repo string, a Artifact, limits Limits) (string, error) {
+	if c.repository != "" && repo != c.repository {
+		return "", ErrAccess
+	}
 	if !name.MatchString(repo) || !validPath(a.Path) || !digest.MatchString(a.SHA) || a.Size <= 0 {
 		return "", ErrMetadata
 	}
 	if a.Size > limits.Download || limits.Expanded < 1 || limits.Files < 1 {
 		return "", ErrLimit
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", c.base+"/api/v1/repositories/"+repo+"/download/"+a.Path, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", c.artifactURL(repo, a.Path), nil)
 	if err != nil {
 		return "", ErrURL
 	}

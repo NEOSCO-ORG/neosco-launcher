@@ -1269,3 +1269,11 @@ editor. Use uppercase names and one assignment per line. Host-reserved names
 are rejected. Explicit secret grants take precedence. Plain values stay out
 of portable templates. Supervision accepts a request drain timeout of 1 to
 120 seconds per process, defaulting to three seconds for existing settings.
+
+## Release source selection
+
+Schema 44 assigns one default per environment with sources. Existing
+environments initially use their alphabetically first source. The default
+is listed first and can be changed when saving a source. An existing
+application keeps its approved source. Direct HTTPS catalogs have the same
+index, archive, integrity and freshness checks as Artifact Keeper.

@@ -113,7 +113,8 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if err != nil {
 		return err
 	}
-	client, err := releases.New(src.URL, token, transport)
+	req.Source = src.Name
+	client, err := releases.Open(src.URL, token, src.Repository, transport)
 	if err != nil {
 		return err
 	}

@@ -38,6 +38,7 @@ var (
 
 type Client struct {
 	base, token string
+	repository  string
 	http        *http.Client
 }
 
@@ -46,14 +47,44 @@ func New(base, token string, transport http.RoundTripper) (*Client, error) {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.ContainsAny(base, "#\\\r\n") {
 		return nil, ErrURL
 	}
-	return &Client{strings.TrimRight(u.String(), "/"), token, &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{base: strings.TrimRight(u.String(), "/"), token: token, http: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+
+// Open uses the repository API for Keeper and a single catalog root
+// when the operator selected a direct HTTPS repository.
+func Open(base, token, repository string, transport http.RoundTripper) (*Client, error) {
+	if repository != "" && (!name.MatchString(repository) || token == "") {
+		return nil, ErrMetadata
+	}
+	c, err := New(base, token, transport)
+	if err != nil {
+		return nil, err
+	}
+	c.repository = repository
+	return c, nil
+}
+
+func (c *Client) artifactURL(repo, path string) string {
+	if c.repository != "" {
+		return c.base + "/" + path
+	}
+	return c.base + "/api/v1/repositories/" + repo + "/download/" + path
+}
+
 func (c *Client) fetch(ctx context.Context, path string, body []byte, target any) (string, error) {
 	method := "GET"
 	if body != nil {
 		method = "POST"
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+"/api/v1/"+path, bytes.NewReader(body))
+	targetURL := c.base + "/api/v1/" + path
+	if c.repository != "" {
+		relative, ok := strings.CutPrefix(path, "repositories/"+c.repository+"/download/")
+		if !ok || body != nil || !validPath(relative) {
+			return "", ErrAccess
+		}
+		targetURL = c.artifactURL(c.repository, relative)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return "", ErrURL
 	}
@@ -118,6 +149,9 @@ type Catalog struct {
 }
 
 func (c *Client) repositories(ctx context.Context) ([]string, error) {
+	if c.repository != "" {
+		return []string{c.repository}, nil
+	}
 	seen := map[string]bool{}
 	keys := []string{}
 	for page := 1; page <= 100; page++ {
