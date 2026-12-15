@@ -36,4 +36,16 @@ codesign --force --sign - "$app/Contents/Resources/neosco-launcher"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 ln -s /Applications "$work/image/Applications"
-hdiutil create -volname "Neosco Launcher" -srcfolder "$work/image" -format UDZO "$out/neosco-launcher-$VERSION-macos-universal.dmg"
+size_mb=$(find "$work/image" -type f -exec stat -f %z {} + | awk '{ total += $1 } END { printf "%d", total / 1048576 + 128 }')
+if [[ "$size_mb" -lt 256 ]]; then size_mb=256; fi
+dmg="$out/neosco-launcher-$VERSION-macos-universal.dmg"
+rm -f "$dmg"
+sync
+attempt=1
+until hdiutil create -volname "Neosco Launcher" -srcfolder "$work/image" -size "${size_mb}m" -format UDZO -ov "$dmg"; do
+  if [[ "$attempt" -ge 3 ]]; then exit 1; fi
+  rm -f "$dmg"
+  sync
+  sleep $((attempt * 5))
+  attempt=$((attempt + 1))
+done
