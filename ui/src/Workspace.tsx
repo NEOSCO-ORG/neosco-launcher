@@ -1,3 +1,4 @@
+import { AppDirectory } from "./AppDirectory";
 import { WorkspaceTools } from "./WorkspaceTools";
 import { Metrics } from "./Metrics";
 import { Diagnostics, LauncherLogs } from "./Diagnostics";
@@ -421,6 +422,11 @@ export function Workspace({ session }: { session: Session }) {
     { name: "Security", icon: KeyRound },
     { name: "Installation", icon: Server },
   ];
+  const groupsOfLinks = [
+    ["Workspace", ["Environments", "Shared secrets", "Fleet", "Public status"]],
+    ["Monitoring", ["Metrics", "Alerts", "SecOps", "Audit log"]],
+    ["Administration", ["Users", "Security", "Installation"]],
+  ] as const;
   const tab = menus.some((menu) => menu.name === route.section)
     ? route.section
     : "Environments";
@@ -493,6 +499,9 @@ export function Workspace({ session }: { session: Session }) {
     }
   }, [data, tab, route.section, route.environment]);
   const current = data?.environments.find((e) => e.key === selected);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [tab, selected, route.view, route.application, launcherKey]);
   const groups = data
     ? Array.from(
         data.environments.reduce((map, env) => {
@@ -507,15 +516,23 @@ export function Workspace({ session }: { session: Session }) {
       <aside className="side">
         <Brand />
         <nav>
-          {menus.map(({ name, icon: Icon }) => (
-            <button
-              key={name}
-              aria-current={tab === name ? "page" : undefined}
-              onClick={() => setTab(name)}
-            >
-              <Icon size={16} />
-              {name}
-            </button>
+          {groupsOfLinks.map(([title, names]) => (
+            <div className="nav-section" key={title}>
+              <span>{title}</span>
+              {names
+                .map((name) => menus.find((menu) => menu.name === name))
+                .filter((menu) => menu !== undefined)
+                .map(({ name, icon: Icon }) => (
+                  <button
+                    key={name}
+                    aria-current={tab === name ? "page" : undefined}
+                    onClick={() => setTab(name)}
+                  >
+                    <Icon size={16} />
+                    {name}
+                  </button>
+                ))}
+            </div>
           ))}
         </nav>
         <div className="account">
@@ -532,20 +549,48 @@ export function Workspace({ session }: { session: Session }) {
       </aside>
       <main>
         <header>
-          <div className="flex gap-2 items-center">
+          <div className="breadcrumbs">
             <Monitor size={16} />
             {linked ? "Linked launcher · " + linked.name : "Local launcher"}
             <ChevronRight size={14} />
-            {tab}
+            {current ? (
+              <>
+                <button
+                  aria-label="Environment directory"
+                  className="crumb"
+                  onClick={() => select("")}
+                >
+                  Environments
+                </button>
+                <ChevronRight size={14} />
+                <button className="crumb" onClick={() => select(current.key)}>
+                  {current.name}
+                </button>
+                {(route.application || route.view) && (
+                  <>
+                    <ChevronRight size={14} />
+                    <strong>
+                      {route.application ||
+                        (route.view === "sources"
+                          ? "Release sources"
+                          : "Databases")}
+                    </strong>
+                  </>
+                )}
+              </>
+            ) : (
+              tab
+            )}
           </div>
           <div className="launcher-controls">
             <WorkspaceTools
               sections={menus.map((m) => m.name)}
               environments={data?.environments ?? []}
-              navigate={(section, key) =>
+              navigate={(section, key, application) =>
                 navigateRoute({
                   section,
                   environment: section === "Environments" ? key : "",
+                  application,
                   view: "",
                   sub: "",
                   scopeEnv: "",
@@ -597,6 +642,8 @@ export function Workspace({ session }: { session: Session }) {
           {data &&
             (current ? (
               <Applications
+                key={current.key}
+                application={route.application}
                 env={current}
                 session={session}
                 view={route.view}
@@ -667,7 +714,10 @@ export function Workspace({ session }: { session: Session }) {
                     </div>
                   )}
                 </div>
-                <p>Local workspaces and their reserved port ranges.</p>
+                <p>
+                  Choose an app to manage it directly, or open Applications for
+                  the whole environment.
+                </p>
                 {data.environments.length === 0 ? (
                   <div className="empty">
                     <Box size={38} />
@@ -680,7 +730,7 @@ export function Workspace({ session }: { session: Session }) {
                   </div>
                 ) : (
                   groups.map(([label, items]) => (
-                    <div key={label || "ungrouped"} className="env-group">
+                    <div key={label} className="env-group">
                       {label && <h2 className="group-title">{label}</h2>}
                       <div className="rows">
                         {items.map((e) => (
@@ -726,6 +776,7 @@ export function Workspace({ session }: { session: Session }) {
                                 </>
                               )}
                             </div>
+                            <AppDirectory env={e} />
                           </div>
                         ))}
                       </div>

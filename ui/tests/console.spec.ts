@@ -194,7 +194,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Theme", { exact: true }).selectOption("system");
       await page.keyboard.press("Control+k");
       await page
-        .getByRole("combobox", { name: "Find a section or environment" })
+        .getByRole("combobox", {
+          name: "Find a section, environment or application",
+        })
         .fill("environ");
       await page.keyboard.press("Enter");
       await expect(
@@ -1273,6 +1275,32 @@ test("embedded console runs offline, protects setup and persists the environment
         "New environment",
       ])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
+      await page
+        .getByRole("link", { name: "Manage service in Integration Lab" })
+        .click();
+      await expect(page).toHaveURL(
+        /environments\/integration-lab\/apps\/service$/,
+      );
+      await page.reload();
+      await expect(page.getByRole("article")).toHaveCount(1);
+      await expect(
+        page.getByRole("button", { name: "Stop", exact: true }),
+      ).toHaveCount(0);
+      await page.getByRole("button", { name: "Search workspace" }).click();
+      await page
+        .getByRole("combobox", {
+          name: "Find a section, environment or application",
+        })
+        .fill("integration-lab/site");
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(
+        /environments\/integration-lab\/apps\/site$/,
+      );
+      await page.goBack();
+      await expect(
+        page.getByRole("heading", { name: "service", exact: true }),
+      ).toBeVisible();
+      await page.goBack();
       await page.getByRole("button", { name: "Applications" }).click();
       await expect(page.getByText("Healthy", { exact: true })).toHaveCount(3);
       await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);

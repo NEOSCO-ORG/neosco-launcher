@@ -8,7 +8,9 @@ export type Session = {
   setupRequired: boolean;
   version: string;
 };
+export type AppLabel = { key: string; displayName?: string };
 export type Environment = {
+  apps?: AppLabel[];
   paused?: boolean;
   stableOnly: boolean;
   statusVisible?: boolean;

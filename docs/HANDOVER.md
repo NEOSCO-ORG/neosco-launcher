@@ -1347,7 +1347,12 @@ shutdown can be retried once the helper has removed its plan.
 
 ## Workspace controls
 
-Search opens with Ctrl+K or Command+K and lists visible sections and environments.
+Search opens with Ctrl+K or Command+K. It lists visible sections, environments
+and applications by name or key. The overview includes only the keys and display
+names of applications in authorized environments, without fetching their
+settings. Each environment has a collapsible list of application links.
+The focused view at `/environments/{key}/apps/{app}` omits bulk actions.
+A missing app shows an unavailable message and a link back to the environment.
 The console now uses path-based deep links under `/neosco-launcher/` for
 sections, `/environments/{key}` application views, nested `/databases` and
 `/sources` views, and `/secops/{rules|pages|analytics|live|bans}` with

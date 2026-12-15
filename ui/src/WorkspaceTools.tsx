@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment } from "./api";
 
 const storageKey = "neosco.theme";
@@ -24,23 +24,53 @@ export function WorkspaceTools({
 }: {
   sections: string[];
   environments: Environment[];
-  navigate: (section: string, key: string) => void;
+  navigate: (section: string, key: string, app: string) => void;
 }) {
   const [theme, setTheme] = useState<string>(readTheme);
   const [text, setText] = useState("");
   const [active, highlight] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const words = text.toLowerCase().trim().split(/\s+/);
   const choices = [
-    ...sections.map((section) => ({ section, key: "", label: section })),
-    ...environments.map((env) => ({
-      section: "Environments",
-      key: env.key,
-      label: env.name + " · " + env.key,
+    ...sections.map((section) => ({
+      section,
+      key: "",
+      app: "",
+      label: section,
+      context: "",
     })),
-  ].filter((item) =>
-    item.label.toLowerCase().includes(text.toLowerCase().trim()),
-  );
+    ...environments.flatMap((env) => {
+      const context = env.name + " · " + env.key;
+      return [
+        {
+          section: "Environments",
+          key: env.key,
+          app: "",
+          label: env.name,
+          context: env.key,
+        },
+        ...(env.apps ?? []).map((app) => ({
+          section: "Environments",
+          key: env.key,
+          app: app.key,
+          label: app.displayName || app.key,
+          context,
+        })),
+      ];
+    }),
+  ].filter((item) => {
+    const match = [
+      item.label,
+      item.context,
+      item.app,
+      item.key + "/" + item.app,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return words.every((word) => match.includes(word));
+  });
+  const selected = Math.min(active, choices.length - 1);
   function open() {
     if (document.querySelector("dialog[open]")) return;
     setText("");
@@ -62,19 +92,21 @@ export function WorkspaceTools({
     const item = choices[i];
     if (!item) return;
     dialog.current?.close();
-    navigate(item.section, item.key);
+    navigate(item.section, item.key, item.app);
   }
   return (
     <>
       <button
         type="button"
         onClick={open}
+        className="workspace-search"
         aria-label="Search workspace"
         title="Search workspace (Ctrl or ⌘ K)"
         aria-keyshortcuts="Control+K Meta+K"
       >
         <Search size={16} />
-        Search
+        Search <span>apps &amp; settings</span>
+        <kbd>⌘ / Ctrl K</kbd>
       </button>
       <label className="launcher-switch">
         Theme
@@ -102,13 +134,13 @@ export function WorkspaceTools({
           <input
             ref={input}
             role="combobox"
-            aria-label="Find a section or environment"
+            aria-label="Find a section, environment or application"
             aria-controls="choices"
             aria-expanded="true"
             aria-activedescendant={
-              choices.length ? "choice-" + active : undefined
+              choices.length ? "choice-" + selected : undefined
             }
-            placeholder="Find a section or environment"
+            placeholder="Search apps, environments and settings"
             value={text}
             onChange={(event) => {
               setText(event.target.value);
@@ -118,14 +150,14 @@ export function WorkspaceTools({
               if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter") {
                 event.preventDefault();
-                choose(active);
+                choose(selected);
               } else if (
                 (event.key === "ArrowUp" || event.key === "ArrowDown") &&
                 choices.length
               ) {
                 event.preventDefault();
                 const next =
-                  (active +
+                  (selected +
                     (event.key === "ArrowUp" ? -1 : 1) +
                     choices.length) %
                   choices.length;
@@ -147,11 +179,24 @@ export function WorkspaceTools({
               type="button"
               tabIndex={-1}
               id={"choice-" + i}
-              key={item.section + "/" + item.key}
-              aria-selected={i === active}
+              key={item.section + "/" + item.key + "/" + item.app}
+              aria-selected={i === selected}
               onClick={() => choose(i)}
             >
-              {item.label}
+              {item.app ? (
+                <Box size={15} />
+              ) : item.key ? (
+                <Layers3 size={15} />
+              ) : (
+                <ArrowRight size={15} />
+              )}
+              <span>
+                {item.label}
+                {item.app && item.app !== item.label && (
+                  <small> · {item.app}</small>
+                )}
+              </span>
+              <small>{item.context}</small>
             </button>
           ))}
         </div>

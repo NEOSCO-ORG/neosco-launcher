@@ -352,3 +352,30 @@ func ValidProbe(mode, path string) bool {
 		return false
 	}
 }
+
+// AppLabel is the part of an application a viewer can use for navigation.
+// Keep configuration, log locations and process metadata out of the overview.
+type AppLabel struct {
+	Key         string `json:"key"`
+	DisplayName string `json:"displayName,omitempty"`
+}
+
+func (s *Store) AppDirectory(user Identity) (map[string][]AppLabel, error) {
+	rows, err := s.db.Query("SELECT environment,key,display_name FROM applications ORDER BY environment,key")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	directory := make(map[string][]AppLabel)
+	for rows.Next() {
+		var env string
+		var app AppLabel
+		if err := rows.Scan(&env, &app.Key, &app.DisplayName); err != nil {
+			return nil, err
+		}
+		if user.Role(env) != "" {
+			directory[env] = append(directory[env], app)
+		}
+	}
+	return directory, rows.Err()
+}

@@ -456,10 +456,19 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 500, "state", "Unable to load environments.")
 		return
 	}
-	visible := items[:0]
+	directory, err := s.db.AppDirectory(v.identity)
+	if err != nil {
+		fail(w, 500, "state", "Unable to load application names.")
+		return
+	}
+	type entry struct {
+		state.Environment
+		Apps []state.AppLabel `json:"apps,omitempty"`
+	}
+	visible := make([]entry, 0, len(items))
 	for _, item := range items {
 		if v.identity.Role(item.Key) != "" {
-			visible = append(visible, item)
+			visible = append(visible, entry{Environment: item, Apps: directory[item.Key]})
 		}
 	}
 	publicAddress := ""

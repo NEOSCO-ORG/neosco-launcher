@@ -24,6 +24,7 @@ const keyPattern = /^[a-z][a-z0-9-]{0,39}$/;
 export type LauncherRoute = {
   section: string;
   environment: string;
+  application: string;
   view: string;
   sub: string;
   scopeEnv: string;
@@ -34,6 +35,7 @@ export type LauncherRoute = {
 const emptyRoute: LauncherRoute = {
   section: "Environments",
   environment: "",
+  application: "",
   view: "",
   sub: "",
   scopeEnv: "",
@@ -51,6 +53,10 @@ function clean(route: LauncherRoute): LauncherRoute {
     environment && (route.view === "databases" || route.view === "sources")
       ? route.view
       : "";
+  const application =
+    environment && !view && keyPattern.test(route.application)
+      ? route.application
+      : "";
   const sub =
     section === "SecOps" && secopsTabs.includes(route.sub) ? route.sub : "";
   const scopeEnv =
@@ -63,6 +69,7 @@ function clean(route: LauncherRoute): LauncherRoute {
   return {
     section,
     environment,
+    application,
     view,
     sub,
     scopeEnv,
@@ -91,6 +98,7 @@ function parseLocation(): LauncherRoute {
   const params = new URLSearchParams(window.location.search);
   let section = "Environments";
   let environment = "";
+  let application = "";
   let view = "";
   let sub = "";
   if (segments[0] === "secops") {
@@ -99,7 +107,8 @@ function parseLocation(): LauncherRoute {
   } else if (segments[0] === "environments") {
     section = "Environments";
     environment = segments[1] ?? "";
-    view = segments[2] ?? "";
+    if (segments[2] === "apps") application = segments[3] ?? "";
+    else view = segments[2] ?? "";
   } else if (segments[0] && pathSections[segments[0]]) {
     section = pathSections[segments[0]];
   } else if (segments.length > 0) {
@@ -120,6 +129,7 @@ function parseLocation(): LauncherRoute {
   return clean({
     section,
     environment,
+    application,
     view,
     sub,
     scopeEnv,
@@ -142,7 +152,9 @@ export function routeURL(route: LauncherRoute) {
   if (next.section === "Environments") {
     if (next.environment) {
       path += "/" + encodeURIComponent(next.environment);
-      if (next.view) path += "/" + next.view;
+      if (next.application)
+        path += "/apps/" + encodeURIComponent(next.application);
+      else if (next.view) path += "/" + next.view;
     }
   } else if (next.section === "SecOps" && next.sub) {
     path = "secops/" + next.sub;
@@ -189,7 +201,11 @@ export function navigateRoute(
   patch: Partial<LauncherRoute>,
   options?: { replace?: boolean },
 ) {
-  const next = clean({ ...current, ...patch });
+  const next = clean({
+    ...current,
+    ...(patch.environment !== undefined && { application: "" }),
+    ...patch,
+  });
   if (typeof window === "undefined") {
     current = next;
     emit();
@@ -200,6 +216,7 @@ export function navigateRoute(
   const same =
     next.section === current.section &&
     next.environment === current.environment &&
+    next.application === current.application &&
     next.view === current.view &&
     next.sub === current.sub &&
     next.scopeEnv === current.scopeEnv &&

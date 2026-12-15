@@ -278,10 +278,21 @@ func TestApplicationPermissions(t *testing.T) {
 	path := "environments/lab/apps"
 	body := fmt.Sprintf(`{"key":"site","create":true,"config":{"kind":"static","path":%q}}`, dir)
 	request(t, s, path, body, owner, token, 204)
+	if err = s.db.SetDisplayName("owner", "lab", "site", "Main site"); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "environments", `{"name":"Hidden","key":"hidden"}`, owner, token, 201)
+	if err = s.db.ConfigureApp("owner", "hidden", "restricted", state.Config{Kind: "static", Path: dir}, true); err != nil {
+		t.Fatal(err)
+	}
 	for _, role := range []string{"viewer", "operator", "admin"} {
 		pass := rand.Text()
 		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, token, 204)
 		c, csrf := signIn(t, s, role, pass, "")
+		overview := request(t, s, "overview", "", c, csrf, 200).Body.String()
+		if !strings.Contains(overview, `"apps":[{"key":"site","displayName":"Main site"}]`) || strings.Contains(overview, "restricted") || strings.Contains(overview, "hidden") || strings.Contains(overview, dir) {
+			t.Fatalf("unexpected app directory for %s", role)
+		}
 		request(t, s, path, body, c, csrf, 403)
 		request(t, s, "environments/hidden/apps", "", c, csrf, 403)
 		request(t, s, "environments/hidden/deploy", "{}", c, csrf, 403)

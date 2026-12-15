@@ -937,3 +937,187 @@ details summary {
     min-height: 40px;
   }
 }
+
+/* Workspace navigation */
+.nav-section {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.nav-section > span {
+  margin: 12px 10px 5px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.nav-section:first-child > span {
+  margin-top: 0;
+}
+.breadcrumbs,
+.workspace-search,
+.app-directory,
+.app-directory a,
+.app-controls,
+.app-settings {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.breadcrumbs {
+  min-width: 0;
+}
+.crumb {
+  padding: 2px 3px;
+  color: var(--blue);
+}
+.workspace-search {
+  border: 1px solid var(--line);
+  background: light-dark(#f8f9fc, #111c31);
+  font-weight: 450;
+  padding: 4px 8px;
+  gap: 4px;
+}
+.workspace-search svg {
+  margin-right: 3px;
+}
+.workspace-search kbd {
+  margin-left: 12px;
+  padding: 1px 4px;
+  font: inherit;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+.palette [role="option"] {
+  overflow-wrap: anywhere;
+  gap: 9px;
+}
+.palette [role="option"] small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.palette [role="option"] > small {
+  margin-left: auto;
+  text-align: right;
+}
+.palette [role="option"] svg,
+.app-directory svg {
+  flex-shrink: 0;
+}
+.app-directory {
+  grid-column: 2 / -1;
+  align-items: flex-start;
+  gap: 6px 12px;
+}
+.directory-toggle {
+  font-size: 12px;
+  padding: 3px 0;
+  gap: 3px;
+}
+.app-directory ul:not([hidden]) {
+  display: flex;
+  flex: 1 1 250px;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+  min-width: 0;
+}
+.app-directory li {
+  min-width: 0;
+  max-width: 100%;
+}
+.app-directory a {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-weight: 550;
+  color: var(--blue);
+  background: light-dark(#f3f6fd, #202f4b);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.app-directory a:hover {
+  text-decoration: underline;
+}
+.app-directory code {
+  color: var(--muted);
+}
+.site button.app-link:not(.primary) {
+  border: 0;
+  padding: 0;
+  min-height: 24px;
+  font-weight: 650;
+  color: var(--blue);
+}
+.app-link:hover {
+  text-decoration: underline;
+}
+.app-controls:empty,
+.app-settings:empty {
+  display: none;
+}
+.app-settings {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.app-settings button:last-of-type {
+  margin-left: auto;
+}
+.app-settings > button:last-of-type:hover {
+  color: light-dark(#a71d33, #ffadb9);
+  background: light-dark(#fff2f3, #441f30);
+}
+.site details {
+  padding-block: 3px;
+}
+.site summary {
+  font-weight: 550;
+  color: var(--blue);
+}
+.site small {
+  font-size: 12px;
+}
+@media (max-width: 1120px) {
+  .workspace-search span,
+  .workspace-search kbd {
+    display: none;
+  }
+}
+@media (max-width: 840px) {
+  .nav-section {
+    display: contents;
+  }
+  .nav-section > span {
+    display: none;
+  }
+  .nav-section button {
+    flex: none;
+  }
+  .side nav {
+    scrollbar-width: thin;
+  }
+  .app-directory {
+    grid-column: 1/-1;
+  }
+  .workspace header {
+    padding-block: 6px;
+  }
+}
+@media (max-width: 540px) {
+  .app-directory ul:not([hidden]) {
+    flex-basis: 100%;
+    margin-left: 6px;
+  }
+  .workspace header {
+    gap: 5px;
+  }
+  .launcher-controls {
+    gap: 5px;
+  }
+  .breadcrumbs {
+    gap: 3px;
+  }
+}

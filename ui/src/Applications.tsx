@@ -1,3 +1,4 @@
+import { navigateRoute } from "./navigation";
 import { EnvironmentControls } from "./EnvironmentControls";
 import { Supervision, type Policy, type Recovery } from "./Supervision";
 import { Executable, RuntimeEditor } from "./Runtimes";
@@ -255,7 +256,10 @@ function Editor({ session, env, app }: Props & { app?: App }) {
       ),
     onSuccess: async () => {
       dialog.current?.close();
-      await refresh(env);
+      await Promise.all([
+        refresh(env),
+        queries.invalidateQueries({ queryKey: ["overview"] }),
+      ]);
     },
   });
   return (
@@ -735,7 +739,11 @@ function DisplayName({ env, app, session }: Props & { app: App }) {
   const save = useMutation({
     mutationFn: (name: string) =>
       api(endpoint(env) + "/" + app.key + "/label", { name }, session.csrf),
-    onSuccess: () => refresh(env),
+    onSuccess: () =>
+      Promise.all([
+        refresh(env),
+        queries.invalidateQueries({ queryKey: ["overview"] }),
+      ]),
   });
   const name = app.displayName ?? "";
   return (
@@ -948,6 +956,7 @@ function applicationStatus(app: App, paused: boolean) {
 }
 
 function Item({
+  focused = false,
   app,
   env,
   session,
@@ -956,6 +965,7 @@ function Item({
   automatic,
   paused,
 }: Props & {
+  focused?: boolean;
   app: App;
   address: string;
   secure: boolean;
@@ -992,7 +1002,20 @@ function Item({
     <article className="site">
       <div className="titlebar">
         <h2>
-          {app.key} {app.version && <small>· {app.version}</small>}
+          {focused ? (
+            <span>
+              {app.kind === "static" ? "Site" : "Process"} · {app.key}
+            </span>
+          ) : (
+            <button
+              className="app-link"
+              title={"Manage " + app.key}
+              onClick={() => navigateRoute({ application: app.key })}
+            >
+              {app.key}
+            </button>
+          )}{" "}
+          {app.version && <small>· {app.version}</small>}
         </h2>
         <strong
           className={
@@ -1004,7 +1027,7 @@ function Item({
           {applicationStatus(app, paused)}
         </strong>
       </div>
-      {app.displayName && <p className="hint">{app.displayName}</p>}
+      {!focused && app.displayName && <p className="hint">{app.displayName}</p>}
       <small>
         {app.version ? "Package" : "Local"} ·{" "}
         {app.kind === "static"
@@ -1024,7 +1047,7 @@ function Item({
       ) : app.probe === "process" ? (
         <small>Background worker · No public route</small>
       ) : (
-        <div className="flex gap-2 items-center">
+        <div className="flex gap-2 items-center flex-wrap">
           <code>{app.prefix}</code>
           {app.route.domain && <code>{app.route.domain}</code>}
           {app.route.default && <small>Default</small>}
@@ -1106,7 +1129,7 @@ function Item({
             : "Pending reload"}
         </p>
       )}
-      <div className="flex gap-2 flex-wrap">
+      <div className="app-controls">
         {canControl &&
           app.resumeRequested &&
           !app.running &&
@@ -1166,44 +1189,46 @@ function Item({
           ) : (
             change("start", "Start")
           ))}
-        {session.global && (
-          <RouteEditor session={session} env={env} route={app.route} />
-        )}
-        {(session.global || session.roles[env.key] === "admin") && (
-          <DeleteApplication session={session} env={env} app={app} />
-        )}
-        {app.kind === "process" &&
-          (session.global || session.roles[env.key] === "admin") && (
-            <Grants session={session} env={env} app={app.key} />
+      </div>
+      <Feedback error={actions.error} />
+      {(session.global || session.roles[env.key] === "admin") && (
+        <div className="app-settings">
+          {session.global && (
+            <RouteEditor session={session} env={env} route={app.route} />
           )}
-        {session.global && app.kind === "process" && (
-          <Secrets env={env} app={app} session={session} />
-        )}
-        {session.global && app.supervision && (
-          <Supervision
-            session={session}
-            environment={env.key}
-            app={app.key}
-            stopSignals={!!app.stopSignals}
-            policy={app.supervision}
-          />
-        )}
-        {session.global &&
-          app.version &&
-          app.kind === "process" &&
-          app.desired && (
-            <RuntimeEditor
+          {app.kind === "process" &&
+            (session.global || session.roles[env.key] === "admin") && (
+              <Grants session={session} env={env} app={app.key} />
+            )}
+          {session.global && app.kind === "process" && (
+            <Secrets env={env} app={app} session={session} />
+          )}
+          {session.global && app.supervision && (
+            <Supervision
               session={session}
               environment={env.key}
               app={app.key}
-              path={app.desired.path}
+              stopSignals={!!app.stopSignals}
+              policy={app.supervision}
             />
           )}
-        {session.global && (!app.version || app.kind === "process") && (
-          <Editor session={session} env={env} app={app} />
-        )}
-      </div>
-      <Feedback error={actions.error} />
+          {session.global &&
+            app.version &&
+            app.kind === "process" &&
+            app.desired && (
+              <RuntimeEditor
+                session={session}
+                environment={env.key}
+                app={app.key}
+                path={app.desired.path}
+              />
+            )}
+          {session.global && (!app.version || app.kind === "process") && (
+            <Editor session={session} env={env} app={app} />
+          )}
+          <DeleteApplication session={session} env={env} app={app} />
+        </div>
+      )}
       {session.global && app.retainArtifacts && (
         <Retention env={env} app={app} session={session} />
       )}
@@ -1240,12 +1265,14 @@ function Item({
 }
 
 export function Applications({
+  application,
   session,
   env,
   back,
   view,
   viewChange,
 }: Props & {
+  application: string;
   back: () => void;
   view: string;
   viewChange: (view: string) => void;
@@ -1278,6 +1305,79 @@ export function Applications({
     );
   if (view === "sources" && canBrowse)
     return <Sources session={session} env={env} back={() => viewChange("")} />;
+  const focused = data?.apps.find((app) => app.key === application);
+  const selectApp = (key: string) =>
+    navigateRoute({ application: key, view: "" });
+  if (application)
+    return (
+      <>
+        <button className="back" onClick={() => selectApp("")}>
+          <ArrowLeft size={16} />
+          All apps in {env.name}
+        </button>
+        <div className="titlebar">
+          <h1>{focused?.displayName || application}</h1>
+          {data && focused && (
+            <label className="launcher-switch">
+              Switch app
+              <select
+                value={application}
+                onChange={(e) => selectApp(e.target.value)}
+              >
+                {data.apps.map((app) => (
+                  <option key={app.key} value={app.key}>
+                    {app.displayName
+                      ? app.displayName + " · " + app.key
+                      : app.key}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <Feedback error={error} />
+        {!data && !error && <p role="status">Loading application…</p>}
+        {data && !focused && (
+          <p role="alert">
+            This application is no longer available in {env.name}. Choose
+            another app from the environment.
+          </p>
+        )}
+        {data && focused && (
+          <>
+            <p className="hint">
+              Environment · {env.name} ({env.key})
+            </p>
+            <Item
+              key={focused.key}
+              app={focused}
+              env={env}
+              session={session}
+              address={data.address}
+              secure={!!data.tls}
+              automatic={!!data.tls?.automatic}
+              paused={data.paused}
+              focused
+            />
+            {canBrowse && (
+              <button
+                className="back"
+                onClick={() =>
+                  navigateRoute({
+                    section: "SecOps",
+                    sub: "rules",
+                    scopeEnv: env.key,
+                    scopeApp: application,
+                  })
+                }
+              >
+                Security rules for this app
+              </button>
+            )}
+          </>
+        )}
+      </>
+    );
   return (
     <>
       <button className="back" onClick={back}>
