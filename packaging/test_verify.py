@@ -29,6 +29,19 @@ class ReleaseInventory(unittest.TestCase):
             verify(directory, release, "1.0.0")
             with self.assertRaises(ValueError):
                 verify(directory, dict(release, assets=assets[:-1]), "1.0.0")
+            with self.assertRaisesRegex(ValueError, "duplicate asset"):
+                verify(directory, dict(release, assets=assets + [assets[0]]), "1.0.0")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                wrong = dict(assets[0], digest="sha256:" + "0" * 64)
+                verify(directory, dict(release, assets=[wrong, *assets[1:]]), "1.0.0")
+            with self.assertRaisesRegex(ValueError, "incorrect checksum inventory"):
+                # An omitted entry must fail even with a matching hosted digest.
+                sums = directory / "SHA256SUMS"
+                original = sums.read_text()
+                sums.write_text(original.split("\n", 1)[1])
+                updated = dict(assets[-1], digest="sha256:" + digest(sums.name))
+                verify(directory, dict(release, assets=[*assets[:-1], updated]), "1.0.0")
+            sums.write_text(original)
             (directory / names[0]).write_text("different content")
             with self.assertRaises(ValueError):
                 verify(directory, release, "1.0.0")

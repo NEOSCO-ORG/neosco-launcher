@@ -17,6 +17,8 @@ def verify(directory, release, version):
         for suffix in ("tar.gz", "deb", "rpm"):
             expected.add(f"{base}-linux-{arch}.{suffix}")
     assets = {asset["name"]: asset["digest"] for asset in release["assets"]}
+    if len(assets) != len(release["assets"]):
+        raise ValueError("duplicate asset name")
     files = {file.name for file in directory.iterdir()}
     if set(assets) != expected or files != expected or release["tag_name"] != "v" + version:
         raise ValueError("published artifact set or tag differs from the release plan")

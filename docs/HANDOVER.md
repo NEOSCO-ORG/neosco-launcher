@@ -1304,7 +1304,9 @@ package replacement at a constant schema. Cross-schema recovery is separate.
 ## Distribution verification
 
 The [release procedure](RELEASING.md) uses an explicit workflow dispatch on a
-version tag. Linux packaging, all five engine compilation targets, signing
+version tag. Both draft and public downloads must match the expected asset
+names and digests. Duplicate names fail verification. Use a new version
+for a release because the development version already has a historical tag. Linux packaging, all five engine compilation targets, signing
 fixtures, workflow lint and the digest inventory test were checked locally.
 The [first desktop run](https://github.com/NEOSCO-ORG/neosco-launcher/actions/runs/49457938144)
 at `87feca2` passed on Windows and failed during macOS disk image creation.

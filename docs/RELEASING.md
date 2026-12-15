@@ -31,8 +31,10 @@ a system service. The macOS build uses ad hoc signing. Apple notarization
 and Windows Authenticode require platform signing credentials and separate
 verification before claiming publisher trust.
 
-The workflow compares a draft download to the build output, publishes it,
-then compares the public download, checksums and hosting asset digests. It
+The workflow compares a draft download to the build output. Before
+publication it verifies the tag, exact asset inventory, checksums and
+hosting digests using the draft release ID. After publication it repeats
+these checks against the public download. It
 checks the Linux executable identity and mounts the downloaded DMG to check
 both architectures and the absence of terminal helpers. If a post-publication
 check fails, investigate the published release before announcing it.

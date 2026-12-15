@@ -136,6 +136,10 @@ jobs:
           gh release create "$tag" --draft --verify-tag --title "Neosco Launcher $tag" --notes-file "docs/releases/$tag.md" dist/*
           gh release download "$tag" --dir draft
           diff -qr dist draft
+          release_id="$(gh release view "$tag" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > draft-assets.json
+          python3 packaging/verify.py draft draft-assets.json
           gh release edit "$tag" --draft=false
           gh release download "$tag" --dir published
           diff -qr dist published
