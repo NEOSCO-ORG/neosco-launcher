@@ -16,7 +16,7 @@ import (
 )
 
 var ErrNative = errors.New("database utility failed. Check the client version, credentials, TLS and database permissions")
-var ErrDestination = errors.New("restore requires the original connection destination and an empty database")
+var ErrDestination = errors.New("restore requires the original destination (including the Oracle schema owner) and an empty database")
 
 type ToolError struct{ Name string }
 
@@ -67,6 +67,20 @@ func MissingTools(engine string) []string {
 }
 
 func (t Target) destination() string {
+	address := t.connectionDestination()
+	if t.Profile.Engine == "oracle" {
+		// exp and imp operate on the account's schema within the service.
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(address+"\x00"+strings.ToUpper(t.Profile.User))))
+	}
+	return address
+}
+
+func (t Target) matchesDestination(saved string) bool {
+	// Older Oracle snapshots recorded only the service address.
+	return saved == t.destination() || (t.Profile.Engine == "oracle" && saved == t.connectionDestination())
+}
+
+func (t Target) connectionDestination() string {
 	d := t.Profile
 	if d.Engine == "sqlite" {
 		return ""

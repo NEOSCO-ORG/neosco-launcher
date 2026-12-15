@@ -546,7 +546,10 @@ for launcher-local snapshots. Recent Oracle releases may omit legacy
 `exp`/`imp`; in that case supply compatible client tools or an operator
 wrapper through the overrides.
 
-Restore requires the original engine, host, port and database name. Stop
+Restore requires the original engine, host, port and database name.
+New Oracle backups also check the schema owner. For older Oracle snapshots
+that recorded only the service, verify the original owner manually before
+restoring. Rotating a password does not change the restore destination. Stop
 writers and have the database administrator provide a clean, empty target at
 that address. The launcher checks for existing user objects before starting
 the import. PostgreSQL restores in a transaction. MySQL, MariaDB, SQL Server

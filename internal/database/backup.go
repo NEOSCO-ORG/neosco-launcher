@@ -140,7 +140,7 @@ func (t Target) Restore(ctx context.Context, item state.Snapshot, password strin
 	if t.Path == "" || !t.valid() || !filepath.IsLocal(item.ID) || filepath.Base(item.ID) != item.ID || item.Size < 1 {
 		return state.ErrInvalid
 	}
-	if item.Destination != t.destination() {
+	if !t.matchesDestination(item.Destination) {
 		return ErrDestination
 	}
 	parent := filepath.Join(filepath.Dir(t.Path), "backups")

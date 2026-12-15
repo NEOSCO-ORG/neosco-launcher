@@ -224,3 +224,31 @@ func TestOraclePasswordWithQuoteRejected(t *testing.T) {
 		t.Fatal("Oracle parfile injection accepted", err)
 	}
 }
+
+func TestOracleSchemaDestination(t *testing.T) {
+	target := Target{Path: filepath.Join(t.TempDir(), "data.db"), Profile: state.Database{
+		Key: "orders", Engine: "oracle", Host: "db.example.test", Port: 1521, Database: "pdb", User: "ORDERS",
+	}, Password: rand.Text()}
+	snapshot := state.Snapshot{ID: rand.Text(), Destination: target.destination(), Size: 1}
+	target.Password = rand.Text()
+	if target.destination() != snapshot.Destination {
+		t.Fatal("rotating credentials changed the destination")
+	}
+	target.Profile.User = "orders"
+	if !target.matchesDestination(snapshot.Destination) {
+		t.Fatal("unquoted schema owner changed with case")
+	}
+	const legacy = "27d6791f0c1421757d33ff390f652302143b6d4f02b7cf7666de10581170bcab"
+	if !target.matchesDestination(legacy) {
+		t.Fatal("original service-only backup rejected")
+	}
+	target.Profile.Database = "other"
+	if target.matchesDestination(legacy) || target.matchesDestination(snapshot.Destination) {
+		t.Fatal("different Oracle service accepted")
+	}
+	target.Profile.Database = "pdb"
+	target.Profile.User = "OTHER"
+	if err := target.Restore(t.Context(), snapshot, ""); err != ErrDestination {
+		t.Fatalf("changed Oracle schema passed the destination check: %v", err)
+	}
+}

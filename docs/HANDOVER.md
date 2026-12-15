@@ -1460,3 +1460,11 @@ healthy build, the second committed a test database change and failed
 readiness, then recovered its previous executable and database. The third
 retained its original PID. All three reported ready afterwards. These were
 isolated processes on one Linux machine, without a production rollout.
+
+## Oracle recovery
+
+The destination digest for new Oracle backups includes the unquoted owner
+used by the native export and import tools. The earlier service-only digest
+remains accepted for existing backups. It cannot identify the original
+owner. Tests cover owner changes, password rotation and both destination
+formats without contacting an Oracle server.
