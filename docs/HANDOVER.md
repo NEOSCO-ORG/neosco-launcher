@@ -1371,3 +1371,11 @@ The ACME drill uses isolated Pebble and DNS processes on loopback. The
 actual launcher obtained a trusted certificate via TLS-ALPN-01, served a
 renewed certificate before expiry, then reused it from its cache after a
 restart with the authority offline. No public domain or account was used.
+
+The native acceptance job uses disposable hosted runners. It registers the
+service using its normal CLI and a separate state directory, then compares
+the application PID and direct address before and after service restart and
+replacement of the engine while stopped. The final stop explicitly requests
+stop-all. Uninstall must preserve the stopped application in SQLite. The
+drill refuses an existing service registration. Ordinary Go test runs skip
+the native drill and never register a service.

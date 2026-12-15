@@ -52,3 +52,53 @@ jobs:
           sudo python3 -B packaging/verify_linux.py \
             "$RUNNER_TEMP/0.0.1" "0.0.1+${COMMIT:0:12}" \
             "$RUNNER_TEMP/0.0.2" "0.0.2+${COMMIT:0:12}"
+
+  service:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build console
+        shell: bash
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          npm --prefix ui run build
+      - name: Build temporary upgrade pair and test driver
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p bin
+          extension="$(go env GOEXE)"
+          for version in 0.0.1 0.0.2; do
+            go build -buildvcs=false -trimpath -ldflags "-X main.version=$version" \
+              -o "bin/engine-$version$extension" ./cmd/neosco-launcher
+          done
+          go test -c -o "bin/service-test$extension" ./cmd/neosco-launcher
+      - name: Verify native registration, restart, adoption, upgrade and removal
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" NEOSCO_TEST_SERVICE_DIR="$PWD/bin" \
+            "$PWD/bin/service-test" -test.v -test.run '^TestNativeServiceLifecycle$' -test.timeout 5m
+      - name: Verify Windows Service Control Manager lifecycle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:NEOSCO_TEST_SERVICE_DIR = (Resolve-Path bin).Path
+          & bin/service-test.exe -test.v -test.run '^TestNativeServiceLifecycle$' -test.timeout 5m

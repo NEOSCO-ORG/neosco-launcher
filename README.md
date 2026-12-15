@@ -906,8 +906,8 @@ host-service start even when it was stopped before. **Manual** never starts a
 process automatically. Surviving verified processes are always adopted without
 creating duplicates. Automatic startup is skipped for a paused environment,
 maintenance holds, pending configuration or credential changes, pending stops
-and uncertain process identities. Static applications start automatically only
-with **Always start**.
+and uncertain process identities. Static applications retain their serving
+state across launcher restarts. Startup policies apply to processes.
 
 ### Host service and stop-all
 
@@ -918,10 +918,14 @@ an administrator or root terminal:
 ```sh
 sudo ./bin/neosco-launcher service install --data-dir /var/lib/neosco-launcher
 ./bin/neosco-launcher service status
-./bin/neosco-launcher service stop --stop-all
-./bin/neosco-launcher service start
+sudo ./bin/neosco-launcher service stop --stop-all --data-dir /var/lib/neosco-launcher
+sudo ./bin/neosco-launcher service start
 sudo ./bin/neosco-launcher service uninstall
 ```
+
+For `--stop-all`, pass the same data directory used at installation so the
+command reaches the intended local launcher. An ordinary service stop leaves
+the managed applications running.
 
 Linux installs a systemd unit at `/etc/systemd/system/neosco-launcher.service`
 with `NEOSCO_SERVICE_MANAGER=systemd` and `KillMode=process`; macOS installs
