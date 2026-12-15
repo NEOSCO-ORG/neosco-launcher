@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +87,7 @@ func TestTelegramPolling(t *testing.T) {
 		t.Helper()
 		r, err := db.Receiver()
 		check(err)
-		if !pollTelegram(t.Context(), db, mock, r) {
+		if !(Telegram{}).receive(t.Context(), db, mock, r, nil) {
 			t.Fatal("poll failed")
 		}
 	}
@@ -122,17 +126,37 @@ func TestTelegramPolling(t *testing.T) {
 	if strings.Contains(log, token) || strings.Contains(log, code) || !strings.Contains(log, "telegram.acknowledge") {
 		t.Fatal("audit")
 	}
+	receiver := Telegram{secret: rand.Text(), dashboard: "https://dashboard.example.test/console"}
+	hook := receiver.handler(db, mock)
+	send := func(id int64, secret string, want int) {
+		payload, err := json.Marshal(makeUpdate(id, "/status"))
+		check(err)
+		req := httptest.NewRequest("POST", "http://localhost/telegram", strings.NewReader(string(payload)))
+		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", secret)
+		w := httptest.NewRecorder()
+		hook.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatal("hook response", w.Code)
+		}
+	}
+	send(12, "", 403)
+	send(12, receiver.secret, 204)
+	send(12, receiver.secret, 204)
+	if len(sent) != 7 || !strings.Contains(sent[6], receiver.dashboard) {
+		t.Fatal("webhook reply", sent)
+	}
 	operator.Disabled = true
 	check(db.ConfigureUser("owner", operator, nil, false))
-	updates = []telegramUpdate{makeUpdate(12, "/status")}
+	send(13, receiver.secret, 204)
+	updates = []telegramUpdate{makeUpdate(14, "/status")}
 	poll()
-	if len(sent) != 6 {
+	if len(sent) != 7 {
 		t.Fatal("disabled user retained access")
 	}
 	old, err := db.Receiver()
 	check(err)
 	conflict = true
-	if pollTelegram(t.Context(), db, mock, old) {
+	if (Telegram{}).receive(t.Context(), db, mock, old, nil) {
 		t.Fatal("missed conflict")
 	}
 	if _, err = db.Receiver(); err == nil {
@@ -169,4 +193,53 @@ func TestPrivateCommands(t *testing.T) {
 			t.Fatal(text)
 		}
 	}
+}
+
+func TestWebhookConfiguration(t *testing.T) {
+	for _, name := range []string{"NEOSCO_TELEGRAM_WEBHOOK_PORT", "NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE", "NEOSCO_TELEGRAM_DASHBOARD_URL"} {
+		t.Setenv(name, "")
+	}
+	receiver, err := OpenTelegram()
+	if err != nil || receiver.Webhook() || receiver.listener != nil {
+		t.Fatal("unexpected listener", err)
+	}
+	t.Setenv("NEOSCO_TELEGRAM_DASHBOARD_URL", "https://example.test/dashboard?query=private")
+	if _, err = OpenTelegram(); err == nil {
+		t.Fatal("dashboard with query accepted")
+	}
+	t.Setenv("NEOSCO_TELEGRAM_DASHBOARD_URL", "https://example.test/dashboard")
+	t.Setenv("NEOSCO_TELEGRAM_WEBHOOK_PORT", "20005")
+	if _, err = OpenTelegram(); err == nil {
+		t.Fatal("partial settings accepted")
+	}
+	file := filepath.Join(t.TempDir(), "secret")
+	if err = os.WriteFile(file, []byte(rand.Text()+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE", file)
+	if _, err = OpenTelegram(); err == nil {
+		t.Fatal("reserved port accepted")
+	}
+	for i := 0; i < 10; i++ {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := listener.Addr().(*net.TCPAddr).Port
+		listener.Close()
+		if port >= 20000 && port < 30000 {
+			continue
+		}
+		t.Setenv("NEOSCO_TELEGRAM_WEBHOOK_PORT", strconv.Itoa(port))
+		receiver, err = OpenTelegram()
+		if err != nil {
+			continue
+		}
+		defer receiver.Close()
+		if !receiver.Webhook() || !receiver.listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
+			t.Fatal("unexpected hook binding")
+		}
+		return
+	}
+	t.Fatal("no available port for loopback webhook")
 }

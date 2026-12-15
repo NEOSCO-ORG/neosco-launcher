@@ -4948,7 +4948,7 @@
     },
     "/telegram": {
       "get": {
-        "summary": "View the Telegram polling and personal pairing state",
+        "summary": "View the Telegram receiver and personal pairing state",
         "responses": {
           "default": {
             "$ref": "#/components/responses/Error"
@@ -4969,6 +4969,7 @@
                     "target": {
                       "type": "string"
                     },
+                    "webhook": { "type": "boolean" },
                     "paired": {
                       "type": "boolean"
                     }
@@ -4981,7 +4982,7 @@
         "operationId": "getTelegramReceiver"
       },
       "post": {
-        "summary": "Manage polling as global administrator or manage your own private chat pairing",
+        "summary": "Manage the receiver as global administrator or manage your own private chat pairing",
         "parameters": [
           {
             "name": "Origin",

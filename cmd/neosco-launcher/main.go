@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/alerts"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/launcherlog"
@@ -286,6 +287,12 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	receiver, err := alerts.OpenTelegram()
+	if err != nil {
+		return err
+	}
+	defer receiver.Close()
+	handler.WithTelegram(receiver)
 	handler.WithLocalToken(rt.LocalToken)
 	exe, _ := os.Executable()
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {

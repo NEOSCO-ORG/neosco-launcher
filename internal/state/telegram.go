@@ -12,10 +12,11 @@ import (
 )
 
 type TelegramStatus struct {
-	Target string `json:"target,omitempty"`
-	Handle string `json:"handle,omitempty"`
-	Status string `json:"status"`
-	Paired bool   `json:"paired"`
+	Webhook bool   `json:"webhook"`
+	Target  string `json:"target,omitempty"`
+	Handle  string `json:"handle,omitempty"`
+	Status  string `json:"status"`
+	Paired  bool   `json:"paired"`
 }
 
 func (s *Store) TelegramStatus(u Identity) (TelegramStatus, error) {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -108,7 +109,7 @@ func (t telegramClient) call(ctx context.Context, method string, input, result a
 
 var telegramName = regexp.MustCompile(`^[A-Za-z0-9_]{5,32}$`)
 
-func pollTelegram(ctx context.Context, db *state.Store, transport http.RoundTripper, r state.Receiver) bool {
+func (receiver Telegram) receive(ctx context.Context, db *state.Store, transport http.RoundTripper, r state.Receiver, incoming *telegramUpdate) bool {
 	var c Credentials
 	if json.Unmarshal(r.Secret, &c) != nil || !c.Valid("telegram") {
 		db.ReceiverStatus(r, "unauthorized")
@@ -131,7 +132,14 @@ func pollTelegram(ctx context.Context, db *state.Store, transport http.RoundTrip
 		r.Handle = me.Username
 	}
 	var updates []telegramUpdate
-	status := client.call(ctx, "getUpdates", map[string]any{"offset": r.Cursor, "timeout": 12, "limit": 20, "allowed_updates": []string{"message"}}, &updates)
+	status := "connected"
+	if receiver.Webhook() {
+		if incoming != nil {
+			updates = []telegramUpdate{*incoming}
+		}
+	} else {
+		status = client.call(ctx, "getUpdates", map[string]any{"offset": r.Cursor, "timeout": 12, "limit": 20, "allowed_updates": []string{"message"}}, &updates)
+	}
 	if ctx.Err() != nil || db.ReceiverStatus(r, status) != nil || status != "connected" {
 		return false
 	}
@@ -139,12 +147,16 @@ func pollTelegram(ctx context.Context, db *state.Store, transport http.RoundTrip
 		if u.ID < r.Cursor || u.ID < 1 {
 			continue
 		}
-		reply, err := db.ApplyTelegram(r, u.command(c.Token, r.Started, time.Now()))
+		cmd := u.command(c.Token, r.Started, time.Now())
+		reply, err := db.ApplyTelegram(r, cmd)
 		if err != nil {
 			return false
 		}
 		if reply != "" {
-			if client.call(ctx, "sendMessage", map[string]any{"chat_id": u.Message.Chat.ID, "text": reply, "protect_content": true}, nil) != "connected" {
+			if cmd.Action == "status" && receiver.dashboard != "" {
+				reply += "\nDashboard: " + receiver.dashboard
+			}
+			if client.call(ctx, "sendMessage", map[string]any{"chat_id": u.Message.Chat.ID, "text": reply, "protect_content": true, "link_preview_options": map[string]bool{"is_disabled": true}}, nil) != "connected" {
 				db.ReceiverStatus(r, "reply-failed")
 				return false
 			}
@@ -153,13 +165,30 @@ func pollTelegram(ctx context.Context, db *state.Store, transport http.RoundTrip
 	return true
 }
 
-// One polling loop per installation. Outbound alerts do not depend on polling.
-func RunTelegram(ctx context.Context, db *state.Store, transport http.RoundTripper) {
+// Only one receiver owns the delivery cursor. Sending alerts is independent.
+func (receiver Telegram) Run(ctx context.Context, db *state.Store, transport http.RoundTripper) {
+	if receiver.Webhook() {
+		server := &http.Server{Handler: receiver.handler(db, transport), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
+		done := make(chan struct{})
+		go func() { defer close(done); _ = server.Serve(receiver.listener) }()
+		defer func() {
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if server.Shutdown(shutdown) != nil {
+				_ = server.Close()
+			}
+			<-done
+		}()
+	}
 	for ctx.Err() == nil {
 		delay := 3 * time.Second
 		if r, err := db.Receiver(); err == nil {
-			if pollTelegram(ctx, db, transport, r) {
-				delay = 250 * time.Millisecond
+			if receiver.Webhook() && r.Handle != "" {
+				delay = 3 * time.Second
+			} else if receiver.receive(ctx, db, transport, r, nil) {
+				if !receiver.Webhook() {
+					delay = 250 * time.Millisecond
+				}
 			} else {
 				delay = 15 * time.Second
 			}

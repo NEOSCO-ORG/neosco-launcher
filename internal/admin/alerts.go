@@ -88,9 +88,10 @@ func (s *Server) incidents(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	w.WriteHeader(204)
 }
+func (s *Server) WithTelegram(receiver alerts.Telegram) { s.telegramReceiver = receiver }
 func (s *Server) RunAlerts(ctx context.Context) {
 	polling := make(chan struct{})
-	go func() { defer close(polling); alerts.RunTelegram(ctx, s.db, s.transport) }()
+	go func() { defer close(polling); s.telegramReceiver.Run(ctx, s.db, s.transport) }()
 	defer func() { <-polling }()
 	done := make(chan struct{})
 	go func() { defer close(done); alerts.Run(ctx, s.db, nil) }()
@@ -166,6 +167,7 @@ func (s *Server) telegram(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	if r.Method == "GET" {
 		status, err := s.db.TelegramStatus(v.identity)
+		status.Webhook = s.telegramReceiver.Webhook()
 		if err != nil {
 			appError(w, err)
 			return

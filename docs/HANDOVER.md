@@ -562,12 +562,13 @@ Account revisions revoke links. The receiver ignores forwarded, stale, group,
 bot and mismatched sender messages. Each update advances the cursor in the
 same transaction as its incident action and audit entry. A conflict or token
 rejection pauses polling. Replacing the target and disaster recovery remove
-the receiver. No new listener is exposed.
+the receiver. Default polling does not expose a listener.
 
 Mock provider and SQLite tests cover pairing, replay, expiry, revocation,
 private chat checks, permission and severity limits, acknowledgement, silence
-and polling conflicts. No real bot was contacted. Webhook reception and
-dashboard links remain pending.
+and polling conflicts. No real bot was contacted. Webhook mode uses a separate loopback listener and the same command cursor.
+The optional dashboard URL appears in authorized status replies only.
+Tests cover the receiver modes, webhook delivery, retries and role changes.
 
 ## On-demand diagnostics
 

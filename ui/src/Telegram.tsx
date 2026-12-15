@@ -5,6 +5,7 @@ import { Feedback } from "./shared";
 
 type Status = {
   status: string;
+  webhook: boolean;
   target?: string;
   handle?: string;
   paired: boolean;
@@ -46,6 +47,7 @@ export function Telegram({ session }: { session: Session }) {
     return () => clearTimeout(timer);
   }, [code, reset]);
   const choices = alerts.data?.filter((a) => a.kind === "telegram") ?? [];
+  const mode = data?.webhook ? "webhook" : "polling";
   const active = data && data.status !== "off";
   if (!session.global && !active && !error) return null;
   return (
@@ -61,7 +63,7 @@ export function Telegram({ session }: { session: Session }) {
       {session.global && (
         <>
           <p>
-            Use a dedicated bot with one polling receiver. Commands are limited
+            Use a dedicated bot with one {mode} receiver. Commands are limited
             to the destination’s scope and the paired account’s permissions.
             Changing or disabling the receiver removes all pairings.
           </p>
@@ -75,7 +77,7 @@ export function Telegram({ session }: { session: Session }) {
                 if (
                   active &&
                   !window.confirm(
-                    "Restart polling and remove all Telegram pairings?",
+                    `Restart ${mode} and remove all Telegram pairings?`,
                   )
                 )
                   return;
@@ -99,7 +101,8 @@ export function Telegram({ session }: { session: Session }) {
                 </select>
               </label>
               <button disabled={isPending || !data}>
-                {active ? "Restart polling" : "Enable polling"}
+                {active ? "Restart " : "Enable "}
+                {mode}
               </button>
               {active && (
                 <button
@@ -108,13 +111,13 @@ export function Telegram({ session }: { session: Session }) {
                   onClick={() => {
                     if (
                       window.confirm(
-                        "Stop polling and remove all Telegram pairings?",
+                        `Stop ${mode} and remove all Telegram pairings?`,
                       )
                     )
                       mutate({ action: "disable" });
                   }}
                 >
-                  Disable polling
+                  Disable {mode}
                 </button>
               )}
             </form>

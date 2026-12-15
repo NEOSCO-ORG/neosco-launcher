@@ -23,6 +23,7 @@ import (
 
 	"net/netip"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/alerts"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"golang.org/x/crypto/argon2"
@@ -49,6 +50,7 @@ type attempts struct {
 }
 
 type Server struct {
+	telegramReceiver      alerts.Telegram
 	started               time.Time
 	runtimeJob            sync.Mutex
 	applyingUpdate        bool

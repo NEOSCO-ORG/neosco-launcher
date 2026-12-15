@@ -680,6 +680,21 @@ clears all pairings. After a normal launcher restart, polling resumes at the
 saved position. A reply can be lost after an action succeeds. Check incident
 state in the console before retrying.
 
+For webhook delivery, set `NEOSCO_TELEGRAM_WEBHOOK_PORT` to an unused port
+outside 20000–29999 and `NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE` to a private file
+containing a random Telegram webhook secret. Restart the launcher. This replaces
+polling with a separate loopback listener. Forward only `POST /telegram` to this
+listener through your HTTPS reverse proxy. Register the public URL using
+[setWebhook](https://core.telegram.org/bots/api#setwebhook), with the matching
+`secret_token`, `max_connections` set to 1 for ordered delivery and
+`allowed_updates` set to messages. Enable the receiver in Alerts. Changing
+the local mode does not register or delete a provider webhook. Remove the
+provider webhook before returning to polling.
+
+Set `NEOSCO_TELEGRAM_DASHBOARD_URL` to an HTTPS dashboard link without
+credentials, query or fragment to append it to authorized `/status` replies.
+The dashboard must enforce its own access controls.
+
 ### Diagnose an installation
 
 As a global administrator, open **Installation → Diagnostics** and select

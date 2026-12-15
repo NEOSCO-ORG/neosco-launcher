@@ -54,8 +54,8 @@ SQLite, PostgreSQL, SQL Server, Oracle, MySQL and MariaDB. Use a disposable test
 ## 3. Protect traffic and investigate incidents
 
 Incident routing includes email, Telegram, signed webhooks, Slack, Teams and
-Discord. Telegram supports private polling commands. Webhook reception and
-dashboard links remain pending.
+Discord. Telegram accepts paired private commands via polling or an opt-in
+loopback webhook. A configured dashboard link accompanies status replies.
 
 The live metrics dashboard, authenticated Prometheus endpoint and opt-in OTLP
 export are available. Local diagnostics include explicit connection checks.
