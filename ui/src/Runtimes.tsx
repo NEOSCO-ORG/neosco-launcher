@@ -59,7 +59,9 @@ export function RuntimeList({ session }: { session: Session }) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>Installed runtimes</h2>
+        <h2 id="runtimes" tabIndex={-1}>
+          Installed runtimes
+        </h2>
         <button disabled={isFetching} onClick={() => void refetch()}>
           Rescan
         </button>

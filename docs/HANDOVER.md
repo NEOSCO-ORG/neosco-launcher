@@ -1374,6 +1374,11 @@ The console shows region names, conflicts, proposed changes and affected routes.
 A changed policy revision requires reloading the editor before applying edits.
 Links to removed scopes offer an explicit return to an available policy.
 
+The Metrics screen uses `/monitoring` under the console base. The separate
+`/metrics` route still accepts authenticated Prometheus requests. On narrow
+screens, a grouped section selector exposes the complete permitted menu.
+Section shortcuts move keyboard focus without discarding form values.
+
 The browser remembers the system, dark or light appearance. Reload pending
 changes processes running local applications one at a time. The result for each
 changed application explains whether it reloaded, failed or requires review.

@@ -2,7 +2,7 @@ import { NetworkList } from "./NetworkList";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, JumpTo } from "./shared";
 
 type Spoke = {
   key: string;
@@ -394,7 +394,9 @@ function BulkUpdates({
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>Bulk launcher updates</h2>
+        <h2 id="bulk-update" tabIndex={-1}>
+          Bulk launcher updates
+        </h2>
         <strong>{selected.length} selected</strong>
       </div>
       <p>
@@ -619,9 +621,18 @@ export function Fleet({ session }: { session: Session }) {
           revoke.error
         }
       />
+      <JumpTo
+        sections={{
+          links: "Linked launchers",
+          credentials: "Inbound credentials",
+          "bulk-update": "Bulk updates",
+        }}
+      />
       <section className="site">
         <div className="titlebar">
-          <h2>Linked launchers</h2>
+          <h2 id="links" tabIndex={-1}>
+            Linked launchers
+          </h2>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -714,7 +725,9 @@ export function Fleet({ session }: { session: Session }) {
       </section>
       <section className="site">
         <div className="titlebar">
-          <h2>Inbound link credentials</h2>
+          <h2 id="credentials" tabIndex={-1}>
+            Inbound link credentials
+          </h2>
           <LinkEditor session={session} />
         </div>
         <p>

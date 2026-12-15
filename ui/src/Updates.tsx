@@ -90,7 +90,9 @@ export function Updates({ session }: { session: Session }) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>Launcher updates</h2>
+        <h2 id="launcher-updates" tabIndex={-1}>
+          Launcher updates
+        </h2>
         <strong>Version {data?.current ?? session.version}</strong>
       </div>
       <p>

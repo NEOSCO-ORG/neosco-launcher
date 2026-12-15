@@ -317,6 +317,9 @@ form .primary {
 .side .brand {
   padding-left: 6px;
 }
+.compact-menu {
+  display: none;
+}
 nav {
   margin: 20px 0 12px;
   display: grid;
@@ -1088,16 +1091,11 @@ details summary {
 }
 @media (max-width: 840px) {
   .nav-section {
-    display: contents;
-  }
-  .nav-section > span {
     display: none;
   }
-  .nav-section button {
-    flex: none;
-  }
-  .side nav {
-    scrollbar-width: thin;
+  .compact-menu {
+    display: block;
+    width: 100%;
   }
   .app-directory {
     grid-column: 1/-1;
@@ -1231,4 +1229,74 @@ details summary {
 }
 .site form {
   margin-top: 4px;
+}
+
+.jump-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 8px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.jump-links button,
+.site .jump-links button:not(.primary) {
+  font-size: 12px;
+  color: var(--blue);
+  background: light-dark(#edf2ff, #203554);
+  padding: 4px 8px;
+  border: 0;
+}
+.jump-links button:hover {
+  text-decoration: underline;
+}
+h2[id],
+.policy-groups fieldset {
+  scroll-margin-block-start: 16px;
+}
+.policy-groups .policy-fields {
+  align-items: start;
+}
+
+.summary-table .app-link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.summary-table thead th {
+  white-space: nowrap;
+}
+@media (max-width: 840px) {
+  .summary-table table,
+  .summary-table tbody {
+    display: block;
+  }
+  .summary-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .summary-table tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.2rem), 1fr));
+    border-bottom: 1px solid var(--line);
+  }
+  .summary-table tbody th {
+    grid-column: 1 / -1;
+    background: light-dark(#edf2ff, #1f304e);
+    max-width: none;
+  }
+  .summary-table td {
+    border: 0;
+    min-width: 0;
+  }
+  .summary-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+  }
 }

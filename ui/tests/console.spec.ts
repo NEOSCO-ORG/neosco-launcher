@@ -978,6 +978,11 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(statusPage).not.toContain("store");
       expect(statusPage).not.toContain(site);
       await page.getByRole("button", { name: "Metrics", exact: true }).click();
+      await expect(page).toHaveURL(/\/neosco-launcher\/monitoring$/);
+      await page.reload();
+      await expect(
+        page.getByRole("heading", { name: "Metrics", exact: true }),
+      ).toBeVisible();
       await page.getByLabel("Collector base URL").fill(source.url);
       await page
         .getByLabel("Collector token or credential (optional)")
@@ -1140,6 +1145,13 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       await page.getByRole("button", { name: "Installation" }).click();
       await expect(page.getByText(/SQLite · schema \d+/)).toBeVisible();
+      await page
+        .getByRole("navigation", { name: "On this page" })
+        .getByRole("button", { name: "Host service" })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "Host service" }),
+      ).toBeFocused();
       await expect(
         page.getByRole("heading", { name: "Host service" }),
       ).toBeVisible();
@@ -1363,11 +1375,23 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("link", { name: "Open application" })
         .getAttribute("href");
       expect(await (await page.request.get(continued!)).text()).toBe(pid);
-      await page.getByRole("button", { name: "Metrics", exact: true }).click();
+      await page
+        .getByRole("combobox", { name: "Go to section" })
+        .selectOption("Metrics");
       await expect(
         page.getByRole("region", { name: "Application metrics" }),
       ).toBeVisible();
       await expect(page.getByLabel("New scrape token")).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "integration-lab/site", exact: true })
+        .click();
+      await expect(page).toHaveURL(
+        /environments\/integration-lab\/apps\/site$/,
+      );
+      await page.goBack();
+      await expect(
+        page.getByRole("heading", { name: "Metrics", exact: true }),
+      ).toBeVisible();
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,

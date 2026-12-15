@@ -56,7 +56,9 @@ export function Telemetry({ session }: { session: Session }) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>OpenTelemetry</h2>
+        <h2 id="telemetry" tabIndex={-1}>
+          OpenTelemetry
+        </h2>
         <strong>{data?.state}</strong>
       </div>
       <p>

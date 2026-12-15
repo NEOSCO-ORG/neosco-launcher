@@ -40,7 +40,9 @@ export function HostService({ session }: { session: Session }) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>Host service</h2>
+        <h2 id="service" tabIndex={-1}>
+          Host service
+        </h2>
         <strong>
           {data
             ? data.mode === "service"

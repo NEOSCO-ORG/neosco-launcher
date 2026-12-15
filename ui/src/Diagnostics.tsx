@@ -53,7 +53,9 @@ export function Diagnostics({ session }: Props) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>Diagnostics</h2>
+        <h2 id="diagnostics" tabIndex={-1}>
+          Diagnostics
+        </h2>
         <button onClick={() => run.mutate()} disabled={run.isPending}>
           {run.isPending ? "Checking…" : "Run local checks"}
         </button>
@@ -97,7 +99,9 @@ export function LauncherLogs({ session }: Props) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2>Launcher logs</h2>
+        <h2 id="launcher-logs" tabIndex={-1}>
+          Launcher logs
+        </h2>
         <strong>{view.data?.level ?? ""}</strong>
       </div>
       <p>

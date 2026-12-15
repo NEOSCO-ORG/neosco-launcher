@@ -13,7 +13,7 @@ import { LiveTraffic } from "./LiveTraffic";
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, JumpTo } from "./shared";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
@@ -351,6 +351,14 @@ function Editor({
         Check a setting to change it here. Uncheck it to use the parent setting.
         Preview the result before applying it.
       </p>
+      <JumpTo
+        sections={{
+          ...Object.fromEntries(
+            groups.map(({ title, keys }) => ["rules-" + keys[0], title]),
+          ),
+          sample: "Try a request",
+        }}
+      />
       <div className="release">
         <strong>Local country data</strong>
         <span>
@@ -411,6 +419,8 @@ function Editor({
       <div key={resetId} className="policy-groups">
         {groups.map((group) => (
           <fieldset
+            id={"rules-" + group.keys[0]}
+            tabIndex={-1}
             key={group.title}
             disabled={edit.isPending || stale}
             className="policy-fields"
@@ -541,7 +551,9 @@ function Editor({
           </fieldset>
         ))}
       </div>
-      <h2>Try a request</h2>
+      <h2 id="sample" tabIndex={-1}>
+        Try a request
+      </h2>
       <p>
         Check admission at this scope without contacting an app or consuming
         rate limits. Child overrides can change the result.

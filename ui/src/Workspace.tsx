@@ -43,7 +43,7 @@ import {
   type Session,
   type Overview,
 } from "./api";
-import { Brand, Local, Feedback } from "./shared";
+import { Brand, Local, Feedback, JumpTo } from "./shared";
 import { Access, Audit } from "./Access";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { setLauncherEventsPaused, useLauncherEvents } from "./events";
@@ -153,6 +153,7 @@ function NewEnvironment({
               Group (optional)
               <input
                 maxLength={40}
+                list="environment-groups"
                 value={group}
                 onChange={(e) => setGroup(e.target.value)}
                 placeholder="Production"
@@ -515,7 +516,28 @@ export function Workspace({ session }: { session: Session }) {
     <div className="workspace">
       <aside className="side">
         <Brand />
-        <nav>
+        <nav aria-label="Main menu">
+          <select
+            className="compact-menu"
+            aria-label="Go to section"
+            value={current ? "" : tab}
+            onChange={(e) => setTab(e.target.value)}
+          >
+            {current && (
+              <option value="" disabled>
+                Go to section…
+              </option>
+            )}
+            {groupsOfLinks.map(([title, names]) => (
+              <optgroup key={title} label={title}>
+                {names
+                  .filter((name) => menus.some((item) => item.name === name))
+                  .map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
           {groupsOfLinks.map(([title, names]) => (
             <div className="nav-section" key={title}>
               <span>{title}</span>
@@ -674,7 +696,18 @@ export function Workspace({ session }: { session: Session }) {
             ) : tab === "Installation" ? (
               <>
                 <h1>Installation</h1>
-                <p>Active configuration for this launcher.</p>
+                <p>Check how this launcher is running and where it listens.</p>
+                {session.global && (
+                  <JumpTo
+                    sections={{
+                      diagnostics: "Diagnostics",
+                      "launcher-logs": "Logs",
+                      service: "Host service",
+                      "launcher-updates": "Updates",
+                      runtimes: "Runtimes",
+                    }}
+                  />
+                )}
                 <dl>
                   {Object.entries({
                     Version: session.version,
@@ -701,6 +734,13 @@ export function Workspace({ session }: { session: Session }) {
               <>
                 <div className="titlebar">
                   <h1>Environments</h1>
+                  <datalist id="environment-groups">
+                    {groups
+                      .filter(([label]) => label)
+                      .map(([label]) => (
+                        <option value={label} key={label} />
+                      ))}
+                  </datalist>
                   {session.global && (
                     <div className="flex flex-wrap gap-2">
                       <Transfer

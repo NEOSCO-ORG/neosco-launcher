@@ -11,7 +11,8 @@ const sectionPaths: Record<string, string> = {
   Fleet: "fleet",
   Alerts: "alerts",
   SecOps: "secops",
-  Metrics: "metrics",
+  // The /metrics path is reserved for authenticated Prometheus scrapes.
+  Metrics: "monitoring",
   Security: "security",
   Installation: "installation",
 };

@@ -94,7 +94,7 @@ function Breakdown({
 }) {
   return (
     <div
-      className="results"
+      className="results summary-table"
       tabIndex={0}
       role="region"
       aria-label={title + " counts"}
@@ -113,10 +113,10 @@ function Breakdown({
           {rows.map(([label, row]) => (
             <tr key={label}>
               <th scope="row">{label}</th>
-              <td>{row.allowed}</td>
-              <td>{row.detected}</td>
-              <td>{row.blocked}</td>
-              <td>{total(row)}</td>
+              <td data-label="Allowed">{row.allowed}</td>
+              <td data-label="Detected">{row.detected}</td>
+              <td data-label="Blocked">{row.blocked}</td>
+              <td data-label="Total">{total(row)}</td>
             </tr>
           ))}
         </tbody>
