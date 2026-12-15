@@ -119,6 +119,9 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 	if !found || h.Paused(a.Environment) || scheduled || ctx.Err() != nil {
 		return nil
 	}
+	if p, held := h.manualAtBoot[a.Prefix()]; held && p == a.Process && a.Supervision.StartupMode() == "manual" {
+		return nil
+	}
 	pending, err := h.db.Pending(a.Environment, a.Key)
 	if err != nil || pending.Port != 0 {
 		return err

@@ -25,45 +25,38 @@ func (h *Host) ReconcileStartup(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if h.Paused(a.Environment) || a.Maintenance || a.Stopping {
+		if a.Desired.Kind != "process" || a.Stopping || alive(a.Process) {
 			continue
 		}
 		mode := a.Supervision.StartupMode()
-		if a.Desired.Kind != "process" {
-			if mode != "always" || a.Active != nil {
-				continue
-			}
-			if err := h.ready(a.Desired); err != nil {
-				h.db.RecordOutcome("startup", "process.startup-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
-				continue
-			}
-			a.Active = &a.Desired
-			if err := h.db.Transition("startup", a, "start"); err != nil {
-				h.db.RecordOutcome("startup", "process.startup-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
-				continue
-			}
-			if err := h.activate("startup", a, "start"); err != nil {
-				h.db.RecordOutcome("startup", "process.startup-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
-			}
-			continue
-		}
-		// A verified live process is adopted in place, never restarted.
-		if alive(a.Process) {
-			continue
-		}
 		if mode == "manual" {
+			// A process missing at boot must stay stopped, even when
+			// crash recovery is configured for subsequent manual runs.
+			if a.Active != nil {
+				h.manualAtBoot[a.Prefix()] = a.Process
+			}
 			continue
 		}
-		if a.Active == nil && mode != "always" {
+		scheduled, _ := h.Scheduled(a.Environment, a.Key)
+		if scheduled || h.Paused(a.Environment) || a.Maintenance || a.Recovery.Blocked || a.Recovery.Due != 0 {
 			continue
 		}
-		if a.Active != nil {
-			// Never activate unapplied configuration or stale credentials.
+		recovering := a.Active != nil
+		if recovering {
+			if !exited(a.Process) {
+				h.db.RecordOutcome("startup", "process.identity-uncertain", a.Environment+"/"+a.Key, state.OutcomeFailure)
+				continue
+			}
 			if a.Active.Kind != "process" || a.SecretRevision != a.AppliedRevision || !reflect.DeepEqual(a.Desired, *a.Active) {
 				continue
 			}
+			if a.Supervision.Crash && a.Recovery.Attempts >= a.Supervision.Limit {
+				continue
+			}
+		} else if mode != "always" || a.Process.PID != 0 {
+			continue
 		}
-		if err := h.start("startup", &a, nil, nil); err != nil {
+		if err := h.launch("startup", &a, nil, nil, recovering); err != nil {
 			h.db.RecordOutcome("startup", "process.startup-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
 			continue
 		}

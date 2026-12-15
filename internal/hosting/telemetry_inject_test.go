@@ -36,6 +36,7 @@ func TestProcessTelemetryInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	defer stopAllTestProcesses(t, db)
 	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,7 @@ import (
 )
 
 type Host struct {
+	manualAtBoot map[string]state.Process
 	failures     sync.Map
 	starting     sync.Map
 	failedStarts sync.Map
@@ -48,7 +49,7 @@ var ErrConfiguration = errors.New("invalid application settings")
 var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
-	h := &Host{samples: map[string]healthSample{}, dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
+	h := &Host{manualAtBoot: make(map[string]state.Process), samples: map[string]healthSample{}, dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
 	policy, err := traffic.New(db)
 	if err != nil {
 		return nil, err
@@ -525,6 +526,9 @@ func validatePublic(c state.Config) error {
 func (h *Host) activate(actor string, a state.Application, action string) error {
 	h.routesMu.Lock()
 	prefix := a.Prefix()
+	if action == "start" || action == "stop" {
+		delete(h.manualAtBoot, prefix)
+	}
 	prior := h.requests[prefix]
 	if a.Active == nil {
 		h.failures.Delete(prefix)

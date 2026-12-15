@@ -1036,7 +1036,7 @@ previously active process when its child is gone; `always` starts even a
 previously stopped application; `manual` leaves it stopped. Reconciliation
 skips paused environments, maintenance holds, pending configuration or
 credential changes, pending stops and uncertain identities, and records
-`process.startup-failed` on failures. Static applications honor `always`.
+`process.startup-failed` on failures. Startup policy applies to processes. Static sites retain their active state.
 Normal launcher shutdown never stops application children; the explicit
 `Host.StopAll` operation stops every active managed application, records
 `applications.stop-all`, and is exposed through global-admin `POST stop-all`,
