@@ -1,6 +1,6 @@
 [package]
 name = "neosco-launcher-desktop"
-version = "0.7.0"
+version = "0.7.1"
 description = "Neosco Launcher desktop shell and tray lifecycle"
 edition = "2021"
 license = "Apache-2.0"

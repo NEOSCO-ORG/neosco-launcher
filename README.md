@@ -1,5 +1,7 @@
 # Neosco Launcher
 
+<img src="ui/src/assets/logo.png" alt="Neosco Launcher logo" width="96" height="96" align="right" />
+
 Neosco Launcher is a self-hosted console for independent application environments.
 The first development build supports local administrator setup, sign-in, creating
 environments, assigning roles to users and reviewing the audit log. You can also serve

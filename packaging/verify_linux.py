@@ -74,8 +74,11 @@ def verify_state(data):
 
 
 def exercise(root, fmt, revisions):
+    repository = Path(__file__).resolve().parents[1]
     executable = root / "usr/bin" / NAME
     license_file = root / "usr/share/doc" / NAME / "LICENSE"
+    icon_file = root / "usr/share/icons/hicolor/512x512/apps" / (NAME + ".png")
+    desktop_file = root / "usr/share/applications" / (NAME + ".desktop")
     data = root / "var/lib" / NAME
     if fmt == "deb":
         (root / "var/lib/dpkg").mkdir(parents=True)
@@ -89,14 +92,18 @@ def exercise(root, fmt, revisions):
         package, = directory.glob(f"*.{fmt}")
         option = "--upgrade" if i and fmt == "rpm" else "--install"
         subprocess.run(manager + [option, package.resolve()], check=True)
-        if license_file.read_bytes() != (Path(__file__).resolve().parents[1] / "LICENSE").read_bytes():
+        if license_file.read_bytes() != (repository / "LICENSE").read_bytes():
             raise RuntimeError("incorrect installed license")
+        if icon_file.read_bytes() != (repository / "desktop/src-tauri/icons/icon.png").read_bytes():
+            raise RuntimeError("incorrect installed icon")
+        if "Icon=neosco-launcher" not in desktop_file.read_text():
+            raise RuntimeError("desktop entry does not use the launcher icon")
         if i:
             verify_state(data)
         verify_engine(executable, data, expected, i == 0)
         verify_state(data)
     subprocess.run(manager + ["--purge" if fmt == "deb" else "--erase", NAME], check=True)
-    if executable.exists() or license_file.exists():
+    if executable.exists() or license_file.exists() or icon_file.exists() or desktop_file.exists():
         raise RuntimeError("package files left behind")
     verify_state(data)
     print(f"{fmt} install, upgrade, removal and state preservation passed")

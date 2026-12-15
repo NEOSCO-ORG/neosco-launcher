@@ -22,6 +22,28 @@ h1 {
   font-size: clamp(19px, 2.2vw, 23px);
   letter-spacing: -0.03em;
 }
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.brand-title h1 {
+  margin: 0;
+}
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  display: block;
+  flex-shrink: 0;
+}
+.loading-logo {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  margin: 0 auto 10px;
+}
 h2 {
   margin: 0 0 6px;
   font-size: 17px;

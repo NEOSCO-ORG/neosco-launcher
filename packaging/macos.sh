@@ -16,6 +16,7 @@ done
 lipo -create "$out"/neosco-launcher-darwin-{amd64,arm64} -output "$work/archive/neosco-launcher"
 cp "$work/archive/neosco-launcher" "$app/Contents/Resources/"
 cp LICENSE "$app/Contents/Resources/"
+cp desktop/src-tauri/icons/icon.icns "$app/Contents/Resources/AppIcon.icns"
 cp LICENSE "$work/archive/"
 tar -czf "$out/neosco-launcher-$VERSION-macos-universal.tar.gz" -C "$work/archive" neosco-launcher LICENSE
 tar -xOzf "$out/neosco-launcher-$VERSION-macos-universal.tar.gz" LICENSE | cmp LICENSE -
@@ -27,6 +28,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>Neosco Launcher</string>
 <key>CFBundleIdentifier</key><string>com.neosco.launcher</string>
 <key>CFBundleExecutable</key><string>neosco-launcher-desktop</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>CFBundleVersion</key><string>$VERSION</string>
@@ -38,6 +41,10 @@ codesign --force --sign - "$app/Contents/Resources/neosco-launcher"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 ln -s /Applications "$work/image/Applications"
+cp desktop/src-tauri/icons/icon.icns "$work/image/.VolumeIcon.icns"
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -a C "$work/image"
+fi
 size_mb=$(find "$work/image" -type f -exec stat -f %z {} + | awk '{ total += $1 } END { printf "%d", total / 1048576 + 128 }')
 if [[ "$size_mb" -lt 256 ]]; then size_mb=256; fi
 dmg="$out/neosco-launcher-$VERSION-macos-universal.dmg"

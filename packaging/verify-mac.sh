@@ -6,6 +6,8 @@ trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
 app="$mountpoint/Neosco Launcher.app"
 test -d "$app"
 cmp LICENSE "$app/Contents/Resources/LICENSE"
+test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = "AppIcon"
+cmp desktop/src-tauri/icons/icon.icns "$app/Contents/Resources/AppIcon.icns"
 test -z "$(find "$mountpoint" -name '*.command' -print -quit)"
 lipo "$app/Contents/MacOS/neosco-launcher-desktop" -verify_arch x86_64 arm64
 lipo "$app/Contents/Resources/neosco-launcher" -verify_arch x86_64 arm64

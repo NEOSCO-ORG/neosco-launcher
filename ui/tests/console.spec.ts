@@ -110,6 +110,24 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Set up your launcher" }),
       ).toBeVisible();
+      const logo = page
+        .getByRole("img", { name: "Neosco Launcher logo" })
+        .first();
+      await expect(logo).toBeVisible();
+      expect(
+        await logo.evaluate(
+          (image) => (image as HTMLImageElement).naturalWidth,
+        ),
+      ).toBeGreaterThan(0);
+      await expect(page.locator('link[rel="icon"]')).toHaveAttribute(
+        "href",
+        "/neosco-launcher/favicon.png",
+      );
+      const favicon = await page.request.get(url + "favicon.png");
+      expect(favicon.status()).toBe(200);
+      expect((await favicon.body()).subarray(0, 4).toString("hex")).toBe(
+        "89504e47",
+      );
       const code = execFileSync(binary, ["setup-code"], {
         env,
         encoding: "utf8",

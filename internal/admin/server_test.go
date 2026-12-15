@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
@@ -35,6 +36,29 @@ func newServer(t *testing.T) (*Server, string) {
 		t.Fatal(err)
 	}
 	return s, code
+}
+
+func TestEmbeddedFavicon(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	icon := []byte("\x89PNG\r\n\x1a\nfavicon")
+	s, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{
+		"index.html":  {Data: []byte("test")},
+		"favicon.png": {Data: icon},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "http://"+host+Base+"favicon.png", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), icon) || w.Header().Get("Cache-Control") != "public, max-age=86400" {
+		t.Fatal("favicon response", w.Code, w.Body.Bytes(), w.Header())
+	}
 }
 
 func request(t *testing.T, s *Server, endpoint, body, cookie, csrf string, want int) *httptest.ResponseRecorder {

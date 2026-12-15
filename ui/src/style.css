@@ -98,10 +98,13 @@ dl > div {
   font-size: 16px;
   white-space: nowrap;
 }
-.brand svg {
+.brand img {
   margin-right: 8px;
   width: 27px;
   height: 27px;
+  border-radius: 5px;
+  display: block;
+  flex-shrink: 0;
 }
 .brand span {
   font-weight: 450;

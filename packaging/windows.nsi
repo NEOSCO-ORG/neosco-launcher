@@ -1,6 +1,8 @@
 Unicode true
 !include LogicLib.nsh
 Name "Neosco Launcher"
+Icon "..\desktop\src-tauri\icons\icon.ico"
+UninstallIcon "..\desktop\src-tauri\icons\icon.ico"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Neosco Launcher"
 OutFile "..\dist\neosco-launcher-${VERSION}-windows-amd64-setup.exe"

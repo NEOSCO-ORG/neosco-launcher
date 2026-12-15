@@ -661,29 +661,6 @@ fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     Ok(())
 }
 
-fn tray_icon() -> Vec<u8> {
-    let size = 32usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let index = (y * size + x) * 4;
-            let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
-            let diagonal =
-                (x as i32 - y as i32).abs() <= 2 && (7..=24).contains(&x) && (7..=24).contains(&y);
-            let vertical =
-                ((8..=11).contains(&x) || (20..=23).contains(&x)) && (7..=24).contains(&y);
-            if diagonal || vertical {
-                rgba[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
-            } else if border {
-                rgba[index..index + 4].copy_from_slice(&[27, 66, 150, 255]);
-            } else {
-                rgba[index..index + 4].copy_from_slice(&[37, 91, 228, 255]);
-            }
-        }
-    }
-    rgba
-}
-
 #[tauri::command]
 async fn desktop_prepare(controller: State<'_, Shared>) -> Result<DesktopView, String> {
     let shared: Shared = Arc::clone(controller.inner());
@@ -920,9 +897,8 @@ fn main() {
 
             let menu = build_tray_menu(app, "tray")?;
             let tray_controller = setup_controller.clone();
-            let tray_builder = TrayIconBuilder::with_id("neosco-launcher-tray")
+            let mut tray_builder = TrayIconBuilder::with_id("neosco-launcher-tray")
                 .menu(&menu)
-                .icon(tauri::image::Image::new_owned(tray_icon(), 32, 32))
                 .tooltip("Neosco Launcher")
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| {
@@ -943,6 +919,9 @@ fn main() {
                     } => show_main_window(tray.app_handle()),
                     _ => {}
                 });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
             // The Linux appindicator crate panics when no system tray library
             // is available. Treat that as an explicit no-tray platform so
             // closing the window opens the quit prompt instead of hiding an

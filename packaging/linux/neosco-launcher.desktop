@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Neosco Launcher
+Comment=Manage local application environments and services
+Exec=neosco-launcher serve
+Icon=neosco-launcher
+Terminal=true
+Categories=Utility;System;
+StartupNotify=true

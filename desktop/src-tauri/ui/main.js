@@ -10,6 +10,8 @@ const escapeHtml = (value) =>
     '"': "&quot;",
     "'": "&#39;",
   })[character]);
+const brandLogo = (size = 28) =>
+  `<img class="brand-logo" src="logo.png" alt="Neosco Launcher logo" width="${size}" height="${size}">`;
 
 const phaseLabels = {
   ready: ["Ready", "ok"],
@@ -29,7 +31,7 @@ function errorText(error) {
 
 function renderError(message) {
   app.innerHTML = `<section class="card">
-    <h1>Neosco Launcher Desktop</h1>
+    <div class="brand-title">${brandLogo(32)}<h1>Neosco Launcher Desktop</h1></div>
     <div class="banner error" role="alert">${escapeHtml(message)}</div>
     <div class="actions"><button type="button" id="retry-error">Retry</button></div>
   </section>`;
@@ -65,7 +67,7 @@ async function openLogs(button) {
 
 function renderSetup(state) {
   app.innerHTML = `<section class="card">
-    <div class="row"><h1>First-run setup</h1><span class="spacer"></span>${phaseBadge("ready")}</div>
+    <div class="row"><div class="brand-title">${brandLogo(28)}<h1>First-run setup</h1></div><span class="spacer"></span>${phaseBadge("ready")}</div>
     <p>The bundled engine is running, but no administrator account exists yet.
     Keep the setup code private and enter it on the setup form in the launcher window.</p>
     <h2>Setup code</h2>
@@ -113,7 +115,7 @@ function renderMainNotice(state) {
       ? "Package-managed engine update required"
       : "Launcher could not start";
   app.innerHTML = `<section class="card">
-    <div class="row"><h1>${title}</h1><span class="spacer"></span>${phaseBadge(state.phase)}</div>
+    <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.phase)}</div>
     <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
     ${actionErrorPanel(state.actionError)}
     <div class="grid">
@@ -161,7 +163,7 @@ function renderMainNotice(state) {
 }
 
 async function prepareMain() {
-  app.innerHTML = `<section class="card loading"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
+  app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
     const state = await invoke("desktop_prepare");
     if (state.phase === "ready") {
@@ -212,7 +214,7 @@ function renderStatus(state) {
        </div>`
     : `<p class="note">No downloads from this desktop session yet.</p>`;
   app.innerHTML = `<div class="row">
-      <div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell ${escapeHtml(state.desktopVersion)}</p></div>
+      <div class="brand-title">${brandLogo(32)}<div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell ${escapeHtml(state.desktopVersion)}</p></div></div>
       <span class="spacer"></span>
       ${phaseBadge(phase)}
     </div>
@@ -355,7 +357,7 @@ async function renderQuit() {
     return;
   }
   app.innerHTML = `<section class="card">
-    <h1>Quit Neosco Launcher?</h1>
+    <div class="brand-title">${brandLogo(32)}<h1>Quit Neosco Launcher?</h1></div>
     <p>Choose what happens to managed applications and the engine before closing the desktop shell.</p>
     <div class="quit-choice">
       <strong>Stop applications and quit</strong>

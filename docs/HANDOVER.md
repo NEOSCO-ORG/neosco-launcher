@@ -39,6 +39,14 @@ environment actions below the port range. The offline browser scenario
 checks row height and action visibility. The desktop startup, service and
 quit views have their own stylesheet.
 
+The console, desktop windows and tray, macOS app and DMG, Windows installer
+and uninstaller, and Linux packages use the repository's existing Neosco WN
+logo. The brand image assets were copied from the repository's archive
+branch; no old implementation source code was imported. The browser favicon
+is served at `/neosco-launcher/favicon.png`. Desktop icons include multi-size
+PNG, ICO and ICNS assets, and Linux packages install hicolor icons and a
+desktop entry referencing `neosco-launcher`.
+
 ## Local interface
 
 | Entry point | Behavior |

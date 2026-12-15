@@ -119,6 +119,15 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		}
 		http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(data))
 	})
+	s.routes.HandleFunc("GET "+Base+"favicon.png", func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(ui, "favicon.png")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		http.ServeContent(w, r, "favicon.png", time.Time{}, bytes.NewReader(data))
+	})
 	s.routes.HandleFunc("GET "+Base+"livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	s.routes.HandleFunc("GET "+Base+"readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if s.host != nil && s.host.Address == "" {
