@@ -96,8 +96,7 @@ func Download(ctx context.Context, metadataURL string, artifact Artifact, transp
 		name += ".exe"
 	}
 	final := filepath.Join(stagedDir, name)
-	_ = os.Remove(final)
-	if err = os.Rename(temp, final); err != nil {
+	if err = replaceFile(temp, final); err != nil {
 		return "", err
 	}
 	return final, nil
@@ -124,7 +123,20 @@ func VerifyFile(path string, size int64, sha string) error {
 	return nil
 }
 
-// BackupExecutable copies the current executable into the private update
+// If an atomic swap was denied, the old image can still be in place.
+// Verify its contents before restarting without writing to the locked path.
+func matchesBackup(executable, backup string) bool {
+	f, err := os.Open(backup)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(f, (256<<20)+1))
+	return err == nil && VerifyFile(executable, n, hex.EncodeToString(hash.Sum(nil))) == nil
+}
+
+// PrepareBackup copies the current executable into the private update
 // directory before replacement begins.
 func PrepareBackup(executable, dataDir string) (string, error) {
 	info, err := os.Lstat(executable)
@@ -159,8 +171,7 @@ func PrepareBackup(executable, dataDir string) (string, error) {
 		}
 	}
 	backup := BackupPath(dataDir, executable)
-	_ = os.Remove(backup)
-	if err = os.Rename(temp, backup); err != nil {
+	if err = replaceFile(temp, backup); err != nil {
 		return "", err
 	}
 	return backup, nil

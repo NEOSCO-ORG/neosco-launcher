@@ -578,3 +578,31 @@ func TestSnapshotFailureRestartsOriginalWithoutSwap(t *testing.T) {
 		t.Fatal(err, sys.calls)
 	}
 }
+
+func TestFailedSwapRestartsOnlyVerifiedPreviousImage(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		plan, data := planFixture(t)
+		if changed {
+			if err := os.WriteFile(plan.Executable, []byte("bad"), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		locked := errors.New("image in use")
+		sys := &fakeSystem{replaceErr: map[string]error{plan.Staged: locked, plan.Backup: locked}}
+		if err := ApplyPlan(plan, sys); !errors.Is(err, locked) {
+			t.Fatalf("lost install failure: %v", err)
+		}
+		status, err := LoadStatus(StatusPath(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed {
+			if status.State != "failed" || len(sys.running) != 0 || len(sys.replaces) != 2 {
+				t.Fatal("wrong image was allowed to start", status, sys.calls)
+			}
+		} else if status.State != "rolled-back" || len(sys.replaces) != 1 ||
+			strings.Join(sys.readyVersions, ",") != plan.PreviousVersion {
+			t.Fatal("unchanged launcher was not restarted", status, sys.calls)
+		}
+	}
+}

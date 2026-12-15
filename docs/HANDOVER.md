@@ -1019,8 +1019,11 @@ the current executable under `updates/previous/`, persists a private plan and
 status, and starts a detached `update-helper` command from that backup.
 This leaves the installed image free for replacement on Windows. The
 replacement uses a rename without deleting the installed file first.
-The helper verifies
-the staged file again, requests graceful shutdown through the private local
+On Windows, a sharing violation or access denial during rename is retried
+for up to five seconds. If the swap fails, the helper can restart the original
+image without another write after verifying its size and SHA-256 against the
+backup. A changed file still requires restoration before restart.
+The helper verifies the staged file again, requests graceful shutdown through the private local
 credential endpoint `POST update-shutdown`, waits for the old engine to exit,
 replaces the executable atomically, starts it (or restarts through systemd,
 launchd or the Windows service manager), and watches `/readyz` with the target

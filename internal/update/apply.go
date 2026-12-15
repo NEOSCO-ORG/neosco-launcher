@@ -72,7 +72,10 @@ func (DefaultSystem) WaitParentExit(pid int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		exists, err := ps.PidExists(int32(pid))
-		if err != nil || !exists {
+		if err != nil {
+			return fmt.Errorf("check launcher process %d: %w", pid, err)
+		}
+		if !exists {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
@@ -311,8 +314,10 @@ func ApplyPlan(plan Plan, sys System) error {
 					return fmt.Errorf("restore pre-update state: %w", err)
 				}
 			}
-			if err := sys.Replace(plan.Executable, plan.Backup, 0755); err != nil {
-				return err
+			if installed || !matchesBackup(plan.Executable, plan.Backup) {
+				if err := sys.Replace(plan.Executable, plan.Backup, 0755); err != nil {
+					return err
+				}
 			}
 			_, err := start(plan.PreviousVersion)
 			return err

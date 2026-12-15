@@ -164,7 +164,15 @@ func TestNativeServiceLifecycle(t *testing.T) {
 	installed := true
 	defer func() {
 		if installed {
-			// Unregister only the service created by this test.
+			// A failed assertion can leave the fixture and its log reader
+			// running. Uninstall alone deliberately preserves applications.
+			if _, err := os.Stat(path); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				if err := exec.CommandContext(ctx, exe, "service", "stop", "--stop-all", "--data-dir", data).Run(); err != nil {
+					t.Logf("fixture cleanup before service removal: %v", err)
+				}
+			}
 			command("uninstall")
 		}
 	}()
