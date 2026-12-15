@@ -48,7 +48,7 @@ jobs:
         include:
           - { runner: ubuntu-latest, arch: amd64, platform: linux }
           - { runner: ubuntu-24.04-arm, arch: arm64, platform: linux }
-          - { runner: macos-latest, arch: universal, platform: darwin }
+          - { runner: macos-26-intel, arch: universal, platform: darwin }
           - { runner: windows-latest, arch: amd64, platform: windows }
     runs-on: ${{ matrix.runner }}
     env:
@@ -149,7 +149,7 @@ jobs:
           tar -xzf "published/neosco-launcher-$VERSION-linux-amd64.tar.gz" -C bin/check
           test "$(bin/check/neosco-launcher version)" = "neosco-launcher $VERSION+${COMMIT:0:12}"
   verify-mac:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     needs: [identity, publish]
     env:
       VERSION: ${{ needs.identity.outputs.version }}
