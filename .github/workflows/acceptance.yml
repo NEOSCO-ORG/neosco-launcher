@@ -101,4 +101,4 @@ jobs:
         shell: pwsh
         run: |
           $env:NEOSCO_TEST_SERVICE_DIR = (Resolve-Path bin).Path
-          & bin/service-test.exe -test.v -test.run '^TestNativeServiceLifecycle$' -test.timeout 5m
+          & bin/service-test.exe '-test.v' '-test.run=^TestNativeServiceLifecycle$' '-test.timeout=5m'
