@@ -33,6 +33,8 @@ func TestEnvironmentTransfer(t *testing.T) {
 	check(s.db.GrantShared("owner", "lab", "api", "API_KEY", false))
 	check(s.db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "static", Path: "local-site", API: "https://old.example.test", SPA: true}, true))
 	check(s.db.SetRoute("owner", state.Route{Environment: "lab", App: "site", Domain: "old.example.test", Alias: "portal", Default: true, Port: 8101}))
+	check(s.db.SavePage("owner", state.PageKey{Scope: "lab/site", Status: 404}, state.Page{Template: "<h1>Missing</h1>"}))
+	check(s.db.SavePolicy("owner", "lab/site", `{"paths":["prefix:/hidden"]}`))
 	source := "environments/lab/export"
 	dest := "environments/import"
 	pass := rand.Text()
@@ -57,10 +59,15 @@ func TestEnvironmentTransfer(t *testing.T) {
 	request(t, s, dest, strings.Replace(serialize(), "portal", "api", 1), owner, csrf, 409)
 	request(t, s, dest, strings.Replace(serialize(), `"probe":"tcp"`, `"probe":"tcp","health":"/"`, 1), owner, csrf, 400)
 	request(t, s, dest, strings.Replace(serialize(), `"probe":"tcp"`, `"probe":"unknown"`, 1), owner, csrf, 400)
+	if len(p.Overrides) != 1 {
+		t.Fatalf("expected one scoped override, got %d", len(p.Overrides))
+	}
+	request(t, s, dest, strings.Replace(serialize(), "prefix:/hidden", "invalid", 1), owner, csrf, 400)
+	request(t, s, dest, strings.Replace(serialize(), `"404"`, `"123"`, 1), owner, csrf, 400)
 	request(t, s, dest, serialize(), owner, csrf, 201)
 	apps, err := s.db.Applications("copy")
 	check(err)
-	if len(apps) != 2 || apps[0].Port != 20032 || apps[1].Port != 20033 || apps[0].Desired.Probe != "tcp" || !apps[0].Desired.Parallel || !apps[1].Desired.SPA {
+	if len(apps) != 2 || apps[0].Port != 20032 || apps[1].Port != 0 || apps[0].Desired.Probe != "tcp" || !apps[0].Desired.Parallel || !apps[1].Desired.SPA {
 		t.Fatal("invalid copy")
 	}
 	for _, app := range apps {

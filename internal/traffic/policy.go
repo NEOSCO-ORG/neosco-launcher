@@ -302,6 +302,32 @@ func weaker(old, next Settings) bool {
 	return len(old.Allow) > 0 && !slices.Equal(old.Allow, next.Allow) || len(old.Methods) > 0 && !slices.Equal(old.Methods, next.Methods)
 }
 
+// ValidateTransfer checks inherited rules and templates before any state is written.
+func (e *Engine) ValidateTransfer(p state.Portable) error {
+	e.mu.RLock()
+	layers := map[string]string{"*": e.layers["*"]}
+	e.mu.RUnlock()
+	for _, entry := range p.Overrides {
+		layers[scope(p.Key, entry.App)] = string(entry.Policy)
+		for status, page := range entry.Pages {
+			if messages[status] == "" || page.Intercept && entry.App == "" {
+				return ErrPage
+			}
+			if page.Template != "" {
+				if _, err := render(page.Template, status, false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, entry := range p.Overrides {
+		if _, view := resolve(layers, p.Key, entry.App); view.Invalid {
+			return ErrPolicy
+		}
+	}
+	return nil
+}
+
 // Reload refreshes stored policies, error pages and active bans after
 // launcher-owned scopes are removed or restored.
 func (e *Engine) Reload() error {

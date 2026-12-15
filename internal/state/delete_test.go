@@ -430,11 +430,11 @@ func TestMoveEnvironmentBlockState(t *testing.T) {
 		t.Fatal("new application", apps, err)
 	}
 	for _, app := range apps {
-		if app.Key == "site" && app.Port != 20048 {
-			t.Fatal("existing application did not move to new block", app.Port)
+		if app.Key == "site" && app.Port != 0 {
+			t.Fatal("existing site consumed a process slot", app.Port)
 		}
-		if app.Key == "second" && app.Port != 20049 {
-			t.Fatal("new application did not use moved block", app.Port)
+		if app.Key == "second" && app.Port != 0 {
+			t.Fatal("new site consumed a process slot", app.Port)
 		}
 	}
 	events, err := s.Audit()

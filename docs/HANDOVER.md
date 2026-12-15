@@ -1227,3 +1227,14 @@ tests, provide a fresh disposable target and set
 `go test -count=1 -run TestDisposableDatabase ./internal/database`. Set
 `NEOSCO_TEST_NATIVE_BACKUP=1` only for a fresh empty database when the
 corresponding native tools are installed.
+
+## Startup and environment recovery
+
+Schema 43 frees process ports held by static sites and remembers the latest
+log slot after a process stops. Allocation reuses free environment blocks.
+Environment templates carry scoped traffic rules and error pages, bound to
+the new environment on import. The launcher validates these before import.
+
+At startup, a confirmed exit can reuse its old slot. An uncertain identity
+requires operator review. Maintenance, manual startup, backoff and crash
+limits remain in force when the engine restarts.

@@ -31,6 +31,7 @@ type Process struct {
 	Executable string
 }
 type Application struct {
+	LastLogSlot                     int         `json:"-"`
 	Resume                          *Config     `json:"-"`
 	Stopping                        bool        `json:"-"`
 	Supervision                     Supervision `json:"-"`
@@ -135,7 +136,7 @@ func (s *Store) DeleteApplication(actor, env, key string) ([]Deployment, error) 
 }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,display_name,port,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'') FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.db.Query("SELECT environment,key,display_name,COALESCE(port,0),last_log_slot,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'') FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +145,7 @@ func (s *Store) Applications(env string) ([]Application, error) {
 	for rows.Next() {
 		var a Application
 		var desired, active, supervision, recovery, resume string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.DisplayName, &a.Port, &a.RetainArtifacts, &a.StatusVisible, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery, &a.Stopping, &resume); err != nil {
+		if err = rows.Scan(&a.Environment, &a.Key, &a.DisplayName, &a.Port, &a.LastLogSlot, &a.RetainArtifacts, &a.StatusVisible, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery, &a.Stopping, &resume); err != nil {
 			return nil, err
 		}
 		a.Supervision = Supervision{Failures: 3, Backoff: 10, Limit: 3}
@@ -260,20 +261,28 @@ func insertApp(tx *sql.Tx, env, key, data string) error {
 	if err != nil {
 		return err
 	}
-	port := base
-	for ; port < base+BlockSize; port++ {
-		var used bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM applications WHERE port=? OR active_port=? UNION ALL SELECT 1 FROM process_cleanup WHERE port=?)", port, port, port).Scan(&used); err != nil {
-			return err
-		}
-		if !used {
-			break
-		}
+	var cfg Config
+	if err := json.Unmarshal([]byte(data), &cfg); err != nil {
+		return err
 	}
-	if port == base+BlockSize {
-		return ErrNoPorts
+	var reservation any
+	if cfg.Kind == "process" {
+		port := base
+		for ; port < base+BlockSize; port++ {
+			var used bool
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM applications WHERE port=? OR active_port=? UNION ALL SELECT 1 FROM process_cleanup WHERE port=?)", port, port, port).Scan(&used); err != nil {
+				return err
+			}
+			if !used {
+				break
+			}
+		}
+		if port == base+BlockSize {
+			return ErrNoPorts
+		}
+		reservation = port
 	}
-	result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, port, data)
+	result, err := tx.Exec("INSERT INTO applications(environment,key,port,desired) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", env, key, reservation, data)
 	if err != nil {
 		return err
 	}

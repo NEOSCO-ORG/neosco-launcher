@@ -101,7 +101,7 @@ func (s *Store) MoveEnvironment(actor, key string, port int) error {
 	if used {
 		return ErrPortBlock
 	}
-	rows, err := tx.Query("SELECT key FROM applications WHERE environment=? ORDER BY port,key", key)
+	rows, err := tx.Query("SELECT key FROM applications WHERE environment=? AND port IS NOT NULL ORDER BY port,key", key)
 	if err != nil {
 		return err
 	}

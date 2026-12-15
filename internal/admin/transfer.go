@@ -20,6 +20,10 @@ func (s *Server) importEnvironment(w http.ResponseWriter, r *http.Request, v ses
 	if !decode(w, r, &p) {
 		return
 	}
+	if len(p.Overrides) > 0 && s.host.Traffic.ValidateTransfer(p) != nil {
+		fail(w, 400, "template", "Check the scoped traffic settings and error pages.")
+		return
+	}
 	e, err := s.db.Import(v.user, p)
 	switch err {
 	case state.ErrInvalid:
@@ -27,6 +31,12 @@ func (s *Server) importEnvironment(w http.ResponseWriter, r *http.Request, v ses
 	case state.ErrDuplicate:
 		fail(w, 409, "duplicate", "Choose an unused environment key and distinct application keys and aliases.")
 	case nil:
+		if len(p.Overrides) > 0 {
+			if err = s.host.Traffic.Reload(); err != nil {
+				appError(w, err)
+				return
+			}
+		}
 		if err = s.host.RefreshRoutes(); err != nil {
 			appError(w, err)
 			return

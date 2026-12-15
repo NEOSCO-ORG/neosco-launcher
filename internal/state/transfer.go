@@ -10,15 +10,22 @@ import (
 
 // Portable uses a separate allowlist. Adding a runtime field cannot silently
 // add it to exports. File paths and public endpoints require local setup.
+type ScopedSettings struct {
+	App    string          `json:"app,omitempty"`
+	Policy json.RawMessage `json:"policy,omitempty"`
+	Pages  map[int]Page    `json:"pages,omitempty"`
+}
+
 type Portable struct {
-	Databases  []string     `json:"databases,omitempty"`
-	Version    int          `json:"version"`
-	Key        string       `json:"key"`
-	Name       string       `json:"name"`
-	Group      string       `json:"group,omitempty"`
-	StableOnly bool         `json:"stableOnly"`
-	Sources    []string     `json:"sources"`
-	Apps       []Definition `json:"apps"`
+	Overrides  []ScopedSettings `json:"overrides,omitempty"`
+	Databases  []string         `json:"databases,omitempty"`
+	Version    int              `json:"version"`
+	Key        string           `json:"key"`
+	Name       string           `json:"name"`
+	Group      string           `json:"group,omitempty"`
+	StableOnly bool             `json:"stableOnly"`
+	Sources    []string         `json:"sources"`
+	Apps       []Definition     `json:"apps"`
 }
 type Definition struct {
 	Logging     *LogPolicy `json:"logging,omitempty"`
@@ -116,7 +123,49 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 			item.Kind, item.SPA, item.Args, item.Health, item.Parallel, item.Secrets = c.Kind, c.SPA, c.Args, c.Health, c.Parallel, secrets[item.Key]
 			out.Apps = append(out.Apps, item)
 		}
-		return rows.Err()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		// Store only relative scopes. Import always rebinds them to the new environment.
+		scopes := append([]Definition{{}}, out.Apps...)
+		for _, item := range scopes {
+			scope := key
+			if item.Key != "" {
+				scope += "/" + item.Key
+			}
+			entry := ScopedSettings{App: item.Key, Pages: map[int]Page{}}
+			var policy string
+			err = tx.QueryRow("SELECT settings FROM traffic_policy WHERE scope=?", scope).Scan(&policy)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if policy != "" {
+				if !json.Valid([]byte(policy)) {
+					return ErrInvalid
+				}
+				entry.Policy = json.RawMessage(policy)
+			}
+			pages, err := tx.Query("SELECT status,template,intercept FROM error_pages WHERE scope=?", scope)
+			if err != nil {
+				return err
+			}
+			for pages.Next() {
+				var status int
+				var page Page
+				if err = pages.Scan(&status, &page.Template, &page.Intercept); err != nil {
+					pages.Close()
+					return err
+				}
+				entry.Pages[status] = page
+			}
+			if err = pages.Err(); err != nil {
+				return err
+			}
+			if len(entry.Pages) > 0 || len(entry.Policy) > 0 {
+				out.Overrides = append(out.Overrides, entry)
+			}
+		}
+		return nil
 	})
 	return out, err
 }
@@ -124,7 +173,7 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 var portableKey = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
 func (p Portable) validate() error {
-	if p.Version != 1 || !portableKey.MatchString(p.Key) || p.Key == "neosco-launcher" || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 80 || !ValidGroup(p.Group) || len(p.Apps) > BlockSize || p.Apps == nil {
+	if p.Version != 1 || !portableKey.MatchString(p.Key) || p.Key == "neosco-launcher" || strings.TrimSpace(p.Name) == "" || utf8.RuneCountInString(p.Name) > 80 || !ValidGroup(p.Group) || len(p.Apps) > 4096 || p.Apps == nil {
 		return ErrInvalid
 	}
 	reserved := map[string]string{}
@@ -214,6 +263,33 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 			}
 			if err = placeholders(item.Key, item.Secrets); err != nil {
 				return err
+			}
+		}
+		valid := map[string]bool{"": true}
+		for _, a := range p.Apps {
+			valid[a.Key] = true
+		}
+		for _, override := range p.Overrides {
+			if !valid[override.App] {
+				return ErrInvalid
+			}
+			delete(valid, override.App)
+			scope := p.Key
+			if override.App != "" {
+				scope += "/" + override.App
+			}
+			if len(override.Policy) > 0 {
+				if !json.Valid(override.Policy) {
+					return ErrInvalid
+				}
+				if _, err = tx.Exec("INSERT INTO traffic_policy(scope,settings) VALUES(?,?)", scope, string(override.Policy)); err != nil {
+					return err
+				}
+			}
+			for status, page := range override.Pages {
+				if _, err = tx.Exec("INSERT INTO error_pages(scope,status,template,intercept) VALUES(?,?,?,?)", scope, status, page.Template, page.Intercept); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

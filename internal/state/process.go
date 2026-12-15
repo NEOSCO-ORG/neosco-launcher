@@ -56,7 +56,7 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Pub
 			}
 		}
 		p := a.Process
-		res, err := tx.Exec("UPDATE applications SET resume_config=NULL,active=?,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=? AND stopping=0", string(active), p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
+		res, err := tx.Exec("UPDATE applications SET resume_config=NULL,active=?,last_log_slot=CASE WHEN port=? THEN 0 ELSE ? END,active_port=?,pid=?,started=?,executable=?,job=?,applied_revision=?,maintenance=?,recovery=CASE WHEN ? THEN recovery ELSE '{}' END WHERE environment=? AND key=? AND pid=? AND secret_revision=? AND stopping=0", string(active), p.Port, p.Port, p.Port, p.PID, p.Started, p.Executable, p.Job, a.AppliedRevision, a.Maintenance, recovering, a.Environment, a.Key, old.PID, a.AppliedRevision)
 		if err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func (s *Store) FreePorts(env string) ([]int, error) {
 	if err := s.db.QueryRow("SELECT port FROM environments WHERE key=?", env).Scan(&base); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query("SELECT port FROM applications WHERE environment=? UNION SELECT active_port FROM applications WHERE environment=? UNION SELECT port FROM process_cleanup WHERE environment=?", env, env, env)
+	rows, err := s.db.Query("SELECT port FROM applications WHERE environment=? AND port IS NOT NULL UNION SELECT active_port FROM applications WHERE environment=? UNION SELECT port FROM process_cleanup WHERE environment=?", env, env, env)
 	if err != nil {
 		return nil, err
 	}

@@ -126,8 +126,15 @@ func (h *Host) arguments(a state.Application, port, releaseDir string) []string 
 
 func (h *Host) logPath(a state.Application) string {
 	key := a.Key
-	if a.Process.Port != 0 && a.Process.Port != a.Port {
-		key += "." + strconv.Itoa(a.Process.Port)
+	slot := a.LastLogSlot
+	if a.Process.Port != 0 {
+		slot = a.Process.Port
+		if slot == a.Port {
+			slot = 0
+		}
+	}
+	if slot != 0 {
+		key += "." + strconv.Itoa(slot)
 	}
 	return filepath.Join(h.db.DataDir(), "logs", a.Environment, key+".log")
 }

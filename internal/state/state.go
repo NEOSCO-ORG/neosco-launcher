@@ -19,7 +19,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 42
+	SchemaVersion = 43
 )
 
 type Store struct {
@@ -138,6 +138,17 @@ func (s *Store) initialize(fresh bool, seed string) error {
 	if version == SchemaVersion {
 		return nil
 	}
+	// SQLite table replacements require foreign keys disabled before Begin.
+	// This connection is private until Open returns. Check all references
+	// before committing and restore enforcement even on failure.
+	if _, err := s.db.Exec("PRAGMA foreign_keys=OFF"); err != nil {
+		return err
+	}
+	err := s.migrate(version)
+	_, enableErr := s.db.Exec("PRAGMA foreign_keys=ON")
+	return errors.Join(err, enableErr)
+}
+func (s *Store) migrate(version int) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -151,6 +162,13 @@ func (s *Store) initialize(fresh bool, seed string) error {
 		if _, err = tx.Exec(string(ddl)); err != nil {
 			return fmt.Errorf("migration %d: %w", i, err)
 		}
+	}
+	var broken bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&broken); err != nil {
+		return err
+	}
+	if broken {
+		return errors.New("state migration left broken references")
 	}
 	if _, err = tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", SchemaVersion)); err != nil {
 		return err
@@ -278,7 +296,9 @@ func (s *Store) AddEnvironment(actor string, e Environment) (Environment, error)
 
 func reserveEnvironment(tx *sql.Tx, e Environment) (Environment, error) {
 	var err error
-	if err = tx.QueryRow("SELECT COALESCE(MAX(port),?)+? FROM environments", FirstPort, BlockSize).Scan(&e.Port); err != nil {
+	if err = tx.QueryRow(`SELECT min(candidate) FROM
+ (SELECT ? + ? AS candidate UNION ALL SELECT port+? FROM environments)
+ WHERE NOT EXISTS(SELECT 1 FROM environments WHERE port=candidate)`, FirstPort, BlockSize, BlockSize).Scan(&e.Port); err != nil {
 		return e, err
 	}
 	if e.Port+BlockSize > 30000 {

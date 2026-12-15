@@ -21,7 +21,7 @@ func TestMoveEnvironmentBlockAPI(t *testing.T) {
 	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, csrf, 201)
 	request(t, s, "environments", `{"name":"Other","key":"other"}`, owner, csrf, 201)
 	request(t, s, "environments", `{"name":"Extra","key":"extra"}`, owner, csrf, 201)
-	if err = s.db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "static", Path: "/srv/site"}, true); err != nil {
+	if err = s.db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "process", Path: "/srv/site", Health: "/"}, true); err != nil {
 		t.Fatal(err)
 	}
 	base := "environments/lab/block"
