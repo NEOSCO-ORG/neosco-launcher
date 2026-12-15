@@ -42,3 +42,18 @@ origin with direct downloads. The engine refuses redirects and never installs
 on a scheduled check. The signed updater is for portable installations.
 Upgrade package-owned engines through the package manager and desktop
 applications through the desktop installation path.
+
+## Pre-release checks
+
+The Launcher acceptance workflow runs on relevant main pushes and can be
+started manually. It uses disposable build identities and never publishes
+a release. The Linux check uses two package roots with real dpkg and RPM
+databases. It checks package ownership, version, readiness and retained
+operator settings. Test public routing and certificate issuance on the
+deployment's staging domain separately.
+
+To repeat the certificate drill with an existing engine, install the two
+[Pebble test tools](https://github.com/letsencrypt/pebble) on PATH and run
+`python3 -B packaging/verify_acme.py bin/neosco-launcher`. All listeners
+use loopback. The test generates its own authority certificate in a temporary
+directory and limits trust in that authority to the test processes.

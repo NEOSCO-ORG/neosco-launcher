@@ -1357,3 +1357,17 @@ WebSocket and an event stream open across a parallel process reload. It
 checks the original socket during drain, the replacement socket, and
 forwarding of Last-Event-ID on reconnect. This covers the launcher proxy.
 Application-specific event replay still depends on the upstream service.
+
+## Package and certificate acceptance
+
+The Launcher acceptance workflow builds two synthetic package versions from
+one revision. It installs, upgrades and purges DEB and RPM packages in
+separate temporary roots. The installed engine must start, report package
+ownership and its expected version, reopen its original port plan, and
+leave a valid SQLite database after removal. Both checks passed locally on
+Linux x86-64. This is a package lifecycle check with a constant schema.
+
+The ACME drill uses isolated Pebble and DNS processes on loopback. The
+actual launcher obtained a trusted certificate via TLS-ALPN-01, served a
+renewed certificate before expiry, then reused it from its cache after a
+restart with the authority offline. No public domain or account was used.
