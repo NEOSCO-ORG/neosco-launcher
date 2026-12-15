@@ -195,7 +195,7 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 		return ErrInvalid
 	}
 	for name, value := range c.Variables {
-		if !validVariable(name) || len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+		if !ValidVariable(name) || len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
 			return ErrInvalid
 		}
 	}

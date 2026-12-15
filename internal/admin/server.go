@@ -214,6 +214,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case api + "environments/import":
 			limit = 1 << 20
 		}
+		if strings.HasPrefix(r.URL.Path, api+"environments/") && strings.HasSuffix(r.URL.Path, "/apps") {
+			// Allow the 64 process variables, including JSON escaping.
+			limit = 2 << 20
+		}
 		if strings.HasPrefix(r.URL.Path, api+"fleet/proxy/") {
 			limit = 2 << 20
 		}

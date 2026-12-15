@@ -25,9 +25,10 @@ var ErrDowntime = errors.New("this process requires a confirmed maintenance swap
 var ErrSchema = errors.New("confirm the configured database and a compatible data schema version")
 
 type Approval struct {
-	Downtime      bool `json:"downtime"`
-	DatabaseReady bool `json:"databaseReady"`
-	Schema        int  `json:"schema"`
+	UseDefaults   []string `json:"useDefaults,omitempty"`
+	Downtime      bool     `json:"downtime"`
+	DatabaseReady bool     `json:"databaseReady"`
+	Schema        int      `json:"schema"`
 	state.Release
 	Create   bool   `json:"create"`
 	App      string `json:"app"`
@@ -37,6 +38,20 @@ type Approval struct {
 }
 
 func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req Approval, transport http.RoundTripper) error {
+	return h.deploy(ctx, actor, env, req, transport, nil)
+}
+
+// InspectDefaults shares package verification with deployment. The staged
+// directory is discarded before the caller can authorize any changes.
+func (h *Host) InspectDefaults(ctx context.Context, actor state.Identity, env string, req Approval, transport http.RoundTripper) (*ApplicationDefaults, error) {
+	var preview *ApplicationDefaults
+	err := h.deploy(ctx, actor, env, req, transport, &preview)
+	return preview, err
+}
+func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req Approval, transport http.RoundTripper, preview **ApplicationDefaults) error {
+	if (preview != nil || len(req.UseDefaults) > 0) && (!actor.Global || req.Rollback != 0 || req.Create) {
+		return ErrApproval
+	}
 	if !h.mu.TryLock() {
 		return ErrBusy
 	}
@@ -72,6 +87,9 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	}
 	if a.Key == "" || (a.Desired.Kind != "static" && a.Desired.Kind != "process") {
 		return state.ErrMissing
+	}
+	if a.Desired.Kind != "process" && (preview != nil || len(req.UseDefaults) > 0) {
+		return ErrApproval
 	}
 	if a.Stopping {
 		return ErrAction
@@ -133,13 +151,10 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		if item.Kind != a.Desired.Kind {
 			return item, ErrApproval
 		}
-		if !item.Compatibility.Standalone {
+		if preview == nil && !item.Compatibility.Standalone {
 			if item.Kind != "process" || !req.DatabaseReady || item.Compatibility.Minimum <= 0 || req.Schema < item.Compatibility.Minimum || req.Schema > item.Compatibility.Maximum {
 				return item, ErrSchema
 			}
-		}
-		if item.Kind == "process" && !strings.Contains(strings.Join(a.Desired.Args, " "), "{release}/") {
-			return item, ErrApproval
 		}
 		if req.Channel == "stable" && item.Source.Ref != "refs/heads/main" {
 			return item, ErrApproval
@@ -219,6 +234,28 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	}()
 	a.Desired.Release = &req.Release
 	if artifact.Kind == "process" {
+		defaults, err := readDefaults(dir, artifact.Compatibility)
+		if err != nil {
+			return err
+		}
+		if preview != nil {
+			*preview = defaults
+			return nil
+		}
+		if err = applyDefaults(&a.Desired, defaults, req.UseDefaults); err != nil {
+			return err
+		}
+		if defaults != nil && len(defaults.Required) > 0 {
+			values, err := h.db.ProcessSecrets(a)
+			if err != nil {
+				return err
+			}
+			for _, name := range defaults.Required {
+				if a.Desired.Variables[name] == "" && values[name] == "" {
+					return ErrRequiredVariable
+				}
+			}
+		}
 		a.Desired.Package = filepath.Base(dir)
 		a.Desired.ReleaseParallel = artifact.Compatibility.Parallel
 		if err = validateInputs(dir, a.Desired.Args); err != nil {
@@ -340,8 +377,7 @@ func (h *Host) SetRetention(actor, env, key string, retain int) error {
 	return nil
 }
 
-// deployProcess only runs an executable explicitly configured by the operator.
-// The downloaded directory is substituted into that fixed argument list.
+// The executable and argument list must be explicitly approved by the operator.
 func (h *Host) deployProcess(a *state.Application, pub *state.Publication, downtime bool, recheck func() error) error {
 	actor := pub.Actor.Username
 	action := "start"

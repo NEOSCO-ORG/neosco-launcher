@@ -9,7 +9,7 @@ import (
 var variable = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 var reserved = regexp.MustCompile(`^(NEOSCO_|LD_|DYLD_|PYTHON|NODE_|RUBY|PERL|BASH|GIT_|JAVA_|JDK_|GODEBUG|COMSPEC|SYSTEMROOT|WINDIR|TEMP$|TMP|PORT$|HOST$|PATH$|HOME$|LANG$|ENV$|SHELL$)`)
 
-func validVariable(name string) bool {
+func ValidVariable(name string) bool {
 	return variable.MatchString(name) && !reserved.MatchString(name)
 }
 
@@ -17,7 +17,7 @@ func (s *Store) SetSecret(actor, env, key, name, value string, clear bool) error
 	return s.SaveSecret(actor, env, key, name, value, clear, nil)
 }
 func (s *Store) SaveSecret(actor, env, key, name, value string, clear bool, file *bool) error {
-	if !validVariable(name) || strings.ContainsAny(value, "\r\n\x00") || clear && value != "" {
+	if !ValidVariable(name) || strings.ContainsAny(value, "\r\n\x00") || clear && value != "" {
 		return ErrInvalid
 	}
 	owner := env + "/" + key

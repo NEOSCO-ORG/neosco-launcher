@@ -58,6 +58,15 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		file.Write([]byte(text))
+		if i == 0 {
+			defaults, err := z.Create("neosco-application.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = defaults.Write([]byte(`{"schemaVersion":1,"args":["-test.run=^TestPackageProcessFixture$","--","{release}/version.txt","package-fixture"],"port":"{port}","probe":"http","health":"/from-package","compatibility":{"parallel":true,"minimumSchema":2,"maximumSchema":4},"requiredVariables":["APP_DB"]}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err = z.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +108,30 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	if err = h.Configure("owner", "lab", "server", cfg, true); err != nil {
 		t.Fatal(err)
 	}
+	item := index.Artifacts[0]
+	request := Approval{Release: state.Release{Source: "builds", Repository: "example", Channel: "stable", Component: "service", Version: item.Version, Commit: item.Source.Commit, SHA: item.SHA}, App: "server"}
+	defaults, err := h.InspectDefaults(t.Context(), user, "lab", request, source.Client().Transport)
+	if err != nil || defaults == nil || defaults.Health != "/from-package" {
+		t.Fatal(defaults, err)
+	}
+	if history, err := db.History("lab", "server"); err != nil || len(history) != 0 {
+		t.Fatal("inspection published a release", history, err)
+	}
+	if dirs, err := os.ReadDir(filepath.Join(db.DataDir(), "packages")); err != nil || len(dirs) != 0 {
+		t.Fatal("inspection kept a package", dirs, err)
+	}
+	if _, err = h.InspectDefaults(t.Context(), state.Identity{Roles: map[string]string{"lab": "admin"}}, "lab", request, source.Client().Transport); err != ErrApproval {
+		t.Fatal(err)
+	}
+	request.Schema = 3
+	request.DatabaseReady = true
+	request.UseDefaults = []string{"readiness"}
+	if err = h.Deploy(t.Context(), user, "lab", request, source.Client().Transport); err != ErrRequiredVariable {
+		t.Fatal(err)
+	}
+	if err = h.Deploy(t.Context(), state.Identity{Roles: map[string]string{"lab": "operator"}}, "lab", request, source.Client().Transport); err != ErrApproval {
+		t.Fatal(err)
+	}
 	if err = h.SetSecret("owner", "lab", "server", "APP_DB", rand.Text(), false, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +151,11 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	if err = deploy(0, false, 1, 0); err != ErrSchema {
 		t.Fatal("incompatible schema allowed", err)
 	}
-	if err = deploy(0, false, 3, 0); err != nil {
+	if err = h.Deploy(t.Context(), user, "lab", request, source.Client().Transport); err != nil {
 		t.Fatal(err)
+	}
+	if fresh, err := db.Applications("lab"); err != nil || fresh[0].Desired.Health != "/from-package" || fresh[0].Desired.Path != exe {
+		t.Fatal("selected defaults were not applied", err)
 	}
 	check("first")
 	if err = h.Change("owner", "lab", "server", "stop"); err != nil {

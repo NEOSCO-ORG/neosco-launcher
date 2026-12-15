@@ -230,23 +230,24 @@ func (c *Client) Discover(ctx context.Context) ([]Catalog, error) {
 	return catalogs, nil
 }
 
+type Compatibility struct {
+	Standalone bool `json:"standalone"`
+	Parallel   bool `json:"parallel"`
+	Minimum    int  `json:"minimumSchema"`
+	Maximum    int  `json:"maximumSchema"`
+}
 type Artifact struct {
-	Kind          string `json:"kind"`
-	Compatibility struct {
-		Standalone bool `json:"standalone"`
-		Parallel   bool `json:"parallel"`
-		Minimum    int  `json:"minimumSchema"`
-		Maximum    int  `json:"maximumSchema"`
-	} `json:"compatibility"`
-	Component string `json:"component"`
-	Variant   string `json:"variant"`
-	Version   string `json:"version"`
-	OS        string `json:"os"`
-	Arch      string `json:"arch"`
-	Path      string `json:"path"`
-	Size      int64  `json:"size"`
-	SHA       string `json:"sha256"`
-	Source    struct {
+	Kind          string        `json:"kind"`
+	Compatibility Compatibility `json:"compatibility"`
+	Component     string        `json:"component"`
+	Variant       string        `json:"variant"`
+	Version       string        `json:"version"`
+	OS            string        `json:"os"`
+	Arch          string        `json:"arch"`
+	Path          string        `json:"path"`
+	Size          int64         `json:"size"`
+	SHA           string        `json:"sha256"`
+	Source        struct {
 		Ref    string `json:"ref"`
 		Commit string `json:"commit"`
 		ID     string `json:"id"`

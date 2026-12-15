@@ -1299,3 +1299,15 @@ is stopped. The regression test preserves a neighboring field and the parent
 scope. A local helper drill using both revisions opened schema 41, migrated to
 45 and simulated a readiness failure. The schema 41 reader reopened the
 restored snapshot without changing its normal schema version guard.
+
+## Process package review
+
+Global administrators can inspect and explicitly select application defaults
+through the existing deployment endpoint. Inspection shares grant, freshness,
+digest and archive checks with deployment. It discards the download and leaves
+the active route and deployment history unchanged. The optional file is scoped
+to application packages. The launcher update format is unchanged.
+
+The process fixture exercises inspection, missing requirements, permission
+checks, explicit health settings, deployment and retained rollback. A separate
+API test submits all 64 ordinary process variables with JSON escaping.

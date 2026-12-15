@@ -171,7 +171,7 @@ func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	err := s.host.Configure(v.user, env, req.Key, req.Config, req.Create)
 	if errors.Is(err, state.ErrInvalid) {
-		fail(w, 400, "entry", "Keep a package entry argument beginning with {release}/.")
+		fail(w, 400, "entry", "Check the process variable names, values and count. Installed packages also need an argument beginning with {release}/.")
 		return
 	}
 	if err != nil {
@@ -288,11 +288,14 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
-	var req hosting.Approval
+	var req struct {
+		hosting.Approval
+		InspectDefaults bool `json:"inspectDefaults"`
+	}
 	if !decode(w, r, &req) {
 		return
 	}
-	if !v.identity.Global && req.Create {
+	if !v.identity.Global && (req.Create || req.InspectDefaults || len(req.UseDefaults) > 0) {
 		denied(w)
 		return
 	}
@@ -308,22 +311,34 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	operation := "deployment"
-	if req.Rollback != 0 {
+	if req.InspectDefaults {
+		operation = "inspect"
+	} else if req.Rollback != 0 {
 		operation = "rollback"
 	}
 	span := s.observe(operation, env, req.App)
-	err := s.host.Deploy(ctx, v.identity, env, req, s.transport)
+	var defaults *hosting.ApplicationDefaults
+	var err error
+	if req.InspectDefaults {
+		defaults, err = s.host.InspectDefaults(ctx, v.identity, env, req.Approval, s.transport)
+	} else {
+		err = s.host.Deploy(ctx, v.identity, env, req.Approval, s.transport)
+	}
 	span.End(0, err != nil)
 	if err != nil {
 		s.db.RecordOutcome(v.user, "deployment.failed", env+"/"+req.App, state.OutcomeFailure)
 		switch err {
-		case hosting.ErrDowntime, hosting.ErrSchema, state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
+		case hosting.ErrDefaults, hosting.ErrRequiredVariable, hosting.ErrDowntime, hosting.ErrSchema, state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
 			fail(w, 422, "package", err.Error())
 		case hosting.ErrCleanup, hosting.ErrStart, hosting.ErrIdentity, hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
 			appError(w, err)
 		default:
 			sourceError(w, err)
 		}
+		return
+	}
+	if req.InspectDefaults {
+		respond(w, 200, map[string]any{"defaults": defaults})
 		return
 	}
 	w.WriteHeader(204)

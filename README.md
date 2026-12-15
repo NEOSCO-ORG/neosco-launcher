@@ -393,11 +393,41 @@ launcher compares your answer with the publisher's supported range. It does
 not connect to the database or perform migrations. The application itself
 may change data. Check your backup before proceeding.
 
+A process archive can include an optional `neosco-application.json` (up to
+64 KiB) at its root. For example, a standalone application can propose the following settings.
+
+```json
+{
+  "schemaVersion": 1,
+  "path": "/usr/bin/node",
+  "args": ["{release}/server.js", "--port", "{port}"],
+  "workingDir": "",
+  "probe": "http",
+  "health": "/ready",
+  "port": "{port}",
+  "compatibility": {"standalone": true, "parallel": true},
+  "requiredVariables": ["APP_REGION"]
+}
+```
+
+Choose **Inspect package defaults** as a global administrator. Inspection
+verifies and removes a temporary download without installing or starting it.
+Compare the proposed settings with the current ones and select only the fields
+you want to replace. Deployment verifies the pinned package again. Unchecked
+fields keep their current values. Rollback uses the saved launch settings.
+
+Use absolute local paths for a proposed executable or working directory.
+An empty working directory uses the release root. Keep the launcher-assigned
+port via `PORT` or `{port}`. Any declared compatibility must match the index,
+including the inclusive data schema range for a database-backed process.
+Provide required variables through process settings or explicit secret grants.
+The file cannot assign permissions or change the connection.
+
 Overlapping instances require permission in the process settings and both
 releases. Otherwise the launcher requires explicit downtime approval. A failed
 maintenance swap attempts to restart the previous version with current secrets.
-If recovery fails the route stays in maintenance. Use **Start release** or
-**Apply changes** to verify and run a managed package again.
+If recovery fails the route stays in maintenance. Use **Start** for an unchanged installation or
+**Apply changes** to verify a managed package with edited settings.
 
 ## Development checks
 

@@ -27,6 +27,16 @@ export type Compatibility = {
   minimumSchema?: number;
   maximumSchema?: number;
 };
+type Defaults = {
+  path?: string;
+  args?: string[];
+  workingDir?: string;
+  port?: string;
+  probe?: string;
+  health?: string;
+  compatibility?: Compatibility;
+  requiredVariables?: string[];
+};
 type Target = {
   key: string;
   kind: string;
@@ -36,6 +46,9 @@ type Target = {
     release?: Approval;
     args?: string[];
     path: string;
+    workingDir?: string;
+    parallel?: boolean;
+    probe?: string;
     health?: string;
   };
 };
@@ -72,6 +85,59 @@ export function Deployment({
   const processRelease = kind === "process";
   const target = targets.data?.apps.find((a) => a.key === existing);
   const binding = app ? release : target?.desired?.release;
+  const inspect = useMutation({
+    mutationFn: (form: FormData) =>
+      api<{ defaults: Defaults | null }>(
+        base + "/deploy",
+        {
+          ...release,
+          required: binding
+            ? (binding.required ?? [])
+            : form.getAll("required"),
+          app: existing,
+          inspectDefaults: true,
+        },
+        session.csrf,
+      ),
+  });
+  const defaults = inspect.data?.defaults;
+  const fields = defaults
+    ? [
+        ["path", "Executable", target?.desired?.path, defaults.path],
+        [
+          "args",
+          "Arguments",
+          JSON.stringify(target?.desired?.args ?? []),
+          defaults.args && JSON.stringify(defaults.args),
+        ],
+        [
+          "workingDir",
+          "Working directory",
+          target?.desired?.workingDir || "Package root",
+          defaults.workingDir === "" ? "Package root" : defaults.workingDir,
+        ],
+        [
+          "readiness",
+          "Readiness",
+          (target?.desired?.probe || "http") +
+            " " +
+            (target?.desired?.health ?? ""),
+          defaults.probe || defaults.health
+            ? (defaults.probe || "http") + " " + (defaults.health ?? "")
+            : undefined,
+        ],
+        [
+          "parallel",
+          "Parallel instances",
+          target?.desired?.parallel ? "Allow" : "Disable",
+          defaults.compatibility
+            ? defaults.compatibility.parallel
+              ? "Allow"
+              : "Disable"
+            : undefined,
+        ],
+      ]
+    : [];
   const deploy = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -84,6 +150,7 @@ export function Deployment({
           app: existing || form.get("app"),
           create: !existing && !processRelease,
           downtime: form.has("downtime"),
+          useDefaults: form.getAll("useDefaults"),
           databaseReady: form.has("databaseReady"),
           schema: Number(form.get("schema")),
           rollback: rollback ?? 0,
@@ -110,6 +177,7 @@ export function Deployment({
         disabled={deploy.isPending}
         onClick={() => {
           deploy.reset();
+          inspect.reset();
           toggle(true);
           select(app ?? "");
           dialog.current?.showModal();
@@ -161,7 +229,10 @@ export function Deployment({
               <select
                 required={processRelease}
                 value={existing}
-                onChange={(e) => select(e.target.value)}
+                onChange={(e) => {
+                  inspect.reset();
+                  select(e.target.value);
+                }}
               >
                 <option value="">
                   {processRelease ? "Select a configured process" : "New site"}
@@ -171,10 +242,6 @@ export function Deployment({
                     const r = a.desired?.release;
                     return (
                       a.kind === kind &&
-                      (!processRelease ||
-                        a.desired?.args?.some((arg) =>
-                          arg.startsWith("{release}/"),
-                        )) &&
                       (!r ||
                         (r.source === release.source &&
                           r.repository === release.repository &&
@@ -228,6 +295,61 @@ export function Deployment({
                     {target?.desired?.path} {target?.desired?.args?.join(" ")}
                   </code>
                   <p>Readiness path · {target?.desired?.health}</p>
+                  {session.global && !rollback && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={inspect.isPending || deploy.isPending}
+                        onClick={(event) => {
+                          const form = event.currentTarget.form;
+                          if (form) inspect.mutate(new FormData(form));
+                        }}
+                      >
+                        {inspect.isPending
+                          ? "Verifying package…"
+                          : "Inspect package defaults"}
+                      </button>
+                      <Feedback error={inspect.error} />
+                      {defaults === null && (
+                        <p>This package has no application defaults.</p>
+                      )}
+                      {defaults && (
+                        <fieldset>
+                          <legend>Use selected package settings</legend>
+                          <p className="hint">
+                            Unchecked settings keep the current values. Verify
+                            the program and arguments before deploying.
+                          </p>
+                          {fields.map(
+                            ([key, label, current, next]) =>
+                              next !== undefined && (
+                                <label key={key}>
+                                  <span>
+                                    <input
+                                      type="checkbox"
+                                      name="useDefaults"
+                                      value={key}
+                                    />{" "}
+                                    {label}
+                                  </span>
+                                  <code>Current · {current}</code>
+                                  <code>Package · {next}</code>
+                                </label>
+                              ),
+                          )}
+                          {defaults.port && (
+                            <p>Port · assigned by the launcher</p>
+                          )}
+                          {defaults.requiredVariables?.length ? (
+                            <p>
+                              Required variables ·{" "}
+                              {defaults.requiredVariables.join(", ")}
+                            </p>
+                          ) : null}
+                        </fieldset>
+                      )}
+                    </>
+                  )}
                   {!compatibility?.standalone && (
                     <>
                       <label>
@@ -260,7 +382,9 @@ export function Deployment({
                     </>
                   )}
                   {target?.running &&
-                    (!target.parallel || !compatibility?.parallel) && (
+                    (!target.parallel ||
+                      !compatibility?.parallel ||
+                      !!defaults) && (
                       <label className="toggle">
                         <input type="checkbox" name="downtime" />
                         Allow downtime if this update needs a maintenance swap
@@ -300,7 +424,11 @@ export function Deployment({
           <Feedback error={deploy.error ?? targets.error} />
           <button
             className="primary"
-            disabled={deploy.isPending || (processRelease && !target)}
+            disabled={
+              deploy.isPending ||
+              inspect.isPending ||
+              (processRelease && !target)
+            }
           >
             {deploy.isPending
               ? "Verifying package…"

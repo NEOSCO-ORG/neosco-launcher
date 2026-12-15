@@ -262,6 +262,8 @@ func TestApplicationPermissions(t *testing.T) {
 		request(t, s, "environments/hidden/apps", "", c, csrf, 403)
 		request(t, s, "environments/hidden/deploy", "{}", c, csrf, 403)
 		request(t, s, "environments/lab/deploy", `{"app":"site","create":true}`, c, csrf, 403)
+		request(t, s, "environments/lab/deploy", `{"app":"site","inspectDefaults":true}`, c, csrf, 403)
+		request(t, s, "environments/lab/deploy", `{"app":"site","useDefaults":["args"]}`, c, csrf, 403)
 		if role == "viewer" {
 			request(t, s, "environments/lab/deploy", `{"app":"site"}`, c, csrf, 403)
 		}
@@ -368,4 +370,29 @@ func TestSharedPermissions(t *testing.T) {
 			t.Fatal("shared value disclosed")
 		}
 	}
+}
+
+func TestFullProcessVariableRequest(t *testing.T) {
+	s, code := newServer(t)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	owner, token := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, token, 201)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables := make(map[string]string)
+	for i := 0; i < 64; i++ {
+		variables[fmt.Sprintf("VALUE%d", i)] = strings.Repeat("<", 4096)
+	}
+	config := state.Config{Kind: "process", Path: exe, Probe: "process", Variables: variables}
+	body, err := json.Marshal(map[string]any{"key": "worker", "create": true, "config": config})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "environments/lab/apps", string(body), owner, token, 204)
 }

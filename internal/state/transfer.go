@@ -230,7 +230,7 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 			seen := map[string]bool{}
 			for _, name := range fields {
 				isConnection := app == "" || app == "@database"
-				if seen[name] || isConnection && !portableKey.MatchString(name) || !isConnection && !validVariable(name) {
+				if seen[name] || isConnection && !portableKey.MatchString(name) || !isConnection && !ValidVariable(name) {
 					return ErrInvalid
 				}
 				seen[name] = true

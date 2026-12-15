@@ -72,10 +72,11 @@ See the [operator workflow](../README.md#deploy-a-process-package).
 
 ## Configuration and runtimes
 
-Artifact metadata supplies defaults for runtime, command, arguments, health
-checks, parallel support and required variable names. Display changes before an
-update. Replace inherited defaults and preserve explicit overrides. Missing
-requirements block deployment. New permissions require administrator intervention.
+A process archive may include `neosco-application.json` at the root. The
+administrator can compare the verified defaults with current settings and
+select individual replacements. Unselected fields stay unchanged. Missing
+variables or conflicting compatibility declarations block deployment. Secret
+grants and database setup remain separate administrator actions.
 
 Discover installed Java and Node.js runtimes. Support custom executable paths.
 Offer explicit, integrity-verified downloads from official distributions.

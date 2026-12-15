@@ -62,7 +62,7 @@ type SharedChange struct {
 }
 
 func (s *Store) SaveShared(actor string, c SharedChange) error {
-	if !validVariable(c.Name) || strings.ContainsAny(c.Value, "\r\n\x00") || c.Clear && (c.Value != "" || len(c.Environments) > 0) {
+	if !ValidVariable(c.Name) || strings.ContainsAny(c.Value, "\r\n\x00") || c.Clear && (c.Value != "" || len(c.Environments) > 0) {
 		return ErrInvalid
 	}
 	s.vault.RLock()
@@ -146,7 +146,7 @@ func (s *Store) SaveShared(actor string, c SharedChange) error {
 }
 
 func (s *Store) GrantShared(actor, env, app, name string, clear bool) error {
-	if !validVariable(name) {
+	if !ValidVariable(name) {
 		return ErrInvalid
 	}
 	action := "shared.grant"

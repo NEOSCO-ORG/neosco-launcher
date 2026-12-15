@@ -3035,6 +3035,19 @@
                     "type": "boolean",
                     "description": "Allow a maintenance swap if parallel operation is unsafe."
                   },
+                  "inspectDefaults": {
+                    "type": "boolean",
+                    "description": "Global administrators only. Verify and inspect the process archive without publishing a deployment."
+                  },
+                  "useDefaults": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "enum": ["path", "args", "workingDir", "readiness", "parallel"]
+                    },
+                    "description": "Apply only the listed fields from the verified application package. Requires a global administrator and a forward deployment."
+                  },
                   "databaseReady": {
                     "type": "boolean",
                     "description": "Operator verified the target connection and data schema."
@@ -3059,8 +3072,23 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Inspection only. Returns defaults or null for a package without a defaults file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "defaults": {
+                      "type": ["object", "null"]
+                    }
+                  }
+                }
+              }
+            }
+          },
           "204": {
-            "description": "Success"
+            "description": "Deployment succeeded"
           },
           "default": {
             "$ref": "#/components/responses/Error"
