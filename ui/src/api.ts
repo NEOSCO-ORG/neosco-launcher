@@ -21,6 +21,8 @@ export type Overview = {
   address: string;
   publicAddress?: string;
   schema: number;
+  firstPort: number;
+  lastPort: number;
   blockSize: number;
   environments: Environment[];
 };

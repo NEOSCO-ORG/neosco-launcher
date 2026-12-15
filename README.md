@@ -40,8 +40,17 @@ The default state location is `neosco-launcher/v1` inside the OS user
 configuration directory. To use a different location, supply the same
 `--data-dir` after each command or set `NEOSCO_DATA_DIR` in both terminals.
 Use a dedicated owner-only directory. Set `NEOSCO_ADMIN_PORT` to choose a
-preferred port from 20000 through 20015 on first run. The launcher tries
-other ports in that block if needed. Use the address it prints.
+preferred port in the management block on first run (default 20000 through
+20015). The launcher tries other ports in that block if needed. Use the address
+it prints.
+
+Before creating a data directory, set `NEOSCO_PORT_START` (default 20000),
+`NEOSCO_PORT_END` (inclusive, default 29999) and `NEOSCO_BLOCK_SIZE` (default
+16) to customize reservations. Choose a range within 1024–65535 with at least
+two complete blocks. The first block belongs to management. Each environment
+gets a complete block and any incomplete tail stays reserved. Avoid overlap
+with other listeners and the system's temporary ports. The settings persist.
+Changing the variables on restart or upgrade leaves existing assignments intact.
 
 ## Run the desktop shell
 
@@ -148,7 +157,7 @@ history, grants, credentials or installed packages transfer.
    immediately. Use a different directory to prepare changes in isolation.
 
 The application listener defaults to `127.0.0.1:8080`. Set `NEOSCO_PUBLIC_PORT`
-to override it or use `0` for an available port. Keep ports 20000–29999 free
+to override it or use `0` for an available port. Keep the reserved range free
 for launcher use. When the application
 port is occupied the launcher requests a free loopback port for the session.
 Check **Applications** for the current address.
@@ -167,7 +176,7 @@ a default handles an unmatched path within the selected environment.
 Unrecognized hosts return 404. No default is assigned automatically.
 
 To give an application a separate loopback address, enter a **Dedicated port**
-in **Route**. Choose 1024–65535 outside 20000–29999. This additional listener
+in **Route**. Choose 1024–65535 outside the reserved range. This additional listener
 serves only that application at `/` and follows its active version and maintenance
 state. The shared address remains available. If the port is occupied at restart,
 the console reports it as unavailable. Free it and save the route again, or
@@ -681,7 +690,7 @@ saved position. A reply can be lost after an action succeeds. Check incident
 state in the console before retrying.
 
 For webhook delivery, set `NEOSCO_TELEGRAM_WEBHOOK_PORT` to an unused port
-outside 20000–29999 and `NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE` to a private file
+outside the reserved range and `NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE` to a private file
 containing a random Telegram webhook secret. Restart the launcher. This replaces
 polling with a separate loopback listener. Forward only `POST /telegram` to this
 listener through your HTTPS reverse proxy. Register the public URL using
@@ -1087,7 +1096,7 @@ The primary hostname is also used with an explicit incoming port when present.
 ### Move an environment port block
 
 A global administrator can choose **Move block** on an environment and select
-a free reserved block from 20016–29984 in steps of 16. The environment must
+a free block (by default 20016–29984 in steps of 16). The environment must
 have no active, stopping or pending-process applications; otherwise the move
 returns a conflict. Moving reassigns existing application ports into the new
 block while preserving their relative order. Public aliases, dedicated ports,

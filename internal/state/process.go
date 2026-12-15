@@ -91,7 +91,7 @@ func (s *Store) FreePorts(env string) ([]int, error) {
 		used[p] = true
 	}
 	var ports []int
-	for p := base; p < base+BlockSize; p++ {
+	for p := base; p < base+s.ports.Size; p++ {
 		if !used[p] {
 			ports = append(ports, p)
 		}

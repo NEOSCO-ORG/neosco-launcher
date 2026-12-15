@@ -199,17 +199,17 @@ func TestWebhookConfiguration(t *testing.T) {
 	for _, name := range []string{"NEOSCO_TELEGRAM_WEBHOOK_PORT", "NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE", "NEOSCO_TELEGRAM_DASHBOARD_URL"} {
 		t.Setenv(name, "")
 	}
-	receiver, err := OpenTelegram()
+	receiver, err := OpenTelegram(state.DefaultPortPlan())
 	if err != nil || receiver.Webhook() || receiver.listener != nil {
 		t.Fatal("unexpected listener", err)
 	}
 	t.Setenv("NEOSCO_TELEGRAM_DASHBOARD_URL", "https://example.test/dashboard?query=private")
-	if _, err = OpenTelegram(); err == nil {
+	if _, err = OpenTelegram(state.DefaultPortPlan()); err == nil {
 		t.Fatal("dashboard with query accepted")
 	}
 	t.Setenv("NEOSCO_TELEGRAM_DASHBOARD_URL", "https://example.test/dashboard")
 	t.Setenv("NEOSCO_TELEGRAM_WEBHOOK_PORT", "20005")
-	if _, err = OpenTelegram(); err == nil {
+	if _, err = OpenTelegram(state.DefaultPortPlan()); err == nil {
 		t.Fatal("partial settings accepted")
 	}
 	file := filepath.Join(t.TempDir(), "secret")
@@ -217,7 +217,7 @@ func TestWebhookConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("NEOSCO_TELEGRAM_WEBHOOK_SECRET_FILE", file)
-	if _, err = OpenTelegram(); err == nil {
+	if _, err = OpenTelegram(state.DefaultPortPlan()); err == nil {
 		t.Fatal("reserved port accepted")
 	}
 	for i := 0; i < 10; i++ {
@@ -231,7 +231,7 @@ func TestWebhookConfiguration(t *testing.T) {
 			continue
 		}
 		t.Setenv("NEOSCO_TELEGRAM_WEBHOOK_PORT", strconv.Itoa(port))
-		receiver, err = OpenTelegram()
+		receiver, err = OpenTelegram(state.DefaultPortPlan())
 		if err != nil {
 			continue
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"golang.org/x/net/netutil"
 	"log/slog"
 	"net"
@@ -15,14 +16,29 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 )
 
-func publicListener(value string, fallback bool) (net.Listener, error) {
+// Automatic allocation can overlap a custom range, including on fallback.
+func listenOutside(plan state.PortPlan, addr string) (net.Listener, error) {
+	for range 32 {
+		l, err := net.Listen("tcp4", addr)
+		if err != nil {
+			return nil, err
+		}
+		if !plan.Reserved(l.Addr().(*net.TCPAddr).Port) {
+			return l, nil
+		}
+		l.Close()
+	}
+	return nil, errors.New("no automatic listener port available outside the launcher port range")
+}
+
+func publicListener(plan state.PortPlan, value string, fallback bool) (net.Listener, error) {
 	port, err := strconv.Atoi(value)
-	if err != nil || port < 0 || port > 65535 || port >= 20000 && port < 30000 {
+	if err != nil || port < 0 || port > 65535 || plan.Reserved(port) {
 		return nil, errors.New("choose a public port outside the launcher port range")
 	}
-	l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	l, err := listenOutside(plan, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil && fallback && addressInUse(err) {
-		l, err = net.Listen("tcp4", "127.0.0.1:0")
+		l, err = listenOutside(plan, "127.0.0.1:0")
 		if err == nil {
 			slog.Warn("public.port-fallback", "address", l.Addr().String())
 		}
@@ -83,7 +99,7 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 	if publicPort == "" {
 		publicPort = "8080"
 	}
-	l, err := publicListener(publicPort, true)
+	l, err := publicListener(h.Ports(), publicPort, true)
 	if err != nil {
 		slog.Error("public.listener-unavailable", "reason", "Check NEOSCO_PUBLIC_PORT.")
 		return cancel
@@ -92,7 +108,7 @@ func startPublic(ctx context.Context, dir string, h *hosting.Host) func() {
 	stop := runListener(l, h, h.TLS)
 	var redirect func()
 	if port := os.Getenv("NEOSCO_REDIRECT_PORT"); port != "" && h.TLS != nil {
-		plain, err := publicListener(port, false)
+		plain, err := publicListener(h.Ports(), port, false)
 		if err != nil {
 			slog.Error("public.redirect-unavailable", "reason", "Check NEOSCO_REDIRECT_PORT.")
 		} else {

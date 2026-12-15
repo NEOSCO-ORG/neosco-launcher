@@ -4,7 +4,7 @@
 
 The first local setup workflow is implemented. The engine serves the embedded
 React console over IPv4 loopback only. It creates the first global administrator,
-persists environments and reserves blocks of 16 ports in SQLite. The first
+persists environments and reserves port blocks in SQLite. By default the first
 environment receives 20016–20031. Reservations are logical allocations. No
 application listener or process starts when an environment is created.
 
@@ -901,8 +901,12 @@ primary-domain access, state round trips and the console route editor.
 
 ## Environment port-block moves
 
-POST `environments/{key}/block` accepts a block start from 20016 through 29984
-in steps of 16 and requires a global administrator. The transaction rejects
+POST `environments/{key}/block` requires a global administrator and
+accepts one free block after the management block. Schema 45 persists the
+inclusive range and block size. Overview publishes `firstPort`, `lastPort` and
+`blockSize`. Existing data directories keep the original 20000–29999 range,
+16-port blocks and their configured administration port. New directories can
+seed the range before setup as described in the README. The transaction rejects
 invalid or already-assigned blocks, active or stopping applications, non-zero
 process state and pending process cleanup. Existing application port
 assignments are renumbered into the new block in order, the environment row is
@@ -1293,5 +1297,5 @@ inferred from the local checks.
 The reset-override CLI repairs a single scoped traffic field while the launcher
 is stopped. The regression test preserves a neighboring field and the parent
 scope. A local helper drill using both revisions opened schema 41, migrated to
-44 and simulated a readiness failure. The schema 41 reader reopened the
+45 and simulated a readiness failure. The schema 41 reader reopened the
 restored snapshot without changing its normal schema version guard.

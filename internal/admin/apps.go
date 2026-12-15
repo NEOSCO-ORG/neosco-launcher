@@ -338,7 +338,13 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, v session) {
 	if err := s.host.UpdateRoute(v.user, route); err != nil {
 		switch err {
 		case hosting.ErrPort:
-			fail(w, 409, "port", err.Error())
+			message := "Port is in use or unavailable. Choose another free loopback port."
+			if s.db.Ports().Reserved(route.Port) {
+				message = "Port is reserved for management or environment blocks. Choose a port outside the configured range."
+			} else if route.Port < 1024 || route.Port > 65535 {
+				message = "Choose an application port from 1024 to 65535."
+			}
+			fail(w, 409, "port", message)
 		case state.ErrRoute:
 			fail(w, 409, "route", "Choose a unique alias and hostname. Clear the previous default before assigning a new one.")
 		case hosting.ErrConfiguration:
@@ -410,7 +416,7 @@ func (s *Server) moveEnvironmentBlock(w http.ResponseWriter, r *http.Request, v 
 	case err == nil:
 		w.WriteHeader(204)
 	case errors.Is(err, state.ErrInvalid), errors.Is(err, state.ErrPortBlock):
-		fail(w, 409, "port", "Choose a free port-block start between 20016 and 29984 in steps of 16.")
+		fail(w, 409, "port", "Choose an unassigned, aligned block inside the configured range after the management block.")
 	case errors.Is(err, state.ErrActive):
 		fail(w, 409, "transition", "Stop all applications in the environment before moving its port block.")
 	case errors.Is(err, state.ErrMissing):

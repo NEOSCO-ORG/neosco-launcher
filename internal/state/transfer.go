@@ -222,7 +222,7 @@ func (s *Store) Import(actor string, p Portable) (Environment, error) {
 	}
 	err := s.change(actor, "environment.import", p.Key, func(tx *sql.Tx) error {
 		var err error
-		e, err = reserveEnvironment(tx, Environment{Key: p.Key, Name: p.Name, Group: p.Group, StableOnly: p.StableOnly})
+		e, err = s.reserveEnvironment(tx, Environment{Key: p.Key, Name: p.Name, Group: p.Group, StableOnly: p.StableOnly})
 		if err != nil {
 			return err
 		}

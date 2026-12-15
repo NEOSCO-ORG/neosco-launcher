@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,7 +21,7 @@ import (
 
 func TestBlockZeroOnly(t *testing.T) {
 	var tried []string
-	_, err := listen(20015, func(network, addr string) (net.Listener, error) {
+	_, err := listen(state.DefaultPortPlan(), 20015, func(network, addr string) (net.Listener, error) {
 		tried = append(tried, addr)
 		return nil, syscall.EADDRINUSE
 	})
@@ -158,7 +159,7 @@ func TestServeRestart(t *testing.T) {
 }
 
 func TestPublicFallbackAndNoDowngrade(t *testing.T) {
-	occupied, err := publicListener("0", false)
+	occupied, err := publicListener(state.DefaultPortPlan(), "0", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func TestPublicFallbackAndNoDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fallback, err := publicListener(port, true)
+	fallback, err := publicListener(state.DefaultPortPlan(), port, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,5 +180,25 @@ func TestPublicFallbackAndNoDowngrade(t *testing.T) {
 	defer stop()
 	if host.Address != "" {
 		t.Fatal("TLS failure exposed plaintext listener")
+	}
+}
+
+func TestCustomManagementBlock(t *testing.T) {
+	plan := state.PortPlan{First: 31000, Last: 31009, Size: 3}
+	var tried []string
+	_, err := listen(plan, 31002, func(network, addr string) (net.Listener, error) {
+		tried = append(tried, addr)
+		return nil, syscall.EADDRINUSE
+	})
+	if err == nil || strings.Join(tried, ",") != "127.0.0.1:31002,127.0.0.1:31000,127.0.0.1:31001" {
+		t.Fatal(tried, err)
+	}
+	if l, err := publicListener(plan, "31009", true); err == nil {
+		l.Close()
+		t.Fatal("public listener in reserved range")
+	}
+	t.Setenv("NEOSCO_RELAY_PORT", "31003")
+	if _, _, err := relayAddress(plan); err == nil {
+		t.Fatal("relay in reserved range")
 	}
 }

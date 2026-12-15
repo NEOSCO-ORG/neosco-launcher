@@ -12,7 +12,9 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
-var ErrPort = errors.New("choose an available application port from 1024 to 65535 outside the reserved range 20000–29999")
+var ErrPort = errors.New("choose an available application port from 1024 to 65535 outside the reserved range")
+
+func (h *Host) Ports() state.PortPlan { return h.db.Ports() }
 
 // Bind first so an occupied replacement can never displace a working route.
 func (h *Host) replaceRoute(actor string, r state.Route) error {
@@ -47,7 +49,7 @@ func (h *Host) replaceRoute(actor string, r state.Route) error {
 }
 
 func (h *Host) bindPort(r state.Route) (net.Listener, error) {
-	if h.Address == "" || r.App == "" || r.Port < 1024 || r.Port > 65535 || r.Port >= 20000 && r.Port < 30000 || h.dedicated[r.Port] != nil {
+	if h.Address == "" || r.App == "" || r.Port < 1024 || r.Port > 65535 || h.Ports().Reserved(r.Port) || h.dedicated[r.Port] != nil {
 		return nil, ErrPort
 	}
 	l, err := net.Listen("tcp4", target(r.Port))

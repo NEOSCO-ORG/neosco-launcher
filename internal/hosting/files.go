@@ -11,7 +11,7 @@ import (
 
 // Never follow an unexpected link out of the state directory during cleanup.
 func (h *Host) clearSlot(port int) error {
-	if port < state.FirstPort+state.BlockSize || port >= 30000 {
+	if !h.db.Ports().ProcessPort(port) {
 		return ErrConfiguration
 	}
 	root, err := os.OpenRoot(h.db.DataDir())

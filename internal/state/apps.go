@@ -262,8 +262,8 @@ func insertApp(tx *sql.Tx, env, key, data string) error {
 	if conflict {
 		return ErrDuplicate
 	}
-	var base int
-	err := tx.QueryRow("SELECT port FROM environments WHERE key=?", env).Scan(&base)
+	var base, size int
+	err := tx.QueryRow("SELECT port,block_size FROM environments CROSS JOIN settings WHERE key=?", env).Scan(&base, &size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrMissing
 	}
@@ -277,7 +277,7 @@ func insertApp(tx *sql.Tx, env, key, data string) error {
 	var reservation any
 	if cfg.Kind == "process" {
 		port := base
-		for ; port < base+BlockSize; port++ {
+		for ; port < base+size; port++ {
 			var used bool
 			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM applications WHERE port=? OR active_port=? UNION ALL SELECT 1 FROM process_cleanup WHERE port=?)", port, port, port).Scan(&used); err != nil {
 				return err
@@ -286,7 +286,7 @@ func insertApp(tx *sql.Tx, env, key, data string) error {
 				break
 			}
 		}
-		if port == base+BlockSize {
+		if port == base+size {
 			return ErrNoPorts
 		}
 		reservation = port

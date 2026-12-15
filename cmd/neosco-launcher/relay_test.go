@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"net"
 	"net/http"
 	"os"
@@ -14,21 +15,21 @@ import (
 
 func TestRelayAddressConfiguration(t *testing.T) {
 	t.Setenv("NEOSCO_RELAY_PORT", "")
-	if _, enabled, err := relayAddress(); enabled || err != nil {
+	if _, enabled, err := relayAddress(state.DefaultPortPlan()); enabled || err != nil {
 		t.Fatal("relay listener enabled by default")
 	}
 	t.Setenv("NEOSCO_RELAY_PORT", "9443")
 	t.Setenv("NEOSCO_RELAY_ADDR", "")
-	if addr, enabled, err := relayAddress(); !enabled || err != nil || addr != "127.0.0.1:9443" {
+	if addr, enabled, err := relayAddress(state.DefaultPortPlan()); !enabled || err != nil || addr != "127.0.0.1:9443" {
 		t.Fatal("default relay address", addr, enabled, err)
 	}
 	t.Setenv("NEOSCO_RELAY_ADDR", "0.0.0.0")
-	if addr, enabled, err := relayAddress(); !enabled || err != nil || addr != "0.0.0.0:9443" {
+	if addr, enabled, err := relayAddress(state.DefaultPortPlan()); !enabled || err != nil || addr != "0.0.0.0:9443" {
 		t.Fatal("explicit relay bind", addr, enabled, err)
 	}
 	for _, bad := range []string{"bad", "-1", "70000", "20005"} {
 		t.Setenv("NEOSCO_RELAY_PORT", bad)
-		if _, enabled, err := relayAddress(); !enabled || err == nil {
+		if _, enabled, err := relayAddress(state.DefaultPortPlan()); !enabled || err == nil {
 			t.Fatal("invalid relay port accepted", bad)
 		}
 	}

@@ -169,8 +169,8 @@ function NewEnvironment({
                 />
               </label>
               <p className="hint">
-                Use a lowercase key starting with a letter. A block of 16 ports
-                will be reserved for this environment.
+                Use a lowercase key starting with a letter. A port block will be
+                reserved for this environment.
               </p>
             </>
           )}
@@ -278,19 +278,23 @@ function DeleteEnvironment({
 function MoveBlock({
   env,
   environments,
+  firstPort,
+  lastPort,
   blockSize,
   csrf,
 }: {
   env: Overview["environments"][number];
   environments: Overview["environments"];
+  firstPort: number;
+  lastPort: number;
   blockSize: number;
   csrf: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const blocks: number[] = [];
   for (
-    let port = 20000 + blockSize;
-    port + blockSize <= 30000;
+    let port = firstPort + blockSize;
+    port + blockSize - 1 <= lastPort;
     port += blockSize
   ) {
     if (!environments.some((item) => item.port === port)) blocks.push(port);
@@ -552,6 +556,7 @@ export function Workspace({ session }: { session: Session }) {
                     "Admin listener": data.address,
                     "Public listener": data.publicAddress || "Unavailable",
                     Database: "SQLite · schema " + data.schema,
+                    "Reserved ports": data.firstPort + "–" + data.lastPort,
                     "Environment port block": data.blockSize + " ports",
                     "Signed in as": session.username,
                   }).map(([k, v]) => (
@@ -630,6 +635,8 @@ export function Workspace({ session }: { session: Session }) {
                                 <MoveBlock
                                   env={e}
                                   environments={data.environments}
+                                  firstPort={data.firstPort}
+                                  lastPort={data.lastPort}
                                   blockSize={data.blockSize}
                                   csrf={session.csrf}
                                 />

@@ -399,6 +399,12 @@
                     "schema": {
                       "type": "integer"
                     },
+                    "firstPort": {
+                      "type": "integer"
+                    },
+                    "lastPort": {
+                      "type": "integer"
+                    },
                     "blockSize": {
                       "type": "integer"
                     },
@@ -2305,9 +2311,9 @@
                 "properties": {
                   "port": {
                     "type": "integer",
-                    "minimum": 20016,
-                    "maximum": 29984,
-                    "description": "Port block start in steps of 16. Active applications block the move."
+                    "minimum": 1025,
+                    "maximum": 65535,
+                    "description": "Use firstPort plus a positive multiple of blockSize, leaving a full block through lastPort. Active applications block the move."
                   }
                 }
               }
@@ -6933,7 +6939,7 @@
           },
           "port": {
             "type": "integer",
-            "description": "Application-only dedicated loopback port. Use zero to remove it. Ports 20000–29999 are reserved.",
+            "description": "Application-only dedicated loopback port. Use zero to remove it. The configured firstPort through lastPort range is reserved.",
             "minimum": 0,
             "maximum": 65535
           },

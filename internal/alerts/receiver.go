@@ -24,7 +24,7 @@ type Telegram struct {
 	secret, dashboard string
 }
 
-func OpenTelegram() (Telegram, error) {
+func OpenTelegram(plan state.PortPlan) (Telegram, error) {
 	var t Telegram
 	t.dashboard = os.Getenv("NEOSCO_TELEGRAM_DASHBOARD_URL")
 	if t.dashboard != "" {
@@ -38,7 +38,7 @@ func OpenTelegram() (Telegram, error) {
 		return t, nil
 	}
 	n, err := strconv.Atoi(port)
-	if err != nil || n < 1024 || n > 65535 || n >= 20000 && n < 30000 || file == "" {
+	if err != nil || n < 1024 || n > 65535 || plan.Reserved(n) || file == "" {
 		return Telegram{}, errors.New("configure the Telegram webhook port outside the reserved range and supply a secret file")
 	}
 	f, err := os.Open(file)

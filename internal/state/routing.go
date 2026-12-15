@@ -35,6 +35,9 @@ func (s *Store) Routes() ([]Route, error) {
 var ErrRoute = errors.New("public alias, domain or default is in use")
 
 func (s *Store) SetRoute(actor string, r Route) error {
+	if s.ports.Reserved(r.Port) {
+		return ErrInvalid
+	}
 	if r.Canonical == "" {
 		r.Canonical = "off"
 	}

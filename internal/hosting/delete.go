@@ -138,7 +138,7 @@ func (h *Host) deleteApplicationLocked(actor, env, key string) error {
 		ports[original.Process.Port] = true
 	}
 	for port := range ports {
-		if port >= state.FirstPort+state.BlockSize && port < 30000 {
+		if h.db.Ports().ProcessPort(port) {
 			if err = h.clearSlot(port); err != nil {
 				h.db.RecordOutcome("launcher", "deployment.cleanup-failed", env+"/"+key, state.OutcomeFailure)
 			}

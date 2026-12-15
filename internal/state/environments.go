@@ -68,7 +68,7 @@ func (s *Store) DeleteEnvironment(actor, env string) error {
 // MoveEnvironment changes the reserved port block only while no application
 // or pending process in the environment is active.
 func (s *Store) MoveEnvironment(actor, key string, port int) error {
-	if port < FirstPort+BlockSize || port > 30000-BlockSize || (port-FirstPort)%BlockSize != 0 {
+	if !s.ports.blockStart(port) {
 		return ErrPortBlock
 	}
 	tx, err := s.db.Begin()
@@ -117,7 +117,7 @@ func (s *Store) MoveEnvironment(actor, key string, port int) error {
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if len(apps) > BlockSize {
+	if len(apps) > s.ports.Size {
 		return ErrNoPorts
 	}
 	if _, err = tx.Exec("UPDATE environments SET port=? WHERE key=?", port, key); err != nil {

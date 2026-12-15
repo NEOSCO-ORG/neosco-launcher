@@ -174,8 +174,8 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
               </label>
               <p className="hint">
                 Serve this application at the root of a separate loopback
-                address. Ports 20000–29999 are reserved. Clear the field to
-                remove this listener.
+                address. Use a port outside the reserved range. Clear the field
+                to remove this listener.
               </p>
             </>
           )}

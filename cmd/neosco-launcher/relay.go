@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"log/slog"
 	"net"
 	"os"
@@ -14,13 +15,13 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 )
 
-func relayAddress() (string, bool, error) {
+func relayAddress(plan state.PortPlan) (string, bool, error) {
 	raw := strings.TrimSpace(os.Getenv("NEOSCO_RELAY_PORT"))
 	if raw == "" {
 		return "", false, nil
 	}
 	port, err := strconv.Atoi(raw)
-	if err != nil || port < 0 || port > 65535 || port >= 20000 && port < 30000 {
+	if err != nil || port < 0 || port > 65535 || plan.Reserved(port) {
 		return "", true, errors.New("choose NEOSCO_RELAY_PORT from 0 to 65535 outside the launcher port range")
 	}
 	host := strings.TrimSpace(os.Getenv("NEOSCO_RELAY_ADDR"))
@@ -33,8 +34,8 @@ func relayAddress() (string, bool, error) {
 // startRelay opens the opt-in linked-launcher relay listener. HTTPS is used
 // by default; plain HTTP requires the explicit NEOSCO_RELAY_TLS=off and
 // NEOSCO_RELAY_ALLOW_HTTP=1 exception.
-func startRelay(ctx context.Context, dir string, handler *admin.Server) func() {
-	addr, enabled, err := relayAddress()
+func startRelay(ctx context.Context, dir string, handler *admin.Server, plan state.PortPlan) func() {
+	addr, enabled, err := relayAddress(plan)
 	if !enabled {
 		return func() {}
 	}
@@ -60,7 +61,7 @@ func startRelay(ctx context.Context, dir string, handler *admin.Server) func() {
 		slog.Error("relay.configuration-failed", "reason", "Set NEOSCO_RELAY_TLS to on or off.")
 		return func() {}
 	}
-	listener, err := net.Listen("tcp4", addr)
+	listener, err := listenOutside(plan, addr)
 	if err != nil {
 		slog.Error("relay.listener-unavailable", "error", err.Error())
 		return func() {}

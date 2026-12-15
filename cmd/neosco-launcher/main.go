@@ -229,9 +229,9 @@ func (rt discovery) publish(path string) error {
 	return os.Rename(f.Name(), path)
 }
 
-func listen(preferred int, bind func(string, string) (net.Listener, error)) (net.Listener, error) {
-	for i := 0; i < state.BlockSize; i++ {
-		port := state.FirstPort + (preferred-state.FirstPort+i)%state.BlockSize
+func listen(plan state.PortPlan, preferred int, bind func(string, string) (net.Listener, error)) (net.Listener, error) {
+	for i := 0; i < plan.Size; i++ {
+		port := plan.First + (preferred-plan.First+i)%plan.Size
 		l, err := bind("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err == nil {
 			return l, nil
@@ -268,7 +268,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	l, err := listen(preferred, net.Listen)
+	l, err := listen(db.Ports(), preferred, net.Listen)
 	if err != nil {
 		slog.Error("launcher.startup-failed", "stage", "admin-listener", "error", err.Error())
 		return err
@@ -294,7 +294,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	receiver, err := alerts.OpenTelegram()
+	receiver, err := alerts.OpenTelegram(db.Ports())
 	if err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	host.RestorePorts()
 	defer host.ClosePorts()
 	handler.WithHost(host)
-	stopRelay := startRelay(runCtx, dir, handler)
+	stopRelay := startRelay(runCtx, dir, handler, db.Ports())
 	defer stopRelay()
 	jobs, cancelJobs := context.WithCancel(runCtx)
 	jobsDone := make(chan struct{})

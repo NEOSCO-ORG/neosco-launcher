@@ -414,7 +414,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, v session) {
 	if s.host != nil {
 		publicAddress = s.host.Address
 	}
-	respond(w, 200, map[string]any{"environments": visible, "blockSize": state.BlockSize, "schema": state.SchemaVersion, "address": s.addr, "publicAddress": publicAddress})
+	respond(w, 200, map[string]any{"environments": visible, "blockSize": s.db.Ports().Size, "firstPort": s.db.Ports().First, "lastPort": s.db.Ports().Last, "schema": state.SchemaVersion, "address": s.addr, "publicAddress": publicAddress})
 }
 
 var envPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)

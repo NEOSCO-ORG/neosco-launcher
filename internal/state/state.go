@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 
 	"github.com/gofrs/flock"
 	_ "modernc.org/sqlite"
@@ -19,10 +18,11 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 44
+	SchemaVersion = 45
 )
 
 type Store struct {
+	ports PortPlan
 	vault vault
 	db    *sql.DB
 	lock  *flock.Flock
@@ -102,58 +102,53 @@ func (s *Store) initialize(fresh bool, seed string) error {
 	if !fresh && (id != applicationID || version < 1 || version > SchemaVersion) {
 		return errors.New("unrecognized state.db or unsupported schema, choose another data directory")
 	}
-	if fresh {
-		port := FirstPort
-		if seed != "" {
-			n, err := strconv.Atoi(seed)
-			if err != nil || n < FirstPort || n >= FirstPort+BlockSize {
-				return fmt.Errorf("NEOSCO_ADMIN_PORT must be within %d–%d", FirstPort, FirstPort+BlockSize-1)
-			}
-			port = n
-		}
-		tx, err := s.db.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err = tx.Exec(schema); err != nil {
-			return err
-		}
-		if _, err = tx.Exec("INSERT INTO settings(id,admin_port) VALUES(1,?)", port); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=%d", applicationID, 1)); err != nil {
-			return err
-		}
-		if err = tx.Commit(); err != nil {
+	if version != SchemaVersion {
+		if err := s.upgrade(version, seed); err != nil {
 			return err
 		}
 	}
 	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000"); err != nil {
 		return err
 	}
-	if fresh {
-		version = 1
-	}
-	if version == SchemaVersion {
-		return nil
-	}
+	return s.db.QueryRow("SELECT first_port,last_port,block_size FROM settings WHERE id=1").Scan(&s.ports.First, &s.ports.Last, &s.ports.Size)
+}
+
+func (s *Store) upgrade(version int, seed string) error {
 	// SQLite table replacements require foreign keys disabled before Begin.
 	// This connection is private until Open returns. Check all references
 	// before committing and restore enforcement even on failure.
 	if _, err := s.db.Exec("PRAGMA foreign_keys=OFF"); err != nil {
 		return err
 	}
-	err := s.migrate(version)
+	err := s.migrate(version, seed)
 	_, enableErr := s.db.Exec("PRAGMA foreign_keys=ON")
 	return errors.Join(err, enableErr)
 }
-func (s *Store) migrate(version int) error {
+func (s *Store) migrate(version int, seed string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	fresh := version == 0
+	var plan PortPlan
+	var admin int
+	if fresh {
+		plan, admin, err = seedPorts(seed)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(schema); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO settings(id,admin_port) VALUES(1,?)", FirstPort); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(fmt.Sprintf("PRAGMA application_id=%d", applicationID)); err != nil {
+			return err
+		}
+		version = 1
+	}
 	for i := version + 1; i <= SchemaVersion; i++ {
 		ddl, err := migrations.ReadFile(fmt.Sprintf("migrations/%03d.sql", i))
 		if err != nil {
@@ -161,6 +156,11 @@ func (s *Store) migrate(version int) error {
 		}
 		if _, err = tx.Exec(string(ddl)); err != nil {
 			return fmt.Errorf("migration %d: %w", i, err)
+		}
+	}
+	if fresh {
+		if _, err = tx.Exec("UPDATE settings SET first_port=?,last_port=?,block_size=?,admin_port=? WHERE id=1", plan.First, plan.Last, plan.Size, admin); err != nil {
+			return err
 		}
 	}
 	var broken bool
@@ -284,7 +284,7 @@ func (s *Store) AddEnvironment(actor string, e Environment) (Environment, error)
 		return e, err
 	}
 	defer tx.Rollback()
-	e, err = reserveEnvironment(tx, e)
+	e, err = s.reserveEnvironment(tx, e)
 	if err != nil {
 		return e, err
 	}
@@ -294,14 +294,14 @@ func (s *Store) AddEnvironment(actor string, e Environment) (Environment, error)
 	return e, tx.Commit()
 }
 
-func reserveEnvironment(tx *sql.Tx, e Environment) (Environment, error) {
+func (s *Store) reserveEnvironment(tx *sql.Tx, e Environment) (Environment, error) {
 	var err error
 	if err = tx.QueryRow(`SELECT min(candidate) FROM
  (SELECT ? + ? AS candidate UNION ALL SELECT port+? FROM environments)
- WHERE NOT EXISTS(SELECT 1 FROM environments WHERE port=candidate)`, FirstPort, BlockSize, BlockSize).Scan(&e.Port); err != nil {
+ WHERE NOT EXISTS(SELECT 1 FROM environments WHERE port=candidate)`, s.ports.First, s.ports.Size, s.ports.Size).Scan(&e.Port); err != nil {
 		return e, err
 	}
-	if e.Port+BlockSize > 30000 {
+	if !s.ports.blockStart(e.Port) {
 		return e, ErrNoPorts
 	}
 	var conflict bool
