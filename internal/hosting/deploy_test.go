@@ -133,6 +133,27 @@ func TestStaticDeployment(t *testing.T) {
 	if err != nil || len(history) != 1 {
 		t.Fatal("missing history")
 	}
+	if err = host.Change("owner", "lab", "site", "stop"); err != nil {
+		t.Fatal(err)
+	}
+	deny.Store(true)
+	if err = host.Change("owner", "lab", "site", "start"); err != nil || get("") != "site 1" {
+		t.Fatal("start installed site", err)
+	}
+	deny.Store(false)
+	if err = db.ConfigureUser("owner", state.Identity{Username: "ops", Roles: map[string]string{"lab": "operator"}}, &state.Account{Salt: []byte{1}, Hash: []byte{2}}, true); err != nil {
+		t.Fatal(err)
+	}
+	_, operator, err := db.Lookup("ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	global := owner
+	owner = operator
+	if err = deploy(2, false, 0); err != ErrApproval {
+		t.Fatal("unapproved version", err)
+	}
+	owner = global
 	required = nil
 	if err = deploy(2, false, 0); !errors.Is(err, ErrApproval) {
 		t.Fatal("removed shared requirement", err)
@@ -179,9 +200,11 @@ loop:
 	if get("") != "site 2" || get("app.00000001.js") != "site 1" {
 		t.Fatal("old asset not retained")
 	}
+	owner = operator
 	if err = deploy(1, false, history[0].ID); err != nil || get("") != "site 1" {
 		t.Fatal("rollback failed", err)
 	}
+	owner = global
 	if err = deploy(3, false, 0); err != nil || get("") != "site 3" {
 		t.Fatal("third release failed", err)
 	}

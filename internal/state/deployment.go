@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 )
 
@@ -33,6 +34,13 @@ type Deployment struct {
 	Installed string   `json:"installed"`
 	Release   *Release `json:"release,omitempty"`
 	Config    Config   `json:"-"`
+}
+
+// InstalledUnchanged prevents a lifecycle action from applying edited
+// launch settings or a new set of secret grants to an installed package.
+func (a Application) InstalledUnchanged(history []Deployment) bool {
+	return len(history) > 0 && a.Desired.Release != nil && a.SecretRevision == a.AppliedRevision &&
+		reflect.DeepEqual(history[0].Config, a.Desired)
 }
 
 func (s *Store) History(env, app string) ([]Deployment, error) {
@@ -138,7 +146,10 @@ type Publication struct {
 
 func publish(tx *sql.Tx, actor Identity, a Application, src Source, payload string, create bool) error {
 	var current bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users,sources WHERE users.username=? AND users.revision=? AND users.disabled=0 AND sources.environment=? AND sources.name=? AND sources.revision=?)`, actor.Username, actor.Revision, a.Environment, src.Name, src.Revision).Scan(&current); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users,sources WHERE users.username=? AND users.revision=? AND users.disabled=0 AND sources.environment=? AND sources.name=? AND sources.revision=?
+ AND (users.global_admin=1 OR (?=0 AND EXISTS (
+ SELECT 1 FROM roles WHERE roles.username=users.username AND roles.environment=sources.environment
+ AND role IN ('admin','operator')))))`, actor.Username, actor.Revision, a.Environment, src.Name, src.Revision, create).Scan(&current); err != nil {
 		return err
 	}
 	if !current {

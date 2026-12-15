@@ -122,6 +122,13 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("first")
+	if err = h.Change("owner", "lab", "server", "stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Change("owner", "lab", "server", "start"); err != nil {
+		t.Fatal(err)
+	}
+	check("first")
 	withoutEntry := cfg
 	withoutEntry.Args = nil
 	if err = h.Configure("owner", "lab", "server", withoutEntry, false); err != state.ErrInvalid {
@@ -143,6 +150,12 @@ func TestProcessReleaseAndRecovery(t *testing.T) {
 	history, err := db.History("lab", "server")
 	if err != nil || len(history) != 1 {
 		t.Fatal("first record missing")
+	}
+	if err = h.Change("owner", "lab", "server", "stop"); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Change("owner", "lab", "server", "start"); err != ErrAction {
+		t.Fatal("start applied pending settings", err)
 	}
 	if err = deploy(1, false, 3, 0); err != nil {
 		t.Fatal(err)

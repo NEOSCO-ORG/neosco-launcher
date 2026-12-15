@@ -46,7 +46,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("GET "+api+"environments/{key}/shared-secrets", s.protect(s.shared))
 	s.handleAPI("POST "+api+"environments/{key}/apps/{app}/shared-secrets", s.protect(s.grantShared))
 	s.handleAPI("POST "+api+"environments/{key}/route", s.global(s.route))
-	s.handleAPI("POST "+api+"environments/{key}/deploy", s.global(s.deploy))
+	s.handleAPI("POST "+api+"environments/{key}/deploy", s.protect(s.deploy))
 	s.handleAPI("POST "+api+"environments/{key}/lifecycle", s.protect(s.controlEnvironment))
 	s.handleAPI("POST "+api+"environments/{key}/delete", s.global(s.deleteEnvironment))
 	s.handleAPI("POST "+api+"environments/{key}/block", s.global(s.moveEnvironmentBlock))
@@ -112,15 +112,19 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		if a.Desired.Release != nil {
 			row["version"] = a.Desired.Release.Version
 		}
-		if v.identity.Global {
-			if a.Desired.Release != nil {
-				history, e := s.db.History(env, a.Key)
-				if e != nil {
-					appError(w, e)
-					return
-				}
+		if a.Desired.Release != nil && (role == "admin" || role == "operator") {
+			history, e := s.db.History(env, a.Key)
+			if e != nil {
+				appError(w, e)
+				return
+			}
+			unchanged := a.InstalledUnchanged(history)
+			row["installedUnchanged"] = unchanged
+			if v.identity.Global || unchanged {
 				row["history"] = history
 			}
+		}
+		if v.identity.Global {
 			row["desired"] = a.Desired
 			row["retainArtifacts"] = a.RetainArtifacts
 			if a.Desired.Kind == "process" {
@@ -279,8 +283,17 @@ func (s *Server) secret(w http.ResponseWriter, r *http.Request, v session) {
 }
 
 func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
+	role := v.identity.Role(r.PathValue("key"))
+	if role != "admin" && role != "operator" {
+		denied(w)
+		return
+	}
 	var req hosting.Approval
 	if !decode(w, r, &req) {
+		return
+	}
+	if !v.identity.Global && req.Create {
+		denied(w)
 		return
 	}
 	env := r.PathValue("key")

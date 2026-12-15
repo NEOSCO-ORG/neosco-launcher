@@ -208,7 +208,11 @@ and limits. Staging alone does not authorize installation or switch a route.
 Schema 9 records deployment history. Global administrators can POST
 `environments/{key}/deploy` to create a site or switch an existing site.
 The source, repository, component, variant and channel remain bound.
-Rollback checks a historical ID and the same release identity. Both paths
+Assigned operators and environment administrators may reuse a retained
+approval with unchanged installed settings and grants. Initial installation,
+new versions and changed settings require a global administrator. Ordinary
+Start reuses the installed package locally. Redeployment and rollback verify
+the source again. Rollback checks a historical ID and the same release identity. Both paths
 require a currently authorized index entry and a successful download.
 The retained deployments are available (three by default, configurable per application). The launcher checks for index.html,
 retains older versioned assets and stores the active reference transactionally.

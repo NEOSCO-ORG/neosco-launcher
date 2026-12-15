@@ -41,7 +41,8 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
-	if h.Paused(env) || h.Address == "" || !actor.Global || actor.Disabled {
+	role := actor.Role(env)
+	if h.Paused(env) || h.Address == "" || role != "operator" && role != "admin" || !actor.Global && req.Create {
 		return ErrAction
 	}
 	if err := h.db.CheckChannel(env, req.Channel); err != nil {
@@ -86,6 +87,27 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	}
 	if a.Desired.Release != nil && !a.Desired.Release.SameBinding(req.Release) {
 		return ErrApproval
+	}
+	// Scoped operators may reuse an existing approval only. Validate it
+	// before consulting a source and never use a submitted launch definition.
+	history, err := h.db.History(env, a.Key)
+	if err != nil {
+		return err
+	}
+	if !actor.Global {
+		if !a.InstalledUnchanged(history) || req.API != "" || req.SPA {
+			return ErrApproval
+		}
+		approved := false
+		for i, d := range history {
+			if (req.Rollback == d.ID || req.Rollback == 0 && i == 0) && d.Release != nil && d.Release.Equal(req.Release) {
+				approved = true
+				break
+			}
+		}
+		if !approved {
+			return ErrApproval
+		}
 	}
 	src, token, err := h.db.SourceCredential(env, req.Source)
 	if err != nil {
@@ -155,10 +177,6 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 		return err
 	}
 	action := "install"
-	history, err := h.db.History(env, a.Key)
-	if err != nil {
-		return err
-	}
 	if req.Rollback != 0 {
 		var previous *state.Config
 		for _, d := range history {

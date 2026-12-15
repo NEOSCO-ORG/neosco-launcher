@@ -147,8 +147,24 @@ func (h *Host) changeLocked(actor, env, key, action string) error {
 		if a.Stopping && action != "stop" {
 			return ErrAction
 		}
-		if (a.Desired.Release != nil || a.Desired.Path == "") && (action == "start" || action == "reload") {
-			return ErrAction
+		if action == "start" || action == "reload" {
+			if a.Desired.Path == "" {
+				return ErrAction
+			}
+			if a.Desired.Release != nil {
+				if action != "start" || a.Active != nil || h.Address == "" {
+					return ErrAction
+				}
+				history, err := h.db.History(env, key)
+				if err != nil {
+					return err
+				}
+				if !a.InstalledUnchanged(history) {
+					return ErrAction
+				}
+				a.Resume = &history[0].Config
+				return h.resumeApp(actor, a)
+			}
 		}
 		if a.Active == nil && (action == "hold" || action == "resume") {
 			if a.Maintenance == (action == "hold") {

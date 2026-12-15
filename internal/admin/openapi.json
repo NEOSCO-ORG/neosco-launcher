@@ -2933,7 +2933,7 @@
     },
     "/environments/{key}/deploy": {
       "post": {
-        "summary": "Deploy or roll back an approved site or process release as a global administrator",
+        "summary": "Deploy as a global administrator or reuse a retained approval as an assigned operator or administrator",
         "parameters": [
           {
             "name": "key",
@@ -6614,6 +6614,10 @@
           },
           "version": {
             "type": "string"
+          },
+          "installedUnchanged": {
+            "type": "boolean",
+            "description": "Installed settings and grants match the most recent deployment."
           },
           "history": {
             "type": "array",

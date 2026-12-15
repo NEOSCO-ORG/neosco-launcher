@@ -102,7 +102,7 @@ export function Deployment({
     : rollback
       ? "Roll back"
       : app
-        ? "Start release"
+        ? "Redeploy release"
         : "Review deployment";
   return (
     <>

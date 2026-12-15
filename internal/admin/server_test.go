@@ -260,6 +260,11 @@ func TestApplicationPermissions(t *testing.T) {
 		c, csrf := signIn(t, s, role, pass, "")
 		request(t, s, path, body, c, csrf, 403)
 		request(t, s, "environments/hidden/apps", "", c, csrf, 403)
+		request(t, s, "environments/hidden/deploy", "{}", c, csrf, 403)
+		request(t, s, "environments/lab/deploy", `{"app":"site","create":true}`, c, csrf, 403)
+		if role == "viewer" {
+			request(t, s, "environments/lab/deploy", `{"app":"site"}`, c, csrf, 403)
+		}
 		var listing struct{ Apps []map[string]any }
 		raw := request(t, s, path, "", c, csrf, 200).Body.Bytes()
 		if err = json.Unmarshal(raw, &listing); err != nil || len(listing.Apps) != 1 {

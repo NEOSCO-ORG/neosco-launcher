@@ -51,6 +51,7 @@ type App = {
   parallel: boolean;
   version?: string;
   history?: HistoryEntry[];
+  installedUnchanged?: boolean;
   retainArtifacts?: number;
   secrets?: string[];
   fileVariables?: string[];
@@ -1116,6 +1117,8 @@ function Item({
                 : change("hold", "Maintenance")}
               {change("stop", "Stop")}
             </>
+          ) : app.version && app.installedUnchanged ? (
+            change("start", "Start")
           ) : app.version ? (
             session.global &&
             app.desired?.release && (
@@ -1176,7 +1179,7 @@ function Item({
         <Retention env={env} app={app} session={session} />
       )}
       {session.global && <DisplayName env={env} app={app} session={session} />}
-      {session.global && app.history && (
+      {canControl && app.history && (
         <details>
           <summary>Deployment history</summary>
           {app.history.map((entry, i) => (
@@ -1186,13 +1189,13 @@ function Item({
               </strong>
               <small>{entry.installed} UTC</small>
               <code>{entry.release?.sha256}</code>
-              {i > 0 && entry.release && (
+              {(i > 0 || !session.global) && entry.release && (
                 <Deployment
                   kind={app.kind}
                   session={session}
                   env={env}
                   app={app.key}
-                  rollback={entry.id}
+                  rollback={i > 0 ? entry.id : undefined}
                   release={entry.release}
                 />
               )}
