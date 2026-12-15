@@ -9,6 +9,10 @@ Linked launchers can be managed through an explicit fleet relay. Desktop and
 headless packaging workflows are available; platform signing remains in
 progress.
 
+The engine, desktop shell and web console use the [Apache License 2.0](LICENSE).
+Bundled dependencies retain their own licenses. The console serves its
+license and third-party notices at `/neosco-launcher/assets/licenses.txt`.
+
 ## Run locally
 
 Use Go 1.27.5 or newer, Node.js 24 or newer, npm and Make. On Linux or macOS,

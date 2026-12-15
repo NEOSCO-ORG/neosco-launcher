@@ -3,6 +3,10 @@
   "info": {
     "title": "Neosco Launcher",
     "version": "1.0.0",
+    "license": {
+      "name": "Apache License 2.0",
+      "identifier": "Apache-2.0"
+    },
     "description": "Use the local origin. Keep the HTTP-only cookie returned by setup or login. Its name depends on the listener address. Requests with JSON bodies are limited to 8192 bytes, except for error page requests (64 KiB), environment imports (1 MiB), application settings and linked requests (2 MiB). Decoded error page templates are limited to 8192 UTF-8 bytes."
   },
   "servers": [

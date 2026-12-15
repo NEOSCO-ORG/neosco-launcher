@@ -15,8 +15,10 @@ for target in x86_64-apple-darwin aarch64-apple-darwin; do
 done
 lipo -create "$out"/neosco-launcher-darwin-{amd64,arm64} -output "$work/archive/neosco-launcher"
 cp "$work/archive/neosco-launcher" "$app/Contents/Resources/"
+cp LICENSE "$app/Contents/Resources/"
 cp LICENSE "$work/archive/"
 tar -czf "$out/neosco-launcher-$VERSION-macos-universal.tar.gz" -C "$work/archive" neosco-launcher LICENSE
+tar -xOzf "$out/neosco-launcher-$VERSION-macos-universal.tar.gz" LICENSE | cmp LICENSE -
 lipo -create desktop/src-tauri/target/{x86_64,aarch64}-apple-darwin/release/neosco-launcher-desktop -output "$app/Contents/MacOS/neosco-launcher-desktop"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

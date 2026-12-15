@@ -5,6 +5,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "${1:?DMG path}"
 trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
 app="$mountpoint/Neosco Launcher.app"
 test -d "$app"
+cmp LICENSE "$app/Contents/Resources/LICENSE"
 test -z "$(find "$mountpoint" -name '*.command' -print -quit)"
 lipo "$app/Contents/MacOS/neosco-launcher-desktop" -verify_arch x86_64 arm64
 lipo "$app/Contents/Resources/neosco-launcher" -verify_arch x86_64 arm64

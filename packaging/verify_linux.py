@@ -89,8 +89,8 @@ def exercise(root, fmt, revisions):
         package, = directory.glob(f"*.{fmt}")
         option = "--upgrade" if i and fmt == "rpm" else "--install"
         subprocess.run(manager + [option, package.resolve()], check=True)
-        if not license_file.is_file():
-            raise RuntimeError("missing installed license")
+        if license_file.read_bytes() != (Path(__file__).resolve().parents[1] / "LICENSE").read_bytes():
+            raise RuntimeError("incorrect installed license")
         if i:
             verify_state(data)
         verify_engine(executable, data, expected, i == 0)

@@ -148,8 +148,11 @@ def windows(root, data, previous, expected):
 
     if install.exists() or shortcut.exists() or registered_version() is not None:
         raise RuntimeError("refusing to change an existing desktop installation")
+    license_text = Path("LICENSE").read_bytes()
     archive, = Path("dist").glob("*.zip")
     with zipfile.ZipFile(archive) as package:
+        if package.read("LICENSE") != license_text:
+            raise RuntimeError("incorrect portable license")
         raw = package.extract("neosco-launcher.exe", root)
         verify_version(raw, expected)
     installer, = Path("dist").glob("*-setup.exe")
@@ -159,6 +162,7 @@ def windows(root, data, previous, expected):
 
     def check_install(version):
         if (not all(file.is_file() for file in (shell, engine, shortcut, uninstall))
+                or (install / "LICENSE").read_bytes() != license_text
                 or registered_version() != version.split("+")[0]):
             raise RuntimeError("incomplete installation or incorrect registration")
         verify_version(engine, version)

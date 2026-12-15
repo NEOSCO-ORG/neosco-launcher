@@ -1305,6 +1305,14 @@ The desktop workflow tests two engine identities from one source revision
 and reopens the saved port plan without seeding it again. This checks
 package replacement at a constant schema. Cross-schema recovery is separate.
 
+## Distribution license
+
+All first-party launcher components use Apache-2.0. The console embeds the
+root license alongside dependency notices, including in standalone engines.
+Portable archives, Linux packages, the installed Windows application and
+the macOS app bundle include a copy of the same license. The metadata test
+and package checks guard against drift. Dependency licenses remain unchanged.
+
 ## Distribution verification
 
 The [release procedure](RELEASING.md) uses an explicit workflow dispatch on a

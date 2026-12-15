@@ -3,7 +3,7 @@ name = "neosco-launcher-desktop"
 version = "0.1.0"
 description = "Neosco Launcher desktop shell and tray lifecycle"
 edition = "2021"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "neosco_launcher_desktop"
