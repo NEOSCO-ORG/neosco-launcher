@@ -1238,3 +1238,13 @@ the new environment on import. The launcher validates these before import.
 At startup, a confirmed exit can reuse its old slot. An uncertain identity
 requires operator review. Maintenance, manual startup, backoff and crash
 limits remain in force when the engine restarts.
+
+## Update recovery
+
+After the original process exits, the helper takes a private SQLite snapshot
+before changing the executable. A failed candidate must stop before the
+helper restores the snapshot and restarts the previous executable. Rollback
+is reported only after that launcher passes readiness. A failed rollback
+keeps the snapshot for operator recovery. Normal startup still rejects a
+database newer than the running launcher. An update that fails before
+shutdown can be retried once the helper has removed its plan.

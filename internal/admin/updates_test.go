@@ -193,6 +193,18 @@ func TestUpdateApplyAPI(t *testing.T) {
 	if err != nil || status.State != "restarting" || status.TargetVersion != "0.2.0" {
 		t.Fatal("restarting status", status, err)
 	}
+	status.State = "failed"
+	if err = update.SaveStatus(update.StatusPath(s.db.DataDir()), status); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "updates/apply", body, owner, csrf, 409)
+	if err = os.Remove(spawnedPlan); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "updates/apply", body, owner, csrf, 202)
+	if spawned != 2 {
+		t.Fatal("could not retry completed helper failure")
+	}
 	audit := request(t, s, "audit", "", owner, csrf, 200).Body.String()
 	if !strings.Contains(audit, `"action":"update.apply"`) {
 		t.Fatal("apply not audited", audit)

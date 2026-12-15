@@ -31,6 +31,7 @@ type System interface {
 	Replace(executable, source string, mode os.FileMode) error
 	Start(executable, dataDir string) (Running, error)
 	Ready(runtimePath, adminURL, version string, timeout time.Duration, running Running) error
+	StopService(kind string) error
 	RestartService(kind string) error
 }
 
@@ -175,6 +176,13 @@ func (DefaultSystem) Ready(runtimePath, adminURL, version string, timeout time.D
 // restart a managed launcher installation.
 func ValidServiceManager(kind string) bool { return service.SupportedManager(kind) }
 
+func (DefaultSystem) StopService(kind string) error {
+	if !service.SupportedManager(kind) || kind != service.PlatformManager() {
+		return ErrMetadata
+	}
+	return service.Stop()
+}
+
 func (DefaultSystem) RestartService(kind string) error {
 	if !service.SupportedManager(kind) {
 		return fmt.Errorf("unsupported service manager %q", kind)
@@ -254,67 +262,71 @@ func ApplyPlan(plan Plan, sys System) error {
 		return failBeforeShutdown(err)
 	}
 	timeout := time.Duration(plan.WatchdogSeconds) * time.Second
-	restore := func(reason error) error {
-		status.State = "rolled-back"
-		status.CurrentVersion = plan.PreviousVersion
-		status.Message = reason.Error()
-		status.UpdatedAt = time.Now().Unix()
-		_ = writeStatus()
-		var rollbackErr error
+	start := func(version string) (Running, error) {
+		var running Running
+		var err error
 		if plan.ServiceManager != "" {
-			if rollbackErr = sys.Replace(plan.Executable, plan.Backup, 0755); rollbackErr == nil {
-				if rollbackErr = sys.RestartService(plan.ServiceManager); rollbackErr == nil {
-					rollbackErr = sys.Ready(plan.RuntimePath, plan.AdminURL, plan.PreviousVersion, timeout, nil)
-				}
-			}
+			err = sys.RestartService(plan.ServiceManager)
 		} else {
-			if rollbackErr = sys.Replace(plan.Executable, plan.Backup, 0755); rollbackErr == nil {
-				var running Running
-				if running, rollbackErr = sys.Start(plan.Executable, plan.DataDir); rollbackErr == nil {
-					rollbackErr = sys.Ready(plan.RuntimePath, plan.AdminURL, plan.PreviousVersion, timeout, running)
-				}
-			}
+			running, err = sys.Start(plan.Executable, plan.DataDir)
 		}
-		if rollbackErr != nil {
-			status.State = "failed"
-			status.Message = fmt.Sprintf("%s; rollback failed: %v", reason.Error(), rollbackErr)
+		if err != nil {
+			return nil, fmt.Errorf("start launcher: %w", err)
 		}
-		status.UpdatedAt = time.Now().Unix()
-		_ = writeStatus()
-		if rollbackErr != nil {
-			return errors.Join(reason, rollbackErr)
+		if err = sys.Ready(plan.RuntimePath, plan.AdminURL, version, timeout, running); err != nil {
+			return running, fmt.Errorf("launcher readiness failed: %w", err)
 		}
-		return reason
+		return running, nil
+	}
+	snapshot, err := saveSnapshot(plan.DataDir)
+	if err != nil {
+		_, restartErr := start(plan.PreviousVersion)
+		return failBeforeShutdown(errors.Join(fmt.Errorf("save pre-update state: %w", err), restartErr))
 	}
 	status.Message = "Installing staged launcher."
 	status.UpdatedAt = time.Now().Unix()
 	_ = writeStatus()
-	if plan.ServiceManager != "" {
-		if err := sys.Replace(plan.Executable, plan.Staged, 0755); err != nil {
-			return restore(fmt.Errorf("install staged launcher: %w", err))
-		}
-		if err := sys.RestartService(plan.ServiceManager); err != nil {
-			return restore(fmt.Errorf("restart service: %w", err))
-		}
-		if err := sys.Ready(plan.RuntimePath, plan.AdminURL, plan.Version, timeout, nil); err != nil {
-			return restore(fmt.Errorf("new launcher readiness failed: %w", err))
-		}
+	var running Running
+	installed := false
+	if err = sys.Replace(plan.Executable, plan.Staged, 0755); err == nil {
+		installed = true
+		running, err = start(plan.Version)
 	} else {
-		if err := sys.Replace(plan.Executable, plan.Staged, 0755); err != nil {
-			return restore(fmt.Errorf("install staged launcher: %w", err))
-		}
-		running, err := sys.Start(plan.Executable, plan.DataDir)
-		if err != nil {
-			return restore(fmt.Errorf("start new launcher: %w", err))
-		}
-		if err = sys.Ready(plan.RuntimePath, plan.AdminURL, plan.Version, timeout, running); err != nil {
-			stopErr := running.Stop()
-			if stopErr != nil {
-				err = errors.Join(err, stopErr)
-			}
-			return restore(fmt.Errorf("new launcher readiness failed: %w", err))
-		}
+		err = fmt.Errorf("install staged launcher: %w", err)
 	}
+	if err != nil {
+		reason := err
+		rollback := func() error {
+			if installed {
+				if plan.ServiceManager != "" {
+					if err := sys.StopService(plan.ServiceManager); err != nil {
+						return fmt.Errorf("stop candidate service: %w", err)
+					}
+				} else if running != nil {
+					if err := running.Stop(); err != nil {
+						return fmt.Errorf("stop candidate: %w", err)
+					}
+				}
+				if err := snapshotState(plan.DataDir, snapshot, true); err != nil {
+					return fmt.Errorf("restore pre-update state: %w", err)
+				}
+			}
+			if err := sys.Replace(plan.Executable, plan.Backup, 0755); err != nil {
+				return err
+			}
+			_, err := start(plan.PreviousVersion)
+			return err
+		}
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return failBeforeShutdown(errors.Join(reason, fmt.Errorf("rollback failed (snapshot %s): %w", filepath.Base(snapshot), rollbackErr)))
+		}
+		_ = os.Remove(snapshot)
+		status.State = "rolled-back"
+		status.Message = reason.Error()
+		status.UpdatedAt = time.Now().Unix()
+		return errors.Join(reason, writeStatus())
+	}
+	_ = os.Remove(snapshot)
 	status.State = "succeeded"
 	status.CurrentVersion = plan.Version
 	status.Message = "Launcher updated and ready."

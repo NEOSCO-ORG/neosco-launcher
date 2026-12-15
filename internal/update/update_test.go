@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -288,6 +289,10 @@ func (f *fakeSystem) Ready(runtimePath, adminURL, version string, timeout time.D
 	f.readyVersions = append(f.readyVersions, version)
 	return f.readyErrors[version]
 }
+func (f *fakeSystem) StopService(kind string) error {
+	f.calls = append(f.calls, "stop-service")
+	return nil
+}
 func (f *fakeSystem) RestartService(kind string) error {
 	f.calls = append(f.calls, "service")
 	f.restarts = append(f.restarts, kind)
@@ -298,6 +303,16 @@ func planFixture(t *testing.T) (Plan, string) {
 	t.Helper()
 	dataDir := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; PRAGMA user_version=41; CREATE TABLE settings(value TEXT); INSERT INTO settings VALUES ('before')"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := ensurePrivateDir(StagedDir(dataDir)); err != nil {
@@ -482,5 +497,70 @@ func TestApplyPlanServiceManagerKinds(t *testing.T) {
 		if err := (DefaultSystem{}).RestartService("windows"); err == nil {
 			t.Fatal("platform mismatch accepted")
 		}
+	}
+}
+
+type migratedSystem struct {
+	fakeSystem
+	restored bool
+}
+
+func (m *migratedSystem) Ready(runtimePath, adminURL, version string, timeout time.Duration, running Running) error {
+	db, err := sql.Open("sqlite", filepath.Join(filepath.Dir(runtimePath), "state.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if version == "0.2.0" {
+		_, err = db.Exec("PRAGMA user_version=42; ALTER TABLE settings RENAME TO upgraded")
+		if err != nil {
+			return err
+		}
+		return errors.New("candidate failed after migration")
+	}
+	var schema int
+	var value string
+	if err = db.QueryRow("PRAGMA user_version").Scan(&schema); err != nil {
+		return err
+	}
+	if err = db.QueryRow("SELECT value FROM settings").Scan(&value); err != nil {
+		return err
+	}
+	m.restored = schema == 41 && value == "before"
+	if !m.restored {
+		return errors.New("old launcher cannot reopen state")
+	}
+	return nil
+}
+
+func TestRollbackRestoresMigratedState(t *testing.T) {
+	for _, manager := range []string{"", "systemd"} {
+		t.Run("manager="+manager, func(t *testing.T) {
+			plan, dir := planFixture(t)
+			plan.ServiceManager = manager
+			sys := &migratedSystem{}
+			err := ApplyPlan(plan, sys)
+			status, _ := LoadStatus(StatusPath(dir))
+			if err == nil || !strings.Contains(err.Error(), "candidate failed after migration") || !sys.restored || status.State != "rolled-back" {
+				t.Fatalf("failed recovery: %v %+v", err, status)
+			}
+			if manager != "" && !strings.Contains(strings.Join(sys.calls, ","), "service,stop-service,replace,service") {
+				t.Fatal(sys.calls)
+			}
+			if files, _ := filepath.Glob(filepath.Join(Dir(dir), "state-before-update-*")); len(files) > 0 {
+				t.Fatal(files)
+			}
+		})
+	}
+}
+
+func TestSnapshotFailureRestartsOriginalWithoutSwap(t *testing.T) {
+	plan, dir := planFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "state.db"), []byte("not a database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sys := &fakeSystem{}
+	if err := ApplyPlan(plan, sys); err == nil || len(sys.replaces) != 0 || strings.Join(sys.readyVersions, ",") != plan.PreviousVersion {
+		t.Fatal(err, sys.calls)
 	}
 }

@@ -52,6 +52,7 @@ type Server struct {
 	started               time.Time
 	runtimeJob            sync.Mutex
 	applyingUpdate        bool
+	updateDispatched      bool
 	databaseJobs          sync.Map
 	operations            []string
 	transport             http.RoundTripper
