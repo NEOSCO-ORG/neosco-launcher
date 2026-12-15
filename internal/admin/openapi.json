@@ -876,6 +876,10 @@
                     "addresses"
                   ],
                   "properties": {
+                    "currentAddress": {
+                      "type": "string",
+                      "description": "Address of this connection as seen by the launcher."
+                    },
                     "addresses": {
                       "type": "array",
                       "items": {
@@ -926,6 +930,10 @@
                   "addresses"
                 ],
                 "properties": {
+                  "keepAccess": {
+                    "type": "boolean",
+                    "description": "When true, reject changes that would exclude the current address with HTTP 409 and leave the list unchanged."
+                  },
                   "addresses": {
                     "type": "array",
                     "minItems": 1,
@@ -4494,6 +4502,11 @@
                     "matchedLimit": {
                       "type": "string"
                     },
+                    "countryOptions": {
+                      "type": "array",
+                      "description": "Selectable two-letter region codes accepted by the policy validator.",
+                      "items": { "type": "string" }
+                    },
                     "countryMatch": {
                       "type": "string"
                     },
@@ -6482,6 +6495,24 @@
           "paused": {
             "type": "boolean",
             "readOnly": true
+          },
+          "statusVisible": {
+            "type": "boolean",
+            "readOnly": true
+          },
+          "apps": {
+            "type": "array",
+            "readOnly": true,
+            "description": "Application names for navigation in the environment overview.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": { "type": "string" },
+                "displayName": { "type": "string" }
+              },
+              "required": ["key"],
+              "additionalProperties": false
+            }
           },
           "group": {
             "type": "string",

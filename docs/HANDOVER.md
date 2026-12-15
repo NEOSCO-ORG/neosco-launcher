@@ -1015,6 +1015,11 @@ Invalid or empty lists are rejected, and changes are audited as
 authorization, enforcement for allowed and denied peers, lockout behavior and
 the browser form.
 
+The allowlist response includes the connection peer as `currentAddress`.
+The console sends `keepAccess: true` on save. An HTTP 409 `lockout` leaves the
+list unchanged and offers to add that address or explicitly disconnect.
+API clients omitting the flag retain their existing behavior.
+
 Allowlist lockout is recoverable without editing state: loopback-only
 `POST api/v1/access/allowlist/reset` requires the owner-only discovery
 credential, restores `127.0.0.1/32 ::1/128`, and the CLI
@@ -1362,6 +1367,12 @@ preserve the selected section, environment, nested application view, SecOps tab
 and scope, and remote launcher. The admin server serves the SPA entry point for
 known console routes and returns 404 for unknown API, asset, login, health and
 metric paths; tests cover fallback, reserved paths and browser reloads.
+
+The policy editor groups overrides by purpose. The engine supplies selectable
+country codes from the policy validator even before network data is available.
+The console shows region names, conflicts, proposed changes and affected routes.
+A changed policy revision requires reloading the editor before applying edits.
+Links to removed scopes offer an explicit return to an available policy.
 
 The browser remembers the system, dark or light appearance. Reload pending
 changes processes running local applications one at a time. The result for each

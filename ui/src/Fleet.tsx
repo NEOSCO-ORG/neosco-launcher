@@ -1,3 +1,4 @@
+import { NetworkList } from "./NetworkList";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
@@ -290,7 +291,8 @@ function LinkEditor({ session }: { session: Session }) {
           </label>
           <label>
             Allowed hub addresses (optional, one per line)
-            <textarea
+            <NetworkList
+              separateCommas
               name="ipAllow"
               rows={3}
               placeholder="192.0.2.10&#10;198.51.100.0/24"

@@ -1,3 +1,11 @@
+import {
+  Countries,
+  MethodChoices,
+  MethodOptions,
+  PolicyRows,
+  countryList,
+} from "./PolicyInputs";
+import { NetworkList } from "./NetworkList";
 import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
@@ -37,7 +45,7 @@ const fields = {
   ],
   rules: [
     "Custom WAF rules",
-    "One name:score:expression per line. Use a short lowercase key and a regular expression.",
+    "Each matching expression contributes its score once. Use unique lowercase names.",
   ],
   exclude: [
     "WAF exclusions",
@@ -61,23 +69,23 @@ const fields = {
   ],
   allowCountries: [
     "Allowed countries",
-    "One uppercase two-letter country code per line. A nonempty list also denies unmapped addresses when local data is loaded.",
+    "Only these countries can connect. When data is loaded, addresses without a country are also blocked.",
   ],
   denyCountries: [
     "Denied countries",
-    "One uppercase two-letter country code per line. Denials take priority.",
+    "Blocked countries take priority, even when also allowed.",
   ],
   allowedPaths: [
     "Allowed paths",
-    "If set, every request must match one entry. Use prefix:/assets/, GET glob:/files/* or POST regex:^/submit$. Denied paths take priority.",
+    "Only matching paths are allowed. Denied paths take priority. Leave the method blank to match all requests.",
   ],
   methods: [
     "Allowed methods",
-    "One uppercase method per line. An empty list permits all methods.",
+    "Select the request types to allow. Leave all unchecked to allow every method.",
   ],
   paths: [
     "Denied paths",
-    "One rule per line, relative to the app root. Use prefix:/private, glob:/*.tmp or DELETE regex:^/draft$.",
+    "Paths are relative to the app root. Leave the method blank for all requests.",
   ],
   maintenanceBypass: [
     "Scheduled maintenance exceptions",
@@ -109,7 +117,7 @@ const fields = {
   ],
   pathLimits: [
     "Path rate limits",
-    "One count and path per line, for example 10 /login. The longest matching path applies per address and application, alongside the overall limit.",
+    "The most specific path applies per address and application, alongside the overall limit.",
   ],
   perMinute: [
     "Requests per minute",
@@ -125,6 +133,69 @@ const fields = {
   ],
 };
 type Key = keyof typeof fields;
+const groups: { title: string; keys: Key[] }[] = [
+  {
+    title: "Who can connect",
+    keys: [
+      "allowCountries",
+      "denyCountries",
+      "allow",
+      "deny",
+      "maintenanceBypass",
+      "alwaysAllow",
+    ],
+  },
+  {
+    title: "Paths and request methods",
+    keys: ["allowedPaths", "paths", "methods"],
+  },
+  {
+    title: "Traffic limits",
+    keys: [
+      "perMinute",
+      "pathLimits",
+      "inFlight",
+      "readSeconds",
+      "urlBytes",
+      "headerBytes",
+      "bodyBytes",
+    ],
+  },
+  {
+    title: "Web application firewall (WAF)",
+    keys: ["waf", "threshold", "rules", "exclude", "banAfter", "banMinutes"],
+  },
+  {
+    title: "Browser and proxy settings",
+    keys: [
+      "browserHeaders",
+      "manageCors",
+      "origins",
+      "trusted",
+      "requireProxy",
+    ],
+  },
+  { title: "Rule priority", keys: ["stages"] },
+];
+const limits: Partial<Record<Key, [number, number]>> = {
+  banAfter: [0, 10000],
+  banMinutes: [1, 1440],
+  threshold: [1, 100],
+  inFlight: [0, 65536],
+  headerBytes: [256, 32768],
+  readSeconds: [1, 3600],
+  perMinute: [0, 1000000],
+  urlBytes: [128, 32768],
+  bodyBytes: [0, 2 ** 40],
+};
+function settingText(key: Key, value: Value) {
+  if (
+    (key === "allowCountries" || key === "denyCountries") &&
+    Array.isArray(value)
+  )
+    return countryList(value);
+  return display(value);
+}
 type Value = string | string[] | number | boolean;
 type View = {
   settings: Partial<Record<Key, Value>>;
@@ -135,6 +206,7 @@ type View = {
   warning: string;
   decision: string;
   matchedLimit?: string;
+  countryOptions?: string[];
   country: {
     networks: number;
     failed: boolean;
@@ -178,6 +250,30 @@ function Editor({
     view: View;
   }>();
   const [saved, mark] = useState(false);
+  const [baseRevision, setBaseRevision] = useState(current.revision);
+  const [resetId, reset] = useState(0);
+  const stale = baseRevision !== current.revision;
+  const allowedCountries = draft?.view.effective.allowCountries;
+  const deniedCountries = draft?.view.effective.denyCountries;
+  const conflicts =
+    Array.isArray(allowedCountries) && Array.isArray(deniedCountries)
+      ? allowedCountries.filter((code) => deniedCountries.includes(code))
+      : [];
+  function changed() {
+    mark(false);
+    stage(undefined);
+  }
+  function reloadPolicy() {
+    changed();
+    setBaseRevision(current.revision);
+    set(
+      Object.fromEntries(
+        Object.keys(current.settings).map((key) => [key, true]),
+      ),
+    );
+    reset(resetId + 1);
+    edit.reset();
+  }
   const reload = useMutation({
     mutationFn: () => api("traffic/countries", {}, session.csrf),
     onSuccess: async () => {
@@ -194,11 +290,12 @@ function Editor({
             action: "save",
             ...scope,
             settings: draft.settings,
-            revision: current.revision,
+            revision: draft.view.revision,
           },
           session.csrf,
         );
         stage(undefined);
+        setBaseRevision(result.revision);
         update(result);
         mark(true);
         return;
@@ -232,7 +329,7 @@ function Editor({
           action: "preview",
           ...scope,
           settings,
-          revision: current.revision,
+          revision: baseRevision,
           sample,
         },
         session.csrf,
@@ -243,10 +340,7 @@ function Editor({
   return (
     <form
       className="site"
-      onChange={() => {
-        mark(false);
-        stage(undefined);
-      }}
+      onChange={changed}
       onSubmit={(e) => {
         e.preventDefault();
         edit.mutate(new FormData(e.currentTarget));
@@ -254,8 +348,8 @@ function Editor({
     >
       <h2>Security rules</h2>
       <p>
-        Only checked settings override the parent policy. Clear a checkbox to
-        restore inheritance.
+        Check a setting to change it here. Uncheck it to use the parent setting.
+        Preview the result before applying it.
       </p>
       <div className="release">
         <strong>Local country data</strong>
@@ -304,91 +398,155 @@ function Editor({
         <Feedback error={reload.error} />
       </div>
       {current.invalid && <p role="alert">{current.warning}</p>}
-      <fieldset disabled={edit.isPending} className="policy-fields">
-        {(Object.keys(fields) as Key[])
-          .filter(
-            (key) =>
-              !scope.environment ||
-              !["trusted", "requireProxy", "alwaysAllow"].includes(key),
-          )
-          .map((key) => {
-            const [title, hint] = fields[key];
-            const value = current.effective[key];
-            return (
-              <div className="release" key={key}>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={!!enabled[key]}
-                    onChange={(e) =>
-                      set({ ...enabled, [key]: e.target.checked })
-                    }
-                  />
-                  {title}
-                </label>
-                <span>Inherited · {display(current.inherited[key])}</span>
-                {key in current.settings && (
-                  <strong>Active · {display(value)}</strong>
-                )}
-                {enabled[key] && (
-                  <>
-                    {key === "stages" && Array.isArray(value) ? (
-                      <StageOrder
-                        initial={value}
-                        onChange={() => {
-                          stage(undefined);
-                          mark(false);
-                        }}
-                      />
-                    ) : Array.isArray(value) ? (
-                      <textarea
-                        name={key}
-                        aria-label={title + " override"}
-                        rows={2}
-                        defaultValue={value.join("\n")}
-                      />
-                    ) : typeof value === "string" ? (
-                      <select
-                        name={key}
-                        aria-label={title + " override"}
-                        defaultValue={value}
-                      >
-                        <option value="detect">Detect</option>
-                        <option value="block">Block</option>
-                        <option value="off">Off</option>
-                      </select>
-                    ) : typeof value === "boolean" ? (
-                      <label className="toggle">
-                        <input
-                          name={key}
-                          type="checkbox"
-                          defaultChecked={value}
-                        />
-                        Enabled
-                      </label>
-                    ) : (
+      {stale && (
+        <div role="alert" className="error">
+          These rules changed while you were editing. Reload the current rules
+          to discard this draft and review the changes.
+          <button type="button" onClick={reloadPolicy}>
+            Reload rules
+          </button>
+        </div>
+      )}
+      <MethodOptions />
+      <div key={resetId} className="policy-groups">
+        {groups.map((group) => (
+          <fieldset
+            key={group.title}
+            disabled={edit.isPending || stale}
+            className="policy-fields"
+          >
+            <legend>{group.title}</legend>
+            {group.keys
+              .filter(
+                (key) =>
+                  !scope.environment ||
+                  !["trusted", "requireProxy", "alwaysAllow"].includes(key),
+              )
+              .map((key) => {
+                const [title, hint] = fields[key];
+                const value = current.effective[key];
+                return (
+                  <div className="release" key={key}>
+                    <label className="toggle">
                       <input
-                        aria-label={title + " override"}
-                        name={key}
-                        type="number"
-                        defaultValue={value}
-                        min={key === "urlBytes" ? 128 : 0}
-                        required
+                        type="checkbox"
+                        checked={!!enabled[key]}
+                        onChange={(e) =>
+                          set({ ...enabled, [key]: e.target.checked })
+                        }
                       />
+                      {title}
+                    </label>
+                    <span>
+                      Inherited · {settingText(key, current.inherited[key])}
+                    </span>
+                    {key in current.settings && (
+                      <strong>Active · {settingText(key, value)}</strong>
                     )}
-                    <p className="hint">{hint}</p>
-                  </>
-                )}
-              </div>
-            );
-          })}
-      </fieldset>
+                    {enabled[key] && (
+                      <>
+                        {key === "stages" && Array.isArray(value) ? (
+                          <StageOrder
+                            initial={value}
+                            onChange={() => {
+                              stage(undefined);
+                              mark(false);
+                            }}
+                          />
+                        ) : (key === "allowCountries" ||
+                            key === "denyCountries") &&
+                          Array.isArray(value) &&
+                          current.countryOptions ? (
+                          <Countries
+                            title={title}
+                            name={key}
+                            initial={value}
+                            options={current.countryOptions}
+                            changed={changed}
+                          />
+                        ) : key === "methods" && Array.isArray(value) ? (
+                          <MethodChoices
+                            title={title}
+                            name={key}
+                            initial={value}
+                            changed={changed}
+                          />
+                        ) : (key === "paths" ||
+                            key === "allowedPaths" ||
+                            key === "pathLimits" ||
+                            key === "rules") &&
+                          Array.isArray(value) ? (
+                          <PolicyRows
+                            name={key}
+                            initial={value}
+                            changed={changed}
+                          />
+                        ) : Array.isArray(value) &&
+                          [
+                            "trusted",
+                            "allow",
+                            "deny",
+                            "alwaysAllow",
+                            "maintenanceBypass",
+                          ].includes(key) ? (
+                          <NetworkList
+                            name={key}
+                            aria-label={title + " override"}
+                            rows={3}
+                            defaultValue={value.join("\n")}
+                          />
+                        ) : Array.isArray(value) ? (
+                          <textarea
+                            name={key}
+                            aria-label={title + " override"}
+                            rows={2}
+                            defaultValue={value.join("\n")}
+                          />
+                        ) : typeof value === "string" ? (
+                          <select
+                            name={key}
+                            aria-label={title + " override"}
+                            defaultValue={value}
+                          >
+                            <option value="detect">Detect</option>
+                            <option value="block">Block</option>
+                            <option value="off">Off</option>
+                          </select>
+                        ) : typeof value === "boolean" ? (
+                          <label className="toggle">
+                            <input
+                              name={key}
+                              type="checkbox"
+                              defaultChecked={value}
+                            />
+                            Enabled
+                          </label>
+                        ) : (
+                          <input
+                            aria-label={title + " override"}
+                            name={key}
+                            type="number"
+                            defaultValue={value}
+                            min={limits[key]?.[0]}
+                            max={limits[key]?.[1]}
+                            required
+                          />
+                        )}
+                        <p className="hint">{hint}</p>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+          </fieldset>
+        ))}
+      </div>
       <h2>Try a request</h2>
       <p>
         Check admission at this scope without contacting an app or consuming
         rate limits. Child overrides can change the result.
       </p>
-      <fieldset className="policy-fields" disabled={edit.isPending}>
+      <fieldset className="policy-fields" disabled={edit.isPending || stale}>
         <label>
           Peer IP
           <input name="address" defaultValue="192.0.2.10" required />
@@ -401,6 +559,7 @@ function Editor({
           Request method
           <input
             name="method"
+            list="request-methods"
             defaultValue="GET"
             pattern="[A-Z]{1,20}"
             required
@@ -411,12 +570,12 @@ function Editor({
           <input name="path" defaultValue="/" pattern="/.*" required />
         </label>
       </fieldset>
-      <button type="submit" disabled={edit.isPending}>
+      <button type="submit" disabled={edit.isPending || stale}>
         Preview rules
       </button>
       <Feedback error={edit.error} />
       {saved && <p role="status">Policy saved</p>}
-      {draft && (
+      {draft && !stale && (
         <section className="release">
           <strong role="status">Sample decision · {draft.view.decision}</strong>
           {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
@@ -424,6 +583,26 @@ function Editor({
             <span>Path limit · {draft.view.matchedLimit}</span>
           )}
           {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
+          {conflicts.length > 0 && (
+            <p role="alert">
+              These countries appear on both lists and will be blocked when
+              country checks run — {countryList(conflicts)}.
+            </p>
+          )}
+          <strong>Changes at this scope</strong>
+          {(Object.keys(fields) as Key[])
+            .filter(
+              (key) =>
+                JSON.stringify(draft.settings[key]) !==
+                JSON.stringify(current.settings[key]),
+            )
+            .map((key) => (
+              <p key={key}>
+                {fields[key][0]} · {settingText(key, current.effective[key])} →{" "}
+                {settingText(key, draft.view.effective[key])}
+                {draft.settings[key] === undefined && " (inherited)"}
+              </p>
+            ))}
           <strong>Routes in scope</strong>
           {draft.view.routes.filter((r) => r.app).length === 0 && (
             <span>No applications yet</span>
@@ -440,7 +619,7 @@ function Editor({
             <summary>Proposed effective settings</summary>
             {Object.entries(draft.view.effective).map(([k, v]) => (
               <p key={k}>
-                {fields[k as Key][0]} · {display(v)}
+                {fields[k as Key][0]} · {settingText(k as Key, v)}
               </p>
             ))}
           </details>
@@ -470,16 +649,10 @@ export function Traffic({ session, environments }: Props) {
   const show = (next: string) =>
     navigateRoute({ section: "SecOps", sub: next });
   const rules = tab === "rules";
+  const missingEnvironment =
+    !!route.scopeEnv && !allowed.some((e) => e.key === route.scopeEnv);
   const scopeEnvironment =
-    route.scopeEnv === ""
-      ? session.global
-        ? ""
-        : (allowed[0]?.key ?? "")
-      : allowed.some((e) => e.key === route.scopeEnv)
-        ? route.scopeEnv
-        : session.global
-          ? ""
-          : (allowed[0]?.key ?? "");
+    route.scopeEnv || (session.global ? "" : (allowed[0]?.key ?? ""));
   const scope: Scope = {
     environment: scopeEnvironment,
     app: scopeEnvironment ? route.scopeApp : "",
@@ -494,23 +667,29 @@ export function Traffic({ session, environments }: Props) {
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
-    enabled: rules || tab === "pages",
+    enabled: !missingEnvironment && (rules || tab === "pages"),
     refetchOnWindowFocus: false,
   });
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
-    enabled: rules && !!scope.app,
+    enabled:
+      rules &&
+      !!scope.app &&
+      !missingEnvironment &&
+      !!data?.routes.some((r) => r.app === scope.app),
     refetchOnWindowFocus: false,
   });
 
+  const missingApp =
+    !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
   const current = scope.app ? target.data : data;
   return (
     <>
       <h1>SecOps</h1>
       <p>
-        Control access to public applications. Local administration stays
-        available.
+        Protect public applications and inspect incoming traffic. These rules do
+        not affect console access.
       </p>
       <div className="actions">
         {manage && (
@@ -544,6 +723,24 @@ export function Traffic({ session, environments }: Props) {
         <Blocklist session={session} />
       ) : tab === "live" ? (
         <LiveTraffic />
+      ) : missingEnvironment || missingApp ? (
+        <section className="site">
+          <p role="alert">
+            This policy scope no longer exists or is outside your access.
+          </p>
+          <button
+            onClick={() =>
+              select({
+                environment: missingEnvironment ? "" : scope.environment,
+                app: "",
+              })
+            }
+          >
+            {missingEnvironment
+              ? "Return to available policies"
+              : "View environment policy"}
+          </button>
+        </section>
       ) : (
         <>
           <div className="policy-fields">
@@ -573,43 +770,51 @@ export function Traffic({ session, environments }: Props) {
                   }}
                 >
                   <option value="">All applications</option>
+                  {!data && scope.app && (
+                    <option value={scope.app}>{scope.app}</option>
+                  )}
                   {data?.routes
                     .filter((r) => r.app)
                     .map((r) => (
-                      <option key={r.app}>{r.app}</option>
+                      <option key={r.app} value={r.app}>
+                        {allowed
+                          .find((e) => e.key === scope.environment)
+                          ?.apps?.find((a) => a.key === r.app)?.displayName ||
+                          r.app}
+                      </option>
                     ))}
                 </select>
               </label>
             )}
           </div>
           <Feedback error={error ?? target.error} />
-          {tab === "pages" ? (
-            <ErrorPages
-              key={scope.environment + "/" + scope.app}
-              session={session}
-              scope={scope}
-            />
-          ) : (
-            current && (
-              <Editor
-                key={scope.environment + "/" + scope.app}
-                session={session}
-                scope={scope}
-                current={current}
-                update={(view) =>
-                  queries.setQueryData(
-                    [
-                      "traffic",
-                      session.username,
-                      scope.environment,
-                      ...(scope.app ? [scope.app] : []),
-                    ],
-                    view,
-                  )
-                }
-              />
-            )
-          )}
+          {tab === "pages"
+            ? data && (
+                <ErrorPages
+                  key={scope.environment + "/" + scope.app}
+                  session={session}
+                  scope={scope}
+                />
+              )
+            : current && (
+                <Editor
+                  key={scope.environment + "/" + scope.app}
+                  session={session}
+                  scope={scope}
+                  current={current}
+                  update={(view) =>
+                    queries.setQueryData(
+                      [
+                        "traffic",
+                        session.username,
+                        scope.environment,
+                        ...(scope.app ? [scope.app] : []),
+                      ],
+                      view,
+                    )
+                  }
+                />
+              )}
         </>
       )}
     </>

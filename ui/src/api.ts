@@ -63,6 +63,14 @@ export async function switchLauncher(key: string) {
       q.queryKey[0] !== "session" && q.queryKey[0] !== "fleet-spokes",
   });
 }
+export class ApiError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export async function api<T>(
   route: string,
   body?: unknown,
@@ -84,7 +92,8 @@ export async function api<T>(
     if (r.status === 401 && route !== "login" && route !== "setup")
       void queries.invalidateQueries({ queryKey: ["session"] });
     const error = await r.json().catch(() => null);
-    throw new Error(
+    throw new ApiError(
+      error?.code ?? "",
       error?.message || "Request failed. Check the local launcher.",
     );
   }

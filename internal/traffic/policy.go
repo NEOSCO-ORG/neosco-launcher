@@ -65,17 +65,18 @@ type Sample struct {
 	Path      string `json:"path"`
 }
 type View struct {
-	Country      CountryStatus `json:"country"`
-	CountryMatch string        `json:"countryMatch,omitempty"`
-	MatchedLimit string        `json:"matchedLimit,omitempty"`
-	Settings     Patch         `json:"settings"`
-	Inherited    Settings      `json:"inherited"`
-	Effective    Settings      `json:"effective"`
-	Revision     string        `json:"revision"`
-	Warning      string        `json:"warning"`
-	Invalid      bool          `json:"invalid"`
-	Decision     string        `json:"decision"`
-	Routes       []state.Route `json:"routes"`
+	CountryOptions []string      `json:"countryOptions"`
+	Country        CountryStatus `json:"country"`
+	CountryMatch   string        `json:"countryMatch,omitempty"`
+	MatchedLimit   string        `json:"matchedLimit,omitempty"`
+	Settings       Patch         `json:"settings"`
+	Inherited      Settings      `json:"inherited"`
+	Effective      Settings      `json:"effective"`
+	Revision       string        `json:"revision"`
+	Warning        string        `json:"warning"`
+	Invalid        bool          `json:"invalid"`
+	Decision       string        `json:"decision"`
+	Routes         []state.Route `json:"routes"`
 }
 
 type Engine struct {
@@ -433,6 +434,7 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	}
 	v.Routes = affected
 	v.Country = e.CountryStatus()
+	v.CountryOptions = countryOptions()
 	if sample := input.Sample; sample != nil {
 		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)

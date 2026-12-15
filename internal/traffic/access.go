@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/text/language"
@@ -91,6 +92,21 @@ func countryCode(code string) bool {
 	r, err := language.ParseRegion(code)
 	return err == nil && r.IsCountry() && r.String() == code
 }
+
+// Derive selectable codes from the policy validator, independently of
+// downloaded networks. A policy can be prepared before the first refresh.
+var countryOptions = sync.OnceValue(func() []string {
+	var codes []string
+	for a := 'A'; a <= 'Z'; a++ {
+		for b := 'A'; b <= 'Z'; b++ {
+			code := string([]rune{a, b})
+			if countryCode(code) {
+				codes = append(codes, code)
+			}
+		}
+	}
+	return codes
+})
 
 type countryTable struct {
 	networks  map[netip.Prefix]string

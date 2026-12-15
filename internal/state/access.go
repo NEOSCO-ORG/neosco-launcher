@@ -61,13 +61,27 @@ func (s *Store) AdminAllowlist() ([]string, error) {
 	return entries, nil
 }
 
-func (s *Store) AdminAllows(address netip.Addr) (bool, error) {
-	if address.Is4In6() {
-		address = address.Unmap()
+// AdminAccessAfterChange evaluates a proposed list without changing the
+// active policy. Normalize prefixes exactly as the save path does.
+func AdminAccessAfterChange(entries []string, address netip.Addr) (bool, error) {
+	raw, err := normalizeAllowlist(entries)
+	if err != nil {
+		return false, err
 	}
+	return allowsAdmin(strings.Fields(raw), address)
+}
+
+func (s *Store) AdminAllows(address netip.Addr) (bool, error) {
 	entries, err := s.AdminAllowlist()
 	if err != nil {
 		return false, err
+	}
+	return allowsAdmin(entries, address)
+}
+
+func allowsAdmin(entries []string, address netip.Addr) (bool, error) {
+	if address.Is4In6() {
+		address = address.Unmap()
 	}
 	for _, entry := range entries {
 		var prefix netip.Prefix

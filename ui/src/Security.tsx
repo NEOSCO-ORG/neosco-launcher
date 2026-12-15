@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, queries, type Session } from "./api";
+import { NetworkList } from "./NetworkList";
+import { api, ApiError, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type Enrollment = { image: string; seed: string };
@@ -128,50 +129,69 @@ export function Security({ session }: { session: Session }) {
   );
 }
 
-type Allowlist = { addresses: string[] };
+type Allowlist = { addresses: string[]; currentAddress?: string };
 function AdminAccess({ session }: { session: Session }) {
   const view = useQuery({
     queryKey: ["admin-access"],
     queryFn: () => api<Allowlist>("access/allowlist"),
   });
   const save = useMutation({
-    mutationFn: (addresses: string[]) =>
-      api("access/allowlist", { addresses }, session.csrf),
+    mutationFn: ({
+      addresses,
+      disconnect,
+    }: {
+      addresses: string[];
+      disconnect: boolean;
+    }) =>
+      api(
+        "access/allowlist",
+        { addresses, keepAccess: disconnect ? undefined : true },
+        session.csrf,
+      ),
     onSuccess: async () => {
       await view.refetch();
     },
   });
+  const locked =
+    save.error instanceof ApiError && save.error.code === "lockout";
   return (
     <section className="site">
       <div className="titlebar">
         <h2>Admin IP allowlist</h2>
       </div>
       <p>
-        Only these client addresses may reach the local management listener.
-        Requests are checked before Host and Origin validation.
+        Only devices on this list can open the console.
+        {view.data?.currentAddress && (
+          <>
+            {" "}
+            Your current address is <code>{view.data.currentAddress}</code>.
+          </>
+        )}
       </p>
       <Feedback error={view.error ?? save.error} />
       {view.data && (
         <form
           key={view.data.addresses.join("\n")}
-          onChange={() => save.reset()}
           onSubmit={(e) => {
             e.preventDefault();
             const text = String(
               new FormData(e.currentTarget).get("addresses") ?? "",
             );
-            save.mutate(
-              text
+            save.mutate({
+              disconnect:
+                locked && new FormData(e.currentTarget).has("disconnect"),
+              addresses: text
                 .split(/\r?\n/)
                 .map((line) => line.trim())
                 .filter(Boolean),
-            );
+            });
           }}
         >
           <label>
             Allowed admin addresses
-            <textarea
+            <NetworkList
               name="addresses"
+              onChange={() => save.reset()}
               rows={4}
               required
               defaultValue={view.data.addresses.join("\n")}
@@ -184,7 +204,39 @@ function AdminAccess({ session }: { session: Session }) {
             restore loopback access from the desktop error view or run
             neosco-launcher reset-admin-allowlist.
           </p>
-          <button disabled={save.isPending}>Save allowlist</button>
+          {locked && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  const field =
+                    e.currentTarget.form?.elements.namedItem("addresses");
+                  if (
+                    field instanceof HTMLTextAreaElement &&
+                    view.data?.currentAddress
+                  ) {
+                    field.value =
+                      field.value.trim() + "\n" + view.data.currentAddress;
+                    field.setCustomValidity("");
+                    field.focus();
+                    save.reset();
+                  }
+                }}
+              >
+                Add my current address
+              </button>
+              <label className="toggle">
+                <input name="disconnect" type="checkbox" required />I understand
+                this will disconnect my console and may require local recovery.
+              </label>
+            </>
+          )}
+          <button
+            className={locked ? "danger-action" : "primary"}
+            disabled={save.isPending}
+          >
+            {locked ? "Save and disconnect" : "Save allowlist"}
+          </button>
           {save.isSuccess && <small role="status">Allowlist saved</small>}
         </form>
       )}

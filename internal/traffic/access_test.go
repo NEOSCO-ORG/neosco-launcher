@@ -96,3 +96,16 @@ func TestCountryReloadAndIsolation(t *testing.T) {
 	load("192.0.2.0/24,DE")
 	test("192.0.2.6", false)
 }
+
+func TestCountryOptions(t *testing.T) {
+	seen := map[string]bool{}
+	for _, code := range countryOptions() {
+		if !countryCode(code) || seen[code] {
+			t.Fatalf("invalid or repeated country option %q", code)
+		}
+		seen[code] = true
+	}
+	if !seen["CA"] || !seen["KR"] || seen["ZZ"] {
+		t.Error("unexpected country choices")
+	}
+}

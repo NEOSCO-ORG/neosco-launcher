@@ -297,7 +297,12 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Move method up" }).click();
       await expect(page.getByText("1. method", { exact: true })).toBeVisible();
       await page.getByRole("checkbox", { name: "Path rate limits" }).check();
-      await page.getByLabel("Path rate limits override").fill("10 /login");
+      await page.getByRole("button", { name: "Add path limit" }).click();
+      const limit = page.locator(".rule-row").filter({
+        has: page.getByLabel("Requests per minute", { exact: true }),
+      });
+      await limit.getByLabel("Requests per minute", { exact: true }).fill("10");
+      await limit.getByLabel("Path", { exact: true }).fill("/login");
       await page.getByLabel("Application path").fill("/login/test");
       await page.getByRole("checkbox", { name: "Denied addresses" }).check();
       await page.getByLabel("Denied addresses override").fill("192.0.2.0/24");
@@ -312,7 +317,33 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("Policy saved")).toBeVisible();
       await page.getByRole("checkbox", { name: "Denied addresses" }).uncheck();
       await page.getByRole("checkbox", { name: "Allowed countries" }).check();
-      await page.getByLabel("Allowed countries override").fill("CA");
+      await page
+        .getByRole("searchbox", { name: "Search allowed countries" })
+        .fill("Canada");
+      await page.getByRole("checkbox", { name: /Canada.*CA/ }).check();
+      await page.getByRole("checkbox", { name: "Denied countries" }).check();
+      await page
+        .getByRole("searchbox", { name: "Search denied countries" })
+        .fill("KR");
+      await page.getByRole("checkbox", { name: /Korea.*KR/ }).check();
+      await page
+        .getByRole("button", {
+          name: /Remove South Korea from Denied countries/,
+        })
+        .click();
+      await page
+        .getByRole("searchbox", { name: "Search denied countries" })
+        .fill("Canada");
+      await page
+        .getByRole("group", { name: "Denied countries selection" })
+        .getByRole("checkbox", { name: /Canada.*CA/ })
+        .check();
+      await page.getByRole("button", { name: "Preview rules" }).click();
+      await expect(page.getByText(/both lists.*Canada/)).toBeVisible();
+      await page.getByRole("checkbox", { name: "Denied countries" }).uncheck();
+      await expect(
+        page.getByRole("button", { name: "Apply policy" }),
+      ).toHaveCount(0);
       await page.getByRole("button", { name: "Preview rules" }).click();
       await expect(page.getByText("Sample decision · allowed")).toBeVisible();
       await expect(page.getByText("Local country match · CA")).toBeVisible();
@@ -320,6 +351,17 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Preview rules" }).click();
       await page.getByRole("button", { name: "Apply policy" }).click();
       await expect(page.getByText("Policy saved")).toBeVisible();
+      await page.goto(url + "secops/rules?scope=unused");
+      await expect(
+        page.getByText(/policy scope no longer exists/),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Preview rules" }),
+      ).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Return to available policies" })
+        .click();
+      await expect(page.getByLabel("Policy scope")).toHaveValue("");
       await page
         .getByRole("button", { name: "Environments", exact: true })
         .click();
@@ -1240,6 +1282,16 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("Allowed admin addresses")).toHaveValue(
         /127\.0\.0\.1\/32/,
       );
+      const adminAddresses = page.getByLabel("Allowed admin addresses");
+      await adminAddresses.fill("192.0.2.50/33");
+      await expect(adminAddresses).toHaveJSProperty("willValidate", true);
+      await expect(page.locator("textarea:invalid")).toHaveCount(1);
+      await adminAddresses.fill("192.0.2.50/32");
+      await page.getByRole("button", { name: "Save allowlist" }).click();
+      await page
+        .getByRole("button", { name: "Add my current address" })
+        .click();
+      await expect(adminAddresses).toHaveValue(/127\.0\.0\.1/);
       await page
         .getByLabel("Allowed admin addresses")
         .fill("127.0.0.1/32\n::1/128\n192.0.2.50/32");

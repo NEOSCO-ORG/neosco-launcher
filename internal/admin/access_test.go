@@ -50,9 +50,15 @@ func TestAdminAllowlistAPI(t *testing.T) {
 	s, code := newServer(t)
 	request(t, s, "access/allowlist", "", "", "", 401)
 	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
-	var view struct{ Addresses []string }
+	request(t, s, "access/allowlist", `{"addresses":["192.0.2.1"],"keepAccess":true}`, owner, csrf, 409)
+	request(t, s, "access/allowlist", `{"addresses":["127.0.0.0/8","::1"],"keepAccess":true}`, owner, csrf, 204)
+	request(t, s, "access/allowlist", `{"addresses":["127.0.0.1","::1"],"keepAccess":true}`, owner, csrf, 204)
+	var view struct {
+		Addresses      []string
+		CurrentAddress string
+	}
 	raw := request(t, s, "access/allowlist", "", owner, csrf, 200).Body.Bytes()
-	if err := json.Unmarshal(raw, &view); err != nil || len(view.Addresses) != 2 {
+	if err := json.Unmarshal(raw, &view); err != nil || len(view.Addresses) != 2 || view.CurrentAddress != "127.0.0.1" {
 		t.Fatal("default allowlist response", string(raw), err)
 	}
 	for _, body := range []string{`{"addresses":[]}`, `{"addresses":["bad"]}`, `{"addresses":["127.0.0.1/32"],"extra":true}`} {
