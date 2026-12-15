@@ -1,22 +1,29 @@
 import { useEffect } from "react";
 import { apiURL, queries } from "./api";
 
+let paused = false;
+
+export function setLauncherEventsPaused(value: boolean) {
+  paused = value;
+}
+
 // The engine sends one invalidation event after each successful mutation.
 // Read the SSE stream through fetch so cleanup can abort it without browser
 // auto-reconnect console errors, and reconnect for the active launcher with the
 // last event ID to replay changes missed during the short stream window.
 export function useLauncherEvents(launcherKey: string) {
   useEffect(() => {
+    paused = false;
     let stopped = false;
     let retry: number | undefined;
     let refreshTimer: number | undefined;
     let lastEventId = "";
     const controller = new AbortController();
     const refresh = () => {
-      if (refreshTimer !== undefined) return;
+      if (paused || refreshTimer !== undefined) return;
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
-        void queries.invalidateQueries();
+        if (!paused) void queries.invalidateQueries();
       }, 60);
     };
     const connect = async () => {

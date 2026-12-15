@@ -45,7 +45,7 @@ import {
 import { Brand, Local, Feedback } from "./shared";
 import { Access, Audit } from "./Access";
 import { navigateRoute, useLauncherRoute } from "./navigation";
-import { useLauncherEvents } from "./events";
+import { setLauncherEventsPaused, useLauncherEvents } from "./events";
 import { useLauncherRum } from "./rum";
 function NewEnvironment({
   global,
@@ -441,7 +441,10 @@ export function Workspace({ session }: { session: Session }) {
     });
   const logout = useMutation({
     mutationFn: () => api("logout", {}, session.csrf),
+    onMutate: () => setLauncherEventsPaused(true),
+    onError: () => setLauncherEventsPaused(false),
     onSuccess: () => {
+      setLauncherEventsPaused(true);
       setRemoteLauncher("");
       activeLauncher.current = "";
       navigateRoute(
