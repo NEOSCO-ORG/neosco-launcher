@@ -23,7 +23,7 @@ type captureSettings struct {
 
 // The log reader outlives the engine. Its only input is a private pipe,
 // initialized with the values to redact before handing it to the process.
-func logPipe(path string, values []string, policy state.LogPolicy) (*os.File, error) {
+func (h *Host) logPipe(path string, values []string, policy state.LogPolicy) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, err
@@ -31,7 +31,7 @@ func logPipe(path string, values []string, policy state.LogPolicy) (*os.File, er
 	if err = file.Close(); err != nil {
 		return nil, err
 	}
-	exe, err := os.Executable()
+	exe, err := h.captureExecutable()
 	if err != nil {
 		return nil, err
 	}

@@ -1372,6 +1372,13 @@ actual launcher obtained a trusted certificate via TLS-ALPN-01, served a
 renewed certificate before expiry, then reused it from its cache after a
 restart with the authority offline. No public domain or account was used.
 
+On Windows a detached log reader runs from a private executable copy in
+`log-readers/`. Readers started by the same launcher share a copy. This
+keeps the installed executable replaceable while an application continues
+to run. The next launcher that starts a reader removes copies no longer in
+use. Older installations with readers using the installed image still
+need those readers to exit before the first replacement.
+
 The native acceptance job uses disposable hosted runners. It registers the
 service using its normal CLI and a separate state directory, then compares
 the application PID and direct address before and after service restart and

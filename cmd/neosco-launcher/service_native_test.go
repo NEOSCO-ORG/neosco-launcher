@@ -26,6 +26,9 @@ func TestNativeServiceChild(t *testing.T) {
 	}
 	srv := http.Server{Addr: "127.0.0.1:" + os.Getenv("PORT")}
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/check-logging" {
+			fmt.Println("log after upgrade")
+		}
 		fmt.Fprintf(w, "%d %s", os.Getpid(), srv.Addr)
 	})
 	// Bound the fixture lifetime even if the job is interrupted during a restart.
@@ -183,6 +186,13 @@ func TestNativeServiceLifecycle(t *testing.T) {
 	installBinary("0.0.2")
 	command("start")
 	ready("0.0.2")
+	if get(direct+"check-logging") != child {
+		t.Fatal("application became unavailable after replacement")
+	}
+	wait("log reader after upgrade", func() bool {
+		b, err := os.ReadFile(filepath.Join(data, "logs", "lab", "service.log"))
+		return err == nil && strings.Contains(string(b), "log after upgrade")
+	})
 	out := command("stop", "--stop-all", "--data-dir", data)
 	if !strings.Contains(out, "Stopped 1 applications.") {
 		t.Fatal("explicit stop-all did not stop the managed application")

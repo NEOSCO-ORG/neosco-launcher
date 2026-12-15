@@ -3,11 +3,14 @@
 package hosting
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
+
+func (h *Host) captureExecutable() (string, error) { return os.Executable() }
 
 func detach(cmd *exec.Cmd)                     { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 func startGroup(cmd *exec.Cmd) (string, error) { return "", cmd.Start() }

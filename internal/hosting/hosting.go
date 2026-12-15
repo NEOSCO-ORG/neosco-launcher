@@ -43,6 +43,7 @@ type Host struct {
 	db           *state.Store
 	Address      string
 	mu           sync.Mutex
+	captureImage string
 	routesMu     sync.RWMutex
 	routes       map[string]state.Application
 	requests     map[string]*sync.WaitGroup

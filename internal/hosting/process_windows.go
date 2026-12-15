@@ -2,14 +2,64 @@ package hosting
 
 import (
 	"crypto/rand"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"golang.org/x/sys/windows"
 )
+
+// Windows locks the image of a running process. Detached log readers
+// survive the launcher, so they must not hold the installed image open.
+// Launches are serialized by h.mu. Share one copy per engine instance.
+func (h *Host) captureExecutable() (string, error) {
+	if h.captureImage != "" {
+		return h.captureImage, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	src, err := os.Open(exe)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	dir := filepath.Join(h.db.DataDir(), "log-readers")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return "", ErrConfiguration
+	}
+	// A reader still handling an adopted process keeps its copy locked.
+	// Remove only obsolete copies that Windows allows us to unlink.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if ok, _ := filepath.Match("capture-*.exe", entry.Name()); ok && entry.Type().IsRegular() {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+	dst, err := os.CreateTemp(dir, "capture-*.exe")
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(dst, src)
+	if err = errors.Join(err, dst.Close()); err != nil {
+		_ = os.Remove(dst.Name())
+		return "", err
+	}
+	h.captureImage = dst.Name()
+	return h.captureImage, nil
+}
 
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}

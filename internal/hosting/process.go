@@ -252,7 +252,7 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 			os.RemoveAll(dir)
 		}
 	}()
-	f, err := logPipe(log, values, a.Desired.LogPolicy())
+	f, err := h.logPipe(log, values, a.Desired.LogPolicy())
 	if err != nil {
 		return err
 	}
