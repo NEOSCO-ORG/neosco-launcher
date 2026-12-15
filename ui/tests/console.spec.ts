@@ -595,8 +595,16 @@ test("embedded console runs offline, protects setup and persists the environment
           .nth(i)
           .click();
         const dialog = page.getByRole("dialog");
-        if (!i) await dialog.getByLabel("Application key").fill("package");
-        else
+        if (!i) {
+          await dialog.getByLabel("Application key").fill("package");
+          await dialog
+            .getByLabel("API endpoint")
+            .selectOption({ label: "External HTTPS endpoint" });
+          await dialog
+            .getByLabel("External API URL")
+            .fill("https://example.test/v1");
+          await dialog.getByLabel("I verified this endpoint").check();
+        } else
           await dialog
             .getByRole("combobox", { name: "Destination" })
             .selectOption("package");

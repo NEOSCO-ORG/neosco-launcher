@@ -48,7 +48,7 @@ export async function sourceFixture(dir: string) {
       os: "*",
       arch: "*",
       source: { id: "example", ref: "refs/heads/main", commit: "a".repeat(40) },
-      compatibility: { standalone: true },
+      compatibility: { standalone: true, api: "v1" },
     });
   }
   await writeFile(
@@ -68,6 +68,7 @@ export async function sourceFixture(dir: string) {
     path,
     compatibility: {
       standalone: false,
+      api: "v1",
       minimumSchema: 2,
       maximumSchema: 4,
       parallel: false,

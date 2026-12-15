@@ -8,6 +8,8 @@ import (
 )
 
 type Config struct {
+	APIVersion      string            `json:"apiVersion,omitempty"`
+	APIApp          string            `json:"apiApp,omitempty"`
 	Variables       map[string]string `json:"variables,omitempty"`
 	WorkingDir      string            `json:"workingDir,omitempty"`
 	DataDir         string            `json:"dataDir,omitempty"`
@@ -236,7 +238,7 @@ func (s *Store) ConfigureApp(actor, env, key string, c Config, create bool) erro
 						return ErrInvalid
 					}
 				}
-				c.Package, c.Release, c.ReleaseParallel = stored.Package, stored.Release, stored.ReleaseParallel
+				c.Package, c.Release, c.ReleaseParallel, c.APIVersion = stored.Package, stored.Release, stored.ReleaseParallel, stored.APIVersion
 				data, err = json.Marshal(c)
 				if err != nil {
 					return err

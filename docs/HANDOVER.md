@@ -1340,3 +1340,12 @@ The public download test installed and ran Node.js 24.11.1 and Java
 verification. No system service was registered. Release checks still need
 native installs, platform signing and a hosted release run. Live catalog
 access and staging certificate issuance require separately configured targets.
+
+## Versioned application links
+
+Catalog API versions are now preserved with the installed configuration.
+The console supports local process selection and explicit external version
+confirmation. Local links resolve per request against the site's environment
+and routing table. Deployment, resume and rollback check compatibility.
+The [deployment guide](DEPLOYMENTS.md#linking-a-site-to-a-versioned-api)
+describes upgrades from older approvals and dedicated host handling.

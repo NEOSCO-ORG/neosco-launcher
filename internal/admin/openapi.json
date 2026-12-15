@@ -3019,6 +3019,14 @@
                   "spa": {
                     "type": "boolean"
                   },
+                  "apiApp": {
+                    "type": "string",
+                    "description": "Process key in this environment. When selected, api is a path within the process."
+                  },
+                  "externalApiVersion": {
+                    "type": "string",
+                    "description": "Operator confirmation of API compatibility when selecting an external HTTPS endpoint."
+                  },
                   "api": {
                     "type": "string"
                   },
@@ -6563,6 +6571,14 @@
           "path": {
             "type": "string"
           },
+          "apiVersion": {
+            "type": "string",
+            "readOnly": true
+          },
+          "apiApp": {
+            "type": "string",
+            "readOnly": true
+          },
           "api": {
             "type": "string"
           },
@@ -6774,6 +6790,10 @@
               "failed"
             ]
           },
+          "activeApiVersion": {
+            "type": "string",
+            "readOnly": true
+          },
           "retainArtifacts": {
             "type": "integer",
             "minimum": 1,
@@ -6887,6 +6907,10 @@
                 "compatibility": {
                   "type": "object",
                   "properties": {
+                    "api": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+                    },
                     "standalone": {
                       "type": "boolean"
                     },

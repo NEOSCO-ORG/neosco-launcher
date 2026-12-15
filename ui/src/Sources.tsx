@@ -287,6 +287,9 @@ function Browser({
                             {item.source?.commit || "Commit unavailable"}
                           </code>
                           <code>SHA-256 {item.sha256}</code>
+                          {item.compatibility?.api && (
+                            <span>API · {item.compatibility.api}</span>
+                          )}
                           {session.global &&
                           (!env.stableOnly ||
                             release.data!.channel === "stable") &&

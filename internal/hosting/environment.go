@@ -113,6 +113,15 @@ func (h *Host) resumeApp(actor string, a state.Application) error {
 		return ErrConfiguration
 	}
 	a.Desired = *a.Resume
+	if a.Desired.Release != nil {
+		apps, err := h.db.Applications(a.Environment)
+		if err != nil {
+			return err
+		}
+		if err = checkAPILinks(a, apps); err != nil {
+			return err
+		}
+	}
 	if a.Desired.Kind == "process" {
 		if a.AppliedRevision != a.SecretRevision {
 			return state.ErrStale

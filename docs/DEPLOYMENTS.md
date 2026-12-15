@@ -70,6 +70,31 @@ A process package must contain each file named by a `{release}/` argument.
 The operator controls the executable, arguments and health check. Choose HTTP for response checks, TCP for listener readiness or process identity for a background worker.
 See the [operator workflow](../README.md#deploy-a-process-package).
 
+### Linking a site to a versioned API
+
+Set `compatibility.api` to the same exact identifier, such as `v1`, on a
+process and its compatible sites. A process can run alone. For a site that
+declares an API, select a running HTTP process in this environment and enter
+the path within that process. For example, `apiApp: "service"` and
+`api: "/v1"` resolve to `/lab/service/v1` on the shared listener and
+`/service/v1` on the environment's domain. The launcher stores the application
+key and recalculates the URL when aliases change. The site must read
+`runtime-config.json` at its mount and handle missing settings without
+guessing another endpoint.
+
+A dedicated site domain or port needs an explicit HTTPS URL. The administrator
+must confirm the version using `externalApiVersion` when choosing an external
+endpoint or changing its version. This confirmation is an operator assertion.
+The launcher cannot verify an external service's contract.
+
+An incompatible process change is blocked while a linked site runs. Stop
+affected sites before a breaking change and install compatible versions
+explicitly. Restart and rollback check the stored link again. A site with
+a missing or incompatible local target returns 503. A package without
+`compatibility.api` keeps the existing unversioned workflow. If an installed
+release predates API version tracking, review and deploy it as a global
+administrator before reusing a versioned approval.
+
 ## Configuration and runtimes
 
 A process archive may include `neosco-application.json` at the root. The

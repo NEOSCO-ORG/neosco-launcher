@@ -126,6 +126,9 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		if v.identity.Global {
 			row["desired"] = a.Desired
+			if a.Active != nil {
+				row["activeApiVersion"] = a.Active.APIVersion
+			}
 			row["retainArtifacts"] = a.RetainArtifacts
 			if a.Desired.Kind == "process" {
 				names, err := s.db.SecretNames(env, a.Key)
@@ -230,6 +233,8 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request, v session) {
 }
 func appError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, hosting.ErrAPI):
+		fail(w, 409, "api_compatibility", err.Error())
 	case errors.Is(err, hosting.ErrCleanup):
 		fail(w, 409, "cleanup", err.Error())
 	case errors.Is(err, hosting.ErrBusy):
@@ -330,7 +335,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 		switch err {
 		case hosting.ErrDefaults, hosting.ErrRequiredVariable, hosting.ErrDowntime, hosting.ErrSchema, state.ErrChannel, hosting.ErrApproval, releases.ErrIntegrity, releases.ErrArchive, releases.ErrLimit, releases.ErrConflict, hosting.ErrSpace:
 			fail(w, 422, "package", err.Error())
-		case hosting.ErrCleanup, hosting.ErrStart, hosting.ErrIdentity, hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
+		case hosting.ErrAPI, hosting.ErrCleanup, hosting.ErrStart, hosting.ErrIdentity, hosting.ErrAction, hosting.ErrBusy, hosting.ErrConfiguration, state.ErrNoPorts, state.ErrDuplicate:
 			appError(w, err)
 		default:
 			sourceError(w, err)

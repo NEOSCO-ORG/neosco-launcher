@@ -22,6 +22,7 @@ export type HistoryEntry = {
   release?: Approval;
 };
 export type Compatibility = {
+  api?: string;
   standalone?: boolean;
   parallel?: boolean;
   minimumSchema?: number;
@@ -42,7 +43,13 @@ type Target = {
   kind: string;
   running: boolean;
   parallel: boolean;
+  activeApiVersion?: string;
+  probe?: string;
+  stopping?: boolean;
   desired?: {
+    api?: string;
+    apiApp?: string;
+    apiVersion?: string;
     release?: Approval;
     args?: string[];
     path: string;
@@ -52,6 +59,95 @@ type Target = {
     health?: string;
   };
 };
+function APIEndpoint({
+  version,
+  targets,
+  site,
+}: {
+  version: string;
+  targets: Target[];
+  site?: Target;
+}) {
+  const current = site?.desired;
+  const keep = current?.apiVersion === version && current.release;
+  const [choice, choose] = useState(keep ? "#keep" : "");
+  const external = choice === "#external";
+  return (
+    <fieldset>
+      <legend>API {version}</legend>
+      <label>
+        API endpoint
+        <select
+          required
+          value={choice}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">Choose an endpoint</option>
+          {keep && (
+            <option value="#keep">
+              Keep {current.apiApp}
+              {current.api}
+            </option>
+          )}
+          {targets
+            .filter(
+              (t) =>
+                t.kind === "process" &&
+                t.probe === "http" &&
+                !t.stopping &&
+                t.activeApiVersion === version,
+            )
+            .map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.key} · {version}
+              </option>
+            ))}
+          <option value="#external">External HTTPS endpoint</option>
+        </select>
+      </label>
+      {external ? (
+        <>
+          <label>
+            External API URL
+            <input
+              type="url"
+              name="api"
+              required
+              pattern="https://.+"
+              placeholder="https://example.test/api"
+            />
+          </label>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              name="externalApiVersion"
+              value={version}
+              required
+            />
+            I verified this endpoint supports {version}
+          </label>
+        </>
+      ) : choice && choice !== "#keep" ? (
+        <>
+          <input type="hidden" name="apiApp" value={choice} />
+          <label>
+            API path within the process (optional)
+            <input
+              key={choice}
+              name="api"
+              placeholder="/api"
+              defaultValue={choice === current?.apiApp ? current.api : ""}
+            />
+          </label>
+        </>
+      ) : null}
+      <p className="hint">
+        Only running processes with a matching API in this environment are
+        listed. For a dedicated site port or domain, use an external URL.
+      </p>
+    </fieldset>
+  );
+}
 export function Deployment({
   session,
   env,
@@ -156,6 +252,8 @@ export function Deployment({
           rollback: rollback ?? 0,
           spa: form.has("spa"),
           api: form.get("api") ?? "",
+          apiApp: form.get("apiApp") ?? "",
+          externalApiVersion: form.get("externalApiVersion") ?? "",
         },
         session.csrf,
       ),
@@ -222,6 +320,7 @@ export function Deployment({
             </strong>
             <code>Commit {release.commit}</code>
             <code>SHA-256 {release.sha256}</code>
+            {compatibility?.api && <span>API · {compatibility.api}</span>}
           </div>
           {!app ? (
             <label>
@@ -403,10 +502,12 @@ export function Deployment({
                 Application key
                 <input name="app" required placeholder="site" maxLength={40} />
               </label>
-              <label>
-                Public API URL (optional)
-                <input name="api" />
-              </label>
+              {!compatibility?.api && (
+                <label>
+                  Public API URL (optional)
+                  <input name="api" />
+                </label>
+              )}
               <label className="toggle">
                 <input type="checkbox" name="spa" />
                 Serve index.html for deep links
@@ -415,6 +516,18 @@ export function Deployment({
           ) : (
             <p>This switches the selected site after verification.</p>
           )}
+          {open &&
+            !processRelease &&
+            session.global &&
+            !rollback &&
+            compatibility?.api && (
+              <APIEndpoint
+                key={existing}
+                targets={targets.data?.apps ?? []}
+                site={target}
+                version={compatibility.api}
+              />
+            )}
           {!processRelease && (
             <p className="hint">
               Only deploy trusted standalone sites. This action publishes the

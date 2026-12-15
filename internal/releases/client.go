@@ -231,10 +231,11 @@ func (c *Client) Discover(ctx context.Context) ([]Catalog, error) {
 }
 
 type Compatibility struct {
-	Standalone bool `json:"standalone"`
-	Parallel   bool `json:"parallel"`
-	Minimum    int  `json:"minimumSchema"`
-	Maximum    int  `json:"maximumSchema"`
+	API        string `json:"api,omitempty"`
+	Standalone bool   `json:"standalone"`
+	Parallel   bool   `json:"parallel"`
+	Minimum    int    `json:"minimumSchema"`
+	Maximum    int    `json:"maximumSchema"`
 }
 type Artifact struct {
 	Kind          string        `json:"kind"`
@@ -286,7 +287,7 @@ func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) 
 		return Index{}, ErrMetadata
 	}
 	for _, a := range idx.Artifacts {
-		if !name.MatchString(a.Component) || a.Variant != "" && !name.MatchString(a.Variant) || !semver.IsValid("v"+a.Version) || !digest.MatchString(a.SHA) || a.Size < 1 || !validPath(a.Path) || a.OS == "" || a.Arch == "" {
+		if a.Compatibility.API != "" && !name.MatchString(a.Compatibility.API) || !name.MatchString(a.Component) || a.Variant != "" && !name.MatchString(a.Variant) || !semver.IsValid("v"+a.Version) || !digest.MatchString(a.SHA) || a.Size < 1 || !validPath(a.Path) || a.OS == "" || a.Arch == "" {
 			return Index{}, ErrMetadata
 		}
 	}
@@ -312,7 +313,7 @@ func Select(items []Artifact, component, variant, os, arch, pin string, prerelea
 			score++
 		}
 		cmp := semver.Compare("v"+item.Version, "v"+best.Version)
-		if score == rank && cmp == 0 && item.SHA != best.SHA {
+		if score == rank && cmp == 0 && (item.SHA != best.SHA || item.Compatibility != best.Compatibility || item.Kind != best.Kind || item.Source != best.Source) {
 			conflict = true
 		}
 		if score > rank || score == rank && cmp > 0 {

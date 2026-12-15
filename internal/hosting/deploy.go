@@ -25,10 +25,12 @@ var ErrDowntime = errors.New("this process requires a confirmed maintenance swap
 var ErrSchema = errors.New("confirm the configured database and a compatible data schema version")
 
 type Approval struct {
-	UseDefaults   []string `json:"useDefaults,omitempty"`
-	Downtime      bool     `json:"downtime"`
-	DatabaseReady bool     `json:"databaseReady"`
-	Schema        int      `json:"schema"`
+	APIApp             string   `json:"apiApp,omitempty"`
+	ExternalAPIVersion string   `json:"externalApiVersion,omitempty"`
+	UseDefaults        []string `json:"useDefaults,omitempty"`
+	Downtime           bool     `json:"downtime"`
+	DatabaseReady      bool     `json:"databaseReady"`
+	Schema             int      `json:"schema"`
 	state.Release
 	Create   bool   `json:"create"`
 	App      string `json:"app"`
@@ -89,6 +91,9 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 		return state.ErrMissing
 	}
 	if a.Desired.Kind != "process" && (preview != nil || len(req.UseDefaults) > 0) {
+		return ErrApproval
+	}
+	if (req.APIApp != "" || req.API != "" || req.ExternalAPIVersion != "") && (!actor.Global || req.Rollback != 0 || a.Desired.Kind != "static") {
 		return ErrApproval
 	}
 	if a.Stopping {
@@ -207,6 +212,11 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 		a.Desired = *previous
 		action = "rollback"
 	}
+	if a.Desired.Kind == "static" {
+		if err = h.bindAPI(&a, apps, req, artifact.Compatibility.API, actor.Global); err != nil {
+			return err
+		}
+	}
 	parent := filepath.Join(h.db.DataDir(), "packages")
 	if err = os.MkdirAll(parent, 0700); err != nil {
 		return err
@@ -243,6 +253,9 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 			return nil
 		}
 		if err = applyDefaults(&a.Desired, defaults, req.UseDefaults); err != nil {
+			return err
+		}
+		if err = h.bindAPI(&a, apps, req, artifact.Compatibility.API, actor.Global); err != nil {
 			return err
 		}
 		if defaults != nil && len(defaults.Required) > 0 {

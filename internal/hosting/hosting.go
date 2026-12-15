@@ -97,7 +97,7 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 		return ErrBusy
 	}
 	defer h.mu.Unlock()
-	if c.Release != nil || c.Package != "" || c.ReleaseParallel {
+	if c.Release != nil || c.Package != "" || c.ReleaseParallel || c.APIVersion != "" || c.APIApp != "" {
 		return ErrConfiguration
 	}
 	if c.Kind == "process" {
@@ -292,6 +292,14 @@ func (h *Host) Healthy(a state.Application) bool {
 	if a.Active != nil && a.Active.Kind == "process" {
 		return h.Address != "" && available(a)
 	}
+	if a.Active != nil && a.Active.APIApp != "" {
+		h.routesMu.RLock()
+		provider := h.routes["/"+a.Environment+"/"+a.Active.APIApp+"/"]
+		h.routesMu.RUnlock()
+		if provider.Stopping || !compatibleAPI(provider.Active, a.Active.APIVersion) || !available(provider) {
+			return false
+		}
+	}
 	return a.Active != nil && h.Address != "" && h.ready(*a.Active) == nil
 }
 
@@ -405,6 +413,18 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	}
 	scheduled, _ := h.scheduled(a.Environment, a.Key, time.Now().Unix())
 	paused := h.paused[a.Environment]
+	var unavailable bool
+	if a.Active != nil && a.Active.APIApp != "" {
+		// Derive the public prefix and look up the provider from this exact routing snapshot.
+		endpoint, valid := h.linkedEndpoint(a, r, fixed)
+		if valid {
+			copy := *a.Active
+			copy.API = endpoint
+			a.Active = &copy
+		} else {
+			unavailable = true
+		}
+	}
 	if group := h.requests[prefix]; group != nil && ok {
 		group.Add(1)
 		defer group.Done()
@@ -445,6 +465,10 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 	defer admission.Close()
 	if paused || a.Stopping || a.Maintenance || scheduled && !admission.BypassesWindow(r) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
+		return
+	}
+	if unavailable {
+		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return
 	}
 	if a.Active == nil || a.Active.Probe == "process" {

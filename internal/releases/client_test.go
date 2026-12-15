@@ -30,6 +30,11 @@ func TestPlatformAndPin(t *testing.T) {
 func TestConflictsOnlyAtWinningRank(t *testing.T) {
 	a := Artifact{Component: "site", Version: "1.0.0", OS: "*", Arch: "*", SHA: "a"}
 	b, newer := a, a
+	b.Compatibility.API = "v2"
+	if _, err := Select([]Artifact{a, b}, "site", "", "linux", "amd64", "", false); err != ErrConflict {
+		t.Fatal("conflicting compatibility for identical bytes", err)
+	}
+	b = a
 	b.SHA = "b"
 	newer.Version = "2.0.0"
 	for _, items := range [][]Artifact{{a, b, newer}, {newer, b, a}, {a, newer, b}} {
