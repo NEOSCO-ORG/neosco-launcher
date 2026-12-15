@@ -78,7 +78,7 @@ jobs:
         run: |
           npm --prefix ui ci --no-audit --no-fund
           npm --prefix ui run build
-      - name: Build temporary upgrade pair and test driver
+      - name: Build temporary engines, unready candidate and test driver
         shell: bash
         env:
           CGO_ENABLED: '0'
@@ -89,8 +89,9 @@ jobs:
             go build -buildvcs=false -trimpath -ldflags "-X main.version=$version" \
               -o "bin/engine-$version$extension" ./cmd/neosco-launcher
           done
+          go build -buildvcs=false -trimpath -o "bin/engine-0.0.3$extension" ./cmd/neosco-launcher/testdata/unready
           go test -c -o "bin/service-test$extension" ./cmd/neosco-launcher
-      - name: Verify native registration, restart, adoption, upgrade and removal
+      - name: Verify native registration, restart, adoption, update, rollback and removal
         if: runner.os != 'Windows'
         shell: bash
         run: |

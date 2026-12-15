@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +20,7 @@ import (
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/service"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/update"
 )
 
 // The managed application reports its own PID and direct address. The test
@@ -41,7 +46,7 @@ func TestNativeServiceChild(t *testing.T) {
 func TestNativeServiceLifecycle(t *testing.T) {
 	bin := os.Getenv("NEOSCO_TEST_SERVICE_DIR")
 	if bin == "" {
-		t.Skip("requires two test engines on a disposable hosted runner")
+		t.Skip("requires test engines on a disposable hosted runner")
 	}
 	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
 		t.Fatal("native registration drill requires a disposable hosted runner")
@@ -66,19 +71,7 @@ func TestNativeServiceLifecycle(t *testing.T) {
 		ext = ".exe"
 		exe += ext
 	}
-	installBinary := func(version string) {
-		t.Helper()
-		src, err := os.Open(filepath.Join(bin, "engine-"+version+ext))
-		must(err)
-		defer src.Close()
-		dst, err := os.OpenFile(exe+".next", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
-		must(err)
-		_, err = io.Copy(dst, src)
-		must(dst.Close())
-		must(err)
-		must(os.Rename(exe+".next", exe))
-	}
-	installBinary("0.0.1")
+	must(update.CopyFileSync(filepath.Join(bin, "engine-0.0.1"+ext), exe, 0755))
 	fixture, err := os.Executable()
 	must(err)
 	db, err := state.Open(data, "")
@@ -183,9 +176,19 @@ func TestNativeServiceLifecycle(t *testing.T) {
 	if get(direct) != child {
 		t.Fatal("ordinary service stop terminated the managed application")
 	}
-	installBinary("0.0.2")
 	command("start")
+	ready("0.0.1")
+	applyTestUpdate(t, exe, data, filepath.Join(bin, "engine-0.0.2"+ext), "0.0.2", "succeeded")
 	ready("0.0.2")
+	marker := filepath.Join(data, "test-candidate")
+	must(os.WriteFile(marker, []byte("pending"), 0600))
+	applyTestUpdate(t, exe, data, filepath.Join(bin, "engine-0.0.3"+ext), "0.0.3", "rolled-back")
+	ready("0.0.2")
+	committed, err := os.ReadFile(marker)
+	must(err)
+	if string(committed) != "committed" {
+		t.Fatal("the unready candidate did not commit its test change")
+	}
 	if get(direct+"check-logging") != child {
 		t.Fatal("application became unavailable after replacement")
 	}
@@ -207,9 +210,100 @@ func TestNativeServiceLifecycle(t *testing.T) {
 	db, err = state.Open(data, "")
 	must(err)
 	defer db.Close()
+	envs, err := db.Environments()
+	must(err)
+	if len(envs) != 1 || envs[0].Key != "lab" {
+		t.Fatal("rollback failed to recover the pre-update database")
+	}
 	apps, err := db.Applications("lab")
 	must(err)
 	if len(apps) != 1 || apps[0].Key != "service" || apps[0].Active != nil {
 		t.Fatal("uninstall lost application data or left the application active")
 	}
+}
+
+// Serve the real build on loopback with a disposable signing key. Keep TLS
+// trust scoped to the test transport. No runner or service trust changes.
+func applyTestUpdate(t *testing.T, exe, data, candidate, version, expected string) {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtimeFile := filepath.Join(data, "runtime.json")
+	var rt discovery
+	b, err := os.ReadFile(runtimeFile)
+	must(err)
+	must(json.Unmarshal(b, &rt))
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	must(err)
+	payload, err := os.ReadFile(candidate)
+	must(err)
+	signed, err := update.SignEnvelope(update.Manifest{
+		Schema: 1, Version: version, Commit: strings.Repeat("a", 40),
+		Artifacts: []update.Artifact{{
+			OS: runtime.GOOS, Arch: runtime.GOARCH, Path: "engine",
+			Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload)),
+		}},
+	}, private)
+	must(err)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/update.json":
+			w.Write(signed)
+		case "/engine":
+			w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	url, transport := server.URL+"/update.json", server.Client().Transport
+	manifest, err := update.FetchManifest(t.Context(), url, public, transport)
+	must(err)
+	if !update.Newer(rt.Version, manifest.Version) {
+		t.Fatal("expected a newer candidate")
+	}
+	artifact, err := update.SelectArtifact(manifest, runtime.GOOS, runtime.GOARCH)
+	must(err)
+	staged, err := update.Download(t.Context(), url, artifact, transport, data)
+	must(err)
+	must(update.SelfCheck(t.Context(), staged, manifest.Version))
+	backup, err := update.PrepareBackup(exe, data)
+	must(err)
+	plan := update.Plan{
+		ParentPID: rt.PID, Executable: exe, DataDir: data, RuntimePath: runtimeFile,
+		Staged: staged, Backup: backup, Version: manifest.Version, PreviousVersion: rt.Version,
+		SHA256: artifact.SHA256, Size: artifact.Size, AdminURL: rt.URL, ServiceManager: rt.ServiceManager,
+		WatchdogSeconds: 8, LogPath: update.HelperLogPath(data),
+	}
+	planFile := update.PlanPath(data)
+	must(update.SavePlan(planFile, plan))
+	must(update.SpawnHelper(backup, planFile, plan.LogPath))
+	deadline := time.Now().Add(70 * time.Second)
+	for {
+		if _, err := os.Stat(planFile); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("update helper did not finish")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	result, err := update.LoadStatus(update.StatusPath(data))
+	must(err)
+	want := version
+	if expected == "rolled-back" {
+		want = rt.Version
+		if !strings.Contains(result.Message, "readiness timed out") {
+			t.Fatalf("unexpected failure reason: %s", result.Message)
+		}
+	}
+	if result.State != expected || result.CurrentVersion != want || result.TargetVersion != version ||
+		result.PreviousVersion != rt.Version || result.TargetSHA256 != artifact.SHA256 {
+		t.Fatalf("unexpected update outcome: %+v", result)
+	}
+	t.Logf("signed %s update %s, current version %s", version, expected, want)
 }

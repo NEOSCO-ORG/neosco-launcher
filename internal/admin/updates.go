@@ -302,7 +302,9 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 	if spawn == nil {
 		spawn = update.SpawnHelper
 	}
-	if err = spawn(exe, planPath, plan.LogPath); err != nil {
+	// Run the verified current version from its private copy. On Windows
+	// an active helper using the installed image prevents its replacement.
+	if err = spawn(backup, planPath, plan.LogPath); err != nil {
 		_ = os.Remove(planPath)
 		_ = os.Remove(staged)
 		status.State = "failed"

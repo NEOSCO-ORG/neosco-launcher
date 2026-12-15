@@ -1006,7 +1006,10 @@ and next-check time and never install anything.
 
 Apply requires explicit version, digest and confirmation. The engine backs up
 the current executable under `updates/previous/`, persists a private plan and
-status, and starts a detached `update-helper` command. The helper verifies
+status, and starts a detached `update-helper` command from that backup.
+This leaves the installed image free for replacement on Windows. The
+replacement uses a rename without deleting the installed file first.
+The helper verifies
 the staged file again, requests graceful shutdown through the private local
 credential endpoint `POST update-shutdown`, waits for the old engine to exit,
 replaces the executable atomically, starts it (or restarts through systemd,
@@ -1381,8 +1384,11 @@ need those readers to exit before the first replacement.
 
 The native acceptance job uses disposable hosted runners. It registers the
 service using its normal CLI and a separate state directory, then compares
-the application PID and direct address before and after service restart and
-replacement of the engine while stopped. The final stop explicitly requests
-stop-all. Uninstall must preserve the stopped application in SQLite. The
-drill refuses an existing service registration. Ordinary Go test runs skip
-the native drill and never register a service.
+the application PID and direct address across restarts, a normal stop and
+start, a signed upgrade and an automatic rollback. The replacement that
+fails readiness must first commit a change to the service database. After
+rollback the original application must still respond and produce logs.
+The final stop explicitly requests stop-all. After uninstall the stopped
+application must remain in SQLite and the failed candidate's change must
+be absent. The drill refuses an existing service registration. Ordinary Go
+test runs skip the native drill and never register a service.

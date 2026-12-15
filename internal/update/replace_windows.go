@@ -5,8 +5,7 @@ package update
 import "os"
 
 func replaceFile(source, target string) error {
-	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-		return err
-	}
+	// Go uses MoveFileEx with replacement. Removing the installed image
+	// first would leave no executable if the rename fails.
 	return os.Rename(source, target)
 }

@@ -208,6 +208,20 @@ func TestFetchDownloadAndBackup(t *testing.T) {
 	}
 }
 
+func TestFailedReplacementPreservesInstalledFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "launcher.exe")
+	if err := os.WriteFile(target, []byte("current"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(filepath.Join(dir, "missing"), target); err == nil {
+		t.Fatal("replacement unexpectedly succeeded")
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "current" {
+		t.Fatalf("lost installed launcher on replacement failure: %q, %v", got, err)
+	}
+}
+
 func TestSelfCheck(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad")

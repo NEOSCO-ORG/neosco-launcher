@@ -141,7 +141,7 @@ func TestUpdateApplyAPI(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old launcher"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	var spawnedPlan string
+	var spawnedPlan, helper string
 	spawned := 0
 	shutdown := make(chan struct{}, 1)
 	s.WithUpdates(public, exe, func() { shutdown <- struct{}{} })
@@ -149,7 +149,7 @@ func TestUpdateApplyAPI(t *testing.T) {
 	s.updateWatchdogSeconds = 5
 	s.updateSpawn = func(executable, plan, log string) error {
 		spawned++
-		spawnedPlan = plan
+		spawnedPlan, helper = plan, executable
 		return nil
 	}
 	selfCheckErr := error(nil)
@@ -182,6 +182,9 @@ func TestUpdateApplyAPI(t *testing.T) {
 	plan, err := update.LoadPlan(spawnedPlan)
 	if err != nil || plan.Version != "0.2.0" || plan.PreviousVersion != "test" || plan.SHA256 != sha || plan.Executable != exe || plan.WatchdogSeconds != 5 || plan.ParentPID != os.Getpid() {
 		t.Fatal("saved plan", plan, err)
+	}
+	if helper == exe || helper != plan.Backup {
+		t.Fatal("helper must run from the backup so the original can be replaced")
 	}
 	if staged, err := os.ReadFile(plan.Staged); err != nil || string(staged) != string(artifactData) {
 		t.Fatal("staged file", string(staged), err)

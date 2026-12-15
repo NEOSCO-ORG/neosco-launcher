@@ -52,6 +52,13 @@ databases. It checks package ownership, version, readiness and retained
 operator settings. Test public routing and certificate issuance on the
 deployment's staging domain separately.
 
+The native service jobs run only on disposable hosted runners. They use
+the production update verifier with a temporary key and a local HTTPS
+server, prepare the helper plan and run the detached helper against the
+registered service. The operator confirmation and request handling are
+tested separately by the admin API suite. This drill does not use any
+release signing material or publish to a release origin.
+
 To repeat the certificate drill with an existing engine, install the two
 [Pebble test tools](https://github.com/letsencrypt/pebble) on PATH and run
 `python3 -B packaging/verify_acme.py bin/neosco-launcher`. All listeners
