@@ -62,6 +62,12 @@ func writeKey(dir string, key []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}()
 	_, err = f.WriteString(base64.StdEncoding.EncodeToString(key) + "\n")
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return "", err
@@ -75,6 +81,7 @@ func writeKey(dir string, key []byte) (string, error) {
 			return "", err
 		}
 	}
+	complete = true
 	return name, nil
 }
 func (s *Store) loadVault(dir string) error {
@@ -193,6 +200,12 @@ func (s *Store) RotateKey(actor string) error {
 		return err
 	})
 	if err != nil {
+		// A commit error may leave the outcome uncertain. Only discard the
+		// new key when the database still selects the previous generation.
+		var selected string
+		if s.db.QueryRow("SELECT source FROM key_info WHERE id=1").Scan(&selected) == nil && selected == v.source {
+			err = errors.Join(err, os.Remove(filepath.Join(v.dir, name)))
+		}
 		return err
 	}
 	old := v.source

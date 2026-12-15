@@ -476,7 +476,10 @@ passphrase of at least 16 characters and keep it separately from the bundle.
 ```
 
 Use a new restore directory with an existing parent. Check sign-in, permissions
-and configuration before switching directories. Restored applications start stopped. Keep the original intact.
+and configuration before switching directories. Restored applications start stopped. Previously stopped environments and
+environments with an **Always** process stay paused. After review, start
+the environment, then start the applications you want. Their original
+startup policies apply on later engine starts. Keep the original intact.
 The bundle includes launcher state and its local key. External key users must
 provide the original key file separately. Back up application files, databases
 and logs independently.

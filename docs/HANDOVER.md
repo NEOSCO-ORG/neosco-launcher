@@ -115,6 +115,9 @@ is 4 GiB. Restore checks the entire stream, schema identity, database integrity
 and key proof in a private staging directory before publishing the restored
 directory. Use trusted bundles only. Tests restore TOTP after key rotation and
 reject truncation, a wrong passphrase and an existing destination.
+A recovered environment with an always-start process stays paused until
+explicitly resumed. Previous pauses are retained. Failed rotations remove
+the unused key only after confirming that the old generation remains selected.
 
 ## Local static hosting
 

@@ -149,7 +149,20 @@ func Restore(dir, path, password string) error {
 		return err
 	}
 	err = store.change("local-console", "state.restore", "launcher", func(tx *sql.Tx) error {
-		_, err := tx.Exec("DELETE FROM secrets WHERE scope='telemetry'; DELETE FROM scrape_access; DELETE FROM telegram_receiver; DELETE FROM process_cleanup; UPDATE settings SET audit_mode='keep'; UPDATE environments SET paused=0; UPDATE applications SET resume_config=NULL,stopping=0,recovery='{}',active=NULL,active_port=0,job='',pid=0,started=0,executable=''")
+		// An always-start process ignores a cleared active slot. Keep its
+		// environment paused until the operator explicitly resumes it.
+		_, err := tx.Exec(`DELETE FROM secrets WHERE scope='telemetry';
+			DELETE FROM scrape_access;
+			DELETE FROM telegram_receiver;
+			DELETE FROM process_cleanup;
+			UPDATE settings SET audit_mode='keep';
+			UPDATE environments SET paused=1 WHERE key IN (
+				SELECT environment FROM applications
+				WHERE json_extract(desired,'$.kind')='process'
+				  AND json_extract(supervision,'$.startup')='always'
+			);
+			UPDATE applications SET resume_config=NULL,stopping=0,recovery='{}',active=NULL,
+				active_port=0,job='',pid=0,started=0,executable=''`)
 		return err
 	})
 	if err = errors.Join(err, store.Close()); err != nil {

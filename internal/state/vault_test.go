@@ -57,6 +57,10 @@ func TestVaultRotationAndBinding(t *testing.T) {
 	if err = s.RotateKey("tester"); err == nil || before != s.vault.source {
 		t.Fatal("rotation committed with damaged secret")
 	}
+	files, err := filepath.Glob(filepath.Join(dir, "master-*.key"))
+	if err != nil || len(files) != 1 || filepath.Base(files[0]) != before {
+		t.Fatalf("failed rotation left %d key files: %v", len(files), err)
+	}
 	s.Close()
 	if err = os.Remove(filepath.Join(dir, before)); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package hosting
 
 import (
+	"crypto/rand"
 	"fmt"
 	"net"
 	"net/http"
@@ -295,5 +296,48 @@ func TestStartupSkipsPausedAndPending(t *testing.T) {
 	}
 	if alive(readApp(t, db, other, "pending").Process) {
 		t.Fatal("pending configuration was activated")
+	}
+}
+
+func TestRecoveredAlwaysProcessWaitsForOperator(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	db, err := state.Open(filepath.Join(root, "original"), "")
+	must(err)
+	defer db.Close()
+	env := startupEnv(t, db)
+	exe, err := os.Executable()
+	must(err)
+	must(db.ConfigureApp("tester", env, "service", state.Config{
+		Kind: "process", Path: exe, Args: []string{"-test.run=^TestStartupFixture$", "--"}, Health: "/",
+	}, true))
+	must(db.SetSupervision("tester", env, "service", state.Supervision{
+		Startup: "always", Failures: 3, Backoff: 10, Limit: 3,
+	}))
+	pass := rand.Text()
+	file, dir := filepath.Join(root, "recovery.age"), filepath.Join(root, "recovered")
+	must(db.Backup(file, pass))
+	must(state.Restore(dir, file, pass))
+	recovered, err := state.Open(dir, "")
+	must(err)
+	defer recovered.Close()
+	defer stopAllTestProcesses(t, recovered)
+	h, err := New(recovered, "example.test")
+	must(err)
+	h.ReconcileStartup(t.Context())
+	app := readApp(t, recovered, env, "service")
+	if app.Active != nil || app.Process.PID != 0 || !h.Paused(env) || app.Supervision.StartupMode() != "always" {
+		t.Fatalf("recovery did not hold the startup policy, pid=%d paused=%v", app.Process.PID, h.Paused(env))
+	}
+	_, err = h.ControlEnvironment(t.Context(), "tester", env, "start", true)
+	must(err)
+	must(h.Change("tester", env, "service", "start"))
+	if pid, code := proxyPID(t, h, env, "service"); code != 200 || pid == 0 {
+		t.Fatal("explicit start after restore", code)
 	}
 }
