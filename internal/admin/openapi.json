@@ -42,6 +42,38 @@
         "operationId": "getSession"
       }
     },
+    "/events": {
+      "get": {
+        "summary": "Stream launcher state-change notifications",
+        "description": "Server-sent event stream revalidated against the current session. Reconnects with Last-Event-ID replay recent change notifications or receive a full refresh notice when the cursor is too old. Streams close periodically and reconnect so they stay within the management write timeout.",
+        "parameters": [
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent change notification stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "streamLauncherEvents"
+      }
+    },
     "/setup": {
       "post": {
         "summary": "Claim the first global account using the local setup code",

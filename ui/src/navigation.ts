@@ -1,0 +1,217 @@
+import { useSyncExternalStore } from "react";
+
+export const basePath = "/neosco-launcher/";
+
+const sectionPaths: Record<string, string> = {
+  Environments: "environments",
+  Users: "users",
+  "Shared secrets": "shared-secrets",
+  "Audit log": "audit-log",
+  "Public status": "public-status",
+  Fleet: "fleet",
+  Alerts: "alerts",
+  SecOps: "secops",
+  Metrics: "metrics",
+  Security: "security",
+  Installation: "installation",
+};
+const pathSections = Object.fromEntries(
+  Object.entries(sectionPaths).map(([section, path]) => [path, section]),
+);
+const secopsTabs = ["rules", "pages", "analytics", "live", "bans"];
+const keyPattern = /^[a-z][a-z0-9-]{0,39}$/;
+
+export type LauncherRoute = {
+  section: string;
+  environment: string;
+  view: string;
+  sub: string;
+  scopeEnv: string;
+  scopeApp: string;
+  launcher: string;
+};
+
+const emptyRoute: LauncherRoute = {
+  section: "Environments",
+  environment: "",
+  view: "",
+  sub: "",
+  scopeEnv: "",
+  scopeApp: "",
+  launcher: "",
+};
+
+function clean(route: LauncherRoute): LauncherRoute {
+  const section = sectionPaths[route.section] ? route.section : "Environments";
+  const environment =
+    section === "Environments" && keyPattern.test(route.environment)
+      ? route.environment
+      : "";
+  const view =
+    environment && (route.view === "databases" || route.view === "sources")
+      ? route.view
+      : "";
+  const sub =
+    section === "SecOps" && secopsTabs.includes(route.sub) ? route.sub : "";
+  const scopeEnv =
+    section === "SecOps" && keyPattern.test(route.scopeEnv)
+      ? route.scopeEnv
+      : "";
+  const scopeApp =
+    scopeEnv && keyPattern.test(route.scopeApp) ? route.scopeApp : "";
+  const launcher = keyPattern.test(route.launcher) ? route.launcher : "";
+  return {
+    section,
+    environment,
+    view,
+    sub,
+    scopeEnv,
+    scopeApp,
+    launcher,
+  };
+}
+
+function decode(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return "";
+  }
+}
+
+function parseLocation(): LauncherRoute {
+  if (typeof window === "undefined") return emptyRoute;
+  const path = window.location.pathname;
+  if (!path.startsWith(basePath)) return emptyRoute;
+  const segments = path
+    .slice(basePath.length)
+    .split("/")
+    .filter(Boolean)
+    .map(decode);
+  const params = new URLSearchParams(window.location.search);
+  let section = "Environments";
+  let environment = "";
+  let view = "";
+  let sub = "";
+  if (segments[0] === "secops") {
+    section = "SecOps";
+    sub = segments[1] ?? "";
+  } else if (segments[0] === "environments") {
+    section = "Environments";
+    environment = segments[1] ?? "";
+    view = segments[2] ?? "";
+  } else if (segments[0] && pathSections[segments[0]]) {
+    section = pathSections[segments[0]];
+  } else if (segments.length > 0) {
+    return clean({ ...emptyRoute, launcher: params.get("launcher") ?? "" });
+  }
+  let scopeEnv = "";
+  let scopeApp = "";
+  if (section === "SecOps") {
+    const scope = params.get("scope") ?? "";
+    const slash = scope.indexOf("/");
+    if (slash >= 0) {
+      scopeEnv = scope.slice(0, slash);
+      scopeApp = scope.slice(slash + 1);
+    } else {
+      scopeEnv = scope;
+    }
+  }
+  return clean({
+    section,
+    environment,
+    view,
+    sub,
+    scopeEnv,
+    scopeApp,
+    launcher: params.get("launcher") ?? "",
+  });
+}
+
+export function routeURL(route: LauncherRoute) {
+  const next = clean(route);
+  const params = new URLSearchParams();
+  if (next.launcher) params.set("launcher", next.launcher);
+  if (next.section === "SecOps") {
+    const scope = next.scopeEnv
+      ? next.scopeEnv + (next.scopeApp ? "/" + next.scopeApp : "")
+      : "";
+    if (scope) params.set("scope", scope);
+  }
+  let path = sectionPaths[next.section];
+  if (next.section === "Environments") {
+    if (next.environment) {
+      path += "/" + encodeURIComponent(next.environment);
+      if (next.view) path += "/" + next.view;
+    }
+  } else if (next.section === "SecOps" && next.sub) {
+    path = "secops/" + next.sub;
+  }
+  const query = params.toString();
+  return basePath + path + (query ? "?" + query : "");
+}
+
+let current = parseLocation();
+if (typeof window !== "undefined") {
+  const canonical = routeURL(current);
+  if (canonical !== window.location.pathname + window.location.search) {
+    window.history.replaceState(null, "", canonical);
+  }
+}
+
+const listeners = new Set<() => void>();
+
+function emit() {
+  for (const listener of listeners) listener();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    current = parseLocation();
+    emit();
+  });
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useLauncherRoute(): LauncherRoute {
+  return useSyncExternalStore(
+    subscribe,
+    () => current,
+    () => current,
+  );
+}
+
+export function navigateRoute(
+  patch: Partial<LauncherRoute>,
+  options?: { replace?: boolean },
+) {
+  const next = clean({ ...current, ...patch });
+  if (typeof window === "undefined") {
+    current = next;
+    emit();
+    return;
+  }
+  const url = routeURL(next);
+  const target = window.location.pathname + window.location.search;
+  const same =
+    next.section === current.section &&
+    next.environment === current.environment &&
+    next.view === current.view &&
+    next.sub === current.sub &&
+    next.scopeEnv === current.scopeEnv &&
+    next.scopeApp === current.scopeApp &&
+    next.launcher === current.launcher;
+  if (url !== target) {
+    window.history[options?.replace ? "replaceState" : "pushState"](
+      null,
+      "",
+      url,
+    );
+  }
+  current = next;
+  if (!same) emit();
+}

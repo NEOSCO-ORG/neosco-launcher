@@ -12,7 +12,7 @@ import { Transfer } from "./Transfer";
 import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
 import { Security } from "./Security";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -44,6 +44,8 @@ import {
 } from "./api";
 import { Brand, Local, Feedback } from "./shared";
 import { Access, Audit } from "./Access";
+import { navigateRoute, useLauncherRoute } from "./navigation";
+import { useLauncherEvents } from "./events";
 function NewEnvironment({
   global,
   csrf,
@@ -369,9 +371,12 @@ function MoveBlock({
   );
 }
 export function Workspace({ session }: { session: Session }) {
-  const [selected, select] = useState("");
-  const [tab, setTab] = useState("Environments");
-  const [launcherKey, setLauncherKey] = useState("");
+  const route = useLauncherRoute();
+  const launcherKey = route.launcher;
+  const selected = route.environment;
+  setRemoteLauncher(launcherKey);
+  useLauncherEvents(launcherKey);
+  const activeLauncher = useRef(launcherKey);
   const spokes = useQuery({
     queryKey: ["fleet-spokes"],
     queryFn: () =>
@@ -379,10 +384,16 @@ export function Workspace({ session }: { session: Session }) {
     enabled: session.global,
   });
   const linked = spokes.data?.find((spoke) => spoke.key === launcherKey);
-  const changeLauncher = async (key: string) => {
-    setLauncherKey(key);
-    select("");
-    await switchLauncher(key);
+  const changeLauncher = (key: string) => {
+    activeLauncher.current = key;
+    void switchLauncher(key);
+    navigateRoute({
+      launcher: key,
+      environment: "",
+      view: "",
+      scopeEnv: "",
+      scopeApp: "",
+    });
   };
   const menus = [
     { name: "Environments", icon: Layers3 },
@@ -408,11 +419,41 @@ export function Workspace({ session }: { session: Session }) {
     { name: "Security", icon: KeyRound },
     { name: "Installation", icon: Server },
   ];
+  const tab = menus.some((menu) => menu.name === route.section)
+    ? route.section
+    : "Environments";
+  const select = (key: string) =>
+    navigateRoute({
+      section: "Environments",
+      environment: key,
+      view: "",
+    });
+  const setTab = (name: string) =>
+    navigateRoute({
+      section: name,
+      environment: "",
+      view: "",
+      sub: "",
+      scopeEnv: "",
+      scopeApp: "",
+    });
   const logout = useMutation({
     mutationFn: () => api("logout", {}, session.csrf),
     onSuccess: () => {
       setRemoteLauncher("");
-      setLauncherKey("");
+      activeLauncher.current = "";
+      navigateRoute(
+        {
+          section: "Environments",
+          environment: "",
+          view: "",
+          sub: "",
+          scopeEnv: "",
+          scopeApp: "",
+          launcher: "",
+        },
+        { replace: true },
+      );
       return refreshSession();
     },
   });
@@ -420,6 +461,32 @@ export function Workspace({ session }: { session: Session }) {
     queryKey: ["overview", session.username, launcherKey],
     queryFn: () => api<Overview>("overview"),
   });
+  useEffect(() => {
+    if (activeLauncher.current === launcherKey) return;
+    activeLauncher.current = launcherKey;
+    void switchLauncher(launcherKey);
+  }, [launcherKey]);
+  useEffect(() => {
+    if (!data) return;
+    if (tab !== route.section) {
+      navigateRoute(
+        {
+          section: tab,
+          environment: "",
+          view: "",
+          sub: "",
+          scopeEnv: "",
+          scopeApp: "",
+        },
+        { replace: true },
+      );
+    } else if (
+      route.environment &&
+      !data.environments.some((e) => e.key === route.environment)
+    ) {
+      navigateRoute({ environment: "", view: "" }, { replace: true });
+    }
+  }, [data, tab, route.section, route.environment]);
   const current = data?.environments.find((e) => e.key === selected);
   const groups = data
     ? Array.from(
@@ -439,10 +506,7 @@ export function Workspace({ session }: { session: Session }) {
             <button
               key={name}
               aria-current={tab === name ? "page" : undefined}
-              onClick={() => {
-                select("");
-                setTab(name);
-              }}
+              onClick={() => setTab(name)}
             >
               <Icon size={16} />
               {name}
@@ -473,10 +537,16 @@ export function Workspace({ session }: { session: Session }) {
             <WorkspaceTools
               sections={menus.map((m) => m.name)}
               environments={data?.environments ?? []}
-              navigate={(section, key) => {
-                setTab(section);
-                select(key);
-              }}
+              navigate={(section, key) =>
+                navigateRoute({
+                  section,
+                  environment: section === "Environments" ? key : "",
+                  view: "",
+                  sub: "",
+                  scopeEnv: "",
+                  scopeApp: "",
+                })
+              }
             />
             {session.global && spokes.data && spokes.data.length > 0 && (
               <label className="launcher-switch">
@@ -484,7 +554,7 @@ export function Workspace({ session }: { session: Session }) {
                 <select
                   aria-label="Active launcher"
                   value={launcherKey}
-                  onChange={(e) => void changeLauncher(e.target.value)}
+                  onChange={(e) => changeLauncher(e.target.value)}
                 >
                   <option value="">Local launcher</option>
                   {spokes.data.map((spoke) => (
@@ -512,7 +582,7 @@ export function Workspace({ session }: { session: Session }) {
               Managing <strong>{linked.name}</strong> through the local hub.
               Actions are relayed server-side and audited on that node.
             </span>
-            <button type="button" onClick={() => void changeLauncher("")}>
+            <button type="button" onClick={() => changeLauncher("")}>
               Return to local launcher
             </button>
           </div>
@@ -524,6 +594,8 @@ export function Workspace({ session }: { session: Session }) {
               <Applications
                 env={current}
                 session={session}
+                view={route.view}
+                viewChange={(view) => navigateRoute({ view })}
                 back={() => select("")}
               />
             ) : tab === "Metrics" ? (

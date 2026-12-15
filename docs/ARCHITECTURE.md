@@ -82,9 +82,13 @@ impact previews, actionable errors and progress for long-running work.
 
 The management API lives under `/neosco-launcher/api/v1/`. Address resources by
 stable keys. Preserve omitted fields on partial changes. Return machine-readable
-error codes and human-readable remedies. Use SSE event identities for replay
-without duplicate rows. Publish an OpenAPI description alongside implemented
-routes. Never return stored credentials through read APIs.
+error codes and human-readable remedies. Console state uses path-based links
+under `/neosco-launcher/` so refresh and navigation preserve the selected
+section, environment, nested view and remote launcher context. Use SSE event
+identities for replay without duplicate rows; authenticated mutation events
+invalidate open console views without leaking resource details or payloads.
+Publish an OpenAPI description alongside implemented routes. Never return
+stored credentials through read APIs.
 
 See [Deployments](DEPLOYMENTS.md), [Operations](OPERATIONS.md) and
 [SecOps](SECOPS.md) for the behavior that the engine must enforce.

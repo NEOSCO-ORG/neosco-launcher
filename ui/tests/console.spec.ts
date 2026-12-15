@@ -271,6 +271,19 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toHaveText("Missing 404");
       await page.getByRole("button", { name: "Save page" }).click();
       await expect(page.getByText("Error page saved")).toBeVisible();
+      await expect
+        .poll(() => new URL(page.url()).pathname + new URL(page.url()).search)
+        .toBe("/neosco-launcher/secops/pages?scope=integration-lab");
+      await page.reload();
+      await expect(
+        page.getByRole("button", { name: "Error pages" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByLabel("Policy scope")).toHaveValue(
+        "integration-lab",
+      );
+      await expect(page.getByLabel("HTML template")).toHaveValue(
+        "<h1>Missing {{status}}</h1>",
+      );
       await page.getByLabel("HTTP status").selectOption("503");
       await expect(page.getByLabel("HTML template")).toHaveValue("");
       await page.getByLabel("HTTP status").selectOption("404");
@@ -334,6 +347,13 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Environments", exact: true })
         .click();
       await page.getByRole("button", { name: "Applications" }).click();
+      await expect
+        .poll(() => new URL(page.url()).pathname)
+        .toBe("/neosco-launcher/environments/integration-lab");
+      await page.reload();
+      await expect(
+        page.getByRole("heading", { name: "Integration Lab", exact: true }),
+      ).toBeVisible();
       await page
         .getByRole("button", { name: "Databases", exact: true })
         .click();
@@ -1338,6 +1358,32 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Confirm deletion" })
         .click();
       await expect(page.getByRole("heading", { name: "Imported" })).toHaveCount(
+        0,
+      );
+      // A change made through the API in another context reaches this page
+      // over the launcher SSE stream without a reload.
+      const session = await (
+        await page.request.get(origin + "/neosco-launcher/api/v1/session")
+      ).json();
+      const headers = {
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": session.csrf,
+      };
+      const created = await page.request.post(
+        origin + "/neosco-launcher/api/v1/environments",
+        { headers, data: { name: "SSE sync", key: "sse-sync" } },
+      );
+      expect(created.status()).toBe(201);
+      await expect(
+        page.getByRole("heading", { name: "SSE sync" }),
+      ).toBeVisible();
+      const removed = await page.request.post(
+        origin + "/neosco-launcher/api/v1/environments/sse-sync/delete",
+        { headers, data: { confirm: true } },
+      );
+      expect(removed.status()).toBe(204);
+      await expect(page.getByRole("heading", { name: "SSE sync" })).toHaveCount(
         0,
       );
     });

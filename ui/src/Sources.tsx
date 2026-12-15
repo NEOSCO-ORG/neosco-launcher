@@ -235,7 +235,7 @@ function Browser({
         Refresh access
       </button>
       <Feedback error={error} />
-      {isFetching ? (
+      {isFetching && !data ? (
         <p role="status">Checking repositories…</p>
       ) : (
         !error && (
@@ -261,7 +261,7 @@ function Browser({
             {selected && (
               <>
                 <Feedback error={release.error} />
-                {release.isFetching ? (
+                {release.isFetching && !release.data ? (
                   <p role="status">Checking releases…</p>
                 ) : (
                   !release.error &&

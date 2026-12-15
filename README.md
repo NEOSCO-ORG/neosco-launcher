@@ -51,6 +51,25 @@ preferred port in the management block on first run (default 20000 through
 20015). The launcher tries other ports in that block if needed. Use the address
 it prints.
 
+### Console paths and live updates
+
+The console uses path-based links so browser refresh and back/forward preserve
+the current view: `/neosco-launcher/environments`,
+`/neosco-launcher/environments/{key}`,
+`/neosco-launcher/environments/{key}/databases` or `/sources`, and section paths
+such as `/neosco-launcher/secops/{rules|pages|analytics|live|bans}` with an
+optional `?scope=environment/application`. Remote linked-launcher context is
+kept in `?launcher={key}`. The engine serves the console entry point for these
+paths and returns 404 for unknown API and asset paths.
+
+Signed-in console tabs subscribe to the authenticated SSE stream at
+`GET /neosco-launcher/api/v1/events`. Successful mutations from any tab, CLI,
+API client or linked launcher publish an invalidation event with an event ID;
+reconnects replay recent events or request a full refresh when the cursor is
+too old. The UI refreshes affected data automatically without a manual reload.
+Read-only inspection and preview requests do not publish events. Streams close
+cleanly before shutdown to keep engine restarts bounded.
+
 Before creating a data directory, set `NEOSCO_PORT_START` (default 20000),
 `NEOSCO_PORT_END` (inclusive, default 29999) and `NEOSCO_BLOCK_SIZE` (default
 16) to customize reservations. Choose a range within 1024–65535 with at least

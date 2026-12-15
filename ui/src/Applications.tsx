@@ -1243,9 +1243,13 @@ export function Applications({
   session,
   env,
   back,
-}: Props & { back: () => void }) {
-  const [sources, browse] = useState(false);
-  const [databases, inspect] = useState(false);
+  view,
+  viewChange,
+}: Props & {
+  back: () => void;
+  view: string;
+  viewChange: (view: string) => void;
+}) {
   const { data, error } = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
@@ -1268,12 +1272,12 @@ export function Applications({
   });
   const canBrowse = session.global || session.roles[env.key] === "admin";
   const canInspect = canBrowse || session.roles[env.key] === "operator";
-  if (databases && canInspect)
+  if (view === "databases" && canInspect)
     return (
-      <Databases env={env} session={session} back={() => inspect(false)} />
+      <Databases env={env} session={session} back={() => viewChange("")} />
     );
-  if (sources && canBrowse)
-    return <Sources session={session} env={env} back={() => browse(false)} />;
+  if (view === "sources" && canBrowse)
+    return <Sources session={session} env={env} back={() => viewChange("")} />;
   return (
     <>
       <button className="back" onClick={back}>
@@ -1287,10 +1291,12 @@ export function Applications({
             <RouteEditor session={session} env={env} route={data.route} />
           )}
           {canInspect && (
-            <button onClick={() => inspect(true)}>Databases</button>
+            <button onClick={() => viewChange("databases")}>Databases</button>
           )}
           {canBrowse && (
-            <button onClick={() => browse(true)}>Release sources</button>
+            <button onClick={() => viewChange("sources")}>
+              Release sources
+            </button>
           )}
           {session.global && <Editor env={env} session={session} />}
         </div>

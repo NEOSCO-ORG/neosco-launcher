@@ -302,6 +302,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer handler.CloseEvents()
 	receiver, err := alerts.OpenTelegram(db.Ports())
 	if err != nil {
 		return err
@@ -399,6 +400,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		return err
 	case <-runCtx.Done():
 		slog.Info("launcher.stopping")
+		handler.CloseEvents()
 		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(deadline); err != nil {

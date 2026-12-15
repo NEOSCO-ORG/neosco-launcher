@@ -21,6 +21,9 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 	view, err := s.host.Traffic.Edit(v.user, req)
 	switch err {
 	case nil:
+		if req.Action == "save" {
+			s.publishChange()
+		}
 		respond(w, 200, view)
 	case traffic.ErrPolicy:
 		fail(w, 400, "settings", err.Error())
@@ -60,6 +63,8 @@ func (s *Server) trafficEvents(w http.ResponseWriter, r *http.Request, v session
 		}
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.shutdown:
 			return
 		case <-end.C:
 			return
@@ -110,6 +115,9 @@ func (s *Server) errorPages(w http.ResponseWriter, r *http.Request, v session) {
 	view, err := s.host.Traffic.Pages.Edit(v.user, req)
 	switch err {
 	case nil:
+		if req.Action == "save" {
+			s.publishChange()
+		}
 		respond(w, 200, view)
 	case traffic.ErrPage:
 		fail(w, 400, "settings", err.Error())

@@ -82,6 +82,9 @@ type Server struct {
 	links                 map[string]loginLink
 	attempts              map[string]*attempts
 	onClaim               func()
+	events                eventHub
+	shutdown              chan struct{}
+	shutdownOnce          sync.Once
 }
 
 func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) (*Server, error) {
@@ -97,11 +100,22 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		sessions: make(map[string]session), links: make(map[string]loginLink),
 		attempts: make(map[string]*attempts),
 		routes:   http.NewServeMux(),
+		shutdown: make(chan struct{}),
 	}
 	s.routes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, Base, http.StatusFound) })
-	s.routes.HandleFunc("GET "+Base+"{$}", func(w http.ResponseWriter, r *http.Request) {
+	serveIndex := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+	}
+	s.routes.HandleFunc("GET "+Base+"{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		rest := r.PathValue("rest")
+		for _, reserved := range []string{"api", "assets", "login", "livez", "readyz", "openapi.json", "favicon.png", "metrics", "status"} {
+			if rest == reserved || strings.HasPrefix(rest, reserved+"/") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		serveIndex(w, r)
 	})
 	s.routes.HandleFunc("GET "+Base+"assets/", func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, Base)
@@ -146,6 +160,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	})
 	s.routes.HandleFunc("GET "+Base+"login", s.exchangeLogin)
 	s.handleAPI("GET "+api+"session", s.sessionInfo)
+	s.handleAPI("GET "+api+"events", s.protect(s.launcherEvents))
 	s.handleAPI("POST "+api+"setup", s.authenticate)
 	s.handleAPI("POST "+api+"login", s.authenticate)
 	s.handleAPI("POST "+api+"login-link", s.loginLink)
@@ -180,6 +195,12 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("POST "+api+"updates/apply", s.global(s.applyUpdate))
 	s.handleAPI("POST "+api+"update-shutdown", s.updateShutdownHandler)
 	return s, nil
+}
+
+// CloseEvents ends all long-lived event streams before HTTP shutdown so
+// connected browsers see a clean response end and shutdown stays bounded.
+func (s *Server) CloseEvents() {
+	s.shutdownOnce.Do(func() { close(s.shutdown) })
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

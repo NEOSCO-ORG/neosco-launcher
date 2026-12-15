@@ -1328,11 +1328,33 @@ shutdown can be retried once the helper has removed its plan.
 ## Workspace controls
 
 Search opens with Ctrl+K or Command+K and lists visible sections and environments.
+The console now uses path-based deep links under `/neosco-launcher/` for
+sections, `/environments/{key}` application views, nested `/databases` and
+`/sources` views, and `/secops/{rules|pages|analytics|live|bans}` with
+`?scope=environment/application`. Remote linked-launcher context is stored in
+`?launcher={key}`. Browser back/forward, refresh and desktop/webview reloads
+preserve the selected section, environment, nested application view, SecOps tab
+and scope, and remote launcher. The admin server serves the SPA entry point for
+known console routes and returns 404 for unknown API, asset, login, health and
+metric paths; tests cover fallback, reserved paths and browser reloads.
+
 The browser remembers the system, dark or light appearance. Reload pending
 changes processes running local applications one at a time. The result for each
 changed application explains whether it reloaded, failed or requires review.
 This operation skips holds, scheduled maintenance, stops, release-managed
 applications and processes that require an interruption.
+
+Successful mutation requests publish a generic invalidation event on the
+authenticated `GET /api/v1/events` SSE stream through a response-status wrapper;
+remote/spoke mutations publish on the spoke and reach remote console tabs
+through the fleet proxy. Events carry monotonic IDs but no resource paths or
+payloads, keep a bounded replay history, replay or reset on `Last-Event-ID`, and
+close before HTTP shutdown so engine stops stay clean and bounded. Read-only
+traffic and error-page inspect/preview requests are excluded to avoid refetch
+loops. The console EventSource reconnects for the active launcher and invalidates
+active queries with a short debounce; tests cover stream auth, mutation
+delivery, replay ordering, non-publication of read-only inspections, clean
+shutdown and browser-driven SSE sync without reload.
 
 ## Process configuration
 

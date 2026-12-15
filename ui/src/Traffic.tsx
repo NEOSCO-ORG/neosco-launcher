@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
 import { Feedback } from "./shared";
+import { navigateRoute, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
 type Route = Scope & { alias: string; domain: string; port: number };
@@ -457,16 +458,38 @@ function Editor({
   );
 }
 export function Traffic({ session, environments }: Props) {
+  const route = useLauncherRoute();
   const allowed = environments.filter(
     (e) => session.global || session.roles[e.key] === "admin",
   );
   const manage = allowed.length > 0 || session.global;
-  const [tab, show] = useState(manage ? "rules" : "live");
+  const tabs = manage
+    ? ["rules", "pages", "analytics", "live", "bans"]
+    : ["analytics", "live"];
+  const tab = tabs.includes(route.sub) ? route.sub : manage ? "rules" : "live";
+  const show = (next: string) =>
+    navigateRoute({ section: "SecOps", sub: next });
   const rules = tab === "rules";
-  const [scope, select] = useState<Scope>({
-    environment: session.global ? "" : (allowed[0]?.key ?? ""),
-    app: "",
-  });
+  const scopeEnvironment =
+    route.scopeEnv === ""
+      ? session.global
+        ? ""
+        : (allowed[0]?.key ?? "")
+      : allowed.some((e) => e.key === route.scopeEnv)
+        ? route.scopeEnv
+        : session.global
+          ? ""
+          : (allowed[0]?.key ?? "");
+  const scope: Scope = {
+    environment: scopeEnvironment,
+    app: scopeEnvironment ? route.scopeApp : "",
+  };
+  const select = (next: Scope) =>
+    navigateRoute({
+      section: "SecOps",
+      scopeEnv: next.environment,
+      scopeApp: next.environment ? next.app : "",
+    });
   const { data, error } = useQuery({
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
