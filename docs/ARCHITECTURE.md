@@ -56,8 +56,10 @@ import from the previous implementation. Never overwrite an unfamiliar state fil
 - Reserve block zero in the default 20000–29999 range, with 16 ports per block.
   Prefer loopback port 20000 for administration and publish the actual address
   in an owner-only runtime file. Require a local credential for first-run setup.
-- Default the public listener to loopback port 8080 in user mode and ports 80
-  and 443 in service mode. Remote management requires explicit enablement.
+- Default the application listener to loopback port 8080 in both user and
+  service modes. Operators can explicitly select a different port and TLS.
+  Installing a service preserves the existing network exposure. Remote
+  management requires explicit enablement.
 - Resolve hostnames before path aliases. Reject collisions and keep unmatched
   routes within the selected environment. Without a configured fallback, return
   404. Optionally redirect or reject path-alias requests in favor of a primary

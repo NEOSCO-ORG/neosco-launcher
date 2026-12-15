@@ -1318,3 +1318,25 @@ Static bundles can opt into a request-specific HTML base using the
 `<!-- neosco-base -->` marker. The routing test covers nested SPA entry
 through a path, an environment domain and an application domain. Other
 bundles continue to use the original file and its modification time.
+
+## Local verification of the repaired workflows
+
+A Linux run exercised the embedded console through setup, process controls,
+saved startup and drain settings, application changes and restart. During
+concurrent database initialization the previous 30-second scenario budget
+expired during user creation. The full workflow now uses Playwright's slow
+test budget with unchanged assertion timeouts. The rerun completed in 21.8
+seconds. The test pins its own port plan to isolate it from shell settings.
+
+The disposable database suite passed on PostgreSQL 17, MySQL 8.4 and
+MariaDB 11.4 with native encrypted backups, refusal to overwrite a populated
+destination and recovery of the original rows. The first MySQL and MariaDB
+containers did not establish readiness before the test ran. Both passed on
+fresh memory-backed storage after a successful connection check. These runs
+used isolated loopback networking. They do not cover remote TLS.
+
+The public download test installed and ran Node.js 24.11.1 and Java
+21.0.13.1 in temporary directories. The systemd unit passed offline
+verification. No system service was registered. Release checks still need
+native installs, platform signing and a hosted release run. Live catalog
+access and staging certificate issuance require separately configured targets.

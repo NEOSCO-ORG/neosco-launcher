@@ -34,7 +34,7 @@ Sites and process packages support verified deployment and rollback. The suite
 covers shared grants, conflicting digests, interrupted process reloads and
 traffic through cutover. Environment templates support stopped clones and
 JSON transfer with credential placeholders. Maintenance windows preserve independent holds and reopen healthy apps.
-Java and Node.js support discovery and explicit verified installation. Dependency ordering remains pending. Managed SQLite and the five network engines
+Java and Node.js support discovery and explicit verified installation. Application dependency graphs and multi-application orchestration are deferred. Managed SQLite and the five network engines
 support manual and scheduled backups, optional encryption, retention and restore. The query console supports
 SQLite, PostgreSQL, SQL Server, Oracle, MySQL and MariaDB. Use a disposable test database for restore tests.
 
