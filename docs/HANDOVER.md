@@ -1388,15 +1388,24 @@ uses an explicit size after the initial hosted run failed with `hdiutil: create
 failed - No space left on device`. The acceptance workflow uses a disposable
 update key and never publishes or uses release signing material.
 
-The tag-driven release workflow has published `v0.7.0` and `v0.7.1` with a
-protected Ed25519 signing identity. Both runs verified the draft before
+The tag-driven release workflow has published `v0.7.0`, `v0.7.1` and `v0.7.2`
+with a protected Ed25519 signing identity. Each run verified the draft before
 publication, re-downloaded and checked the published assets and digests, and
-mounted the downloaded DMG on macOS. The `v0.7.1` release applies the existing
-archive-branch WN logo to the console and favicon, desktop windows, tray and
-status views, macOS app and DMG, Windows installer and uninstaller, and Linux
-packages and desktop entries. The hosted checks and desktop acceptance pass on
-that revision. Apple notarization and Windows Authenticode still require
-platform signing credentials and separate verification.
+built the release from the reviewed tag. The `v0.7.1` release applies the
+existing archive-branch WN logo to the console and favicon, desktop windows,
+tray and status views, macOS app and DMG, Windows installer and uninstaller,
+and Linux packages and desktop entries. The `v0.7.2` release at `4fd199f` fixes
+admin allowlist lockout recovery and desktop readiness, defaults signed updates
+to the GitHub Releases feed with bounded release-asset redirects, downloads
+IPDeny country blocks automatically with attribution, and prompts for macOS
+administrator authorization from the desktop service installer while running
+the LaunchDaemon as the data-directory owner. Both `v0.7.2` Linux archives and
+DEB/RPM artifacts, all release checksums, the signed `update.json` envelope and
+its five artifact digests, and the portable Linux executable identity
+(`0.7.2+4fd199fdd6bf`) were verified after publication; the macOS build job
+mounted and verified the universal DMG before publication. Apple notarization
+and Windows Authenticode still require platform signing credentials and
+separate verification.
 
 ## Offline recovery verification
 
