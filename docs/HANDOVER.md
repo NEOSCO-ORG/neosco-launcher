@@ -1064,9 +1064,9 @@ always and manual startup, pending/paused startup refusal, stop-all and its
 audit, local credential authorization, CLI parsing and local stop-all exchange,
 service-manager plan validation for systemd, launchd and Windows, and the
 browser Host service panel and startup selector. Linux cross-checks also
-compile the Windows and macOS service files. Real systemd, launchd and Windows
-SCM host-service installation remains a platform-specific manual acceptance
-check; no claim is made that those managers were exercised in this container.
+compile the Windows and macOS service files. The [hosted service tests](https://github.com/NEOSCO-ORG/neosco-launcher/actions/runs/49459054389)
+also passed on real systemd, launchd and Windows SCM runners, including
+a signed engine upgrade, failed readiness, rollback and child adoption.
 
 ## Fleet relay and linked launchers
 
@@ -1286,13 +1286,24 @@ is listed first and can be changed when saving a source. An existing
 application keeps its approved source. Direct HTTPS catalogs have the same
 index, archive, integrity and freshness checks as Artifact Keeper.
 
+## Desktop replacement
+
+Windows setup and removal check both installed executables before making
+changes. A locked image stops the operation with exit code 2. Close the
+shell and stop the engine first. The installer never kills a running app.
+The desktop workflow tests two engine identities from one source revision
+and reopens the saved port plan without seeding it again. This checks
+package replacement at a constant schema. Cross-schema recovery is separate.
+
 ## Distribution verification
 
 The [release procedure](RELEASING.md) uses an explicit workflow dispatch on a
 version tag. Linux packaging, all five engine compilation targets, signing
 fixtures, workflow lint and the digest inventory test were checked locally.
-Hosted package acceptance at `87feca2` and `4f77b10` passed on macOS and
-Windows. Windows extracted and ran the portable engine from the ZIP, installed
+The [first desktop run](https://github.com/NEOSCO-ORG/neosco-launcher/actions/runs/49457938144)
+at `87feca2` passed on Windows and failed during macOS disk image creation.
+The [corrected run](https://github.com/NEOSCO-ORG/neosco-launcher/actions/runs/49459054356)
+at `4f77b10` passed on both platforms. Windows extracted and ran the portable engine from the ZIP, installed
 and launched the per-user installer, attached to the already-running packaged
 engine on a second launch, uninstalled cleanly and preserved the operator state
 database and port plan. macOS mounted the DMG, verified universal `x86_64` and
@@ -1351,8 +1362,9 @@ used isolated loopback networking. They do not cover remote TLS.
 
 The public download test installed and ran Node.js 24.11.1 and Java
 21.0.13.1 in temporary directories. The systemd unit passed offline
-verification. No system service was registered. Release checks still need
-native installs, platform signing and a hosted release run. Live catalog
+verification locally. Native installs were subsequently exercised on
+disposable hosted runners. Platform signing and release publication still
+require separate verification. Live catalog
 access and staging certificate issuance require separately configured targets.
 
 ## Versioned application links

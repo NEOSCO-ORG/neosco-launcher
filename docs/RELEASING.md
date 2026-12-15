@@ -64,8 +64,10 @@ desktop or packaging inputs and can be started manually. On disposable hosted
 runners it builds a temporary update identity, verifies the portable archives
 and universal binaries, mounts the DMG, installs the Windows per-user package,
 launches both desktop applications, confirms the bundled engine starts and is
-reused on a second launch, then removes the package and verifies that operator
-state and the port plan remain intact. It never uses release signing keys or
+reused on a second launch, replaces the older test package, then removes the
+new package. Both versions must read the same saved port plan. Windows
+setup and removal must also refuse a live installation without unregistering
+it. Quit the desktop and stop its engine before upgrading or uninstalling. It never uses release signing keys or
 publishes an artifact. Platform trust still requires Apple notarization and
 Windows Authenticode signing credentials.
 

@@ -11,6 +11,7 @@ on:
       - packaging/macos.sh
       - packaging/verify-mac.sh
       - packaging/verify_desktop.py
+      - packaging/verify_linux.py
       - packaging/windows.*
 
 permissions:
@@ -26,6 +27,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
+      PREVIOUS_VERSION: 0.0.1
       COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v6
@@ -55,18 +57,23 @@ jobs:
       - name: Package, mount and copy the universal application
         if: runner.os == 'macOS'
         run: |
+          VERSION="$PREVIOUS_VERSION" bash packaging/macos.sh bin/previous
+          VERSION="$PREVIOUS_VERSION" bash packaging/verify-mac.sh bin/previous/*.dmg "$RUNNER_TEMP/Previous.app"
           bash packaging/macos.sh dist
           bash packaging/verify-mac.sh dist/*.dmg "$RUNNER_TEMP/Neosco Launcher.app"
       - name: Build Windows engine and desktop
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          bash packaging/engine.sh windows amd64 dist
-          bash packaging/engine.sh windows amd64 bin/owned desktop
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --locked
-      - name: Package Windows archive and installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./packaging/windows.ps1
-      - name: Exercise installed desktop, engine ownership and removal
+          for build in "$PREVIOUS_VERSION" "$VERSION"; do
+            export VERSION="$build"
+            bash packaging/engine.sh windows amd64 dist
+            bash packaging/engine.sh windows amd64 bin/owned desktop
+            pwsh -NoProfile -File ./packaging/windows.ps1
+            if [[ "$build" == "$PREVIOUS_VERSION" ]]; then
+              mv dist bin/previous
+            fi
+          done
+      - name: Exercise desktop upgrade, engine ownership and removal
         run: python -B packaging/verify_desktop.py

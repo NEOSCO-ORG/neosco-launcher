@@ -62,11 +62,14 @@ def wait_process_exit(pid, seconds=15):
         time.sleep(0.1)
 
 
-def run_desktop(shell, engine, data, expected):
+def run_desktop(shell, engine, data, expected, *, seed=False, check_busy=None):
     verify_version(engine, expected)
     env = {k: v for k, v in os.environ.items() if not k.startswith("NEOSCO_")}
-    env.update(NEOSCO_DESKTOP_DATA_DIR=str(data), NEOSCO_PORT_START="32100",
-               NEOSCO_PORT_END="32227", NEOSCO_BLOCK_SIZE="16")
+    env["NEOSCO_DESKTOP_DATA_DIR"] = str(data)
+    if seed:
+        env.update(NEOSCO_PORT_START="32100", NEOSCO_PORT_END="32227", NEOSCO_BLOCK_SIZE="16")
+    else:
+        verify_state(data)
     runtime = data / "runtime.json"
     log = data / "logs" / "desktop.log"
     pid = None
@@ -94,6 +97,8 @@ def run_desktop(shell, engine, data, expected):
             if pid is not None and rt["pid"] != pid:
                 raise RuntimeError("reopened desktop replaced the running engine")
             pid = rt["pid"]
+            if check_busy and owned:
+                check_busy()
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
             try:
                 conn.request("GET", url.path.rstrip("/") + "/readyz")
@@ -108,6 +113,9 @@ def run_desktop(shell, engine, data, expected):
             if process.poll() is None:
                 process.terminate()
             process.wait(timeout=20)
+    if check_busy:
+        # A closed window does not imply that the engine has exited.
+        check_busy()
     print("Desktop started its packaged engine and reattached to the same process")
     conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
     try:
@@ -124,7 +132,7 @@ def run_desktop(shell, engine, data, expected):
     verify_state(data)
 
 
-def windows(root, data, expected):
+def windows(root, data, previous, expected):
     import winreg
 
     install = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Neosco Launcher"
@@ -145,33 +153,60 @@ def windows(root, data, expected):
         raw = package.extract("neosco-launcher.exe", root)
         verify_version(raw, expected)
     installer, = Path("dist").glob("*-setup.exe")
+    old, = Path("bin/previous").glob("*-setup.exe")
+    shell, engine = install / "neosco-launcher-desktop.exe", install / "neosco-launcher.exe"
+    uninstall = install / "Uninstall.exe"
+
+    def check_install(version):
+        if (not all(file.is_file() for file in (shell, engine, shortcut, uninstall))
+                or registered_version() != version.split("+")[0]):
+            raise RuntimeError("incomplete installation or incorrect registration")
+        verify_version(engine, version)
+
+    subprocess.run([old.resolve(), "/S"], check=True, timeout=90)
+    check_install(previous)
+    # Run a copy synchronously to observe the uninstaller's own exit status.
+    copy = root / "remove.exe"
+    shutil.copyfile(uninstall, copy)
+
+    def check_busy():
+        for command in ([installer.resolve(), "/S"], f'"{copy}" /S _?={install}'):
+            if subprocess.run(command, timeout=90).returncode != 2:
+                raise RuntimeError("expected a busy installation refusal")
+            check_install(previous)
+
+    run_desktop(shell, engine, data, previous, seed=True, check_busy=check_busy)
     subprocess.run([installer.resolve(), "/S"], check=True, timeout=90)
-    if not shortcut.is_file() or registered_version() != os.environ["VERSION"]:
-        raise RuntimeError("missing shortcut or incorrect installation registration")
-    run_desktop(install / "neosco-launcher-desktop.exe", install / "neosco-launcher.exe", data, expected)
+    check_install(expected)
+    run_desktop(shell, engine, data, expected)
     subprocess.run([install / "Uninstall.exe", "/S"], check=True, timeout=90)
     wait("uninstaller", lambda: not install.exists() and not shortcut.exists() and registered_version() is None)
 
 
-def macos(root, data, expected):
+def macos(root, data, previous, expected):
     app = Path(os.environ["RUNNER_TEMP"]) / "Neosco Launcher.app"
     archive, = Path("dist").glob("*-universal.tar.gz")
     subprocess.run(["tar", "-xzf", archive, "-C", root, "neosco-launcher"], check=True)
     raw = root / "neosco-launcher"
     subprocess.run(["lipo", raw, "-verify_arch", "x86_64", "arm64"], check=True)
     verify_version(raw, expected)
-    run_desktop(app / "Contents/MacOS/neosco-launcher-desktop",
-                app / "Contents/Resources/neosco-launcher", data, expected)
-    shutil.rmtree(app)
+    installed = root / "Neosco Launcher.app"
+    for bundle, version in ((app.parent / "Previous.app", previous), (app, expected)):
+        subprocess.run(["ditto", bundle, installed], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", installed], check=True)
+        run_desktop(installed / "Contents/MacOS/neosco-launcher-desktop",
+                    installed / "Contents/Resources/neosco-launcher", data, version, seed=version == previous)
+        shutil.rmtree(installed)
 
 
 if __name__ == "__main__":
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or sys.platform not in ("win32", "darwin"):
         raise SystemExit("Desktop installation checks require a disposable hosted desktop runner")
+    previous = os.environ["PREVIOUS_VERSION"] + "+" + os.environ["COMMIT"][:12]
     expected = os.environ["VERSION"] + "+" + os.environ["COMMIT"][:12]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         data = root / "operator settings"
-        (windows if sys.platform == "win32" else macos)(root, data, expected)
+        (windows if sys.platform == "win32" else macos)(root, data, previous, expected)
         verify_state(data)
         print("Desktop removal preserved operator settings and a valid database")
