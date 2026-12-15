@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use neosco_launcher_desktop::discovery::Discovery;
-use neosco_launcher_desktop::downloads::safe_download_path;
 use neosco_launcher_desktop::downloads::{
-    navigation_is_external, new_window_is_external, suggested_name_from_url, DownloadRecord,
+    available_download_path, navigation_is_external, new_window_is_external,
+    suggested_name_from_url, DownloadRecord,
 };
 use neosco_launcher_desktop::lifecycle::{
     enter_console, failed_state, install_service, open_in_browser, prepare_engine, quit_engine,
@@ -30,6 +30,12 @@ const SERVICE_EXPLANATION: &str = "User mode runs the engine as your desktop ses
 
 type Shared = Arc<Controller>;
 
+struct PendingDownload {
+    url: String,
+    path: PathBuf,
+    suggested: String,
+}
+
 struct Inner {
     paths: Option<EnginePaths>,
     init_error: Option<String>,
@@ -40,7 +46,7 @@ struct Inner {
     tray_available: bool,
     downloads_dir: Option<PathBuf>,
     last_download: Option<DownloadRecord>,
-    download_pending: Option<(String, PathBuf)>,
+    pending_downloads: Vec<PendingDownload>,
     busy: bool,
     action_error: Option<String>,
 }
@@ -102,7 +108,7 @@ impl Controller {
                 tray_available: false,
                 downloads_dir: downloads_directory(),
                 last_download: None,
-                download_pending: None,
+                pending_downloads: Vec::new(),
                 busy: false,
                 action_error: None,
             }),
@@ -442,7 +448,13 @@ impl Controller {
             Some(value) => value.to_string(),
             None => suggested_name_from_url(url),
         };
-        let path = safe_download_path(&dir, &suggested);
+        let path = available_download_path(&dir, &suggested, |candidate| {
+            inner.pending_downloads.iter().any(|item| {
+                item.path
+                    .as_os_str()
+                    .eq_ignore_ascii_case(candidate.as_os_str())
+            })
+        });
         let record = DownloadRecord {
             path: path.to_string_lossy().to_string(),
             suggested_name: suggested.clone(),
@@ -450,34 +462,36 @@ impl Controller {
             error: None,
             at: now_seconds(),
         };
-        inner.download_pending = Some((suggested.clone(), path.clone()));
+        inner.pending_downloads.push(PendingDownload {
+            url: url.to_string(),
+            path: path.clone(),
+            suggested: suggested.clone(),
+        });
         inner.last_download = Some(record);
         Ok((path, suggested))
     }
 
-    fn finish_download(&self, success: bool, event_path: Option<&Path>) -> Option<DownloadRecord> {
+    fn finish_download(
+        &self,
+        url: &str,
+        success: bool,
+        event_path: Option<&Path>,
+    ) -> Option<DownloadRecord> {
         let mut inner = self.inner.lock().ok()?;
-        let pending = inner.download_pending.take();
-        let mut record = inner.last_download.clone().or_else(|| {
-            event_path.map(|path| DownloadRecord {
-                path: path.to_string_lossy().to_string(),
-                suggested_name: path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("download")
-                    .to_string(),
-                success: None,
-                error: None,
-                at: now_seconds(),
-            })
-        })?;
-        if let Some(path) = event_path {
-            record.path = path.to_string_lossy().to_string();
-        } else if let Some((suggested, path)) = pending {
-            record.suggested_name = suggested;
-            record.path = path.to_string_lossy().to_string();
-        }
-        record.success = Some(success);
+        // macOS omits the path, as does Windows on failure. Console exports
+        // use distinct blob URLs and can finish in any order.
+        let pending = &mut inner.pending_downloads;
+        let index = event_path
+            .and_then(|path| pending.iter().position(|item| item.path == path))
+            .or_else(|| pending.iter().position(|item| item.url == url))?;
+        let item = pending.remove(index);
+        let mut record = DownloadRecord {
+            path: item.path.to_string_lossy().into_owned(),
+            suggested_name: item.suggested,
+            success: Some(success),
+            error: None,
+            at: now_seconds(),
+        };
         record.error = if success {
             None
         } else {
@@ -486,7 +500,6 @@ impl Controller {
                     .into(),
             )
         };
-        record.at = now_seconds();
         inner.last_download = Some(record.clone());
         if !success {
             inner.action_error = record.error.clone();
@@ -568,12 +581,8 @@ fn handle_download<R: Runtime>(
                 }
             }
         }
-        DownloadEvent::Finished {
-            url: _,
-            path,
-            success,
-        } => {
-            controller.finish_download(success, path.as_deref());
+        DownloadEvent::Finished { url, path, success } => {
+            controller.finish_download(url.as_str(), success, path.as_deref());
             if !success {
                 let _ = show_status_window(webview.app_handle());
             }
@@ -991,4 +1000,42 @@ fn main() {
             let _ = (app_handle, event);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_exports_reserve_distinct_paths_before_files_exist() {
+        let controller = Controller::new();
+        let dir = std::env::temp_dir().join(format!("neosco-overlap-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        controller.inner.lock().unwrap().downloads_dir = Some(dir.clone());
+        let (first, _) = controller
+            .begin_download("blob:first", Some("export.json"))
+            .unwrap();
+        let (second, _) = controller
+            .begin_download("blob:second", Some("export.json"))
+            .unwrap();
+        let second_done = controller
+            .finish_download("blob:second", true, None)
+            .unwrap();
+        let first_done = controller
+            .finish_download("blob:first", false, None)
+            .unwrap();
+        assert_eq!(second_done.path, second.to_string_lossy());
+        assert_eq!(first_done.path, first.to_string_lossy());
+        assert!(first_done.error.is_some());
+        assert!(controller
+            .finish_download("blob:unknown", true, None)
+            .is_none());
+        let (next, _) = controller
+            .begin_download("blob:next", Some("export.json"))
+            .unwrap();
+        assert_eq!(next, first);
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(first, dir.join("export.json"));
+        assert_eq!(second, dir.join("export (1).json"));
+    }
 }

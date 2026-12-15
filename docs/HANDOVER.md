@@ -1468,3 +1468,29 @@ used by the native export and import tools. The earlier service-only digest
 remains accepted for existing backups. It cannot identify the original
 owner. Tests cover owner changes, password rotation and both destination
 formats without contacting an Oracle server.
+
+## Desktop exports and running-engine upgrades
+
+The shell reserves the destination of each pending download in memory until
+its webview completion event. When the platform omits the final path, the
+shell matches the console's distinct blob URL. This keeps simultaneous
+exports separate even before either file exists. Names are limited in UTF-8
+bytes with room for collision suffixes. Short extensions are preserved and
+Windows device names are escaped even with multiple extensions.
+
+The desktop package drill now starts a previous engine with simulated
+service ownership and verifies that the packaged shell reports a mismatch
+without stopping it. It then starts the previous engine in user mode with
+a real HTTP application. Replacement and reattachment must preserve the
+application PID. The replacement engine must be able to stop that same
+application. Actual system-service registration is exercised separately.
+
+## Alert delivery verification
+
+A disposable Linux engine sent notifications to an authenticated SMTP
+receiver over TLS and to an HTTPS endpoint that verified each timestamp and
+HMAC. Two rejected encrypted backups and one successful backup produced a
+single incident and recovery. Both receivers observed the test, opening
+and recovery in order. The synthetic passwords and signing secret were
+absent from message bodies, target listings, incidents and audit responses.
+These checks used loopback receivers with temporary certificates.

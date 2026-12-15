@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -62,7 +63,101 @@ def wait_process_exit(pid, seconds=15):
         time.sleep(0.1)
 
 
-def run_desktop(shell, engine, data, expected, *, seed=False, check_busy=None):
+def local_api(runtime, route, body=None, headers=None):
+    url = urllib.parse.urlsplit(runtime["url"])
+    if url.hostname != "127.0.0.1" or url.scheme != "http":
+        raise RuntimeError("unexpected management listener")
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=45)
+    try:
+        request_headers = {"Content-Type": "application/json", "Origin": f"http://{url.netloc}"}
+        request_headers.update(headers or {})
+        conn.request("GET" if body is None else "POST", url.path + "api/v1/" + route,
+                     None if body is None else json.dumps(body), request_headers)
+        response = conn.getresponse()
+        if response.status >= 300:
+            raise RuntimeError(f"{route} returned {response.status}")
+        return json.loads(response.read() or b"null"), response.getheader("Set-Cookie", "").split(";")[0]
+    finally:
+        conn.close()
+
+
+def app_pid(runtime):
+    host, port = runtime["publicAddress"].rsplit(":", 1)
+    if host != "127.0.0.1":
+        raise RuntimeError("unexpected application listener")
+    conn = http.client.HTTPConnection(host, int(port), timeout=10)
+    try:
+        conn.request("GET", "/lab/site/")
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"application unavailable after engine restart ({response.status})")
+        return int(response.read())
+    finally:
+        conn.close()
+
+
+def start_fixture(rt):
+    _, cookie = local_api(rt, "setup", {"username": "owner", "password": secrets.token_hex(18),
+                                        "setupCode": rt["setupCode"]})
+    headers = {"Cookie": cookie}
+    session, _ = local_api(rt, "session", headers=headers)
+    headers["X-CSRF-Token"] = session["csrf"]
+    local_api(rt, "environments", {"key": "lab", "name": "Lab"}, headers)
+    script = ("require('node:http').createServer((req,res)=>res.end(String(process.pid)))"
+              ".listen(Number(process.env.PORT), process.env.HOST);"
+              "setTimeout(()=>process.exit(),180000).unref()")
+    config = {"kind": "process", "path": str(Path(shutil.which("node")).resolve()),
+              "args": ["-e", script], "health": "/"}
+    local_api(rt, "environments/lab/apps", {"key": "site", "create": True, "config": config}, headers)
+    local_api(rt, "environments/lab/apps/site/start", {}, headers)
+    return app_pid(rt)
+
+
+def verify_upgrade(shell, engine, old_engine, data, previous, expected):
+    """Run a real older engine, first with service ownership, then in user mode."""
+    verify_version(old_engine, previous)
+    runtime = data / "runtime.json"
+    log = data / "logs" / "desktop.log"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NEOSCO_")}
+    env.update(NEOSCO_DESKTOP_DATA_DIR=str(data), NEOSCO_PUBLIC_PORT="0")
+    manager = {"win32": "windows", "darwin": "launchd", "linux": "systemd"}[sys.platform]
+    for service in (True, False):
+        old_env = dict(env, NEOSCO_SERVICE_MANAGER=manager if service else "")
+        old = subprocess.Popen([old_engine, "serve", "--data-dir", data], env=old_env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            wait("previous engine", runtime.exists)
+            rt = json.loads(runtime.read_bytes())
+            if rt["pid"] != old.pid or rt["version"] != previous:
+                raise RuntimeError("wrong previous engine")
+            if not service:
+                pid = start_fixture(rt)
+                run_desktop(shell, engine, data, expected, adopted_pid=pid)
+                old.wait(timeout=15)
+                print("Desktop replaced the old user engine and adopted the running application")
+                continue
+            offset = log.stat().st_size
+            desktop = subprocess.Popen([shell], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                wait("host service upgrade notice",
+                     lambda: b"prepare phase=ServiceMismatch" in log.read_bytes()[offset:])
+                if old.poll() is not None or json.loads(runtime.read_bytes())["pid"] != old.pid:
+                    raise RuntimeError("desktop replaced a service-owned engine")
+                local_api(rt, "session")
+                print("Desktop reported a version mismatch and preserved the service-owned engine")
+            finally:
+                desktop.terminate()
+                desktop.wait(timeout=20)
+        finally:
+            if old.poll() is None:
+                if runtime.exists():
+                    current = json.loads(runtime.read_bytes())
+                    if current["pid"] == old.pid:
+                        local_api(current, "update-shutdown", {}, {"X-Neosco-Local-Token": current["localToken"]})
+                old.wait(timeout=20)
+
+
+def run_desktop(shell, engine, data, expected, *, seed=False, check_busy=None, adopted_pid=None):
     verify_version(engine, expected)
     env = {k: v for k, v in os.environ.items() if not k.startswith("NEOSCO_")}
     env["NEOSCO_DESKTOP_DATA_DIR"] = str(data)
@@ -97,6 +192,8 @@ def run_desktop(shell, engine, data, expected, *, seed=False, check_busy=None):
             if pid is not None and rt["pid"] != pid:
                 raise RuntimeError("reopened desktop replaced the running engine")
             pid = rt["pid"]
+            if adopted_pid is not None and app_pid(rt) != adopted_pid:
+                raise RuntimeError("desktop lost or duplicated the running app")
             if check_busy and owned:
                 check_busy()
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
@@ -116,6 +213,10 @@ def run_desktop(shell, engine, data, expected, *, seed=False, check_busy=None):
     if check_busy:
         # A closed window does not imply that the engine has exited.
         check_busy()
+    if adopted_pid is not None:
+        result, _ = local_api(rt, "service/stop-all", {"confirm": True}, {"X-Neosco-Local-Token": rt["localToken"]})
+        if result["stopped"] != 1 or result["failed"]:
+            raise RuntimeError("new engine did not control the adopted application")
     print("Desktop started its packaged engine and reattached to the same process")
     conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
     try:
@@ -182,7 +283,10 @@ def windows(root, data, previous, expected):
     run_desktop(shell, engine, data, previous, seed=True, check_busy=check_busy)
     subprocess.run([installer.resolve(), "/S"], check=True, timeout=90)
     check_install(expected)
-    run_desktop(shell, engine, data, expected)
+    old_zip, = Path("bin/previous").glob("*.zip")
+    with zipfile.ZipFile(old_zip) as package:
+        old_engine = Path(package.extract("neosco-launcher.exe", root / "old"))
+    verify_upgrade(shell, engine, old_engine, data, previous, expected)
     subprocess.run([install / "Uninstall.exe", "/S"], check=True, timeout=90)
     wait("uninstaller", lambda: not install.exists() and not shortcut.exists() and registered_version() is None)
 
@@ -198,8 +302,13 @@ def macos(root, data, previous, expected):
     for bundle, version in ((app.parent / "Previous.app", previous), (app, expected)):
         subprocess.run(["ditto", bundle, installed], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", installed], check=True)
-        run_desktop(installed / "Contents/MacOS/neosco-launcher-desktop",
-                    installed / "Contents/Resources/neosco-launcher", data, version, seed=version == previous)
+        shell = installed / "Contents/MacOS/neosco-launcher-desktop"
+        engine = installed / "Contents/Resources/neosco-launcher"
+        if version == previous:
+            run_desktop(shell, engine, data, version, seed=True)
+        else:
+            old_engine = app.parent / "Previous.app/Contents/Resources/neosco-launcher"
+            verify_upgrade(shell, engine, old_engine, data, previous, expected)
         shutil.rmtree(installed)
 
 

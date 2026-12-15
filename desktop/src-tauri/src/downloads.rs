@@ -26,15 +26,13 @@ fn sanitize_name(raw: &str) -> String {
     if name.is_empty() || name == "." || name == ".." {
         name = "launcher-download.bin".into();
     }
-    if name.len() > 140 {
-        let (base, ext) = split_extension(&name);
-        let keep = 140usize.saturating_sub(ext.len());
-        let mut truncated = base.chars().take(keep).collect::<String>();
-        truncated.push_str(ext);
-        name = truncated;
-    }
-    let (base, _) = split_extension(&name);
-    let upper = base.to_ascii_uppercase();
+    // Windows treats the first segment as a device even with multiple extensions.
+    let upper = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     let reserved = matches!(
         upper.as_str(),
         "CON"
@@ -63,6 +61,19 @@ fn sanitize_name(raw: &str) -> String {
     if reserved {
         name.insert(0, '_');
     }
+    // Limit the encoded length, including the extension. A character count
+    // alone can exceed the filesystem component limit for UTF-8 names.
+    const LIMIT: usize = 140;
+    if name.len() > LIMIT {
+        let (base, ext) = split_extension(&name);
+        let (base, ext) = if ext.len() <= 32 {
+            (base, ext)
+        } else {
+            (name.as_str(), "")
+        };
+        let boundary = base.floor_char_boundary(LIMIT - ext.len());
+        return format!("{}{ext}", base[..boundary].trim_end_matches([' ', '.']));
+    }
     name
 }
 
@@ -76,19 +87,23 @@ fn split_extension(name: &str) -> (&str, &str) {
 /// Resolve a collision-safe path inside the user-visible download directory.
 /// Path separators and unsafe filename characters are never preserved.
 pub fn safe_download_path(downloads_dir: &Path, suggested: &str) -> PathBuf {
+    available_download_path(downloads_dir, suggested, |_| false)
+}
+
+pub fn available_download_path(
+    downloads_dir: &Path,
+    suggested: &str,
+    reserved: impl Fn(&Path) -> bool,
+) -> PathBuf {
     let name = sanitize_name(suggested);
     let (base, extension) = split_extension(&name);
     let mut candidate = downloads_dir.join(&name);
     let mut counter = 1u32;
-    while fs_exists(&candidate) {
+    while reserved(&candidate) || std::fs::symlink_metadata(&candidate).is_ok() {
         candidate = downloads_dir.join(format!("{base} ({counter}){extension}"));
         counter += 1;
     }
     candidate
-}
-
-fn fs_exists(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
 }
 
 pub fn suggested_name_from_url(raw: &str) -> String {
@@ -193,5 +208,15 @@ mod tests {
             Some("http://127.0.0.1:20000")
         ));
         assert!(new_window_is_external("https://example.test/"));
+    }
+
+    #[test]
+    fn long_names_fit_filesystem_limits_and_preserve_short_extensions() {
+        let name = sanitize_name(&format!("{}.json", "보고서".repeat(70)));
+        assert!(name.len() <= 140 && name.ends_with(".json"));
+        let extension = sanitize_name(&format!("report.{}", "a".repeat(300)));
+        assert!(extension.len() <= 140 && extension.starts_with("report"));
+        assert_eq!(sanitize_name("CON.backup.csv"), "_CON.backup.csv");
+        assert_eq!(sanitize_name("Lpt2 .report"), "_Lpt2 .report");
     }
 }
