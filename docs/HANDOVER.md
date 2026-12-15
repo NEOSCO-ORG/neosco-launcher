@@ -1237,8 +1237,13 @@ Tauri window handlers implement close-to-tray when tray initialization
 succeeds. Linux tray library panics are caught so a missing appindicator
 library becomes the explicit no-tray path: closing opens the quit window rather
 than hiding an unreachable process. Tray and macOS Reopen events restore the
-window. Quit choices call the local stop-all endpoint before stopping a
-desktop-owned engine, or leave the engine and applications running detached.
+window. Quit distinguishes leaving everything running from stopping applications
+only. A desktop-owned engine and a registered desktop Mac service also support
+explicit full shutdown. The latter checks the launchd job's executable and
+data directory before stopping applications and requesting a clean local
+shutdown. On reopen, a matching offline registration offers an administrator-
+approved start of the fixed launchd job. The shell keeps the data directory
+free for that service.
 External HTTP(S)/mail links open in the system browser and new windows are
 denied; downloads use sanitized collision-safe paths in the user Downloads
 directory and failures raise the status window. The main window uses a

@@ -56,6 +56,7 @@ struct FakeHost {
     clear_on_stop: bool,
     launch_behavior: LaunchBehavior,
     service_supported: bool,
+    managed_by_launchd: bool,
     service_install: Result<String, String>,
     service_state: Option<(Discovery, ReadyInfo)>,
     log_tail: String,
@@ -89,6 +90,7 @@ impl FakeHost {
             clear_on_stop: true,
             launch_behavior: LaunchBehavior::NeverReady,
             service_supported: true,
+            managed_by_launchd: false,
             service_install: Ok("installed".into()),
             service_state: None,
             log_tail: String::new(),
@@ -107,6 +109,15 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
+    fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
+        Ok(self.managed_by_launchd)
+    }
+    fn start_launchd(&mut self) -> Result<(), String> {
+        let (discovery, ready) = self.service_state.clone().ok_or("cancelled")?;
+        self.discovery = Some(discovery);
+        self.ready = Some(ready);
+        Ok(())
+    }
     fn system_service_supported(&self) -> bool {
         self.service_supported
     }
@@ -797,4 +808,75 @@ fn launch_error_is_reported_with_log_tail() {
         .contains("synthetic spawn failure"));
     assert_eq!(outcome.state.log_tail.as_deref(), Some("tail"));
     assert_eq!(host.launch_calls, 1);
+}
+
+#[test]
+fn stop_and_reopen_registered_mac_service_only_by_explicit_choice() {
+    let paths = paths();
+    let mut host = FakeHost::new("0.5.0+new");
+    let mut mac = discovery("0.5.0+new");
+    mac.service_manager = Some("launchd".into());
+    mac.owner = Some("desktop".into());
+    host.discovery = Some(mac.clone());
+    assert!(quit_engine(
+        &mut host,
+        &paths,
+        Some(&mac),
+        false,
+        QuitChoice::StopService
+    )
+    .is_err());
+    host.managed_by_launchd = true;
+    let mut other = mac.clone();
+    other.owner = Some("package".into());
+    assert!(quit_engine(
+        &mut host,
+        &paths,
+        Some(&other),
+        false,
+        QuitChoice::StopService
+    )
+    .is_err());
+    assert_eq!(host.stop_apps_calls, 0);
+    quit_engine(&mut host, &paths, Some(&mac), false, QuitChoice::StopApps).unwrap();
+    assert_eq!(host.stop_engine_calls, 0);
+    host.stop_apps_summary.failed = 1;
+    assert!(quit_engine(
+        &mut host,
+        &paths,
+        Some(&mac),
+        false,
+        QuitChoice::StopService
+    )
+    .is_err());
+    assert_eq!(host.stop_engine_calls, 0);
+    host.stop_apps_summary.failed = 0;
+    quit_engine(
+        &mut host,
+        &paths,
+        Some(&mac),
+        false,
+        QuitChoice::StopService,
+    )
+    .unwrap();
+    assert_eq!(host.stop_engine_calls, 1);
+    assert!(host.discovery.is_none());
+    assert_eq!(
+        prepare_engine(&mut host, &paths).state.phase,
+        DesktopPhase::ServiceStopped
+    );
+    let cancelled = prepare_with_service(&mut host, &paths, true);
+    assert!(cancelled.state.notice.unwrap().contains("cancelled"));
+    host.service_state = Some((
+        mac,
+        ReadyInfo {
+            status: "ready".into(),
+            version: "0.5.0+new".into(),
+        },
+    ));
+    let outcome = prepare_with_service(&mut host, &paths, true);
+    assert_eq!(outcome.state.phase, DesktopPhase::Ready);
+    assert!(outcome.state.service_mode);
+    assert!(outcome.state.navigate_url.is_some());
+    assert_eq!(host.launch_calls, 0);
 }

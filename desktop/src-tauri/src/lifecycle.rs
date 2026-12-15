@@ -61,6 +61,7 @@ impl EnginePaths {
 #[serde(rename_all = "kebab-case")]
 pub enum DesktopPhase {
     Ready,
+    ServiceStopped,
     ServiceMismatch,
     PackageMismatch,
     Failed,
@@ -70,6 +71,7 @@ pub enum DesktopPhase {
 #[serde(rename_all = "kebab-case")]
 pub enum QuitChoice {
     StopApps,
+    StopService,
     LeaveRunning,
 }
 
@@ -209,6 +211,12 @@ pub trait EngineProcess: Send {
 
 pub trait Host {
     fn system_service_supported(&self) -> bool;
+    fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn start_launchd(&mut self) -> Result<(), String> {
+        Err("This host does not support starting a launchd service.".into())
+    }
     fn expected_version(&mut self, engine: &Path) -> Result<String, String>;
     fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
     fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String>;
@@ -384,6 +392,14 @@ pub fn validate_login_link(discovery: &Discovery, link: &str) -> Result<(), Stri
 /// bundled engine. A mismatched user-mode engine is stopped without stopping
 /// applications, then the bundled engine starts and re-adopts survivors.
 pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutcome {
+    prepare_with_service(host, paths, false)
+}
+
+pub fn prepare_with_service(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    start_service: bool,
+) -> PreparedOutcome {
     let state = Prepared::base(paths, host.system_service_supported());
     let expected = match host.expected_version(&paths.engine_binary) {
         Ok(value) => value,
@@ -475,6 +491,43 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
                 // report a clear startup error if another engine still owns it.
             }
         }
+    }
+
+    // A cleanly stopped launchd job stays registered. Never race it with a
+    // user-mode process that would take its data directory and listeners.
+    match host.launchd_manages(paths) {
+        Err(err) => return fail(state, host, paths, err),
+        Ok(true) => {
+            state.service_mode = true;
+            state.service_manager = Some("launchd".into());
+            state.phase = DesktopPhase::ServiceStopped;
+            state.notice = Some("The registered Mac service is offline. Start it to reopen the console. macOS will ask for administrator permission.".into());
+            if start_service {
+                match host
+                    .start_launchd()
+                    .and_then(|_| wait_service_ready(host, paths, &expected))
+                {
+                    Ok(outcome) => return outcome,
+                    Err(err) => {
+                        state.notice = Some(format!("Could not start the Mac service: {err}"))
+                    }
+                }
+            }
+            return PreparedOutcome {
+                state,
+                discovery: None,
+                process: None,
+            };
+        }
+        Ok(false) if start_service => {
+            return fail(
+                state,
+                host,
+                paths,
+                "The registered Mac service could not be found for this installation.".into(),
+            )
+        }
+        Ok(false) => {}
     }
 
     let spec = LaunchSpec {
@@ -638,14 +691,36 @@ pub fn quit_engine(
     if matches!(choice, QuitChoice::LeaveRunning) {
         return Ok(());
     }
+    let stop_service = matches!(choice, QuitChoice::StopService);
     let Some(discovery) = discovery else {
-        return Ok(());
+        return if stop_service {
+            Err("No host service is connected.".into())
+        } else {
+            Ok(())
+        };
     };
+    if stop_service
+        && (discovery.service_manager.as_deref() != Some("launchd")
+            || discovery.owner.as_deref() != Some("desktop")
+            || !host.launchd_manages(paths)?)
+    {
+        return Err(
+            "Only the Mac service registered for this desktop installation can be stopped here."
+                .into(),
+        );
+    }
     let summary = host.stop_apps(discovery)?;
     if summary.failed > 0 {
         return Err(format!("{} application(s) failed to stop.", summary.failed));
     }
-    if owned {
+    if stop_service
+        || (owned
+            && discovery
+                .service_manager
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty())
+    {
         host.stop_engine(discovery)?;
         host.wait_unavailable(&paths.runtime_path, discovery, paths.timeouts.shutdown)?;
     }
@@ -665,7 +740,13 @@ fn wait_service_ready(
         if let Ok(Some(discovery)) = host.read_discovery(&paths.runtime_path) {
             if validate_discovery(&discovery).is_ok() {
                 if let Ok(info) = host.readyz(&discovery) {
-                    if info.status == "ready" && info.version == expected {
+                    if info.status == "ready"
+                        && info.version == expected
+                        && discovery
+                            .service_manager
+                            .as_deref()
+                            .is_some_and(|m| !m.is_empty())
+                    {
                         state.running_version = Some(info.version);
                         fill_discovery(&mut state, &discovery);
                         state.service_mode = true;

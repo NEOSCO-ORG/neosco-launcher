@@ -61,10 +61,10 @@ export function HostService({ session }: { session: Session }) {
       {data && (
         <>
           {data.desktopManaged && (
-            <p role="alert">
-              This engine is managed by the desktop package. Host-service
-              installation and desktop-managed updates are left to the desktop
-              application.
+            <p className="hint">
+              {data.mode === "service"
+                ? "Closing the desktop app or stopping applications leaves the host service and its ports running."
+                : "You can install the host service from the desktop status window."}
             </p>
           )}
           <div className="release">

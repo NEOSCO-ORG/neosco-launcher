@@ -15,6 +15,7 @@ const brandLogo = (size = 28) =>
 
 const phaseLabels = {
   ready: ["Ready", "ok"],
+  "service-stopped": ["Service offline", "warn"],
   "service-mismatch": ["Service upgrade required", "warn"],
   "package-mismatch": ["Package update required", "warn"],
   failed: ["Startup failed", "bad"],
@@ -109,7 +110,8 @@ function renderMainNotice(state) {
   const service = state.phase === "service-mismatch";
   const pkg = state.phase === "package-mismatch";
   const failed = state.phase === "failed";
-  const title = service
+  const stopped = state.phase === "service-stopped";
+  const title = stopped ? "Start the Mac service" : service
     ? "Host service upgrade required"
     : pkg
       ? "Package-managed engine update required"
@@ -126,7 +128,8 @@ function renderMainNotice(state) {
     </div>
     <div class="actions">
       ${state.adminAccessBlocked ? '<button type="button" class="primary" id="reset-admin-access">Restore loopback admin access</button>' : ""}
-      <button type="button" class="${state.adminAccessBlocked ? "" : "primary"}" id="retry">Check again</button>
+      ${stopped ? '<button type="button" class="primary" id="start-service">Start service</button>' : ""}
+      <button type="button" class="${state.adminAccessBlocked || stopped ? "" : "primary"}" id="retry">Check again</button>
       ${service || pkg ? '<button type="button" id="open-browser">Open existing console in browser</button>' : ""}
       <button type="button" id="open-status">Desktop status and service</button>
       ${failed ? '<button type="button" id="open-logs-main">Open log folder</button>' : ""}
@@ -147,7 +150,8 @@ function renderMainNotice(state) {
       button.disabled = false;
     }
   });
-  document.querySelector("#retry").addEventListener("click", prepareMain);
+  document.querySelector("#start-service")?.addEventListener("click", () => prepareMain(true));
+  document.querySelector("#retry").addEventListener("click", () => prepareMain());
   document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
     event.currentTarget.disabled = true;
     try {
@@ -174,10 +178,10 @@ function renderMainNotice(state) {
   });
 }
 
-async function prepareMain() {
+async function prepareMain(startService = false) {
   app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
-    const state = await invoke("desktop_prepare");
+    const state = await invoke("desktop_prepare", { startService });
     if (state.phase === "ready") {
       if (state.setupRequired) {
         renderSetup(state);
@@ -368,38 +372,48 @@ async function renderQuit() {
     renderError(errorText(error));
     return;
   }
+  const canStopService = state.serviceManager === "launchd" && state.desktopManaged;
+  const running = Boolean(state.engineUrl);
+  const stopOwned = state.engineOwned && !state.serviceMode;
   app.innerHTML = `<section class="card">
     <div class="brand-title">${brandLogo(32)}<h1>Quit Neosco Launcher?</h1></div>
-    <p>Choose what happens to managed applications and the engine before closing the desktop shell.</p>
-    <div class="quit-choice">
-      <strong>Stop applications and quit</strong>
-      <p>Stops every managed application through the local credential.${
-        state.engineOwned
-          ? " The desktop-owned user-mode engine is stopped after applications stop."
-          : " The engine was started outside this desktop session and continues running."
-      }</p>
-      <div><button type="button" class="danger" id="quit-stop">Stop applications and quit</button></div>
-    </div>
-    <div class="quit-choice">
-      <strong>Leave applications and engine running</strong>
-      <p>Exit the desktop shell and leave the engine and all managed applications running detached.</p>
-      <div><button type="button" id="quit-leave">Leave applications and engine running</button></div>
-    </div>
+    ${running ? `
+      <div class="quit-choice">
+        <strong>Keep everything running</strong>
+        <p>Close the desktop app. Applications and the console stay online.</p>
+        <button type="button" id="quit-leave">Quit desktop only</button>
+      </div>
+      <div class="quit-choice">
+        <strong>${stopOwned ? "Stop everything" : "Stop applications only"}</strong>
+        <p>${stopOwned
+          ? "Stop applications and the local engine. The console and public listener will close."
+          : "The engine stays online. The console at " + escapeHtml(state.engineUrl) + " will still respond."}</p>
+        <button type="button" class="danger" id="quit-stop">${stopOwned ? "Stop everything and quit" : "Stop applications and quit"}</button>
+      </div>
+      ${canStopService ? `<div class="quit-choice">
+        <strong>Stop everything</strong>
+        <p>Stop applications and the Mac service. Both ports close. The service stays installed and can start again at boot.</p>
+        <button type="button" class="danger" id="quit-service">Stop everything and quit</button>
+      </div>` : ""}
+    ` : '<p>No engine is connected. Quitting closes only the desktop app.</p><button type="button" id="quit-leave">Quit desktop only</button>'}
     <div id="quit-feedback"></div>
     <div class="actions"><button type="button" id="quit-cancel">Cancel</button></div>
   </section>`;
   const feedback = document.querySelector("#quit-feedback");
-  const runQuit = async (choice, button) => {
-    button.disabled = true;
+  const runQuit = async (choice) => {
+    const buttons = app.querySelectorAll("button");
+    buttons.forEach((button) => { button.disabled = true; });
+    feedback.textContent = "Quitting…";
     try {
       await invoke("desktop_quit", { choice });
     } catch (error) {
       feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
-      button.disabled = false;
+      buttons.forEach((button) => { button.disabled = false; });
     }
   };
-  document.querySelector("#quit-stop").addEventListener("click", (event) => runQuit("stop-apps", event.currentTarget));
-  document.querySelector("#quit-leave").addEventListener("click", (event) => runQuit("leave-running", event.currentTarget));
+  document.querySelector("#quit-stop")?.addEventListener("click", () => runQuit("stop-apps"));
+  document.querySelector("#quit-service")?.addEventListener("click", () => runQuit("stop-service"));
+  document.querySelector("#quit-leave").addEventListener("click", () => runQuit("leave-running"));
   document.querySelector("#quit-cancel").addEventListener("click", async () => {
     try {
       await invoke("desktop_cancel_quit");

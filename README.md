@@ -123,9 +123,13 @@ leaves it running for the service manager or package manager.
 Closing the main window hides it to the tray when a native tray is available;
 clicking the tray icon or its **Open Neosco Launcher** item, or activating the
 app again on macOS, restores it. If no tray can be initialized, closing opens
-the quit prompt instead of leaving an unreachable invisible process. Quit
-always asks whether to stop all managed applications first or leave the engine
-and applications running detached. The app menu and tray menu also provide
+the quit prompt. **Quit desktop only** leaves the console and applications
+online. **Stop applications and quit** leaves an independently running
+engine or service online. **Stop everything and quit** closes both listeners
+and stops applications when this desktop owns the engine or its registered
+Mac service. The Mac service stays installed. Reopen the app and choose
+**Start service** to start it with administrator approval, or let it start at
+the next boot. The app menu and tray menu also provide
 **Desktop Status and Service**, **Open in Browser**, and **Quit…**.
 
 First-run setup does not require a terminal: the desktop window displays the

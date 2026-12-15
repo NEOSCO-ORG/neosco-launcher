@@ -100,6 +100,45 @@ fn api_failure(response: &http::HttpResponse) -> ApiFailure {
 }
 
 impl Host for SystemHost {
+    #[cfg(target_os = "macos")]
+    fn launchd_manages(&self, paths: &EnginePaths) -> Result<bool, String> {
+        let plist = "/Library/LaunchDaemons/com.neosco.launcher.plist";
+        if !Path::new(plist)
+            .try_exists()
+            .map_err(|err| err.to_string())?
+        {
+            return Ok(false);
+        }
+        let output = run_command(
+            Path::new("/usr/bin/plutil"),
+            &["-extract", "ProgramArguments", "json", "-o", "-", plist],
+            Duration::from_secs(5),
+        )?;
+        if !output.status.success() {
+            return Err("Could not read the registered Mac service.".into());
+        }
+        matches_launchd_job(&output.stdout, paths)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_launchd(&mut self) -> Result<(), String> {
+        // Only this fixed system job may be started with administrator rights.
+        let result = run_command(
+            Path::new("/usr/bin/osascript"),
+            &[
+                "-e",
+                r#"do shell script "/bin/launchctl kickstart system/com.neosco.launcher" with administrator privileges"#,
+            ],
+            Duration::from_secs(180),
+        )?;
+        if !result.status.success() {
+            return Err(
+                "Start cancelled or denied. Check administrator permission and try again.".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn system_service_supported(&self) -> bool {
         cfg!(any(
             target_os = "linux",
@@ -371,6 +410,26 @@ struct CommandOutput {
     stderr: Vec<u8>,
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn matches_launchd_job(json: &[u8], paths: &EnginePaths) -> Result<bool, String> {
+    let args: Vec<String> =
+        serde_json::from_slice(json).map_err(|_| "Invalid Mac service arguments.")?;
+    let [engine, serve, flag, dir] = args.as_slice() else {
+        return Ok(false);
+    };
+    let matches_path = |arg: &str, expected: &Path| {
+        Path::new(arg) == expected
+            || matches!((fs::canonicalize(arg),fs::canonicalize(expected)),(Ok(a),Ok(b)) if a==b)
+    };
+    if !matches_path(dir, &paths.data_dir) {
+        return Ok(false);
+    }
+    if !matches_path(engine, &paths.engine_binary) || serve != "serve" || flag != "--data-dir" {
+        return Err("This data directory belongs to a different service installation. Open the registered copy of Neosco Launcher.".into());
+    }
+    Ok(true)
+}
+
 fn service_install_output(engine: &Path, data_dir: &Path) -> Result<CommandOutput, String> {
     #[cfg(target_os = "macos")]
     {
@@ -578,4 +637,20 @@ mod tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn match_launchd_installation_before_controlling_it() {
+    let paths = EnginePaths::new("/data".into(), "/App/engine".into(), "8080".into());
+    assert!(
+        matches_launchd_job(br#"["/App/engine","serve","--data-dir","/data"]"#, &paths).unwrap()
+    );
+    assert!(
+        !matches_launchd_job(br#"["/App/engine","serve","--data-dir","/other"]"#, &paths).unwrap()
+    );
+    assert!(
+        matches_launchd_job(br#"["/elsewhere","serve","--data-dir","/data"]"#, &paths).is_err()
+    );
+    assert!(matches_launchd_job(b"invalid", &paths).is_err());
 }

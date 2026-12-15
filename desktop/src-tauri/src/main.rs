@@ -6,8 +6,9 @@ use neosco_launcher_desktop::downloads::{
     suggested_name_from_url, DownloadRecord,
 };
 use neosco_launcher_desktop::lifecycle::{
-    enter_console, failed_state, install_service, open_in_browser, prepare_engine, quit_engine,
-    reset_admin_access, DesktopPhase, EnginePaths, EngineProcess, Prepared, QuitChoice,
+    enter_console, failed_state, install_service, open_in_browser, prepare_engine,
+    prepare_with_service, quit_engine, reset_admin_access, DesktopPhase, EnginePaths,
+    EngineProcess, Prepared, QuitChoice,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
@@ -201,7 +202,7 @@ impl Controller {
         }
     }
 
-    fn prepare_view(&self) -> DesktopView {
+    fn prepare_view(&self, start_service: bool) -> DesktopView {
         let mut inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return self.state_view(),
@@ -243,11 +244,15 @@ impl Controller {
             }
         }
         let previous_process_alive = inner.process.is_some();
-        let outcome = prepare_engine(&mut inner.host, &paths);
+        let outcome = prepare_with_service(&mut inner.host, &paths, start_service);
         let mut state = outcome.state;
         if let Some(process) = outcome.process {
             inner.process = Some(process);
-        } else if previous_process_alive && previous_owned && state.phase == DesktopPhase::Ready {
+        } else if previous_process_alive
+            && previous_owned
+            && !state.service_mode
+            && state.phase == DesktopPhase::Ready
+        {
             state.engine_owned = true;
             if state.engine_pid.is_none() {
                 state.engine_pid = inner.process.as_ref().and_then(|process| process.pid());
@@ -431,6 +436,7 @@ impl Controller {
                     "quit choice={}",
                     match choice {
                         QuitChoice::StopApps => "stop-apps",
+                        QuitChoice::StopService => "stop-service",
                         QuitChoice::LeaveRunning => "leave-running",
                     }
                 ),
@@ -535,8 +541,9 @@ impl Controller {
 fn service_choice(value: &str) -> Result<QuitChoice, String> {
     match value {
         "stop-apps" => Ok(QuitChoice::StopApps),
+        "stop-service" => Ok(QuitChoice::StopService),
         "leave-running" => Ok(QuitChoice::LeaveRunning),
-        _ => Err("Choose stop-apps or leave-running.".into()),
+        _ => Err("Choose a supported quit action.".into()),
     }
 }
 
@@ -663,7 +670,7 @@ fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let builder =
         WebviewWindowBuilder::new(app, "quit", WebviewUrl::App("index.html?mode=quit".into()))
             .title("Quit Neosco Launcher")
-            .inner_size(560.0, 420.0)
+            .inner_size(560.0, 530.0)
             .min_inner_size(460.0, 340.0)
             .always_on_top(true);
     apply_window_handlers(builder, controller, false)
@@ -681,11 +688,16 @@ async fn desktop_reset_admin_access(controller: State<'_, Shared>) -> Result<(),
 }
 
 #[tauri::command]
-async fn desktop_prepare(controller: State<'_, Shared>) -> Result<DesktopView, String> {
+async fn desktop_prepare(
+    controller: State<'_, Shared>,
+    start_service: Option<bool>,
+) -> Result<DesktopView, String> {
     let shared: Shared = Arc::clone(controller.inner());
-    tauri::async_runtime::spawn_blocking(move || shared.prepare_view())
-        .await
-        .map_err(|err| format!("Desktop startup failed: {err}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        shared.prepare_view(start_service.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| format!("Desktop startup failed: {err}"))
 }
 
 #[tauri::command]
