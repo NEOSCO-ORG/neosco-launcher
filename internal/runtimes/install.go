@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
-	"github.com/shirou/gopsutil/v4/disk"
 )
 
 type Package struct {
@@ -184,9 +184,8 @@ func Install(ctx context.Context, transport http.RoundTripper, dataDir, name, ve
 	} else if !os.IsNotExist(err) {
 		return zero, ErrStorage
 	}
-	space, err := disk.Usage(parent)
 	limits := releases.Limits{Download: 256 << 20, Expanded: 1 << 30, Files: 40000}
-	if err != nil || space.Free < uint64(limits.Download+limits.Expanded)+64<<20 {
+	if !capacity.Available(parent, limits.Download+limits.Expanded) {
 		return zero, ErrStorage
 	}
 	stage, err := os.MkdirTemp(parent, ".runtime-")

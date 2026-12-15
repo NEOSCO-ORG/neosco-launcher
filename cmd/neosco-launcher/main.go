@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/admin"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/launcherlog"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/service"
@@ -235,6 +236,9 @@ func listen(preferred int, bind func(string, string) (net.Listener, error)) (net
 }
 
 func serve(ctx context.Context, dir, path string, out io.Writer) error {
+	if _, err := capacity.Read(); err != nil {
+		return err
+	}
 	closeLogs, err := launcherlog.Open(dir, "info")
 	if err != nil {
 		return err

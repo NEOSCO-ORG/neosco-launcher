@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"filippo.io/age"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
-	"github.com/shirou/gopsutil/v4/disk"
 	"modernc.org/sqlite"
 )
 
@@ -25,8 +25,7 @@ var ErrBackup = errors.New("database operation failed. Check availability and ac
 var ErrPassword = errors.New("use a backup passphrase of at least 16 characters")
 
 func space(dir string, needed int64) error {
-	usage, err := disk.Usage(dir)
-	if err != nil || needed < 0 || uint64(needed) > usage.Free || usage.Free-uint64(needed) < 64<<20 {
+	if !capacity.Available(dir, needed) {
 		return ErrStorage
 	}
 	return nil

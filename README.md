@@ -1264,3 +1264,21 @@ embedded OpenAPI contract, including `GET/POST /api/v1/fleet/proxy/{key}/{path..
 `/api/v1/fleet/spokes*`, `/api/v1/fleet/links*`, `/api/v1/fleet/overview`,
 `/api/v1/fleet/updates/check`, `/api/v1/fleet/updates/apply` and
 `/api/v1/node-status`.
+
+### Storage and archive limits
+
+Set these installation environment variables before starting the engine.
+The launcher rejects invalid limits on startup. Backups, release staging,
+runtime installation and engine downloads check the larger of the two free
+space reserves after accounting for estimated space needed.
+
+| Variable | Default | Meaning |
+|---|---:|---|
+| `NEOSCO_MIN_FREE_MIB` | 500 | Minimum free MiB |
+| `NEOSCO_MIN_FREE_PERCENT` | 5 | Minimum free percentage, 0–99 |
+| `NEOSCO_RELEASE_DOWNLOAD_MIB` | 512 | Maximum application archive size |
+| `NEOSCO_RELEASE_EXPANDED_MIB` | 2048 | Maximum extracted size |
+| `NEOSCO_RELEASE_MAX_FILES` | 20000 | Maximum archive entries |
+
+Set a reserve to zero to rely on the other reserve. These settings do not
+change update signature verification or the runtime download limits.

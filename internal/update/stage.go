@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 )
 
 type limitedBuffer struct {
@@ -49,6 +51,9 @@ func Download(ctx context.Context, metadataURL string, artifact Artifact, transp
 	stagedDir := StagedDir(dataDir)
 	if err = ensurePrivateDir(stagedDir); err != nil {
 		return "", err
+	}
+	if !capacity.Available(stagedDir, artifact.Size) {
+		return "", errors.New("insufficient free space for launcher update")
 	}
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)

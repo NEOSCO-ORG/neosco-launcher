@@ -11,9 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
-	"github.com/shirou/gopsutil/v4/disk"
 )
 
 var ErrBusy = errors.New("another application operation is in progress")
@@ -196,11 +196,18 @@ func (h *Host) Deploy(ctx context.Context, actor state.Identity, env string, req
 	if err = os.MkdirAll(parent, 0700); err != nil {
 		return err
 	}
-	usage, err := disk.Usage(parent)
-	if err != nil || usage.Free < uint64(releases.DefaultLimits.Expanded)+uint64(artifact.Size) {
+	policy, err := capacity.Read()
+	if err != nil {
+		return err
+	}
+	limits := releases.Limits{Download: policy.DownloadMiB << 20, Expanded: policy.ExpandedMiB << 20, Files: int(policy.Files)}
+	if artifact.Size > limits.Download {
+		return releases.ErrLimit
+	}
+	if !capacity.Available(parent, limits.Expanded+artifact.Size) {
 		return ErrSpace
 	}
-	dir, err := client.Stage(ctx, parent, req.Repository, artifact, releases.DefaultLimits)
+	dir, err := client.Stage(ctx, parent, req.Repository, artifact, limits)
 	if err != nil {
 		return err
 	}

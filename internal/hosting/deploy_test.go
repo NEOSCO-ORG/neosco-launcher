@@ -123,6 +123,12 @@ func TestStaticDeployment(t *testing.T) {
 		host.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test/lab/site/"+path, nil))
 		return w.Body.String()
 	}
+	t.Run("archive policy", func(t *testing.T) {
+		t.Setenv("NEOSCO_RELEASE_MAX_FILES", "1")
+		if err := deploy(1, true, 0); err != releases.ErrLimit {
+			t.Fatal(err)
+		}
+	})
 	if err = deploy(1, true, 0); err != nil {
 		t.Fatal(err)
 	}

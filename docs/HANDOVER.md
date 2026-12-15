@@ -368,7 +368,7 @@ The test creates and drops an example table. Never point it at existing data.
 ## Manual SQLite backups
 
 Schema 19 indexes successful snapshots by database. Each snapshot has a
-SHA-256 sidecar and digest in state. Backups reserve a 64 MiB safety margin
+SHA-256 sidecar and digest in state. Backups use the installation's configured free space reserve
 in addition to estimated working space. The optional age passphrase is never
 persisted. Restore authenticates the entire stream, checks both recorded
 digests and runs SQLite integrity checks on a staged file before using the

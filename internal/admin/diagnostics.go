@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/capacity"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/database"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -102,7 +103,8 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 	if err == nil {
 		space = fmt.Sprintf("%.1f GiB free on the data volume.", float64(info.Free)/(1<<30))
 	}
-	checks = append(checks, check("Disk space", err == nil && info.Free >= 256<<20, space, "Check volume access and keep at least 256 MiB free."))
+	policy, policyErr := capacity.Read()
+	checks = append(checks, check("Disk space", err == nil && policyErr == nil && policy.Fits(info.Total, info.Free, 0), space, "Check volume access and the configured free space reserve."))
 	bound := false
 	if address, _, err := net.SplitHostPort(s.host.Address); err == nil && net.ParseIP(address).IsLoopback() {
 		d := net.Dialer{Timeout: time.Second}
