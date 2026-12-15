@@ -1349,3 +1349,11 @@ confirmation. Local links resolve per request against the site's environment
 and routing table. Deployment, resume and rollback check compatibility.
 The [deployment guide](DEPLOYMENTS.md#linking-a-site-to-a-versioned-api)
 describes upgrades from older approvals and dedicated host handling.
+
+The deployment browser test switches a site from an external API to a local
+process, checks the unavailable response after stopping that process, then
+rolls the site back to its original API. A separate loopback test keeps a
+WebSocket and an event stream open across a parallel process reload. It
+checks the original socket during drain, the replacement socket, and
+forwarding of Last-Event-ID on reconnect. This covers the launcher proxy.
+Application-specific event replay still depends on the upstream service.
