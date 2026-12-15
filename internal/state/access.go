@@ -6,6 +6,12 @@ import (
 	"strings"
 )
 
+// DefaultAdminAllowlist restores local loopback access after an operator
+// removes all allowed admin addresses.
+func DefaultAdminAllowlist() []string {
+	return []string{"127.0.0.1/32", "::1/128"}
+}
+
 func normalizeAllowlist(entries []string) (string, error) {
 	if len(entries) == 0 || len(entries) > 64 {
 		return "", ErrInvalid

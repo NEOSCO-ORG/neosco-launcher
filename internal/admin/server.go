@@ -173,6 +173,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("POST "+api+"logging", s.global(s.launcherLogging))
 	s.handleAPI("GET "+api+"access/allowlist", s.global(s.adminAccess))
 	s.handleAPI("POST "+api+"access/allowlist", s.global(s.adminAccess))
+	s.handleAPI("POST "+api+"access/allowlist/reset", s.resetAdminAccess)
 	s.handleAPI("GET "+api+"updates", s.global(s.updates))
 	s.handleAPI("POST "+api+"updates/configure", s.global(s.configureUpdates))
 	s.handleAPI("POST "+api+"updates/check", s.global(s.checkUpdates))
@@ -192,13 +193,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		remoteHost = host
 	}
 	address, err := netip.ParseAddr(remoteHost)
-	allowed := false
-	if err == nil {
-		allowed, err = s.db.AdminAllows(address)
+	path := r.URL.Path
+	health := r.Method == http.MethodGet && (path == Base+"livez" || path == Base+"readyz")
+	// Health checks must stay reachable even when the admin allowlist is
+	// misconfigured; the desktop and update watchdog use readyz.
+	localReset := r.Method == http.MethodPost && path == api+"access/allowlist/reset" && address.IsLoopback()
+	if localReset {
+		s.mu.Lock()
+		token := s.localToken
+		s.mu.Unlock()
+		if token == "" || !same(r.Header.Get("X-Neosco-Local-Token"), token) {
+			fail(w, 401, "credential", "Use the local launcher credential.")
+			return
+		}
 	}
-	if err != nil || !allowed {
-		fail(w, 403, "address", "This client address is not allowed for local administration.")
-		return
+	allowed := health || localReset
+	if !allowed {
+		allowed = false
+		if err == nil {
+			allowed, err = s.db.AdminAllows(address)
+		}
+		if err != nil || !allowed {
+			fail(w, 403, "address", "This client address is not allowed for local administration.")
+			return
+		}
 	}
 	if r.Host != s.addr {
 		fail(w, 403, "host", "Use the local address shown by the launcher.")

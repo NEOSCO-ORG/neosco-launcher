@@ -50,6 +50,7 @@ func TestRelayListenerWiring(t *testing.T) {
 	t.Setenv("NEOSCO_RELAY_ADDR", "127.0.0.1")
 	t.Setenv("NEOSCO_RELAY_TLS", "off")
 	t.Setenv("NEOSCO_RELAY_ALLOW_HTTP", "1")
+	t.Setenv("NEOSCO_COUNTRY_DATA_URLS", "off")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)

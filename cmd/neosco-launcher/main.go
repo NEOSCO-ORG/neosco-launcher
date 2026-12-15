@@ -30,6 +30,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/launcherlog"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/service"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/update"
 	"github.com/NEOSCO-ORG/neosco-launcher/ui"
 	"golang.org/x/term"
@@ -112,9 +113,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|reset-admin-allowlist|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
 		return nil
-	case "serve", "setup-code", "login-url", "rotate-key", "reset-override", "recover", "backup", "restore":
+	case "serve", "setup-code", "login-url", "rotate-key", "reset-override", "reset-admin-allowlist", "recover", "backup", "restore":
 	default:
 		return errors.New("unknown command, see --help")
 	}
@@ -150,6 +151,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	*dir = resolvedDir
 	if command == "backup" || command == "restore" {
 		return bundle(command, *dir, file, raw, out)
+	}
+	if command == "reset-admin-allowlist" {
+		return resetAdminAllowlist(ctx, *dir, out)
 	}
 	if command == "rotate-key" || command == "recover" || command == "reset-override" {
 		if _, err := os.Stat(filepath.Join(*dir, "state.db")); err != nil {
@@ -319,6 +323,13 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	countrySources, err := traffic.ParseCountrySources(os.Getenv("NEOSCO_COUNTRY_DATA_URLS"))
+	if err != nil {
+		return err
+	}
+	if err = host.Traffic.ConfigureCountrySources(countrySources, nil); err != nil {
+		return err
+	}
 	stopPublic := startPublic(runCtx, dir, host)
 	defer stopPublic()
 	rt.PublicAddress = host.Address
@@ -339,6 +350,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(alertsDone); handler.RunAlerts(jobs) }()
 	updatesDone := make(chan struct{})
 	go func() { defer close(updatesDone); handler.RunUpdates(jobs) }()
+	countriesDone := make(chan struct{})
+	go func() { defer close(countriesDone); host.Traffic.RunCountryRefresh(jobs) }()
 	startupDone := make(chan struct{})
 	go func() { defer close(startupDone); host.ReconcileStartup(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
@@ -350,6 +363,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-supervisionDone
 		<-telemetryDone
 		<-updatesDone
+		<-countriesDone
 		<-startupDone
 	}()
 	if err = rt.publish(path); err != nil {

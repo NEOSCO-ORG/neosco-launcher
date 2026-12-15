@@ -94,9 +94,16 @@ export function Updates({ session }: { session: Session }) {
         <strong>Version {data?.current ?? session.version}</strong>
       </div>
       <p>
-        Check a signed update metadata URL manually or on a schedule. Nothing is
-        downloaded or installed until you review the version, digest and release
-        notes and confirm an update.
+        Check signed launcher updates from{" "}
+        <a
+          href="https://github.com/NEOSCO-ORG/neosco-launcher/releases"
+          target="_blank"
+          rel="noreferrer"
+        >
+          GitHub Releases
+        </a>{" "}
+        manually or on a schedule. Nothing is downloaded or installed until you
+        review the version, digest and release notes and confirm an update.
       </p>
       <Feedback error={error ?? save.error ?? check.error ?? apply.error} />
       {data && (
@@ -136,16 +143,7 @@ export function Updates({ session }: { session: Session }) {
               save.mutate(new FormData(e.currentTarget));
             }}
           >
-            <label>
-              Update metadata URL
-              <input
-                type="url"
-                name="url"
-                maxLength={2048}
-                placeholder="https://releases.example.test/latest.json"
-                defaultValue={data.url}
-              />
-            </label>
+            <input type="hidden" name="url" value={data.url} />
             <label>
               Check interval hours
               <input
@@ -158,14 +156,14 @@ export function Updates({ session }: { session: Session }) {
               />
             </label>
             <p className="hint">
-              Leave the URL empty or set the interval to zero to disable
-              scheduled checks. Scheduled checks never install an update.
+              Set the interval to zero to disable scheduled checks. Scheduled
+              checks never install an update.
             </p>
             <div className="actions">
               <button disabled={save.isPending}>Save update settings</button>
               <button
                 type="button"
-                disabled={check.isPending || data.url === ""}
+                disabled={check.isPending}
                 onClick={() => check.mutate()}
               >
                 {check.isPending ? "Checking…" : "Check for updates"}

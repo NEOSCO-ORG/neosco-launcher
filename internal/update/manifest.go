@@ -32,6 +32,11 @@ var (
 	ErrSelfCheck = errors.New("staged launcher failed self-check")
 )
 
+// DefaultMetadataURL is the public signed update feed published with every
+// GitHub release. Redirects to GitHub release asset hosts are permitted only
+// for this repository's release URLs; the envelope signature is always checked.
+const DefaultMetadataURL = "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json"
+
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ValidDigest reports whether a digest uses the signed artifact's SHA-256 format.
@@ -167,6 +172,33 @@ func validManifest(m Manifest) bool {
 	return true
 }
 
+func githubReleaseSource(metadataURL string) bool {
+	u, err := ValidateURL(metadataURL)
+	if err != nil {
+		return false
+	}
+	return u.Host == "github.com" && strings.HasPrefix(u.Path, "/NEOSCO-ORG/neosco-launcher/releases/")
+}
+
+func safeGitHubRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 || req.URL.Scheme != "https" {
+		return ErrRedirect
+	}
+	switch strings.ToLower(req.URL.Hostname()) {
+	case "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return nil
+	default:
+		return ErrRedirect
+	}
+}
+
+func redirectPolicy(metadataURL string) func(*http.Request, []*http.Request) error {
+	if githubReleaseSource(metadataURL) {
+		return safeGitHubRedirect
+	}
+	return func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+}
+
 func FetchManifest(ctx context.Context, metadataURL string, publicKey ed25519.PublicKey, transport http.RoundTripper) (Manifest, error) {
 	u, err := ValidateURL(metadataURL)
 	if err != nil {
@@ -175,7 +207,7 @@ func FetchManifest(ctx context.Context, metadataURL string, publicKey ed25519.Pu
 	if len(publicKey) != ed25519.PublicKeySize {
 		return Manifest{}, ErrKey
 	}
-	client := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: redirectPolicy(metadataURL)}
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return Manifest{}, ErrURL
@@ -183,6 +215,9 @@ func FetchManifest(ctx context.Context, metadataURL string, publicKey ed25519.Pu
 	req.Header.Set("Accept", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, ErrRedirect) {
+			return Manifest{}, ErrRedirect
+		}
 		return Manifest{}, ErrConnect
 	}
 	defer res.Body.Close()

@@ -55,13 +55,16 @@ func Download(ctx context.Context, metadataURL string, artifact Artifact, transp
 	if !capacity.Available(stagedDir, artifact.Size) {
 		return "", errors.New("insufficient free space for launcher update")
 	}
-	client := &http.Client{Transport: transport, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Minute, CheckRedirect: redirectPolicy(metadataURL)}
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return "", ErrURL
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, ErrRedirect) {
+			return "", ErrRedirect
+		}
 		return "", ErrConnect
 	}
 	defer res.Body.Close()

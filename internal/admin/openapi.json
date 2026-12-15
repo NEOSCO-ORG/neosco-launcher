@@ -918,6 +918,51 @@
         "operationId": "setAdminAllowlist"
       }
     },
+    "/access/allowlist/reset": {
+      "post": {
+        "summary": "Restore the default loopback admin allowlist using the local discovery credential",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-Neosco-Local-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Owner-only credential from runtime discovery"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Default loopback allowlist restored"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "resetAdminAllowlist"
+      }
+    },
     "/updates": {
       "get": {
         "summary": "Read launcher update configuration, last check and apply status as a global administrator",
@@ -4428,6 +4473,12 @@
                         },
                         "failed": {
                           "type": "boolean"
+                        },
+                        "updatedAt": {
+                          "type": "integer"
+                        },
+                        "error": {
+                          "type": "string"
                         }
                       }
                     }
@@ -5543,7 +5594,7 @@
     },
     "/traffic/countries": {
       "post": {
-        "summary": "Reload local country data as global administrator",
+        "summary": "Download and reload country data as global administrator",
         "parameters": [
           {
             "name": "Origin",
@@ -5580,7 +5631,7 @@
             "$ref": "#/components/responses/Error"
           },
           "200": {
-            "description": "Current country data and reload result",
+            "description": "Current country data and refresh result. A failed download preserves the previous snapshot and reports the error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5591,6 +5642,12 @@
                     },
                     "failed": {
                       "type": "boolean"
+                    },
+                    "updatedAt": {
+                      "type": "integer"
+                    },
+                    "error": {
+                      "type": "string"
                     }
                   }
                 }

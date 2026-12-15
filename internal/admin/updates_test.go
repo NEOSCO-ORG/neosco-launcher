@@ -135,6 +135,26 @@ func TestUpdateCheckAndSchedule(t *testing.T) {
 	}
 }
 
+func TestUpdateDefaultsToPublicGitHubFeed(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	view := request(t, s, "updates", "", owner, csrf, 200)
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(view.Body.Bytes(), &body); err != nil || body.URL != update.DefaultMetadataURL {
+		t.Fatal("default update source", view.Body.String(), err)
+	}
+	request(t, s, "updates/configure", `{"url":"","intervalHours":6}`, owner, csrf, 204)
+	view = request(t, s, "updates", "", owner, csrf, 200)
+	if err := json.Unmarshal(view.Body.Bytes(), &body); err != nil || body.URL != update.DefaultMetadataURL || !strings.Contains(view.Body.String(), `"intervalHours":6`) {
+		t.Fatal("empty update URL did not select public feed", view.Body.String(), err)
+	}
+	if stored, err := s.db.UpdateConfig(); err != nil || stored.URL != update.DefaultMetadataURL {
+		t.Fatal("public feed not stored", stored, err)
+	}
+}
+
 func TestUpdateCheckCacheScope(t *testing.T) {
 	s, code := newServer(t)
 	owner, csrf := signIn(t, s, "owner", rand.Text(), code)

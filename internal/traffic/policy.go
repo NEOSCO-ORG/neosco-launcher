@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -78,17 +79,21 @@ type View struct {
 }
 
 type Engine struct {
-	countries  countries
-	Pages      Pages
-	concurrent concurrency
-	bans       bans
-	history    history
-	edit       sync.Mutex
-	mu         sync.RWMutex
-	db         *state.Store
-	layers     map[string]string
-	cache      map[string]*policy
-	rates      limiter
+	countries        countries
+	countryRefresh   sync.Mutex
+	sourceMu         sync.RWMutex
+	countrySources   []string
+	countryTransport http.RoundTripper
+	Pages            Pages
+	concurrent       concurrency
+	bans             bans
+	history          history
+	edit             sync.Mutex
+	mu               sync.RWMutex
+	db               *state.Store
+	layers           map[string]string
+	cache            map[string]*policy
+	rates            limiter
 }
 type policy struct {
 	origins map[string]string

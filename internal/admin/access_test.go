@@ -9,6 +9,43 @@ import (
 	"testing"
 )
 
+func TestAdminAllowlistHealthAndLocalRecovery(t *testing.T) {
+	s, code := newServer(t)
+	token := rand.Text()
+	s.WithLocalToken(token)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "access/allowlist", `{"addresses":["192.0.2.1/32"]}`, owner, csrf, 204)
+	request(t, s, "access/allowlist", "", owner, csrf, 403)
+
+	health := httptest.NewRequest("GET", "http://"+host+Base+"readyz", nil)
+	health.RemoteAddr = "127.0.0.1:5555"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, health)
+	if w.Code != 200 {
+		t.Fatal("health check blocked by allowlist", w.Code, w.Body.String())
+	}
+
+	reset := func(token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "http://"+host+api+"access/allowlist/reset", strings.NewReader("{}"))
+		r.RemoteAddr = "127.0.0.1:5555"
+		r.Header.Set("Origin", "http://"+host)
+		r.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			r.Header.Set("X-Neosco-Local-Token", token)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	if w = reset(""); w.Code != 401 {
+		t.Fatal("reset without local credential accepted", w.Code)
+	}
+	if w = reset(token); w.Code != 204 {
+		t.Fatal("reset failed", w.Code, w.Body.String())
+	}
+	request(t, s, "access/allowlist", "", owner, csrf, 200)
+}
+
 func TestAdminAllowlistAPI(t *testing.T) {
 	s, code := newServer(t)
 	request(t, s, "access/allowlist", "", "", "", 401)

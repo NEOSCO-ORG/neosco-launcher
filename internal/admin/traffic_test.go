@@ -23,7 +23,11 @@ func TestPolicyAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.WithHost(host)
-	request(t, s, "traffic/countries", "{}", owner, csrf, 200)
+	countries := request(t, s, "traffic/countries", "{}", owner, csrf, 200)
+	var status traffic.CountryStatus
+	if json.Unmarshal(countries.Body.Bytes(), &status) != nil || status.Failed || status.Networks != 0 {
+		t.Fatal("country refresh response", countries.Body.String())
+	}
 	var view traffic.View
 	inspect := `{"action":"inspect"}`
 	body := request(t, s, "traffic", inspect, owner, csrf, 200)

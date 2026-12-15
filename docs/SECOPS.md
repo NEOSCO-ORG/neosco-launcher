@@ -31,7 +31,7 @@ All built-in checks must work locally without OS firewall or kernel changes.
 | Resource limits | Connection and in-flight bounds, slow request timeouts, header, body and URL size limits, malformed input and traversal rejection. |
 | Rate limits | Global, environment, application, route-prefix and authentication limits with standard response headers. |
 | Browser policy | Security headers and per-application CORS. |
-| Country rules | Optional local GeoIP data. Report missing data and skip only the unavailable country check. |
+| Country rules | Optional country blocks downloaded automatically from IPDeny.com into a local cache, refreshed daily and manually. Report missing or failed data and skip only the unavailable country check. |
 | Response | Unified blocklist, configurable escalating temporary bans, expiry and audited manual unban. Behavioral bans are opt-in and app-scoped by default to limit impact on shared addresses. |
 
 ## Advanced WAF and optional connectors

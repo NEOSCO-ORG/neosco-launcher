@@ -7,6 +7,25 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
+func (s *Server) resetAdminAccess(w http.ResponseWriter, r *http.Request) {
+	var req struct{}
+	if !decode(w, r, &req) {
+		return
+	}
+	s.mu.Lock()
+	token := s.localToken
+	s.mu.Unlock()
+	if token == "" || !same(r.Header.Get("X-Neosco-Local-Token"), token) {
+		fail(w, 401, "credential", "Use the local launcher credential.")
+		return
+	}
+	if err := s.db.SetAdminAllowlist("local-recovery", state.DefaultAdminAllowlist()); err != nil {
+		fail(w, 500, "state", "Cannot restore the admin address allowlist.")
+		return
+	}
+	w.WriteHeader(204)
+}
+
 func (s *Server) adminAccess(w http.ResponseWriter, r *http.Request, v session) {
 	if r.Method == "GET" {
 		entries, err := s.db.AdminAllowlist()

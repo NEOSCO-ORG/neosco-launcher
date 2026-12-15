@@ -659,13 +659,22 @@ rules, inherited overrides and a console preview without consuming budget.
 ## Path admission and local country data
 
 Path allow and deny lists support optional HTTP methods. Country filtering
-uses local IPv4 and IPv6 CIDRs with longest-prefix matching. A global reload
-publishes a validated snapshot atomically. Diagnostics and SecOps report
-missing or invalid data and whether a previous snapshot remains active.
-The operator supplies the data file. It is outside the SQLite recovery
-bundle. Tests cover method and path combinations, trusted proxy resolution,
-unmapped addresses, overlapping networks, corrupt reloads and startup
-without data.
+uses local IPv4 and IPv6 CIDRs with longest-prefix matching. The launcher
+automatically downloads the IPv4 and IPv6 IPDeny.com country block archives
+into the private `geoip.csv` cache, validates them with bounded compressed,
+expanded, zone-file and network limits, and refreshes at startup when missing
+or stale and daily afterward. The generated cache keeps IPDeny.com attribution
+and the console, diagnostics and documentation link back to the source.
+`NEOSCO_COUNTRY_DATA_URLS` may supply HTTPS `.tar.gz` mirror URLs or `off` for
+manual files. A global refresh downloads immediately, serializes with the
+scheduled worker, publishes a validated snapshot atomically and preserves the
+previous snapshot with an error status when a download fails. Diagnostics and
+SecOps report network count, update time, errors and whether a previous
+snapshot remains active. The cache is outside the SQLite recovery bundle.
+Tests cover method and path combinations, trusted proxy resolution, unmapped
+addresses, overlapping networks, corrupt reloads, startup without data, local
+TLS fixture downloads, attribution, size limits, automatic startup refresh,
+failure preservation and recovery.
 
 ## Policy stage order
 
@@ -987,6 +996,18 @@ Invalid or empty lists are rejected, and changes are audited as
 authorization, enforcement for allowed and denied peers, lockout behavior and
 the browser form.
 
+Allowlist lockout is recoverable without editing state: loopback-only
+`POST api/v1/access/allowlist/reset` requires the owner-only discovery
+credential, restores `127.0.0.1/32 ::1/128`, and the CLI
+`reset-admin-allowlist --data-dir DIR` uses that endpoint when the engine is
+running or opens state offline after the engine stops. The desktop error view
+offers the same loopback recovery when its local login receives an
+allowlist 403 and preserves the healthy engine instead of restarting it.
+`GET /neosco-launcher/livez` and `/readyz` bypass the allowlist so health
+checks and the desktop readiness probe cannot restart a locked-out engine.
+Tests cover the reset API credential, offline and running-engine CLI paths,
+allowlist-bypassed health checks and desktop discovery preservation.
+
 ## One-time local login exchange
 
 The runtime discovery file now includes a random owner-only local credential
@@ -1014,16 +1035,21 @@ redaction of the credential in captured process output and the browser form.
 
 ## Signed launcher updates
 
-Schema 41 stores the HTTPS update metadata URL (default empty) and check
-interval (0–720 hours, default 24; zero disables scheduled checks). Global
-administrators read GET `updates`, configure POST `updates/configure`, check
-POST `updates/check` and apply POST `updates/apply`. The metadata envelope
-contains a Base64 payload and Ed25519 signature; verification happens before
-JSON parsing, rejects unsigned metadata, and selects an exact or wildcard
-platform artifact. Artifacts are resolved on the same HTTPS origin without
-redirects, bounded to 256 MiB, streamed to the private `updates/staged`
-directory, checked against signed size and SHA-256, and self-checked with
-`version` before execution or replacement. Scheduled checks persist results
+Schema 41 stores the HTTPS update metadata URL (defaulting to the public
+GitHub Releases `update.json` feed) and check interval (0–720 hours, default
+24; zero disables scheduled checks). Global administrators read GET `updates`,
+configure POST `updates/configure`, check POST `updates/check` and apply POST
+`updates/apply`. The console no longer asks for a URL and links to GitHub
+Releases. The metadata envelope contains a Base64 payload and Ed25519
+signature; verification happens before JSON parsing, rejects unsigned
+metadata, and selects an exact or wildcard platform artifact. Artifacts are
+resolved relative to the metadata URL. Only this repository's GitHub release
+URLs permit bounded HTTPS redirects to `github.com`,
+`objects.githubusercontent.com` and `release-assets.githubusercontent.com`;
+custom metadata URLs keep the same-origin no-redirect rule. Downloads are
+bounded to 256 MiB, streamed to the private `updates/staged` directory, checked
+against signed size and SHA-256, and self-checked with `version` before
+execution or replacement. Scheduled checks persist results
 and next-check time and never install anything. A saved result is scoped
 to the source URL, interval, verification key, current engine and platform.
 Changing any of them invalidates the old availability and next-check time.
@@ -1061,7 +1087,8 @@ The single native service is named `neosco-launcher`; no per-application OS
 service is registered. `service install` writes a Linux systemd unit
 (`KillMode=process`, `NEOSCO_SERVICE_MANAGER=systemd`, `Restart=on-failure`),
 a macOS LaunchDaemon plist (`com.neosco.launcher`,
-`AbandonProcessGroup=true`, `NEOSCO_SERVICE_MANAGER=launchd`), or a Windows
+`AbandonProcessGroup=true`, `NEOSCO_SERVICE_MANAGER=launchd`, with `UserName`
+matching a non-root data-directory owner when present), or a Windows
 Service Control Manager entry with automatic startup invoking `service run`
 (`NEOSCO_SERVICE_MANAGER=windows`). Install/start/stop/restart/uninstall are
 available through `neosco-launcher service ...`; uninstall removes only the
@@ -1175,7 +1202,11 @@ startup reconciliation to adopt surviving applications. Service-mode and
 package-managed mismatches are non-destructive: the engine is left running and
 the UI shows an upgrade notice. `publicAddress` and fallback detection show the
 actual public listener address for the engine session. Startup failure exposes
-the desktop log, launcher log and recent engine output.
+the desktop log, launcher log and recent engine output; data-directory lock
+contention detected in engine output is reported as an actionable message
+instead of a generic exit or timeout. When local login is blocked by the admin
+IP allowlist, the desktop preserves the healthy engine and offers **Restore
+loopback admin access** using the local discovery credential.
 
 Tauri window handlers implement close-to-tray when tray initialization
 succeeds. Linux tray library panics are caught so a missing appindicator
@@ -1190,12 +1221,16 @@ one-time login exchange from the local credential for the embedded console;
 **Open in browser** is a separate explicit action. The Service status window
 explains user versus service mode and invokes the host service installer after
 a graceful user-engine handoff without stop-all, restoring the user engine if
-installation fails. Desktop updates remain explicit; the bundled sidecar is
-desktop-owned and refuses engine self-overwrite, while package-managed engines
-are not modified.
+installation fails. On macOS the installer uses the operating system's
+`osascript ... with administrator privileges` authorization dialog, and the
+LaunchDaemon records the data-directory owner as `UserName` so normal-user
+data and `runtime.json` remain accessible; Linux retains the documented
+administrator-terminal `sudo` path. Desktop updates remain explicit; the
+bundled sidecar is desktop-owned and refuses engine self-overwrite, while
+package-managed engines are not modified.
 
 Verification record: `cargo test --manifest-path desktop/src-tauri/Cargo.toml`
-passes 22 tests covering runtime discovery permissions/validation, local HTTP
+passes 28 tests covering runtime discovery permissions/validation, local HTTP
 and chunked parsing, expected-version and launch environment, existing-engine
 connection without a duplicate start, service/package mismatch non-destructive
 notices, user-mode mismatch restart and adoption without stop-all, startup

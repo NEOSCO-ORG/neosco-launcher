@@ -2,7 +2,6 @@ package traffic
 
 import (
 	"bufio"
-	"errors"
 	"net/netip"
 	"os"
 	"path"
@@ -94,23 +93,29 @@ func countryCode(code string) bool {
 }
 
 type countryTable struct {
-	networks map[netip.Prefix]string
-	widths   []int
-	failed   bool
+	networks  map[netip.Prefix]string
+	widths    []int
+	failed    bool
+	updatedAt int64
+	lastError string
 }
 type CountryStatus struct {
-	Networks int  `json:"networks"`
-	Failed   bool `json:"failed"`
+	Networks  int    `json:"networks"`
+	Failed    bool   `json:"failed"`
+	UpdatedAt int64  `json:"updatedAt,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 type countries struct{ current atomic.Pointer[countryTable] }
 
-var errCountryData = errors.New("invalid local country data")
-
-// Load an operator-provided, unquoted network,country CSV. The map is
-// immutable after publication, so readers never observe a partial reload.
+// Load an operator-provided or downloaded unquoted network,country CSV. The
+// map is immutable after publication, so readers never observe a partial
+// reload.
 func loadCountries(dir string) (*countryTable, error) {
+	return loadCountryFile(filepath.Join(dir, "geoip.csv"))
+}
+
+func loadCountryFile(name string) (*countryTable, error) {
 	const maxSize = 64 << 20
-	name := filepath.Join(dir, "geoip.csv")
 	info, err := os.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -123,7 +128,7 @@ func loadCountries(dir string) (*countryTable, error) {
 		return nil, err
 	}
 	defer f.Close()
-	table := &countryTable{networks: map[netip.Prefix]string{}}
+	table := &countryTable{networks: map[netip.Prefix]string{}, updatedAt: info.ModTime().Unix()}
 	seen := map[string]bool{}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 4096), 4096)
@@ -167,10 +172,19 @@ func loadCountries(dir string) (*countryTable, error) {
 func (e *Engine) loadCountries() {
 	table, err := loadCountries(e.db.DataDir())
 	if err != nil {
-		table = &countryTable{failed: !os.IsNotExist(err)}
-		if old := e.countries.current.Load(); old != nil && len(old.networks) != 0 {
-			table.networks, table.widths, table.failed = old.networks, old.widths, true
+		next := &countryTable{failed: !os.IsNotExist(err)}
+		if !os.IsNotExist(err) {
+			next.lastError = countryFailureMessage(err)
 		}
+		if old := e.countries.current.Load(); old != nil && len(old.networks) != 0 {
+			next.networks, next.widths, next.updatedAt = old.networks, old.widths, old.updatedAt
+			next.failed = true
+			if next.lastError == "" {
+				next.lastError = "Country data file is unavailable."
+			}
+		}
+		e.countries.current.Store(next)
+		return
 	}
 	e.countries.current.Store(table)
 }
@@ -185,7 +199,7 @@ func (e *Engine) ReloadCountries(actor string) error {
 }
 func (e *Engine) CountryStatus() CountryStatus {
 	if table := e.countries.current.Load(); table != nil {
-		return CountryStatus{len(table.networks), table.failed}
+		return CountryStatus{Networks: len(table.networks), Failed: table.failed, UpdatedAt: table.updatedAt, Error: table.lastError}
 	}
 	return CountryStatus{}
 }

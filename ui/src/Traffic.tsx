@@ -134,7 +134,12 @@ type View = {
   warning: string;
   decision: string;
   matchedLimit?: string;
-  country: { networks: number; failed: boolean };
+  country: {
+    networks: number;
+    failed: boolean;
+    updatedAt?: number;
+    error?: string;
+  };
   countryMatch?: string;
   routes: Route[];
 };
@@ -258,17 +263,30 @@ function Editor({
             ? current.country.networks.toLocaleString() +
               (current.country.networks === 1
                 ? " network loaded."
-                : " networks loaded.")
-            : "No networks loaded. Only country checks are skipped."}
+                : " networks loaded.") +
+              (current.country.updatedAt
+                ? " Updated " +
+                  new Date(current.country.updatedAt * 1000).toLocaleString() +
+                  "."
+                : "")
+            : "No networks loaded. Country checks are skipped until data is downloaded."}
         </span>
         {current.country.failed && (
           <p role="alert">
-            Could not load geoip.csv.{" "}
+            {current.country.error || "Could not update country data."}{" "}
             {current.country.networks
               ? "The previous data remains active."
-              : "Check the file format and permissions."}
+              : "Country checks are skipped until the next successful download."}
           </p>
         )}
+        <small>
+          Powered by{" "}
+          <a href="https://www.ipdeny.com" target="_blank" rel="noreferrer">
+            IPDeny.com
+          </a>{" "}
+          IP database. Data downloads automatically and refreshes daily; no
+          client address leaves the launcher.
+        </small>
         {session.global && (
           <div>
             <button
@@ -276,7 +294,9 @@ function Editor({
               disabled={reload.isPending || edit.isPending}
               onClick={() => reload.mutate()}
             >
-              Reload country data
+              {reload.isPending
+                ? "Refreshing country data…"
+                : "Refresh country data"}
             </button>
           </div>
         )}

@@ -124,10 +124,7 @@ func (s *Server) reloadCountries(w http.ResponseWriter, r *http.Request, v sessi
 	if !decode(w, r, &struct{}{}) {
 		return
 	}
-	if err := s.host.Traffic.ReloadCountries(v.user); err != nil {
-		appError(w, err)
-		return
-	}
+	_ = s.host.Traffic.RefreshCountries(r.Context(), v.user)
 	respond(w, 200, s.host.Traffic.CountryStatus())
 }
 

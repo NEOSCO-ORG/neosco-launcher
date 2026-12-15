@@ -125,6 +125,11 @@ administrator terminal). Installation stops the desktop-owned user engine
 without stopping applications, invokes the native service installer, waits for
 the service engine to re-adopt survivors and then reconnects. Privilege
 elevation is left to the operating system; the shell never silently escalates.
+On macOS the app invokes `/usr/bin/osascript` with `with administrator
+privileges`, so macOS shows its normal administrator authorization dialog. On
+Linux, run the displayed command with `sudo` in a terminal. The macOS
+LaunchDaemon runs the engine as the owner of the data directory so a desktop
+user's existing data and `runtime.json` remain accessible.
 Desktop updates are explicit only: the shell has no background self-update and
 does not overwrite package-managed engine binaries. Run the desktop tests with:
 
@@ -851,9 +856,23 @@ an optional uppercase method, for example `GET prefix:/reports/` or
 list, each request must match an entry, including its method when specified.
 Denials take precedence. Preview with the method, path and peer address.
 
-Country filtering is optional and local. Supply your own unquoted
-`geoip.csv` in the launcher's private data directory. The optional header
-and sample below use documentation networks and illustrative assignments.
+Country filtering is optional and local. On startup with no cached data, and
+every 24 hours afterward, the launcher automatically downloads the public
+IPv4 and IPv6 country block archives from
+[IPDeny.com](https://www.ipdeny.com/) and atomically caches them as
+`geoip.csv` in the private data directory. The console shows the loaded network
+count, last update time and source attribution. A global administrator can
+trigger an immediate download with **Refresh country data** in SecOps. Failed
+downloads keep the previous snapshot active and report the error; country
+checks are skipped only while no valid snapshot exists. The archive download
+is bounded and validated; no client address is sent anywhere for lookups or
+updates.
+
+To use an internal mirror or disable automatic downloads, set
+`NEOSCO_COUNTRY_DATA_URLS` to comma- or space-separated HTTPS `.tar.gz` archive
+URLs, or to `off`. With downloads disabled you may supply your own unquoted
+`geoip.csv` in the private data directory. The optional header and sample below
+use documentation networks and illustrative assignments.
 
 ```csv
 network,country
@@ -863,14 +882,9 @@ network,country
 
 Use canonical CIDRs and uppercase two-letter country codes. More specific
 networks win. Limit the file to 64 MiB and one million unique networks.
-A global administrator can reload it from SecOps. A failed reload keeps
-the previous data in memory. If no valid file is available at startup,
-country checks are skipped and the other rules stay active.
-
 Choose allowed or denied countries per policy. With data loaded, an allow
 list rejects unmapped addresses. Denials take priority. Configure trusted
-proxies before relying on geographic decisions. No client address leaves
-the launcher for this lookup.
+proxies before relying on geographic decisions.
 
 ### Order the public traffic checks
 
@@ -956,7 +970,8 @@ the managed applications running.
 Linux installs a systemd unit at `/etc/systemd/system/neosco-launcher.service`
 with `NEOSCO_SERVICE_MANAGER=systemd` and `KillMode=process`; macOS installs
 a LaunchDaemon plist at `/Library/LaunchDaemons/com.neosco.launcher.plist`
-with `AbandonProcessGroup=true`; Windows creates the `neosco-launcher` service
+with `AbandonProcessGroup=true` and, when the data directory is owned by a
+non-root user, `UserName` set to that owner; Windows creates the `neosco-launcher` service
 through the Service Control Manager and runs `service run`. One service
 manages every application; the launcher never registers per-application OS
 services. `service uninstall` removes only the service registration and
@@ -1212,6 +1227,19 @@ current list before Host and Origin validation; removing the address currently
 in use locks that client out immediately. Changes are audited as
 `access.configure`.
 
+If you lock yourself out, restore loopback access without editing the database:
+use **Restore loopback admin access** in the desktop error view, or run the
+local-credential command while the engine is running or stopped:
+
+```sh
+./bin/neosco-launcher reset-admin-allowlist --data-dir ./data
+```
+
+The command resets the allowlist to `127.0.0.1/32` and `::1/128` and records
+the change. `GET /neosco-launcher/livez` and `/neosco-launcher/readyz` ignore
+the allowlist so the desktop shell and health checks can still see a healthy
+engine that is otherwise locked out.
+
 ### Open a local browser sign-in link
 
 While the engine is running, `runtime.json` inside the private data directory
@@ -1248,10 +1276,12 @@ Build releases with an Ed25519 update public key via
 `-ldflags "-X main.updatePublicKey=<base64>"`, or set
 `NEOSCO_UPDATE_PUBLIC_KEY` to a trusted 32-byte Base64 key. Without a key,
 update checks and installations are refused. As a global administrator, open
-**Installation → Launcher updates** and enter the HTTPS URL of the signed
-metadata envelope and a check interval from 0 to 720 hours. Zero disables
-scheduled checks. Scheduled checks never install anything, and **Check for
-updates** downloads only the metadata envelope.
+**Installation → Launcher updates** and choose a check interval from 0 to 720
+hours. The signed update feed defaults to the public
+[GitHub Releases](https://github.com/NEOSCO-ORG/neosco-launcher/releases) asset
+`update.json`; no URL entry is required. Zero disables scheduled checks.
+Scheduled checks never install anything, and **Check for updates** downloads
+only the metadata envelope.
 
 The metadata endpoint returns one self-contained JSON envelope:
 
@@ -1262,8 +1292,9 @@ The metadata endpoint returns one self-contained JSON envelope:
 The payload schema is `{"schema":1,"version":"0.7.0","commit":"<40 or 64 lowercase hex>","publishedAt":"<RFC 3339 optional>","notes":"<release notes>","artifacts":[{"os":"linux","arch":"amd64","path":"launcher.bin","size":123,"sha256":"<64 lowercase hex>"}]}`.
 Signature verification covers the exact decoded payload bytes and happens
 before metadata is trusted. The artifact path resolves relative to the
-metadata URL, must stay on the same HTTPS origin, and is fetched without
-redirects. To verify outside the launcher, decode `payload` and `signature`
+metadata URL. The public GitHub release feed permits bounded HTTPS redirects
+only to GitHub release asset hosts; explicitly configured custom metadata URLs
+must stay on the same HTTPS origin without redirects. To verify outside the launcher, decode `payload` and `signature`
 from Base64, then verify the Ed25519 signature with the pinned public key
 (for example with `openssl pkeyutl -verify -pubin -inkey update-pub.pem -rawin
 -in payload.json -sigfile signature.bin`). The artifact size and SHA-256 in

@@ -35,6 +35,7 @@ func TestServeRestart(t *testing.T) {
 	t.Setenv("NEOSCO_DATA_DIR", dir)
 	t.Setenv("NEOSCO_ADMIN_PORT", "20010")
 	t.Setenv("NEOSCO_PUBLIC_PORT", "0")
+	t.Setenv("NEOSCO_COUNTRY_DATA_URLS", "off")
 	occupied, err := net.Listen("tcp4", "127.0.0.1:20010")
 	if err != nil && !addressInUse(err) {
 		t.Fatal(err)

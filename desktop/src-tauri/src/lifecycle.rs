@@ -100,6 +100,8 @@ pub struct Prepared {
     pub desktop_log: String,
     pub log_tail: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub admin_access_blocked: bool,
     pub notice: Option<String>,
     pub service_supported: bool,
     pub service_install_command: String,
@@ -143,6 +145,7 @@ impl Prepared {
             desktop_log: paths.desktop_log.to_string_lossy().to_string(),
             log_tail: None,
             error: None,
+            admin_access_blocked: false,
             notice: None,
             service_supported,
             service_install_command: command,
@@ -210,6 +213,7 @@ pub trait Host {
     fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
     fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String>;
     fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure>;
+    fn reset_admin_access(&mut self, discovery: &Discovery) -> Result<(), String>;
     fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String>;
     fn stop_engine(&mut self, discovery: &Discovery) -> Result<(), String>;
     fn wait_unavailable(
@@ -314,11 +318,45 @@ fn connect_login(host: &mut dyn Host, discovery: &Discovery, state: &mut Prepare
         }
         Err(failure) => {
             state.phase = DesktopPhase::Failed;
-            state.error = Some(format!(
-                "Could not authenticate to the running engine with its local discovery credential: {}",
-                failure.message
-            ));
+            if failure.status == Some(403)
+                && failure
+                    .message
+                    .to_ascii_lowercase()
+                    .contains("not allowed for local administration")
+            {
+                state.admin_access_blocked = true;
+                state.error = Some(
+                    "The admin IP allowlist blocks this local desktop. Restore the default loopback allowlist to reconnect.".into(),
+                );
+            } else {
+                state.error = Some(format!(
+                    "Could not authenticate to the running engine with its local discovery credential: {}",
+                    failure.message
+                ));
+            }
         }
+    }
+}
+
+pub fn reset_admin_access(host: &mut dyn Host, discovery: &Discovery) -> Result<(), String> {
+    host.reset_admin_access(discovery)
+}
+
+fn data_directory_locked(tail: &str) -> bool {
+    let lower = tail.to_ascii_lowercase();
+    lower.contains("owns this data directory") || lower.contains("use a private data directory")
+}
+
+fn lock_contention_message() -> String {
+    "Another launcher process is already using this data directory. Stop that process or wait for it to exit, then check again.".into()
+}
+
+fn startup_failure_message(host: &dyn Host, paths: &EnginePaths, fallback: String) -> String {
+    let tail = host.tail_log(&paths.engine_log, 6000);
+    if data_directory_locked(&tail) {
+        lock_contention_message()
+    } else {
+        fallback
     }
 }
 
@@ -466,7 +504,11 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
                 state,
                 host,
                 paths,
-                "The bundled engine exited before becoming ready.".into(),
+                startup_failure_message(
+                    host,
+                    paths,
+                    "The bundled engine exited before becoming ready.".into(),
+                ),
             );
         }
         let discovery = match host.read_discovery(&paths.runtime_path) {
@@ -506,7 +548,7 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
                     state.match_ok = true;
                     state.phase = DesktopPhase::Ready;
                     connect_login(host, &discovery, &mut state);
-                    if state.phase != DesktopPhase::Ready {
+                    if state.phase != DesktopPhase::Ready && !state.admin_access_blocked {
                         let _ = process.kill();
                         return PreparedOutcome {
                             state,
@@ -524,15 +566,15 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
         }
         if started.elapsed() >= paths.timeouts.startup {
             let _ = process.kill();
-            return fail(
-                state,
+            let message = startup_failure_message(
                 host,
                 paths,
                 format!(
-                    "The engine did not become ready within {} seconds.",
+                    "The engine did not become ready within {} seconds. Review the engine log and check that no other launcher process owns the data directory.",
                     paths.timeouts.startup.as_secs_f32()
                 ),
             );
+            return fail(state, host, paths, message);
         }
         thread::sleep(paths.timeouts.poll);
     }

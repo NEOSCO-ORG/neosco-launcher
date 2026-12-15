@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 var (
@@ -37,7 +39,31 @@ func xmlText(value string) string {
 	return b.String()
 }
 
-func renderLaunchdPlist(o Options) string {
+var launchdUserLookup = func(uid uint32) (string, error) {
+	out, err := exec.Command("/usr/bin/id", "-nu", strconv.FormatUint(uint64(uid), 10)).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func launchdDataDirUser(dir string) string {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return ""
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid == 0 {
+		return ""
+	}
+	name, err := launchdUserLookup(st.Uid)
+	if err != nil || name == "" || name == "root" || strings.ContainsAny(name, "\x00\r\n") {
+		return ""
+	}
+	return name
+}
+
+func renderLaunchdPlist(o Options, userName string) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -55,7 +81,12 @@ func renderLaunchdPlist(o Options) string {
   <dict>
     <key>NEOSCO_SERVICE_MANAGER</key><string>launchd</string>
   </dict>
-  <key>RunAtLoad</key><true/>
+`)
+	if userName != "" {
+		b.WriteString(`  <key>UserName</key><string>` + xmlText(userName) + `</string>
+`)
+	}
+	b.WriteString(`  <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>
   <dict><key>SuccessfulExit</key><false/></dict>
   <key>AbandonProcessGroup</key><true/>
@@ -117,7 +148,7 @@ func Install(opts Options) (Status, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Status{Manager: "launchd", Name: Name}, err
 	}
-	if err = writePlist(path, renderLaunchdPlist(o)); err != nil {
+	if err = writePlist(path, renderLaunchdPlist(o, launchdDataDirUser(o.DataDir))); err != nil {
 		return Status{Manager: "launchd", Name: Name}, err
 	}
 	if err = launchdRun("bootstrap", "system", path); err != nil {

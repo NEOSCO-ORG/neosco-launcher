@@ -199,6 +199,26 @@ impl Host for SystemHost {
         })
     }
 
+    fn reset_admin_access(&mut self, discovery: &Discovery) -> Result<(), String> {
+        let url = endpoint(discovery, "api/v1/access/allowlist/reset")?;
+        let token = local_token(discovery)?;
+        let origin = origin(discovery)?;
+        let response = http::request(
+            &url,
+            "POST",
+            &[("X-Neosco-Local-Token", token), ("Origin", origin)],
+            Some("{}"),
+            self.timeouts.http,
+        )?;
+        if !matches!(response.status, 200 | 204) {
+            return Err(json_message(
+                &response.body,
+                &format!("allowlist reset returned status {}", response.status),
+            ));
+        }
+        Ok(())
+    }
+
     fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String> {
         #[derive(Deserialize)]
         struct Body {
@@ -315,12 +335,7 @@ impl Host for SystemHost {
     }
 
     fn install_service(&mut self, engine: &Path, data_dir: &Path) -> Result<String, String> {
-        let data = data_dir.to_string_lossy().to_string();
-        let output = run_command(
-            engine,
-            &["service", "install", "--data-dir", data.as_str()],
-            Duration::from_secs(30),
-        )?;
+        let output = service_install_output(engine, data_dir)?;
         let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let errors = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if !errors.is_empty() {
@@ -330,6 +345,12 @@ impl Host for SystemHost {
             text.push_str(&errors);
         }
         if !output.status.success() {
+            let lower = text.to_ascii_lowercase();
+            if cfg!(target_os = "macos")
+                && (lower.contains("user canceled") || lower.contains("(-128)"))
+            {
+                return Err("Administrator authorization was cancelled.".into());
+            }
             return Err(if text.is_empty() {
                 format!("service install exited with status {}", output.status)
             } else {
@@ -348,6 +369,59 @@ struct CommandOutput {
     status: std::process::ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+}
+
+fn service_install_output(engine: &Path, data_dir: &Path) -> Result<CommandOutput, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = macos_privileged_install_command(engine, data_dir)?;
+        return run_command(
+            Path::new("/usr/bin/osascript"),
+            &["-e", script.as_str()],
+            Duration::from_secs(180),
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let data = data_dir.to_string_lossy().to_string();
+        run_command(
+            engine,
+            &["service", "install", "--data-dir", data.as_str()],
+            Duration::from_secs(30),
+        )
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn shell_quote(value: &str) -> Result<String, String> {
+    if value.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err("path contains control characters".into());
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn apple_script_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_privileged_install_command(engine: &Path, data_dir: &Path) -> Result<String, String> {
+    let engine = engine
+        .to_str()
+        .ok_or_else(|| "engine path is not valid UTF-8".to_string())?;
+    let data_dir = data_dir
+        .to_str()
+        .ok_or_else(|| "data directory path is not valid UTF-8".to_string())?;
+    let command = format!(
+        "{} service install --data-dir {}",
+        shell_quote(engine)?,
+        shell_quote(data_dir)?
+    );
+    Ok(format!(
+        "do shell script {} with administrator privileges",
+        apple_script_string(&command)
+    ))
 }
 
 fn run_command(program: &Path, args: &[&str], timeout: Duration) -> Result<CommandOutput, String> {
@@ -466,6 +540,33 @@ pub fn ensure_paths() -> Result<EnginePaths, String> {
     let _ = fs::create_dir_all(&diagnostics);
     let paths = EnginePaths::new(data_dir, engine, preferred_public_port());
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_admin_prompt_quotes_paths_safely() {
+        let script = macos_privileged_install_command(
+            Path::new("/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher"),
+            Path::new("/Users/alex/Library/Application Support/neosco-launcher/v1"),
+        )
+        .unwrap();
+        assert_eq!(
+            script,
+            "do shell script \"'/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher' service install --data-dir '/Users/alex/Library/Application Support/neosco-launcher/v1'\" with administrator privileges"
+        );
+        assert_eq!(
+            shell_quote("/tmp/it's $bin").unwrap(),
+            "'/tmp/it'\\''s $bin'"
+        );
+        assert_eq!(apple_script_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert!(
+            macos_privileged_install_command(Path::new("/tmp/a\nb"), Path::new("/tmp/data"))
+                .is_err()
+        );
+    }
 }
 
 pub fn write_desktop_log(paths: &EnginePaths, message: &str) {

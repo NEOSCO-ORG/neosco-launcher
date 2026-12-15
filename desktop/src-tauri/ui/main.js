@@ -125,7 +125,8 @@ function renderMainNotice(state) {
       <div class="stat"><strong>Engine URL</strong><span>${escapeHtml(state.engineUrl || "Unavailable")}</span></div>
     </div>
     <div class="actions">
-      <button type="button" class="primary" id="retry">Check again</button>
+      ${state.adminAccessBlocked ? '<button type="button" class="primary" id="reset-admin-access">Restore loopback admin access</button>' : ""}
+      <button type="button" class="${state.adminAccessBlocked ? "" : "primary"}" id="retry">Check again</button>
       ${service || pkg ? '<button type="button" id="open-browser">Open existing console in browser</button>' : ""}
       <button type="button" id="open-status">Desktop status and service</button>
       ${failed ? '<button type="button" id="open-logs-main">Open log folder</button>' : ""}
@@ -135,6 +136,17 @@ function renderMainNotice(state) {
     ${logsBlock(state)}
   </section>`;
   const feedback = document.querySelector("#notice-feedback");
+  document.querySelector("#reset-admin-access")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await invoke("desktop_reset_admin_access");
+      await prepareMain();
+    } catch (error) {
+      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+      button.disabled = false;
+    }
+  });
   document.querySelector("#retry").addEventListener("click", prepareMain);
   document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
     event.currentTarget.disabled = true;
@@ -195,7 +207,7 @@ function renderStatus(state) {
          <p class="note">Command: <code>${escapeHtml(engine.serviceInstallCommand)}</code></p>
          <div class="actions">
            <button type="button" class="primary" id="install-service" ${state.serviceInstallAllowed && !state.busy ? "" : "disabled"}>Install as service</button>
-           <span class="note">Requires administrator privileges. Applications stay running during the engine handoff.</span>
+           <span class="note">Requires administrator privileges; your system may prompt for authorization. Applications stay running during the engine handoff.</span>
          </div>`
       : `<div class="banner warn">Native host services are not supported on this operating system.</div>`;
   const download = state.lastDownload

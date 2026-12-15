@@ -39,11 +39,14 @@ checks the Linux executable identity and mounts the downloaded DMG to check
 both architectures and the absence of terminal helpers. If a post-publication
 check fails, investigate the published release before announcing it.
 
-Serve the signed `update.json` and raw executables together on a trusted HTTPS
-origin with direct downloads. The engine refuses redirects and never installs
-on a scheduled check. The signed updater is for portable installations.
-Upgrade package-owned engines through the package manager and desktop
-applications through the desktop installation path.
+Publish the signed `update.json` and raw executables together as GitHub release
+assets. The default feed is this repository's `releases/latest/download/update.json`;
+the engine permits bounded HTTPS redirects only for repository release URLs to
+GitHub release asset hosts, checks the envelope signature, and verifies signed
+size and SHA-256 for artifacts. Custom metadata URLs keep same-origin direct
+downloads without redirects. Scheduled checks never install. The signed updater
+is for portable installations. Upgrade package-owned engines through the package
+manager and desktop applications through the desktop installation path.
 
 ## Pre-release checks
 

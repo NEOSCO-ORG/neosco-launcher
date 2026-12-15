@@ -26,13 +26,24 @@ func (s *Server) WithUpdates(publicKey ed25519.PublicKey, executable string, shu
 	return s
 }
 
+func (s *Server) updateConfig() (state.UpdateConfig, error) {
+	cfg, err := s.db.UpdateConfig()
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.URL == "" {
+		cfg.URL = update.DefaultMetadataURL
+	}
+	return cfg, nil
+}
+
 func (s *Server) updateScope(cfg state.UpdateConfig) string {
 	identity := fmt.Sprintf("%q:%q:%d:%x:%s/%s", cfg.URL, s.version, cfg.IntervalHours, s.updateKey, runtime.GOOS, runtime.GOARCH)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
 func (s *Server) updates(w http.ResponseWriter, r *http.Request, v session) {
-	cfg, err := s.db.UpdateConfig()
+	cfg, err := s.updateConfig()
 	if err != nil {
 		fail(w, 500, "state", "Cannot read update settings.")
 		return
@@ -63,11 +74,12 @@ func (s *Server) configureUpdates(w http.ResponseWriter, r *http.Request, v sess
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.URL != "" {
-		if _, err := update.ValidateURL(req.URL); err != nil {
-			fail(w, 400, "url", "Enter an HTTPS update metadata URL without credentials, query or fragment, or leave it empty.")
-			return
-		}
+	if req.URL == "" {
+		req.URL = update.DefaultMetadataURL
+	}
+	if _, err := update.ValidateURL(req.URL); err != nil {
+		fail(w, 400, "url", "Enter an HTTPS update metadata URL without credentials, query or fragment, or leave it empty.")
+		return
 	}
 	if req.IntervalHours < 0 || req.IntervalHours > 720 {
 		fail(w, 400, "interval", "Choose an update check interval from 0 to 720 hours. Zero disables scheduled checks.")
@@ -98,7 +110,7 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request, v session)
 }
 
 func (s *Server) performUpdateCheck(ctx context.Context, actor string, now time.Time) (update.CheckResult, error) {
-	cfg, err := s.db.UpdateConfig()
+	cfg, err := s.updateConfig()
 	if err != nil {
 		return update.CheckResult{}, err
 	}
@@ -207,7 +219,7 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 		fail(w, 422, "update", update.ErrKey.Error())
 		return
 	}
-	cfg, err := s.db.UpdateConfig()
+	cfg, err := s.updateConfig()
 	if err != nil || cfg.URL == "" {
 		recordFailure()
 		fail(w, 422, "update", "Configure an update metadata URL first.")
@@ -367,7 +379,7 @@ func (s *Server) RunUpdates(ctx context.Context) {
 }
 
 func (s *Server) runUpdateDue(ctx context.Context, now time.Time) {
-	cfg, err := s.db.UpdateConfig()
+	cfg, err := s.updateConfig()
 	if err != nil || cfg.URL == "" || cfg.IntervalHours <= 0 || ctx.Err() != nil {
 		return
 	}

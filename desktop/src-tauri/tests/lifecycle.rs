@@ -60,6 +60,8 @@ struct FakeHost {
     service_state: Option<(Discovery, ReadyInfo)>,
     log_tail: String,
     login_calls: usize,
+    reset_admin_calls: usize,
+    reset_admin_error: Option<String>,
     stop_apps_calls: usize,
     stop_engine_calls: usize,
     launch_calls: usize,
@@ -91,6 +93,8 @@ impl FakeHost {
             service_state: None,
             log_tail: String::new(),
             login_calls: 0,
+            reset_admin_calls: 0,
+            reset_admin_error: None,
             stop_apps_calls: 0,
             stop_engine_calls: 0,
             launch_calls: 0,
@@ -119,6 +123,13 @@ impl Host for FakeHost {
     fn create_login_link(&mut self, _discovery: &Discovery) -> Result<LoginLink, ApiFailure> {
         self.login_calls += 1;
         self.login.clone()
+    }
+    fn reset_admin_access(&mut self, _discovery: &Discovery) -> Result<(), String> {
+        self.reset_admin_calls += 1;
+        match &self.reset_admin_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
     }
     fn stop_apps(&mut self, _discovery: &Discovery) -> Result<StopSummary, String> {
         self.stop_apps_calls += 1;
@@ -302,6 +313,63 @@ fn starts_bundled_engine_when_none_is_running() {
 }
 
 #[test]
+fn allowlist_blocked_engine_is_preserved_and_recoverable() {
+    let paths = paths();
+    let mut host = FakeHost::new("0.5.0+new");
+    let existing = discovery("0.5.0+new");
+    host.discovery = Some(existing);
+    host.ready = Some(ReadyInfo {
+        status: "ready".into(),
+        version: "0.5.0+new".into(),
+    });
+    host.login = Err(ApiFailure {
+        status: Some(403),
+        message: "This client address is not allowed for local administration.".into(),
+        setup_required: false,
+    });
+    let outcome = prepare_engine(&mut host, &paths);
+    assert_eq!(outcome.state.phase, DesktopPhase::Failed);
+    assert!(outcome.state.admin_access_blocked);
+    assert!(outcome.discovery.is_some());
+    assert_eq!(host.launch_calls, 0);
+    let discovery = outcome.discovery.as_ref().unwrap();
+    reset_admin_access(&mut host, discovery).unwrap();
+    assert_eq!(host.reset_admin_calls, 1);
+
+    host.login = Ok(link());
+    let recovered = prepare_engine(&mut host, &paths);
+    assert_eq!(recovered.state.phase, DesktopPhase::Ready);
+    assert!(!recovered.state.admin_access_blocked);
+    assert!(recovered.state.navigate_url.is_some());
+}
+
+#[test]
+fn allowlist_blocked_new_engine_stays_running_for_recovery() {
+    let paths = paths();
+    let mut host = FakeHost::new("0.5.0+new");
+    let mut started = discovery("0.5.0+new");
+    started.owner = Some("desktop".into());
+    host.launch_behavior = LaunchBehavior::Ready {
+        discovery: started,
+        ready: ReadyInfo {
+            status: "ready".into(),
+            version: "0.5.0+new".into(),
+        },
+        pid: 4242,
+    };
+    host.login = Err(ApiFailure {
+        status: Some(403),
+        message: "This client address is not allowed for local administration.".into(),
+        setup_required: false,
+    });
+    let outcome = prepare_engine(&mut host, &paths);
+    assert_eq!(outcome.state.phase, DesktopPhase::Failed);
+    assert!(outcome.state.admin_access_blocked);
+    assert!(outcome.discovery.is_some());
+    assert!(outcome.process.is_some());
+}
+
+#[test]
 fn connects_to_existing_engine_without_starting_second() {
     let paths = paths();
     let mut host = FakeHost::new("0.4.0+abc");
@@ -446,6 +514,58 @@ fn startup_failure_and_timeout_include_log_and_cleanup() {
         .as_ref()
         .unwrap()
         .load(Ordering::SeqCst));
+}
+
+#[test]
+fn lock_contention_and_stale_discovery_are_actionable() {
+    let paths = paths();
+    let mut host = FakeHost::new("0.5.0+new");
+    host.launch_behavior = LaunchBehavior::ExitImmediately;
+    host.log_tail =
+        "launcher.startup-failed stage=state error=\"another launcher owns this data directory\""
+            .into();
+    let blocked = prepare_engine(&mut host, &paths);
+    assert_eq!(blocked.state.phase, DesktopPhase::Failed);
+    assert!(blocked
+        .state
+        .error
+        .unwrap_or_default()
+        .contains("already using this data directory"));
+
+    let mut host = FakeHost::new("0.5.0+new");
+    host.launch_behavior = LaunchBehavior::NeverReady;
+    host.log_tail = "another launcher owns this data directory".into();
+    let timeout = prepare_engine(&mut host, &paths);
+    assert!(timeout
+        .state
+        .error
+        .unwrap_or_default()
+        .contains("already using this data directory"));
+    assert!(host
+        .last_process_killed
+        .as_ref()
+        .unwrap()
+        .load(Ordering::SeqCst));
+
+    let mut host = FakeHost::new("0.5.0+new");
+    host.discovery = Some(discovery("0.5.0+old"));
+    host.ready = None;
+    let mut replacement = discovery("0.5.0+new");
+    replacement.owner = Some("desktop".into());
+    replacement.pid = Some(6161);
+    host.launch_behavior = LaunchBehavior::Ready {
+        discovery: replacement,
+        ready: ReadyInfo {
+            status: "ready".into(),
+            version: "0.5.0+new".into(),
+        },
+        pid: 6161,
+    };
+    let outcome = prepare_engine(&mut host, &paths);
+    assert_eq!(outcome.state.phase, DesktopPhase::Ready);
+    assert_eq!(host.launch_calls, 1);
+    assert_eq!(host.stop_engine_calls, 0);
+    assert!(outcome.state.engine_owned);
 }
 
 #[test]

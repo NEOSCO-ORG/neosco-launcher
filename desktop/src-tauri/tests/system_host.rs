@@ -99,6 +99,13 @@ fn readyz_login_and_control_endpoints() {
     assert!(request.contains(&format!("Origin: http://{address}")));
     assert!(request.ends_with("{}"));
 
+    let (address, received) = serve_once("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+    client.reset_admin_access(&discovery(address)).unwrap();
+    let request = received.recv().unwrap();
+    assert!(request.starts_with("POST /neosco-launcher/api/v1/access/allowlist/reset HTTP/1.1\r\n"));
+    assert!(request.contains("X-Neosco-Local-Token: local-secret\r\n"));
+    assert!(request.ends_with("{}"));
+
     let (address, received) = serve_once(
         "HTTP/1.1 200 OK\r\nContent-Length: 25\r\nContent-Type: application/json\r\n\r\n{\"stopped\":2,\"failed\":0}",
     );

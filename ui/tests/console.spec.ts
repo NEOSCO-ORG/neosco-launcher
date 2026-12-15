@@ -39,6 +39,7 @@ test("embedded console runs offline, protects setup and persists the environment
     NEOSCO_PORT_START: "20000",
     NEOSCO_PORT_END: "29999",
     NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
   };
   const site = join(dir, "site");
   await mkdir(site);
@@ -248,7 +249,7 @@ test("embedded console runs offline, protects setup and persists the environment
         join(env.NEOSCO_DATA_DIR, "geoip.csv"),
         "192.0.2.0/24,CA\n",
       );
-      await page.getByRole("button", { name: "Reload country data" }).click();
+      await page.getByRole("button", { name: "Refresh country data" }).click();
       await expect(page.getByText(/1 network loaded/)).toBeVisible();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await page.getByRole("button", { name: "Error pages" }).click();
@@ -1100,9 +1101,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText(/Update signing key is not configured/),
       ).toBeVisible();
-      await page
-        .getByLabel("Update metadata URL")
-        .fill("https://updates.example.test/latest.json");
+      await expect(page.getByLabel("Update metadata URL")).toHaveCount(0);
+      await expect(
+        page.getByRole("link", { name: "GitHub Releases" }),
+      ).toHaveAttribute(
+        "href",
+        "https://github.com/NEOSCO-ORG/neosco-launcher/releases",
+      );
       await page.getByLabel("Check interval hours").fill("12");
       await page.getByRole("button", { name: "Save update settings" }).click();
       await expect(page.getByText("Update settings saved")).toBeVisible();
@@ -1110,7 +1115,6 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText(/update public key is not configured/),
       ).toBeVisible();
-      await page.getByLabel("Update metadata URL").fill("");
       await page.getByLabel("Check interval hours").fill("0");
       await page.getByRole("button", { name: "Save update settings" }).click();
       await expect(page.getByText("Update settings saved")).toBeVisible();

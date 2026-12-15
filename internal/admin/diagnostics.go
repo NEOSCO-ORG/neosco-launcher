@@ -146,10 +146,22 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 		checks = append(checks, check("Telegram receiver", bot.Status == "connected", "Most recent poll succeeded.", "Review polling status in Alerts. Check connectivity and resolve any receiver conflict."))
 	}
 	country := s.host.Traffic.CountryStatus()
-	if country.Networks == 0 && !country.Failed {
-		checks = append(checks, diagnostic{Name: "Country data", Status: "inactive", Detail: "No geoip.csv loaded. Country checks are skipped."})
-	} else {
-		checks = append(checks, check("Country data", !country.Failed, fmt.Sprintf("%d local networks loaded.", country.Networks), "Check geoip.csv for duplicate CIDRs or invalid country codes and reload it in SecOps."))
+	countryFix := "Check outbound HTTPS access to ipdeny.com or set NEOSCO_COUNTRY_DATA_URLS, then refresh country data in SecOps."
+	switch {
+	case country.Networks == 0 && !country.Failed:
+		checks = append(checks, diagnostic{Name: "Country data", Status: "inactive", Detail: "No country data downloaded yet. Country checks are skipped until the automatic download completes."})
+	case country.Networks == 0:
+		detail := country.Error
+		if detail == "" {
+			detail = "Country data is unavailable."
+		}
+		checks = append(checks, check("Country data", false, detail+" Country checks are skipped.", countryFix))
+	default:
+		detail := fmt.Sprintf("%d local networks loaded from the IPDENY.COM IP database.", country.Networks)
+		if country.Error != "" {
+			detail += " Last refresh failed: " + country.Error
+		}
+		checks = append(checks, check("Country data", !country.Failed, detail, countryFix))
 	}
 	if export := s.host.Telemetry.Status(); export.State != "off" {
 		if export.State == "pending" {

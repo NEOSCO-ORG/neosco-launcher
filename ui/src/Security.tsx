@@ -180,7 +180,9 @@ function AdminAccess({ session }: { session: Session }) {
           <p className="hint">
             One IP address or CIDR prefix per line, up to 64 entries. Keep
             loopback in the list if you use the local console. Removing the
-            address you are using takes effect immediately.
+            address you are using takes effect immediately; if locked out,
+            restore loopback access from the desktop error view or run
+            neosco-launcher reset-admin-allowlist.
           </p>
           <button disabled={save.isPending}>Save allowlist</button>
           {save.isSuccess && <small role="status">Allowlist saved</small>}
