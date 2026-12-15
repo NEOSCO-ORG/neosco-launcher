@@ -13,11 +13,7 @@ pub struct DownloadRecord {
 }
 
 fn sanitize_name(raw: &str) -> String {
-    let last = raw
-        .rsplit(|c| c == '/' || c == '\\')
-        .next()
-        .unwrap_or("")
-        .trim();
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
     let mut name: String = last
         .chars()
         .map(|ch| match ch {

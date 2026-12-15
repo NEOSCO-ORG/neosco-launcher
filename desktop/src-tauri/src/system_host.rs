@@ -12,17 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SystemHost {
     pub timeouts: crate::lifecycle::Timeouts,
-}
-
-impl Default for SystemHost {
-    fn default() -> Self {
-        Self {
-            timeouts: crate::lifecycle::Timeouts::default(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -221,7 +213,7 @@ impl Host for SystemHost {
             "POST",
             &[("X-Neosco-Local-Token", token), ("Origin", origin)],
             Some("{\"confirm\":true}"),
-            self.timeouts.http,
+            Duration::from_secs(3600),
         )?;
         if response.status != 200 {
             return Err(json_message(

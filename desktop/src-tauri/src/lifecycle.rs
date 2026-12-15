@@ -620,27 +620,24 @@ fn wait_service_ready(
     state.expected_version = expected.to_string();
     let started = Instant::now();
     loop {
-        match host.read_discovery(&paths.runtime_path) {
-            Ok(Some(discovery)) => {
-                if validate_discovery(&discovery).is_ok() {
-                    if let Ok(info) = host.readyz(&discovery) {
-                        if info.status == "ready" && info.version == expected {
-                            state.running_version = Some(info.version.clone());
-                            fill_discovery(&mut state, &discovery);
-                            state.service_mode = true;
-                            state.match_ok = true;
-                            state.phase = DesktopPhase::Ready;
-                            connect_login(host, &discovery, &mut state);
-                            return Ok(PreparedOutcome {
-                                state,
-                                discovery: Some(discovery),
-                                process: None,
-                            });
-                        }
+        if let Ok(Some(discovery)) = host.read_discovery(&paths.runtime_path) {
+            if validate_discovery(&discovery).is_ok() {
+                if let Ok(info) = host.readyz(&discovery) {
+                    if info.status == "ready" && info.version == expected {
+                        state.running_version = Some(info.version);
+                        fill_discovery(&mut state, &discovery);
+                        state.service_mode = true;
+                        state.match_ok = true;
+                        state.phase = DesktopPhase::Ready;
+                        connect_login(host, &discovery, &mut state);
+                        return Ok(PreparedOutcome {
+                            state,
+                            discovery: Some(discovery),
+                            process: None,
+                        });
                     }
                 }
             }
-            _ => {}
         }
         if started.elapsed() >= paths.timeouts.startup {
             return Err(format!(

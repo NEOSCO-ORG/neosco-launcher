@@ -236,13 +236,11 @@ impl Controller {
                 inner.process = Some(process);
             }
         }
-        let previous_process_alive = inner.process.as_ref().map(|_| true).unwrap_or(false);
+        let previous_process_alive = inner.process.is_some();
         let outcome = prepare_engine(&mut inner.host, &paths);
         let mut state = outcome.state;
-        if outcome.process.is_some() {
-            if let Some(old) = inner.process.replace(outcome.process.unwrap()) {
-                drop(old);
-            }
+        if let Some(process) = outcome.process {
+            inner.process = Some(process);
         } else if previous_process_alive && previous_owned && state.phase == DesktopPhase::Ready {
             state.engine_owned = true;
             if state.engine_pid.is_none() {
@@ -662,8 +660,9 @@ fn tray_icon() -> Vec<u8> {
             let index = (y * size + x) * 4;
             let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
             let diagonal =
-                (x as i32 - y as i32).abs() <= 2 && x >= 7 && x <= 24 && y >= 7 && y <= 24;
-            let vertical = (x >= 8 && x <= 11 || x >= 20 && x <= 23) && y >= 7 && y <= 24;
+                (x as i32 - y as i32).abs() <= 2 && (7..=24).contains(&x) && (7..=24).contains(&y);
+            let vertical =
+                ((8..=11).contains(&x) || (20..=23).contains(&x)) && (7..=24).contains(&y);
             if diagonal || vertical {
                 rgba[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
             } else if border {
@@ -877,7 +876,7 @@ fn main() {
     let menu_controller = controller.clone();
     let builder = tauri::Builder::default()
         .manage(controller.clone())
-        .menu(|app| build_app_menu(app))
+        .menu(build_app_menu)
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();
             if let Some(action) = id.strip_prefix("app-") {

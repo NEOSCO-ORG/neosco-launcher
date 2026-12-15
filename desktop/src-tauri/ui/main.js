@@ -31,8 +31,9 @@ function renderError(message) {
   app.innerHTML = `<section class="card">
     <h1>Neosco Launcher Desktop</h1>
     <div class="banner error" role="alert">${escapeHtml(message)}</div>
-    <div class="actions"><button type="button" onclick="location.reload()">Retry</button></div>
+    <div class="actions"><button type="button" id="retry-error">Retry</button></div>
   </section>`;
+  document.querySelector("#retry-error").addEventListener("click", () => location.reload());
 }
 
 function actionErrorPanel(message) {

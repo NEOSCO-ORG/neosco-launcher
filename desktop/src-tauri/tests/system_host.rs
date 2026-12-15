@@ -96,7 +96,7 @@ fn readyz_login_and_control_endpoints() {
     let request = received.recv().unwrap();
     assert!(request.starts_with("POST /neosco-launcher/api/v1/login-link HTTP/1.1\r\n"));
     assert!(request.contains("X-Neosco-Local-Token: local-secret\r\n"));
-    assert!(request.contains(&format!("Origin: {}", format!("http://{address}"))));
+    assert!(request.contains(&format!("Origin: http://{address}")));
     assert!(request.ends_with("{}"));
 
     let (address, received) = serve_once(
