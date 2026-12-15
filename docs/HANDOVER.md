@@ -134,7 +134,7 @@ handshakes before and after a failed and a successful reload. Scheduled maintena
 ## Local process hosting
 
 Schema 6 stores process ID, creation time and executable. The engine starts
-foreground HTTP processes directly, waits up to eight seconds for readiness
+foreground HTTP processes directly, waits for readiness (eight seconds by default, configurable up to 120)
 and preserves inherited log handles. It checks identity again on requests
 and before stop. No automatic replacement is attempted if identity is unknown.
 Only global administrators can configure local executables. Operators and
@@ -1311,3 +1311,10 @@ to application packages. The launcher update format is unchanged.
 The process fixture exercises inspection, missing requirements, permission
 checks, explicit health settings, deployment and retained rollback. A separate
 API test submits all 64 ordinary process variables with JSON escaping.
+
+## Static application mount paths
+
+Static bundles can opt into a request-specific HTML base using the
+`<!-- neosco-base -->` marker. The routing test covers nested SPA entry
+through a path, an environment domain and an application domain. Other
+bundles continue to use the original file and its modification time.

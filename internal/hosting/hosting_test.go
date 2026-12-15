@@ -100,7 +100,7 @@ func TestAliasesAndScopedFallback(t *testing.T) {
 	}
 	for _, env := range []string{"lab", "other"} {
 		dir := t.TempDir()
-		if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte(env), 0600); err != nil {
+		if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!-- neosco-base -->"+env), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err = host.Configure("owner", env, "site", state.Config{Kind: "static", Path: dir, SPA: true}, true); err != nil {
@@ -138,6 +138,9 @@ func TestAliasesAndScopedFallback(t *testing.T) {
 	}
 	check("example.test/lab/site/", 404, "")
 	check("example.test/public/portal/", 200, "lab")
+	check("example.test/public/portal/deep/page", 200, `<base href="/public/portal/">lab`)
+	check("lab.test/portal/deep/page", 200, `<base href="/portal/">lab`)
+	check("portal.test/deep/page", 200, `<base href="/">lab`)
 	check("lab.test/portal/runtime-config.json", 200, `"basePath":"/portal/"`)
 	check("portal.test/runtime-config.json", 200, `"basePath":"/"`)
 	check("example.test/other/portal/", 200, "other")

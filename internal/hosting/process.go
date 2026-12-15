@@ -353,7 +353,7 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 		case <-time.After(time.Second):
 		}
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(time.Duration(a.Supervision.StartupSeconds()) * time.Second)
 	for time.Now().Before(deadline) {
 		if available(*a) {
 			if recheck != nil {

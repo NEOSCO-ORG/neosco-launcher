@@ -2,8 +2,11 @@
 package hosting
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"html"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -526,6 +529,24 @@ func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Applicatio
 	}
 	if name == "index.html" {
 		w.Header().Set("Cache-Control", "no-cache")
+		// Bundles can opt into the actual request prefix before the browser
+		// resolves relative scripts, even on a direct visit to a nested SPA path.
+		const marker = "<!-- neosco-base -->"
+		var head [4096]byte
+		n, _ := f.ReadAt(head[:], 0)
+		if bytes.Contains(head[:n], []byte(marker)) {
+			const maxIndex = 2 << 20
+			body, err := io.ReadAll(io.LimitReader(f, maxIndex+1))
+			if err != nil || len(body) > maxIndex {
+				h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 500, false)
+				return
+			}
+			tag := `<base href="` + html.EscapeString(prefix) + `">`
+			body = bytes.Replace(body, []byte(marker), []byte(tag), 1)
+			// An alias change can change the representation without changing mtime.
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
+			return
+		}
 	}
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }

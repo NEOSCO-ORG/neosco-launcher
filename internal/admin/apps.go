@@ -196,7 +196,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, v session) {
 	} else if !decode(w, r, &struct{}{}) {
 		return
 	}
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(12 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		fail(w, 500, "deadline", "Could not begin the application action.")
 		return
 	}
@@ -306,7 +306,7 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		fail(w, 500, "deadline", "Could not begin deployment.")
 		return
 	}

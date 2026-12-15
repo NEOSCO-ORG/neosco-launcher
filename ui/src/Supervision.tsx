@@ -8,6 +8,7 @@ export type Policy = {
   startup?: string;
   stopSignal: string;
   stopSeconds: number;
+  startSeconds?: number;
   drainSeconds?: number;
   memoryMiB: number;
   memorySeconds: number;
@@ -43,6 +44,7 @@ export function Supervision({
           startup: String(data.get("startup") ?? "restore"),
           stopSignal: data.get("stopSignal") ?? "",
           stopSeconds: Number(data.get("stopSeconds")),
+          startSeconds: Number(data.get("startSeconds")),
           drainSeconds: Number(data.get("drainSeconds")),
           memoryMiB: Number(data.get("memoryMiB")),
           memorySeconds: Number(data.get("memorySeconds")),
@@ -107,6 +109,17 @@ export function Supervision({
             pending edits, maintenance, an environment stop and manual mode
             prevent automatic startup.
           </small>
+          <label>
+            Startup readiness timeout (seconds)
+            <input
+              type="number"
+              min={1}
+              max={120}
+              name="startSeconds"
+              required
+              defaultValue={policy.startSeconds || 8}
+            />
+          </label>
           <label>
             Request drain timeout (seconds)
             <input

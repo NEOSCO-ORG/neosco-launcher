@@ -151,7 +151,12 @@ history, grants, credentials or installed packages transfer.
    the published files. All applications on this listener share a browser origin.
 3. Select **Start** and **Open site**. Build assets for the displayed path
    `/<environment>/<application>/`. The generated `runtime-config.json` there
-   contains `basePath` and the optional public `api` URL.
+   contains `basePath` and the optional public `api` URL. For a relocatable
+   bundle with relative assets, add `<!-- neosco-base -->` at the beginning
+   of the HTML head, before any URL references. The launcher replaces this
+   marker with a `<base>` element for the current route, including nested SPA
+   visits and custom domains. Place the marker in the first 4096 bytes of
+   `index.html` and keep that file within 2 MiB when opting in.
 4. Save settings and review the pending reload. Choose **Reload** to switch.
    Files are served directly, so changes inside a running directory appear
    immediately. Use a different directory to prepare changes in isolation.
@@ -268,7 +273,9 @@ operation. Manual copies remain until removed by an administrator offline.
 
 Select **Process** when adding an application. Use an absolute executable
 path and one argument per line. Choose the check used for startup,
-maintenance, health reporting and recovery.
+maintenance, health reporting and recovery. In **Recovery settings**, set the
+startup readiness timeout to 1–120 seconds for slower applications. It
+defaults to eight seconds.
 
 - **HTTP response** requires a 2xx response at the configured path.
 - **TCP connection** checks the assigned port accepts connections. The
@@ -314,7 +321,7 @@ The launcher checks process identity before proxying or stopping. If both
 the running version and its replacement can safely overlap, select **Safe to
 run two instances at once** before starting. Use **Reload** for pending changes.
 The launcher checks the candidate on a spare port before switching and lets
-old requests drain for up to three seconds. A failed candidate keeps the old
+old requests drain for the configured interval (three seconds by default). A failed candidate keeps the old
 route. For other applications use **Stop** and **Start**, which interrupts traffic.
 Windows uses a named Job Object for new processes. Children started before
 the launcher attaches the job can escape group cleanup. Use foreground
