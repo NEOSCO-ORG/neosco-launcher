@@ -2,28 +2,76 @@ import { useEffect } from "react";
 import { apiURL, queries } from "./api";
 
 // The engine sends one invalidation event after each successful mutation.
-// Reconnect when the active launcher changes; the SSE cursor lets the server
-// replay changes missed during the short stream window.
+// Read the SSE stream through fetch so cleanup can abort it without browser
+// auto-reconnect console errors, and reconnect for the active launcher with the
+// last event ID to replay changes missed during the short stream window.
 export function useLauncherEvents(launcherKey: string) {
   useEffect(() => {
-    let timer: number | undefined;
+    let stopped = false;
+    let retry: number | undefined;
+    let refreshTimer: number | undefined;
+    let lastEventId = "";
+    const controller = new AbortController();
     const refresh = () => {
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
+      if (refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
         void queries.invalidateQueries();
       }, 60);
     };
-    const stream = new EventSource(apiURL("events"));
-    stream.onmessage = refresh;
-    stream.onerror = () => {
-      if (stream.readyState === EventSource.CLOSED) {
-        void queries.invalidateQueries({ queryKey: ["session"] });
+    const connect = async () => {
+      if (stopped) return;
+      const attempt = new AbortController();
+      const abort = () => attempt.abort();
+      controller.signal.addEventListener("abort", abort, { once: true });
+      try {
+        const response = await fetch(apiURL("events"), {
+          signal: attempt.signal,
+          headers: lastEventId ? { "Last-Event-ID": lastEventId } : undefined,
+        });
+        if (response.status === 401) {
+          void queries.invalidateQueries({ queryKey: ["session"] });
+          return;
+        }
+        if (!response.ok || !response.body) throw new Error("event stream");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary >= 0) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf("\n\n");
+            let id = "";
+            let data = "";
+            for (const line of block.split("\n")) {
+              if (line.startsWith("id:")) id = line.slice(3).trim();
+              else if (line.startsWith("data:")) data += line.slice(5).trim();
+            }
+            if (id) lastEventId = id;
+            if (data.includes('"type":"change"')) refresh();
+          }
+        }
+      } catch {
+        if (stopped) return;
+      } finally {
+        controller.signal.removeEventListener("abort", abort);
+        attempt.abort();
+      }
+      if (!stopped) {
+        retry = window.setTimeout(() => void connect(), 1500);
       }
     };
+    void connect();
     return () => {
-      stream.close();
-      if (timer !== undefined) window.clearTimeout(timer);
+      stopped = true;
+      controller.abort();
+      if (retry !== undefined) window.clearTimeout(retry);
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     };
   }, [launcherKey]);
 }

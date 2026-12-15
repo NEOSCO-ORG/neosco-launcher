@@ -1351,7 +1351,8 @@ through the fleet proxy. Events carry monotonic IDs but no resource paths or
 payloads, keep a bounded replay history, replay or reset on `Last-Event-ID`, and
 close before HTTP shutdown so engine stops stay clean and bounded. Read-only
 traffic and error-page inspect/preview requests are excluded to avoid refetch
-loops. The console EventSource reconnects for the active launcher and invalidates
+loops. The console SSE fetch stream aborts cleanly on unmount and logout,
+reconnects for the active launcher with its last event ID, and invalidates
 active queries with a short debounce; tests cover stream auth, mutation
 delivery, replay ordering, non-publication of read-only inspections, clean
 shutdown and browser-driven SSE sync without reload.
