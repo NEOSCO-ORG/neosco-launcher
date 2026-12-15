@@ -81,8 +81,8 @@ engine discovery/startup, version mismatch handling, close/restore/quit
 choices, downloads, service installation offer, persisted logs and explicit
 one-time browser sign-in. SQL Server and Oracle database support is delivered
 with native connection queries, schema browsing, backups, restores, retention
-and tool diagnostics. Release packaging/automation and platform signing remain
-in progress. Maintain a single version identity across packages.
+and tool diagnostics. The [release workflow](RELEASING.md) builds packages and verifies published
+assets. Native release drills and platform signing remain pending. Maintain a single version identity across packages.
 
 | Target | Deliverables |
 |---|---|

@@ -1,0 +1,14 @@
+name: neosco-launcher
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+maintainer: NEOSCO
+description: Neosco Launcher headless engine and service management CLI
+license: Apache-2.0
+contents:
+  - src: "${ENGINE}"
+    dst: /usr/bin/neosco-launcher
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/doc/neosco-launcher/LICENSE

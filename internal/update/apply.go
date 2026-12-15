@@ -348,7 +348,13 @@ func UpdateHelper(planPath string) error {
 	return ApplyPlan(plan, DefaultSystem{})
 }
 
+// installOwner is pinned at link time for package-manager installations.
+var installOwner string
+
 func ManagedOwner(executable string) string {
+	if installOwner == "package" || installOwner == "desktop" {
+		return installOwner
+	}
 	if os.Getenv("NEOSCO_DESKTOP_MANAGED") == "1" || os.Getenv("NEOSCO_UPDATE_OWNER") == "desktop" || strings.Contains(strings.ToLower(filepath.ToSlash(executable)), ".app/contents/") {
 		return "desktop"
 	}

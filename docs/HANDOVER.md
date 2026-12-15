@@ -1277,3 +1277,12 @@ environments initially use their alphabetically first source. The default
 is listed first and can be changed when saving a source. An existing
 application keeps its approved source. Direct HTTPS catalogs have the same
 index, archive, integrity and freshness checks as Artifact Keeper.
+
+## Distribution verification
+
+The [release procedure](RELEASING.md) uses an explicit workflow dispatch on a
+version tag. Linux packaging, all five engine compilation targets, signing
+fixtures, workflow lint and the digest inventory test were checked locally.
+The native Windows installer, universal desktop build and mounted DMG still
+need their runner checks. No published asset or platform signature can be
+inferred from the local checks.

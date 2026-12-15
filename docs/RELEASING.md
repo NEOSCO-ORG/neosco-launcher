@@ -1,0 +1,44 @@
+# Package and verify a launcher release
+
+Release publication is an explicit action. A push to main runs checks only.
+Prepare the intended version in both desktop version fields and its Cargo
+lockfile, and commit reviewed notes at `docs/releases/vX.Y.Z.md` with the
+security posture, known limitations, platform signing status, upgrade
+procedure and rollback behavior. Tag that exact commit. Start **Package and
+publish launcher** on the tag when publication is authorized.
+
+The workflow expects the pinned Base64 Ed25519 public key in the repository
+variable `NEOSCO_UPDATE_PUBLIC_KEY`. Keep the matching 64-byte Base64 private
+key in the protected releases environment as `NEOSCO_UPDATE_SIGNING_KEY`.
+Restrict that environment to reviewed tags. Only the signing step receives
+the private key. Keep signing material out of build inputs, arguments and logs.
+
+The workflow runs the normal checks before building. It packages the following
+artifacts plus the five raw platform executables, the signed update envelope
+and SHA256SUMS.
+
+| Target | Artifacts and ownership |
+|---|---|
+| Linux x86-64 and arm64 | Portable archive and package-owned DEB and RPM with service management through the CLI |
+| macOS | Universal portable archive and a DMG containing the desktop app and its bundled engine |
+| Windows x86-64 | Portable ZIP and per-user desktop installer with its own engine |
+
+Use the documented service install and uninstall commands when managing a
+system service. Registration is explicit. Stop and unregister the service
+before removing its package. Package payloads exclude application data,
+configuration and service registrations. The desktop installer never installs
+a system service. The macOS build uses ad hoc signing. Apple notarization
+and Windows Authenticode require platform signing credentials and separate
+verification before claiming publisher trust.
+
+The workflow compares a draft download to the build output, publishes it,
+then compares the public download, checksums and hosting asset digests. It
+checks the Linux executable identity and mounts the downloaded DMG to check
+both architectures and the absence of terminal helpers. If a post-publication
+check fails, investigate the published release before announcing it.
+
+Serve the signed `update.json` and raw executables together on a trusted HTTPS
+origin with direct downloads. The engine refuses redirects and never installs
+on a scheduled check. The signed updater is for portable installations.
+Upgrade package-owned engines through the package manager and desktop
+applications through the desktop installation path.

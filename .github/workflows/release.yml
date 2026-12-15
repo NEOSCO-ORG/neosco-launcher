@@ -1,0 +1,170 @@
+name: Package and publish launcher
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: ${{ github.sha }}
+  UPDATE_PUBLIC_KEY: ${{ vars.NEOSCO_UPDATE_PUBLIC_KEY }}
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require a version tag matching both desktop versions and reviewed release notes
+        id: identity
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, tomllib
+          tag = re.fullmatch(r"refs/tags/v(\d+\.\d+\.\d+)", os.environ["GITHUB_REF"])
+          if not tag:
+              raise SystemExit("Run this workflow on a reviewed release tag.")
+          version = tag[1]
+          path = pathlib.Path("desktop/src-tauri")
+          versions = [tomllib.loads((path / "Cargo.toml").read_text())["package"]["version"],
+                      json.loads((path / "tauri.conf.json").read_text())["version"]]
+          if versions != [version, version]:
+              raise SystemExit("Desktop version mismatch")
+          if not pathlib.Path(f"docs/releases/v{version}.md").read_text().strip():
+              raise SystemExit("Release notes required")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"version={version}", file=f)
+          PY
+  check:
+    needs: identity
+    uses: ./.github/workflows/checks.yml
+  build:
+    needs: [identity, check]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: amd64, platform: linux }
+          - { runner: ubuntu-24.04-arm, arch: arm64, platform: linux }
+          - { runner: macos-latest, arch: universal, platform: darwin }
+          - { runner: windows-latest, arch: amd64, platform: windows }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.identity.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - run: npm --prefix ui run build
+      - name: Build and exercise Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
+          bash packaging/linux.sh "$ARCH" dist
+          mkdir -p bin/test
+          tar -xzf dist/*.tar.gz -C bin/test
+          test "$(bin/test/neosco-launcher version)" = "neosco-launcher $VERSION+${COMMIT:0:12}"
+          dpkg-deb -x dist/*.deb bin/test/deb
+          test "$(bin/test/deb/usr/bin/neosco-launcher version)" = "neosco-launcher $VERSION+${COMMIT:0:12}"
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          test "$(rpm -qp --queryformat '%{ARCH}' dist/*.rpm)" = "$(uname -m)"
+          rpm -qpl dist/*.rpm | grep -Fx /usr/bin/neosco-launcher
+      - name: Build and verify universal archive and application
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/macos.sh dist
+          bash packaging/verify-mac.sh dist/*.dmg
+      - name: Build Windows engine and desktop
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          bash packaging/engine.sh windows amd64 dist
+          bash packaging/engine.sh windows amd64 bin/owned desktop
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --locked
+      - name: Package Windows archive and installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:VERSION
+          Copy-Item dist/neosco-launcher-windows-amd64.exe bin/neosco-launcher.exe
+          $expected = "neosco-launcher $version+" + $env:COMMIT.Substring(0,12)
+          if ((& bin/neosco-launcher.exe version) -ne $expected) { throw "Incorrect engine version" }
+          Compress-Archive -Path bin/neosco-launcher.exe,LICENSE -DestinationPath "dist/neosco-launcher-$version-windows-amd64.zip"
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE) { throw "NSIS installation failed" }
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DVERSION=$version" packaging/windows.nsi
+          if ($LASTEXITCODE) { throw "Installer creation failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: [identity, build]
+    environment: releases
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: assets-*
+          merge-multiple: true
+      - name: Compile signing tool
+        run: go build -o bin/release ./cmd/release
+      - name: Sign update metadata
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.NEOSCO_UPDATE_SIGNING_KEY }}
+        run: bin/release -dir dist
+      - name: Verify and publish the exact asset set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS)
+          tag="v$VERSION"
+          gh release create "$tag" --draft --verify-tag --title "Neosco Launcher $tag" --notes-file "docs/releases/$tag.md" dist/*
+          gh release download "$tag" --dir draft
+          diff -qr dist draft
+          gh release edit "$tag" --draft=false
+          gh release download "$tag" --dir published
+          diff -qr dist published
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > assets.json
+          python3 packaging/verify.py published assets.json
+          mkdir bin/check
+          tar -xzf "published/neosco-launcher-$VERSION-linux-amd64.tar.gz" -C bin/check
+          test "$(bin/check/neosco-launcher version)" = "neosco-launcher $VERSION+${COMMIT:0:12}"
+  verify-mac:
+    runs-on: macos-latest
+    needs: [identity, publish]
+    env:
+      VERSION: ${{ needs.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check downloaded disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$VERSION" --pattern '*.dmg' --dir published
+          bash packaging/verify-mac.sh published/*.dmg

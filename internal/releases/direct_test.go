@@ -31,11 +31,11 @@ func TestDirectCatalog(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/root/catalog.json":
+		case "/catalog-base/catalog.json":
 			fmt.Fprint(w, `{"schemaVersion":1,"channels":["stable"]}`)
-		case "/root/stable/index.json":
+		case "/catalog-base/stable/index.json":
 			fmt.Fprintf(w, `{"schemaVersion":1,"channel":"stable","sequence":1,"generatedAt":"2026-01-01T00:00:00Z","artifacts":[{"kind":"static","component":"site","os":"*","arch":"*","version":"1.0.0","size":%d,"sha256":"%x","path":"files/site.zip"}]}`, archive.Len(), sha256.Sum256(archive.Bytes()))
-		case "/root/files/site.zip":
+		case "/catalog-base/files/site.zip":
 			w.Write(archive.Bytes())
 		default:
 			t.Error(r.URL.Path)
@@ -43,7 +43,7 @@ func TestDirectCatalog(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	client, err := Open(srv.URL+"/root", token, "direct", srv.Client().Transport)
+	client, err := Open(srv.URL+"/catalog-base", token, "direct", srv.Client().Transport)
 	if err != nil {
 		t.Fatal(err)
 	}

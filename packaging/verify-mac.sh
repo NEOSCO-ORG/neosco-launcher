@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mountpoint="$(mktemp -d)"
+hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "${1:?DMG path}"
+trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
+app="$mountpoint/Neosco Launcher.app"
+test -d "$app"
+test -z "$(find "$mountpoint" -name '*.command' -print -quit)"
+lipo "$app/Contents/MacOS/neosco-launcher-desktop" -verify_arch x86_64 arm64
+lipo "$app/Contents/Resources/neosco-launcher" -verify_arch x86_64 arm64
+codesign --verify --deep --strict "$app"
+test "$("$app/Contents/Resources/neosco-launcher" version)" = "neosco-launcher $VERSION+${COMMIT:0:12}"
