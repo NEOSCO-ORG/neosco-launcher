@@ -1013,6 +1013,63 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Check interval hours").fill("0");
       await page.getByRole("button", { name: "Save update settings" }).click();
       await expect(page.getByText("Update settings saved")).toBeVisible();
+      // An open confirmation must never carry over to a different digest.
+      const updatesRoute = "**/api/v1/updates";
+      let digest = "a".repeat(64);
+      let packageOwned = false;
+      await page.route(updatesRoute, (route) =>
+        route.fulfill({
+          json: {
+            current: "0.1.0",
+            url: "https://updates.example.test/latest.json",
+            intervalHours: 0,
+            keyConfigured: true,
+            desktopManaged: false,
+            packageManaged: packageOwned,
+            serviceManager: "",
+            check: {
+              available: true,
+              version: "0.2.0",
+              sha256: digest,
+              checkedAt: 1,
+            },
+          },
+        }),
+      );
+      const refreshUpdates = async () => {
+        const response = page.waitForResponse((res) =>
+          res.url().endsWith("/api/v1/updates"),
+        );
+        await page.evaluate(() =>
+          document.dispatchEvent(new Event("visibilitychange")),
+        );
+        await response;
+      };
+      await refreshUpdates();
+      const review = page.getByRole("button", {
+        name: "Apply update",
+        exact: true,
+      });
+      await review.click();
+      const confirmUpdate = page.getByRole("dialog", {
+        name: "Apply launcher update",
+      });
+      await confirmUpdate.getByRole("checkbox").check();
+      digest = "b".repeat(64);
+      await refreshUpdates();
+      await expect(confirmUpdate).toBeHidden();
+      await review.click();
+      await expect(confirmUpdate.getByRole("checkbox")).not.toBeChecked();
+      await expect(confirmUpdate).toContainText(digest);
+      await confirmUpdate.getByRole("button", { name: "Close" }).click();
+      packageOwned = true;
+      await refreshUpdates();
+      await expect(
+        page.getByText(/Update through the package manager/),
+      ).toBeVisible();
+      await expect(review).toBeDisabled();
+      await page.unroute(updatesRoute);
+      await refreshUpdates();
       const sourceProbe = page
         .getByRole("button", { name: /Test Release source/ })
         .first();

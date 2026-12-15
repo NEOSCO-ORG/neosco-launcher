@@ -31,6 +31,7 @@ type View = {
   intervalHours: number;
   keyConfigured: boolean;
   desktopManaged: boolean;
+  packageManaged: boolean;
   serviceManager: string;
   check?: Check;
   status?: Status;
@@ -59,7 +60,11 @@ export function Updates({ session }: { session: Session }) {
         },
         session.csrf,
       ),
-    onSuccess: () => refetch(),
+    onSuccess: () => {
+      check.reset();
+      apply.reset();
+      return refetch();
+    },
   });
   const check = useMutation({
     mutationFn: () => api<Check>("updates/check", {}, session.csrf),
@@ -109,12 +114,20 @@ export function Updates({ session }: { session: Session }) {
               desktop application.
             </p>
           )}
-          {data.serviceManager && (
-            <p className="hint">
-              Service ownership: {data.serviceManager}. Confirmed updates
-              restart through the service manager.
+          {data.packageManaged && (
+            <p role="alert">
+              This engine is managed by a system package. Update through the
+              package manager.
             </p>
           )}
+          {data.serviceManager &&
+            !data.packageManaged &&
+            !data.desktopManaged && (
+              <p className="hint">
+                Service ownership: {data.serviceManager}. Confirmed updates
+                restart through the service manager.
+              </p>
+            )}
           <form
             key={[data.url, data.intervalHours].join("-")}
             onChange={() => save.reset()}
@@ -196,7 +209,12 @@ export function Updates({ session }: { session: Session }) {
               {candidate && (
                 <button
                   className="primary"
-                  disabled={apply.isPending || data.desktopManaged}
+                  disabled={
+                    apply.isPending ||
+                    data.desktopManaged ||
+                    data.packageManaged ||
+                    !data.keyConfigured
+                  }
                   onClick={() => {
                     apply.reset();
                     dialog.current?.showModal();
@@ -226,6 +244,15 @@ export function Updates({ session }: { session: Session }) {
             </div>
           )}
           <dialog
+            key={JSON.stringify([
+              data.url,
+              data.current,
+              candidate?.version,
+              candidate?.sha256,
+              data.packageManaged,
+              data.desktopManaged,
+              data.keyConfigured,
+            ])}
             ref={dialog}
             aria-label="Apply launcher update"
             onClose={() => dialog.current?.querySelector("form")?.reset()}

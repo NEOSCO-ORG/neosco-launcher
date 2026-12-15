@@ -3,7 +3,9 @@ package admin
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,6 +26,11 @@ func (s *Server) WithUpdates(publicKey ed25519.PublicKey, executable string, shu
 	return s
 }
 
+func (s *Server) updateScope(cfg state.UpdateConfig) string {
+	identity := fmt.Sprintf("%q:%q:%d:%x:%s/%s", cfg.URL, s.version, cfg.IntervalHours, s.updateKey, runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+}
+
 func (s *Server) updates(w http.ResponseWriter, r *http.Request, v session) {
 	cfg, err := s.db.UpdateConfig()
 	if err != nil {
@@ -36,9 +43,10 @@ func (s *Server) updates(w http.ResponseWriter, r *http.Request, v session) {
 		"intervalHours":  cfg.IntervalHours,
 		"keyConfigured":  len(s.updateKey) == ed25519.PublicKeySize,
 		"desktopManaged": update.DesktopManaged(s.updateExe),
+		"packageManaged": update.ManagedOwner(s.updateExe) == "package",
 		"serviceManager": s.updateServiceManager,
 	}
-	if check, err := update.LoadCheck(update.CheckPath(s.db.DataDir())); err == nil {
+	if check, err := update.LoadCheck(update.CheckPath(s.db.DataDir()), s.updateScope(cfg)); err == nil {
 		result["check"] = check
 	}
 	if status, err := update.LoadStatus(update.StatusPath(s.db.DataDir())); err == nil {
@@ -108,7 +116,7 @@ func (s *Server) performUpdateCheck(ctx context.Context, actor string, now time.
 	if cfg.IntervalHours > 0 {
 		result.NextCheck = now.Add(time.Duration(cfg.IntervalHours) * time.Hour).Unix()
 	}
-	if saveErr := update.SaveCheck(update.CheckPath(s.db.DataDir()), result); saveErr != nil && err == nil {
+	if saveErr := update.SaveCheck(update.CheckPath(s.db.DataDir()), s.updateScope(cfg), result); saveErr != nil && err == nil {
 		err = saveErr
 	}
 	if err != nil {
@@ -363,7 +371,7 @@ func (s *Server) runUpdateDue(ctx context.Context, now time.Time) {
 	if err != nil || cfg.URL == "" || cfg.IntervalHours <= 0 || ctx.Err() != nil {
 		return
 	}
-	if record, err := update.LoadCheck(update.CheckPath(s.db.DataDir())); err == nil && record.NextCheck > now.Unix() {
+	if record, err := update.LoadCheck(update.CheckPath(s.db.DataDir()), s.updateScope(cfg)); err == nil && record.NextCheck > now.Unix() {
 		return
 	}
 	_, _ = s.performUpdateCheck(ctx, "scheduler", now)

@@ -121,6 +121,9 @@ func TestUpdateCheckAndSchedule(t *testing.T) {
 		t.Fatal("scheduled check installed automatically")
 	}
 	request(t, s, base, fmt.Sprintf(`{"url":%q,"intervalHours":0}`, server.URL+"/releases/bad.json"), owner, csrf, 204)
+	if response := request(t, s, "updates", "", owner, csrf, 200); strings.Contains(response.Body.String(), `"check":`) {
+		t.Fatal("showed the previous source after changing the URL")
+	}
 	request(t, s, "updates/check", "{}", owner, csrf, 422)
 	viewW = request(t, s, "updates", "", owner, csrf, 200)
 	if !strings.Contains(viewW.Body.String(), `"error"`) {
@@ -129,6 +132,50 @@ func TestUpdateCheckAndSchedule(t *testing.T) {
 	audit := request(t, s, "audit", "", owner, csrf, 200).Body.String()
 	if !strings.Contains(audit, `"action":"update.check"`) || !strings.Contains(audit, `"outcome":"failure"`) || !strings.Contains(audit, `"action":"update.configure"`) {
 		t.Fatal("update check audit", audit)
+	}
+}
+
+func TestUpdateCheckCacheScope(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	public, _, _, _, server := updateFixture(t)
+	s.WithUpdates(public, "engine", func() {})
+	s.transport = server.Client().Transport
+	metadata := server.URL + "/releases/latest.json"
+	configure := func(hours int) {
+		request(t, s, "updates/configure", fmt.Sprintf(`{"url":%q,"intervalHours":%d}`, metadata, hours), owner, csrf, 204)
+	}
+	hasCheck := func() bool {
+		return strings.Contains(request(t, s, "updates", "", owner, csrf, 200).Body.String(), `"check":`)
+	}
+	configure(24)
+	now := time.Now()
+	s.runUpdateDue(t.Context(), now)
+	if !hasCheck() {
+		t.Fatal("no result after initial check")
+	}
+	s.version = "0.2.0"
+	if hasCheck() {
+		t.Fatal("offered an installed version again")
+	}
+	s.runUpdateDue(t.Context(), now.Add(time.Minute))
+	if !hasCheck() {
+		t.Fatal("old schedule blocked a check after upgrading")
+	}
+	configure(1)
+	s.runUpdateDue(t.Context(), now.Add(2*time.Minute))
+	view := request(t, s, "updates", "", owner, csrf, 200)
+	var result struct{ Check update.CheckResult }
+	if err := json.Unmarshal(view.Body.Bytes(), &result); err != nil || result.Check.NextCheck != now.Add(62*time.Minute).Unix() || result.Check.Available {
+		t.Fatal("stale availability or check schedule", result.Check, err)
+	}
+	s.updateKey, _, _ = ed25519.GenerateKey(rand.Reader)
+	if hasCheck() {
+		t.Fatal("showed a check verified with another key")
+	}
+	t.Setenv("NEOSCO_UPDATE_OWNER", "package")
+	if !strings.Contains(request(t, s, "updates", "", owner, csrf, 200).Body.String(), `"packageManaged":true`) {
+		t.Fatal("package ownership missing from update view")
 	}
 }
 

@@ -115,11 +115,25 @@ func LoadFile(path string, value any) error {
 	return nil
 }
 
-func SaveCheck(path string, result CheckResult) error { return SaveFile(path, result) }
-func LoadCheck(path string) (CheckResult, error) {
-	var result CheckResult
-	err := LoadFile(path, &result)
-	return result, err
+// Keep cache identity local. An old or unrelated record must not
+// advertise a candidate or delay the next scheduled check.
+type cachedCheck struct {
+	CheckResult
+	Scope string `json:"scope"`
+}
+
+func SaveCheck(path, scope string, result CheckResult) error {
+	return SaveFile(path, cachedCheck{CheckResult: result, Scope: scope})
+}
+func LoadCheck(path, scope string) (CheckResult, error) {
+	var record cachedCheck
+	if err := LoadFile(path, &record); err != nil {
+		return CheckResult{}, err
+	}
+	if scope == "" || record.Scope != scope {
+		return CheckResult{}, os.ErrNotExist
+	}
+	return record.CheckResult, nil
 }
 func SaveStatus(path string, status Status) error { return SaveFile(path, status) }
 func LoadStatus(path string) (Status, error) {

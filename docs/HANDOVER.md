@@ -1008,7 +1008,11 @@ platform artifact. Artifacts are resolved on the same HTTPS origin without
 redirects, bounded to 256 MiB, streamed to the private `updates/staged`
 directory, checked against signed size and SHA-256, and self-checked with
 `version` before execution or replacement. Scheduled checks persist results
-and next-check time and never install anything.
+and next-check time and never install anything. A saved result is scoped
+to the source URL, interval, verification key, current engine and platform.
+Changing any of them invalidates the old availability and next-check time.
+The console clears confirmation when the candidate version or digest
+changes and directs package-owned engines to the system package manager.
 
 Apply requires explicit version, digest and confirmation. The engine backs up
 the current executable under `updates/previous/`, persists a private plan and
