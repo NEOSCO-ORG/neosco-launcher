@@ -9,12 +9,12 @@ import (
 )
 
 func TestRenderLaunchdPlistRunsAsDataDirectoryOwner(t *testing.T) {
-	options := Options{Executable: "/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher", DataDir: "/Users/alex/Library/Application Support/neosco-launcher/v1"}
+	options := Options{Executable: "/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher", DataDir: "/home/alex/Library/Application Support/neosco-launcher/v1"}
 	plist := renderLaunchdPlist(options, "alex")
 	if !strings.Contains(plist, "<key>UserName</key><string>alex</string>") {
 		t.Fatal("UserName missing from plist", plist)
 	}
-	if !strings.Contains(plist, "<string>/Users/alex/Library/Application Support/neosco-launcher/v1</string>") {
+	if !strings.Contains(plist, "<string>/home/alex/Library/Application Support/neosco-launcher/v1</string>") {
 		t.Fatal("data directory missing from plist", plist)
 	}
 	if strings.Contains(renderLaunchdPlist(options, ""), "<key>UserName</key>") {

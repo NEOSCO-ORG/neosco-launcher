@@ -542,6 +542,17 @@ pub fn ensure_paths() -> Result<EnginePaths, String> {
     Ok(paths)
 }
 
+pub fn write_desktop_log(paths: &EnginePaths, message: &str) {
+    let line = format!(
+        "{} {message}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_secs())
+            .unwrap_or_default()
+    );
+    crate::lifecycle::append_desktop_log(&paths.desktop_log, &line);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,12 +561,12 @@ mod tests {
     fn macos_admin_prompt_quotes_paths_safely() {
         let script = macos_privileged_install_command(
             Path::new("/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher"),
-            Path::new("/Users/alex/Library/Application Support/neosco-launcher/v1"),
+            Path::new("/home/alex/Library/Application Support/neosco-launcher/v1"),
         )
         .unwrap();
         assert_eq!(
             script,
-            "do shell script \"'/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher' service install --data-dir '/Users/alex/Library/Application Support/neosco-launcher/v1'\" with administrator privileges"
+            "do shell script \"'/Applications/Neosco Launcher.app/Contents/Resources/neosco-launcher' service install --data-dir '/home/alex/Library/Application Support/neosco-launcher/v1'\" with administrator privileges"
         );
         assert_eq!(
             shell_quote("/tmp/it's $bin").unwrap(),
@@ -567,15 +578,4 @@ mod tests {
                 .is_err()
         );
     }
-}
-
-pub fn write_desktop_log(paths: &EnginePaths, message: &str) {
-    let line = format!(
-        "{} {message}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_secs())
-            .unwrap_or_default()
-    );
-    crate::lifecycle::append_desktop_log(&paths.desktop_log, &line);
 }
