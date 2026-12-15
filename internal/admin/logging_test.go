@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -14,7 +15,7 @@ func TestLauncherLoggingAPI(t *testing.T) {
 	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
 	var view map[string]string
 	raw := request(t, s, "logging", "", owner, csrf, 200).Body.Bytes()
-	if err := json.Unmarshal(raw, &view); err != nil || view["level"] != "info" || !strings.HasSuffix(view["file"], "logs/launcher.log") {
+	if err := json.Unmarshal(raw, &view); err != nil || view["level"] != "info" || view["file"] != filepath.Join(s.db.DataDir(), "logs", "launcher.log") {
 		t.Fatal("default logging view", string(raw), err)
 	}
 	for _, body := range []string{`{"level":"trace"}`, `{"level":"debug","extra":true}`, `{}`} {

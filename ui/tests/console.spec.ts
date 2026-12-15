@@ -718,6 +718,10 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByLabel("Path-alias requests")
         .selectOption("redirect");
       await routeDialog.getByRole("button", { name: "Save route" }).click();
+      await expect(routeDialog).toBeHidden();
+      await expect(
+        disposable.getByText("disposable.test", { exact: true }),
+      ).toBeVisible();
       const canonical = await page.request.get(disposableURL, {
         maxRedirects: 0,
       });
