@@ -589,6 +589,20 @@ test("embedded console runs offline, protects setup and persists the environment
         origin.replace(new URL(origin).host, new URL(target).host) +
         "/integration-lab/package/";
       expect((await page.request.get(deployed)).status()).toBe(404);
+      await page
+        .getByRole("button", { name: "Review deployment" })
+        .nth(2)
+        .click();
+      await editor.getByLabel("Destination").selectOption("managed");
+      await editor.getByLabel("Current database schema version").fill("3");
+      await editor.getByLabel("I verified the connection").check();
+      await editor.getByRole("button", { name: "Deploy process" }).click();
+      await expect(page.getByText("Deployed 2.0.0")).toBeVisible();
+      expect(
+        await (
+          await page.request.get(deployed.replace("/package/", "/managed/"))
+        ).text(),
+      ).toBe("package ready");
       for (const [i, version] of ["1.0.0", "1.1.0"].entries()) {
         await page
           .getByRole("button", { name: "Review deployment" })
@@ -604,30 +618,27 @@ test("embedded console runs offline, protects setup and persists the environment
             .getByLabel("External API URL")
             .fill("https://example.test/v1");
           await dialog.getByLabel("I verified this endpoint").check();
-        } else
+        } else {
           await dialog
             .getByRole("combobox", { name: "Destination" })
             .selectOption("package");
+          await expect(dialog.getByLabel("API endpoint")).toHaveValue("#keep");
+          await dialog.getByLabel("API endpoint").selectOption("managed");
+          await dialog.getByLabel("API path within the process").fill("/v1");
+        }
         await dialog.getByRole("button", { name: "Deploy site" }).click();
         await expect(page.getByText("Deployed " + version)).toBeVisible();
         expect(await (await page.request.get(deployed)).text()).toBe(
           "verified " + version,
         );
+        expect(
+          await (
+            await page.request.get(deployed + "runtime-config.json")
+          ).json(),
+        ).toMatchObject({
+          api: i ? "/integration-lab/managed/v1" : "https://example.test/v1",
+        });
       }
-      await page
-        .getByRole("button", { name: "Review deployment" })
-        .nth(2)
-        .click();
-      await editor.getByLabel("Destination").selectOption("managed");
-      await editor.getByLabel("Current database schema version").fill("3");
-      await editor.getByLabel("I verified the connection").check();
-      await editor.getByRole("button", { name: "Deploy process" }).click();
-      await expect(page.getByText("Deployed 2.0.0")).toBeVisible();
-      expect(
-        await (
-          await page.request.get(deployed.replace("/package/", "/managed/"))
-        ).text(),
-      ).toBe("package ready");
       await page
         .getByRole("button", { name: "Applications", exact: true })
         .click();
@@ -636,6 +647,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .filter({ has: page.getByRole("heading", { name: /managed/ }) });
       await managed.getByRole("button", { name: "Stop", exact: true }).click();
       await expect(managed.getByText("Stopped", { exact: true })).toBeVisible();
+      expect((await page.request.get(deployed)).status()).toBe(503);
       await page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: /package/ }) })
@@ -649,6 +661,11 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await (await page.request.get(deployed)).text()).toBe(
         "verified 1.0.0",
       );
+      expect(
+        await (await page.request.get(deployed + "runtime-config.json")).json(),
+      ).toMatchObject({
+        api: "https://example.test/v1",
+      });
       const packageCard = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: /package/ }) });

@@ -28,6 +28,16 @@ func TestAPIApproval(t *testing.T) {
 	if bind(local, "v2") != ErrAPI || bind(local, "v1") != nil || bind(Approval{API: "https://example.test", ExternalAPIVersion: "v1"}, "v1") != nil {
 		t.Fatal("version checks")
 	}
+	provider.Active = nil
+	if bind(local, "v1") != ErrAPI {
+		t.Fatal("manually stopped provider")
+	}
+	provider.Resume = &provider.Desired
+	if bind(local, "v1") != nil {
+		t.Fatal("provider awaiting environment resume")
+	}
+	provider.Resume = nil
+	provider.Active = &provider.Desired
 	provider.Environment = "other"
 	if bind(local, "v1") != ErrAPI {
 		t.Fatal("cross-environment target")

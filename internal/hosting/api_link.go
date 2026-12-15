@@ -64,10 +64,18 @@ func (h *Host) bindAPI(a *state.Application, apps []state.Application, req Appro
 			return ErrAPI
 		}
 	}
-	if !alias.MatchString(c.APIApp) || c.API != "" && (!strings.HasPrefix(c.API, "/") || strings.Contains(c.API, "%") || path.Clean(c.API) != strings.TrimSuffix(c.API, "/") && c.API != "/") {
+	if !alias.MatchString(c.APIApp) || !validAPIPath(c.API) {
 		return ErrAPI
 	}
 	return checkAPILinks(*a, apps)
+}
+
+func validAPIPath(s string) bool {
+	if s == "" || s == "/" {
+		return true
+	}
+	return strings.HasPrefix(s, "/") && !strings.Contains(s, "%") &&
+		path.Clean(s) == strings.TrimSuffix(s, "/")
 }
 
 func compatibleAPI(provider *state.Config, version string) bool {
@@ -94,14 +102,13 @@ func checkAPILinks(a state.Application, apps []state.Application) error {
 		if other.Key != c.APIApp {
 			continue
 		}
+		// An environment restart can restore sites before their provider.
+		// A manually stopped provider has no scheduled resume.
 		provider := other.Active
 		if provider == nil {
 			provider = other.Resume
 		}
-		if provider == nil {
-			provider = &other.Desired
-		}
-		if !compatibleAPI(provider, c.APIVersion) {
+		if other.Stopping || !compatibleAPI(provider, c.APIVersion) {
 			return ErrAPI
 		}
 		return nil
