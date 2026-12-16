@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import { api, refreshSession, type Session } from "./api";
 import { Brand, Local, Feedback } from "./shared";
+export const desktop = Boolean(
+  (window as Window & { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__,
+);
 function SetupCommand() {
   const command = "neosco-launcher setup-code";
   const [message, setMessage] = useState("");
@@ -73,7 +76,14 @@ export function SignIn({ session }: { session: Session }) {
           <form onSubmit={submit}>
             {setup && (
               <>
-                <SetupCommand />
+                {desktop ? (
+                  <p>
+                    Paste the copied code below. To see it again, open Neosco
+                    Launcher → Desktop Status and Service → Show setup code.
+                  </p>
+                ) : (
+                  <SetupCommand />
+                )}
                 <label>
                   Setup code
                   <input
@@ -81,7 +91,11 @@ export function SignIn({ session }: { session: Session }) {
                     required
                     autoComplete="one-time-code"
                     spellCheck={false}
-                    placeholder="Paste the code from your terminal"
+                    placeholder={
+                      desktop
+                        ? "Paste your setup code"
+                        : "Paste the code from your terminal"
+                    }
                   />
                 </label>
               </>

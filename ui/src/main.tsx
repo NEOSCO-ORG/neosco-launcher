@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { queries, api, type Session } from "./api";
+import { queries, api, ApiError, type Session } from "./api";
 import { SignIn } from "./SignIn";
 import { Workspace } from "./Workspace";
 import { Feedback } from "./shared";
@@ -16,6 +16,14 @@ function App() {
     return (
       <main className="panel">
         <Feedback error={error} />
+        {error instanceof ApiError && error.code === "address" && (
+          <p>
+            On this machine, open Neosco Launcher → Desktop Status and Service →
+            Restore loopback admin access. You can also run{" "}
+            <code>neosco-launcher reset-admin-allowlist</code> locally, then
+            retry.
+          </p>
+        )}
         <button className="primary" onClick={() => location.reload()}>
           Retry
         </button>

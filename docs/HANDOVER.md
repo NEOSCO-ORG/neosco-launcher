@@ -1698,3 +1698,12 @@ the default feed link to the checked version's release page. Engine hashes
 and Apply are reserved for portable installs. System package installs direct
 operators to their package manager. The existing ownership checks also apply
 to API requests.
+
+## Desktop connection and recovery
+
+Status and quit checks inspect discovery, readiness and console access without starting
+the engine. Start engine is explicit. A reconnected desktop-owned user engine has a
+separate shutdown action that revalidates its discovery identity and uses authenticated
+shutdown. External and service engines retain their own lifecycle. Desktop status
+can reopen first-run setup or restore loopback administration after an address lockout.
+The application workspace hides stale health and actions when the connection fails.

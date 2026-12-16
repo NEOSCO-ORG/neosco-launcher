@@ -18,6 +18,7 @@ export function useLauncherEvents(launcherKey: string) {
     let retry: number | undefined;
     let refreshTimer: number | undefined;
     let lastEventId = "";
+    let interrupted = false;
     const controller = new AbortController();
     const refresh = () => {
       if (paused || refreshTimer !== undefined) return;
@@ -41,6 +42,10 @@ export function useLauncherEvents(launcherKey: string) {
           return;
         }
         if (!response.ok || !response.body) throw new Error("event stream");
+        if (interrupted) {
+          interrupted = false;
+          refresh();
+        }
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -70,6 +75,11 @@ export function useLauncherEvents(launcherKey: string) {
         attempt.abort();
       }
       if (!stopped) {
+        if (!interrupted && !paused) {
+          interrupted = true;
+          void queries.invalidateQueries({ queryKey: ["overview"] });
+          void queries.invalidateQueries({ queryKey: ["apps"] });
+        }
         retry = window.setTimeout(() => void connect(), 1500);
       }
     };

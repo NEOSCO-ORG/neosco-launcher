@@ -50,6 +50,10 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 	reject := func() {
 		limiter.reject(now)
 		s.db.RecordOutcome(v.user, "totp.rejected", v.user, state.OutcomeFailure)
+		if r.PathValue("action") == "start" {
+			fail(w, 400, "credentials", "Check your current password and try again.")
+			return
+		}
 		fail(w, 400, "credentials", "Check your password and use a fresh code.")
 	}
 	if r.PathValue("action") != "confirm" && subtle.ConstantTimeCompare(a.Hash, passwordHash(req.Password, a.Salt)) != 1 {

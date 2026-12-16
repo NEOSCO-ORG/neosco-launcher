@@ -148,6 +148,9 @@ impl Host for FakeHost {
     fn readyz(&mut self, _discovery: &Discovery) -> Result<ReadyInfo, String> {
         self.ready.clone().ok_or_else(|| "not ready".into())
     }
+    fn admin_blocked(&mut self, _: &Discovery) -> Result<bool, String> {
+        Ok(false)
+    }
     fn create_login_link(&mut self, _discovery: &Discovery) -> Result<LoginLink, ApiFailure> {
         self.login_calls += 1;
         self.login.clone()
@@ -1089,4 +1092,30 @@ fn quit_reports_partial_stop_if_service_still_running() {
     )
     .unwrap_err();
     assert!(err.contains("Applications stopped") && err.contains("still reports"));
+}
+
+#[test]
+fn inspection_never_starts_or_signs_in_and_reconnected_shutdown_is_verified() {
+    let paths = paths();
+    let mut host = FakeHost::new("1");
+    assert!(inspect_engine(&mut host, &paths, "1").is_err());
+    let mut d = discovery("1");
+    d.owner = Some("desktop".into());
+    host.discovery = Some(d.clone());
+    host.ready = Some(ReadyInfo {
+        status: "ready".into(),
+        version: "1".into(),
+    });
+    let checked = inspect_engine(&mut host, &paths, "1").unwrap();
+    assert!(checked.state.desktop_managed && !checked.state.engine_owned);
+    assert_eq!((host.launch_calls, host.login_calls), (0, 0));
+    host.discovery.as_mut().unwrap().local_token = Some("changed".into());
+    assert!(quit_engine(&mut host, &paths, Some(&d), false, QuitChoice::StopDesktop).is_err());
+    host.discovery = Some(d.clone());
+    host.managed_by_launchd = true;
+    assert!(quit_engine(&mut host, &paths, Some(&d), false, QuitChoice::StopDesktop).is_err());
+    assert_eq!(host.stop_apps_calls, 0);
+    host.managed_by_launchd = false;
+    quit_engine(&mut host, &paths, Some(&d), false, QuitChoice::StopDesktop).unwrap();
+    assert_eq!((host.stop_apps_calls, host.stop_engine_calls), (1, 1));
 }

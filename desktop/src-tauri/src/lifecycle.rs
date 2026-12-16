@@ -76,6 +76,7 @@ pub enum DesktopPhase {
 pub enum QuitChoice {
     StopApps,
     StopService,
+    StopDesktop,
     LeaveRunning,
 }
 
@@ -230,6 +231,7 @@ pub trait Host {
     fn expected_version(&mut self, engine: &Path) -> Result<String, String>;
     fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
     fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String>;
+    fn admin_blocked(&mut self, discovery: &Discovery) -> Result<bool, String>;
     fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure>;
     fn reset_admin_access(&mut self, discovery: &Discovery) -> Result<(), String>;
     fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String>;
@@ -401,6 +403,63 @@ pub fn validate_login_link(discovery: &Discovery, link: &str) -> Result<(), Stri
 /// Discover or start the engine and verify that its build identity matches the
 /// bundled engine. A mismatched user-mode engine is stopped without stopping
 /// applications, then the bundled engine starts and re-adopts survivors.
+/// Inspect the live instance without issuing a login link, starting a process
+/// or reconciling a version mismatch. A port alone is never proof of ownership.
+pub fn inspect_engine(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    expected: &str,
+) -> Result<PreparedOutcome, String> {
+    let mut outcome = if host.launchd_manages(paths)? {
+        inspect_service(host, paths)?
+    } else {
+        let d = host
+            .read_discovery(&paths.runtime_path)?
+            .ok_or("Engine offline. No running launcher was found.")?;
+        validate_discovery(&d)?;
+        let info = host.readyz(&d)?;
+        if info.status != "ready" || d.version.as_ref().is_some_and(|v| v != &info.version) {
+            return Err("The engine identity changed. Check again.".into());
+        }
+        let mut state = Prepared::base(paths, host.system_service_supported());
+        fill_discovery(&mut state, &d);
+        state.expected_version = expected.to_string();
+        state.match_ok = info.version == expected;
+        state.running_version = Some(info.version);
+        state.setup_required = d.setup_code.is_some();
+        state.phase = if state.match_ok {
+            DesktopPhase::Ready
+        } else {
+            state.notice = Some(
+                "Build mismatch. Open the matching desktop or update the owning installation."
+                    .into(),
+            );
+            if state.service_mode {
+                DesktopPhase::ServiceMismatch
+            } else {
+                DesktopPhase::PackageMismatch
+            }
+        };
+        PreparedOutcome {
+            state,
+            discovery: Some(d),
+            process: None,
+        }
+    };
+    if let Some(d) = &outcome.discovery {
+        if host.admin_blocked(d)? {
+            outcome.state.admin_access_blocked = true;
+            outcome.state.phase = DesktopPhase::Failed;
+            outcome.state.notice = None;
+            outcome.state.error = Some(
+                "The admin address list blocks this desktop. Restore loopback access to reconnect."
+                    .into(),
+            );
+        }
+    }
+    Ok(outcome)
+}
+
 pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutcome {
     let state = Prepared::base(paths, host.system_service_supported());
     let expected = match host.expected_version(&paths.engine_binary) {
@@ -680,6 +739,24 @@ pub fn quit_engine(
     {
         return Err(changed.into());
     }
+    let stop_desktop = matches!(choice, QuitChoice::StopDesktop);
+    if stop_desktop {
+        if current.owner.as_deref() != Some("desktop")
+            || current.pid.is_none()
+            || current
+                .service_manager
+                .as_deref()
+                .is_some_and(|m| !m.is_empty())
+            || current.version != discovery.version
+            || host.launchd_manages(paths)?
+        {
+            return Err(changed.into());
+        }
+        let info = host.readyz(&current)?;
+        if info.status != "ready" || current.version.as_ref() != Some(&info.version) {
+            return Err(changed.into());
+        }
+    }
     if stop_service
         && (discovery.service_manager.as_deref() != Some("launchd")
             || discovery.owner.as_deref() != Some("desktop")
@@ -699,6 +776,7 @@ pub fn quit_engine(
         return Err(format!("{} application(s) failed to stop.", summary.failed));
     }
     if stop_service
+        || stop_desktop
         || (owned
             && discovery
                 .service_manager

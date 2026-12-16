@@ -6,9 +6,9 @@ use neosco_launcher_desktop::downloads::{
     suggested_name_from_url, DownloadRecord,
 };
 use neosco_launcher_desktop::lifecycle::{
-    control_service, enter_console, failed_state, inspect_service, install_service,
+    control_service, enter_console, failed_state, inspect_engine, inspect_service, install_service,
     open_in_browser, prepare_engine, quit_engine, reset_admin_access, DesktopPhase, EnginePaths,
-    EngineProcess, Prepared, QuitChoice, ServiceAction,
+    EngineProcess, Host, Prepared, QuitChoice, ServiceAction,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
@@ -282,6 +282,52 @@ impl Controller {
         Self::build_view(&inner, true)
     }
 
+    fn inspect(&self) -> Result<DesktopView, String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state unavailable.")?;
+        if inner.busy {
+            return Ok(Self::build_view(&inner, false));
+        }
+        let paths = inner.paths.clone().ok_or("Desktop paths unavailable.")?;
+        let previous = inner.state.clone().ok_or("Engine startup is pending.")?;
+        let mut host = inner.host.clone();
+        let before = inner.discovery.clone();
+        drop(inner);
+        let result = inspect_engine(&mut host, &paths, &previous.expected_version);
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state unavailable.")?;
+        if inner.busy || inner.discovery != before {
+            return Ok(Self::build_view(&inner, false));
+        }
+        match result {
+            Ok(mut outcome) => {
+                outcome.state.engine_owned = !outcome.state.service_mode
+                    && outcome.state.engine_pid.is_some()
+                    && inner
+                        .process
+                        .as_mut()
+                        .is_some_and(|p| !p.exited() && p.pid() == outcome.state.engine_pid);
+                inner.discovery = outcome.discovery;
+                inner.state = Some(outcome.state);
+            }
+            Err(e) => {
+                let mut state = failed_state(&paths, format!("Engine connection unverified. {e}"));
+                state.expected_version = previous.expected_version;
+                state.service_mode = previous.service_mode;
+                state.service_manager = previous.service_manager;
+                state.owner = previous.owner;
+                state.desktop_managed = previous.desktop_managed;
+                inner.state = Some(state);
+                inner.discovery = None;
+            }
+        }
+        Ok(Self::build_view(&inner, false))
+    }
+
     fn service_view(&self, request: Option<ServiceRequest>) -> Result<DesktopView, String> {
         let lock = || {
             self.inner
@@ -379,6 +425,12 @@ impl Controller {
         let discovery = inner.discovery.clone().ok_or_else(|| {
             "The launcher engine is not running. Check again, then retry.".to_string()
         })?;
+        let paths = inner.paths.clone().ok_or("Desktop paths unavailable.")?;
+        if inner.host.read_discovery(&paths.runtime_path)?.as_ref() != Some(&discovery)
+            || !inner.host.admin_blocked(&discovery)?
+        {
+            return Err("Engine or access changed. Check status again.".into());
+        }
         reset_admin_access(&mut inner.host, &discovery)
     }
 
@@ -553,6 +605,7 @@ impl Controller {
                     match choice {
                         QuitChoice::StopApps => "stop-apps",
                         QuitChoice::StopService => "stop-service",
+                        QuitChoice::StopDesktop => "stop-desktop",
                         QuitChoice::LeaveRunning => "leave-running",
                     }
                 ),
@@ -657,6 +710,7 @@ impl Controller {
 fn service_choice(value: &str) -> Result<QuitChoice, String> {
     match value {
         "stop-apps" => Ok(QuitChoice::StopApps),
+        "stop-desktop" => Ok(QuitChoice::StopDesktop),
         "stop-service" => Ok(QuitChoice::StopService),
         "leave-running" => Ok(QuitChoice::LeaveRunning),
         _ => Err("Choose a supported quit action.".into()),
@@ -820,7 +874,7 @@ async fn desktop_state(
         return Ok(controller.state_view());
     }
     let shared = Arc::clone(controller.inner());
-    tauri::async_runtime::spawn_blocking(move || shared.service_view(None))
+    tauri::async_runtime::spawn_blocking(move || shared.inspect())
         .await
         .map_err(|err| format!("Service check failed: {err}"))?
 }
@@ -848,6 +902,25 @@ async fn desktop_control_service(
         }
     }
     Ok(view)
+}
+
+#[tauri::command]
+fn desktop_show_setup(
+    window: tauri::WebviewWindow,
+    controller: State<'_, Shared>,
+) -> Result<(), String> {
+    if window.label() != "status" || !controller.state_view().engine.setup_required {
+        return Err("Setup is no longer required.".into());
+    }
+    let mut url = window.url().map_err(|e| e.to_string())?;
+    url.set_query(None);
+    let main = window
+        .app_handle()
+        .get_webview_window("main")
+        .ok_or("Main window unavailable.")?;
+    main.navigate(url).map_err(|e| e.to_string())?;
+    show_main_window(window.app_handle());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1051,6 +1124,7 @@ fn main() {
             desktop_reset_admin_access,
             desktop_state,
             desktop_control_service,
+            desktop_show_setup,
             desktop_enter_console,
             desktop_open_browser,
             desktop_open_console,
@@ -1067,6 +1141,7 @@ fn main() {
             let main_controller = setup_controller.clone();
             let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .initialization_script("window.__NEOSCO_DESKTOP__ = true;")
                     .title("Neosco Launcher")
                     .inner_size(1180.0, 780.0)
                     .min_inner_size(720.0, 520.0);

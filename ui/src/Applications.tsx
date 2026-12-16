@@ -1263,7 +1263,7 @@ export function Applications({
   view: string;
   viewChange: (view: string) => void;
 }) {
-  const { data, error } = useQuery({
+  const { data, error, dataUpdatedAt, refetch, isFetching } = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
       api<{
@@ -1291,6 +1291,21 @@ export function Applications({
     );
   if (view === "sources" && canBrowse)
     return <Sources session={session} env={env} back={() => viewChange("")} />;
+  if (error)
+    return (
+      <section className="error" role="alert">
+        <h2>Application status unavailable</h2>
+        <p>
+          {error.message}{" "}
+          {dataUpdatedAt
+            ? "Last checked " + new Date(dataUpdatedAt).toLocaleString()
+            : ""}
+        </p>
+        <button onClick={() => void refetch()} disabled={isFetching}>
+          Check connection
+        </button>
+      </section>
+    );
   const focused = data?.apps.find((app) => app.key === application);
   const selectApp = (key: string) =>
     navigateRoute({ application: key, view: "" });

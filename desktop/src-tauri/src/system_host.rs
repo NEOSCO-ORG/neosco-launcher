@@ -228,6 +228,21 @@ impl Host for SystemHost {
         })
     }
 
+    fn admin_blocked(&mut self, discovery: &Discovery) -> Result<bool, String> {
+        let url = endpoint(discovery, "api/v1/session")?;
+        let response = http::request(&url, "GET", &[], None, self.timeouts.http)?;
+        match response.status {
+            200 => Ok(false),
+            403 if serde_json::from_slice::<serde_json::Value>(&response.body)
+                .ok()
+                .is_some_and(|body| body["code"] == "address") =>
+            {
+                Ok(true)
+            }
+            status => Err(format!("Cannot verify console access (HTTP {status}).")),
+        }
+    }
+
     fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure> {
         #[derive(Deserialize)]
         struct Body {

@@ -69,7 +69,7 @@ test("Mac quit choices use a freshly checked process and starting is explicit", 
     ["Stop everything and quit", "stop-service"],
   ] as const) {
     await page.goto("https://desktop.test/index.html?mode=quit");
-    await expect(page.getByText(/20000.*will still respond/)).toBeVisible();
+    await expect(page.getByText(/20000.*remains available/)).toBeVisible();
     expect(calls.at(-1)).toEqual({
       command: "desktop_state",
       args: { refreshService: true },
@@ -221,4 +221,58 @@ test("failed quit refreshes an offline service and offers recovery without claim
       "desktop_open_status",
       "desktop_cancel_quit",
     ]);
+});
+
+test("a detached desktop engine can be stopped without treating it as a service", async ({
+  page,
+}) => {
+  const calls = await desktop(page, () => ({
+    ...ready,
+    serviceMode: false,
+    serviceActions: [],
+    serviceManager: null,
+  }));
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await page.getByRole("button", { name: "Stop everything and quit" }).click();
+  await expect
+    .poll(() => calls.at(-1))
+    .toEqual({
+      command: "desktop_quit",
+      args: { choice: "stop-desktop", enginePid: 100 },
+    });
+});
+
+test("status recheck is read-only and recovery is available from status and quit", async ({
+  page,
+}) => {
+  const calls = await desktop(page, () => ({
+    ...ready,
+    phase: "failed",
+    serviceMode: false,
+    serviceActions: [],
+    adminAccessBlocked: true,
+  }));
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await page.getByText("Recheck engine").click();
+  await expect(page.getByText("Restore loopback admin access")).toBeVisible();
+  expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await expect(page.getByText("Stop applications and quit")).toHaveCount(0);
+  await page.getByText("Restore loopback admin access").click();
+  await expect
+    .poll(() => calls.some((c) => c.command === "desktop_reset_admin_access"))
+    .toBe(true);
+});
+
+test("failed shutdown stays unconfirmed after checking again", async ({
+  page,
+}) => {
+  await desktop(page, (c) => {
+    if (c === "desktop_quit") throw Error("Cannot reach the launcher");
+    return ready;
+  });
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await page.getByText("Stop applications and quit").click();
+  await page.getByText("Check again").click();
+  await expect(page.getByRole("alert")).toContainText("unconfirmed");
 });

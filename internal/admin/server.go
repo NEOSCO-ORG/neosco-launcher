@@ -381,6 +381,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 	reject := func() {
 		s.db.RecordOutcome("anonymous", "login.rejected", "launcher", state.OutcomeFailure)
 		limiter.reject(now)
+		if r.URL.Path == api+"setup" {
+			fail(w, 401, "setup_code", "The setup code could not be verified. Copy the current code from the launcher setup screen or run neosco-launcher setup-code.")
+			return
+		}
 		fail(w, 401, "credentials", "Check your credentials and try again.")
 	}
 	if r.URL.Path == api+"setup" {

@@ -87,7 +87,9 @@ func TestSetupSessionAndEnvironment(t *testing.T) {
 	credentials := fmt.Sprintf(`{"username":"alice","password":%q}`, password)
 	setup := fmt.Sprintf(`{"username":"alice","password":%q,"setupCode":%q}`, password, code)
 	request(t, s, "overview", "", "", "", 401)
-	request(t, s, "setup", credentials, "", "", 401)
+	if res := request(t, s, "setup", credentials, "", "", 401); !strings.Contains(res.Body.String(), "setup_code") {
+		t.Fatal("missing setup guidance")
+	}
 	w := request(t, s, "setup", setup, "", "", 204)
 	cookie := w.Result().Cookies()[0]
 	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {

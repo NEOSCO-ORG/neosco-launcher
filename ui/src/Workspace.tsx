@@ -468,10 +468,11 @@ export function Workspace({ session }: { session: Session }) {
       return refreshSession();
     },
   });
-  const { data, error } = useQuery({
-    queryKey: ["overview", session.username, launcherKey],
-    queryFn: () => api<Overview>("overview"),
-  });
+  const { data, error, dataUpdatedAt, errorUpdatedAt, refetch, isFetching } =
+    useQuery({
+      queryKey: ["overview", session.username, launcherKey],
+      queryFn: () => api<Overview>("overview"),
+    });
   useEffect(() => {
     if (activeLauncher.current === launcherKey) return;
     activeLauncher.current = launcherKey;
@@ -646,7 +647,7 @@ export function Workspace({ session }: { session: Session }) {
             )}
           </div>
         </header>
-        {linked && (
+        {linked && data && !error && (
           <div className="remote-banner" role="status">
             <strong>Remote launcher</strong>
             <span>
@@ -659,8 +660,36 @@ export function Workspace({ session }: { session: Session }) {
           </div>
         )}
         <div className="panel" key={launcherKey || "local"}>
-          <Feedback error={error ?? logout.error} />
+          <Feedback error={logout.error} />
+          {error && (
+            <section className="error" role="alert">
+              <h2>
+                {linked?.name ||
+                  (launcherKey ? "Remote launcher" : "Local launcher")}{" "}
+                unavailable
+              </h2>
+              <p>{error.message}</p>
+              <p>
+                Check failed at {new Date(errorUpdatedAt).toLocaleTimeString()}
+                {dataUpdatedAt
+                  ? " · Last connected " +
+                    new Date(dataUpdatedAt).toLocaleString()
+                  : ""}
+              </p>
+              <div className="actions">
+                <button disabled={isFetching} onClick={() => void refetch()}>
+                  Retry connection
+                </button>
+                {launcherKey && (
+                  <button onClick={() => changeLauncher("")}>
+                    Return to local launcher
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
           {data &&
+            !error &&
             (current ? (
               <Applications
                 key={current.key}

@@ -76,7 +76,7 @@ function renderSetup(state) {
     ${state.setupCode ? `<code class="token secret" id="setup-code">${escapeHtml(state.setupCode)}</code>` : `<div class="banner warn">Setup code unavailable; open the engine log below.</div>`}
     <div class="actions">
       <button type="button" id="copy-code" ${state.setupCode ? "" : "disabled"}>Copy setup code</button>
-      <button type="button" class="primary" id="continue-setup">Continue to setup</button>
+      <button type="button" class="primary" id="continue-setup">Copy code and continue</button>
       <button type="button" id="setup-logs">Open log folder</button>
     </div>
     <div id="setup-feedback"></div>
@@ -96,6 +96,17 @@ function renderSetup(state) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
+      if (state.setupCode && !button.dataset.manual) {
+        try {
+          await navigator.clipboard.writeText(state.setupCode);
+        } catch {
+          button.disabled = false;
+          button.dataset.manual = "true";
+          button.textContent = "I copied the code · Continue";
+          document.querySelector("#setup-feedback").textContent = "Clipboard unavailable. Select the code above and copy it before continuing.";
+          return;
+        }
+      }
       const url = await invoke("desktop_enter_console");
       location.replace(url);
     } catch (error) {
@@ -301,11 +312,11 @@ function renderStatus(state) {
   const serviceButton = engine.serviceMode
     ? serviceControls(engine) || `<p>Check the registered service in ${escapeHtml(engine.serviceManager || "the host service manager")}.</p>`
     : engine.serviceSupported
-      ? `<p>${escapeHtml(state.serviceExplanation)}</p>
-         <p class="note">Command: <code>${escapeHtml(engine.serviceInstallCommand)}</code></p>
+      ? `<p>Currently running under your account. Installing a service briefly interrupts the console while applications stay running. The service starts at boot.</p>
+         <details><summary>Manual installation command</summary><code>${escapeHtml(engine.serviceInstallCommand)}</code></details>
          <div class="actions">
            <button type="button" class="primary" id="install-service" ${state.serviceInstallAllowed && !state.busy ? "" : "disabled"}>Install as service</button>
-           <span class="note">Requires administrator privileges; your system may prompt for authorization. Applications stay running during the engine handoff.</span>
+           <span class="note">Requires administrator privileges. Your system may prompt for authorization.</span>
          </div>`
       : `<div class="banner warn">Native host services are not supported on this operating system.</div>`;
   const download = state.lastDownload
@@ -337,15 +348,18 @@ function renderStatus(state) {
         <div class="stat"><strong>Running engine version</strong><span>${escapeHtml(engine.runningVersion || "Unavailable")}</span></div>
         <div class="stat"><strong>Build match</strong><span>${!engine.runningVersion ? "Unavailable" : engine.matchOk ? "Matches" : "Mismatch"}</span></div>
         <div class="stat"><strong>Mode</strong><span>${engine.serviceMode ? "Service mode · " + escapeHtml(engine.serviceManager || "") : "User mode"}</span></div>
-        <div class="stat"><strong>Engine ownership</strong><span>${engine.desktopManaged ? "Desktop managed" : engine.owner === "package" ? "System package" : "External user process"}</span></div>
+        <div class="stat"><strong>Engine ownership</strong><span>${engine.desktopManaged ? (engine.serviceMode ? "Desktop package · service" : engine.engineOwned ? "Started by this desktop" : "Reconnected desktop engine") : engine.owner === "package" ? "System package" : "External user process"}</span></div>
         <div class="stat"><strong>Public listener</strong><span>${escapeHtml(engine.publicAddress || "Unavailable")}</span></div>
         <div class="stat"><strong>Admin listener</strong><span>${escapeHtml(engine.engineUrl || "Unavailable")}</span></div>
         <div class="stat"><strong>Tray restore</strong><span>${state.trayAvailable ? "Available" : "Unavailable — closing opens the quit prompt"}</span></div>
       </div>
       ${engine.publicFallback ? `<div class="banner info">Preferred public port ${escapeHtml(engine.preferredPublicPort)} was unavailable. Using <strong>${escapeHtml(engine.publicAddress)}</strong> for this engine session; the choice stays stable until the engine restarts.</div>` : ""}
       <div class="actions">
+        ${engine.adminAccessBlocked ? '<button class="primary" id="restore-access">Restore loopback admin access</button>' : ""}
+        ${engine.setupRequired ? '<button id="show-setup">Show setup code</button>' : ""}
+        ${!engine.engineUrl && !engine.serviceMode && !state.busy ? '<button id="start-user">Start engine and resume configured apps</button>' : ""}
         ${engine.phase === "ready" ? '<button type="button" class="primary" id="open-console">Open console</button>' : ""}
-        ${engine.engineUrl ? '<button type="button" id="open-browser">Open in browser</button>' : ""}
+        ${engine.engineUrl && !engine.adminAccessBlocked ? '<button type="button" id="open-browser">Open in browser</button>' : ""}
         <button type="button" id="recheck" ${state.busy ? "disabled" : ""}>${state.busy ? "Working…" : "Recheck engine"}</button>
         <button type="button" id="quit-dialog">Quit…</button>
       </div>
@@ -353,10 +367,6 @@ function renderStatus(state) {
     </section>
     <section class="card">
       <h2>${engine.serviceMode ? "Host service" : "Install as service"}</h2>
-      ${engine.serviceMode ? "" : `<ul class="plain">
-        <li><strong>User mode</strong> runs under your account and desktop session.</li>
-        <li><strong>Service mode</strong> installs one native service named <code>neosco-launcher</code> that starts at boot, manages every application, survives restarts and re-adopts applications after upgrades.</li>
-      </ul>`}
       ${serviceButton}
       <div id="service-feedback"></div>
     </section>
@@ -398,11 +408,24 @@ function renderStatus(state) {
       button.disabled = false;
     }
   });
+  for (const [id, command] of [["restore-access", "desktop_reset_admin_access"], ["show-setup","desktop_show_setup"], ["start-user","desktop_prepare"]]) {
+    document.getElementById(id)?.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await invoke(command);
+        await refreshStatus(true);
+        if (id === "restore-access") await invoke("desktop_open_console");
+      } catch (error) {
+        document.querySelector("#status-feedback").textContent = errorText(error);
+      } finally { button.disabled = false; }
+    });
+  }
   document.querySelector("#recheck")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      if (!engine.serviceActions?.length) await invoke("desktop_prepare");
+
       await refreshStatus(true);
     } catch (error) {
       feedback.innerHTML = actionErrorPanel(errorText(error));
@@ -461,7 +484,7 @@ async function refreshStatus(refreshService = false) {
 function startStatus() {
   refreshStatus(true);
   window.addEventListener("focus", () => refreshStatus(true));
-  statusTimer = setInterval(refreshStatus, 2000);
+  statusTimer = setInterval(() => { if (!document.hidden) refreshStatus(true); }, 5000);
   window.addEventListener("beforeunload", () => clearInterval(statusTimer));
 }
 
@@ -473,7 +496,10 @@ async function renderQuit(problem = "") {
     state = { error: errorText(error) };
   }
   const canStopService = state.serviceActions?.includes("stop");
-  const running = Boolean(state.engineUrl) && !state.busy;
+  const running = Boolean(state.engineUrl) && !state.busy && !state.adminAccessBlocked &&
+    ["ready","service-mismatch","package-mismatch"].includes(state.phase);
+  const reconnected = running && !state.serviceMode && state.desktopManaged && !state.engineOwned && state.enginePid && state.matchOk;
+  if (problem && !problem.includes("unconfirmed")) problem += " Shutdown remains unconfirmed.";
   const offline = state.busy ? "An engine operation is in progress. Check again when it finishes."
     : state.error || state.notice || "The engine is unavailable. Applications may still be running.";
   const stopOwned = state.engineOwned && !state.serviceMode;
@@ -483,16 +509,19 @@ async function renderQuit(problem = "") {
     ${running ? `
       <div class="quit-choice">
         <strong>Keep everything running</strong>
-        <p>Close the desktop app. Applications and the console stay online.</p>
+        <p>Close only this window. Leave the engine and applications as they are.</p>
         <button type="button" id="quit-leave">Quit desktop only</button>
       </div>
       <div class="quit-choice">
         <strong>${stopOwned ? "Stop everything" : "Stop applications only"}</strong>
         <p>${stopOwned
           ? "Stop applications and the local engine. The console and public listener will close."
-          : "The engine stays online. The console at " + escapeHtml(state.engineUrl) + " will still respond."}</p>
+          : "Leave the engine running. The console at " + escapeHtml(state.engineUrl) + " remains available if the engine is running."}</p>
         <button type="button" class="danger" id="quit-stop">${stopOwned ? "Stop everything and quit" : "Stop applications and quit"}</button>
       </div>
+      ${reconnected ? `<div class="quit-choice"><strong>Stop everything</strong>
+        <p>This desktop reconnected to an existing local engine. Stop its applications and close both listeners.</p>
+        <button type="button" class="danger" id="quit-engine">Stop everything and quit</button></div>` : ""}
       ${canStopService ? `<div class="quit-choice">
         <strong>Stop everything</strong>
         <p>Stop applications and the Mac service. Both ports close. The service stays installed and can start again at boot.</p>
@@ -502,6 +531,7 @@ async function renderQuit(problem = "") {
       <p>The desktop cannot verify application shutdown. Quitting closes only this app.</p>
       <button type="button" id="quit-leave" ${state.busy ? "disabled" : ""}>Quit desktop only</button>`}
     <div class="actions">
+      ${state.adminAccessBlocked ? '<button id="quit-restore">Restore loopback admin access</button>' : ""}
       ${problem || !running ? '<button type="button" class="primary" id="manage-service">Desktop status and service</button><button type="button" id="quit-recheck">Check again</button>' : ""}
       <button type="button" id="quit-cancel">Cancel</button>
     </div>
@@ -518,7 +548,14 @@ async function renderQuit(problem = "") {
       await renderQuit(errorText(error));
     }
   };
-  document.querySelector("#quit-recheck")?.addEventListener("click", () => renderQuit());
+  document.querySelector("#quit-recheck")?.addEventListener("click", () => renderQuit(problem));
+  document.querySelector("#quit-engine")?.addEventListener("click", () => runQuit("stop-desktop"));
+  document.querySelector("#quit-restore")?.addEventListener("click", async () => {
+    try {
+      await invoke("desktop_reset_admin_access");
+      await renderQuit(problem);
+    } catch (error) { await renderQuit(errorText(error)); }
+  });
   document.querySelector("#manage-service")?.addEventListener("click", async () => {
     try {
       await invoke("desktop_open_status");
