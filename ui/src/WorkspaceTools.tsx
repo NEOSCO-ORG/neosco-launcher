@@ -235,8 +235,7 @@ export function WorkspaceTools({
         type="button"
         onClick={open}
         className="workspace-search"
-        aria-label="Search workspace"
-        title="Search workspace (Ctrl or ⌘ K)"
+        title="Search apps and settings (Ctrl or ⌘ K)"
         aria-keyshortcuts="Control+K Meta+K"
       >
         <Search size={16} />

@@ -210,6 +210,163 @@ function bindServiceControls(state) {
   }
 }
 
+let recoveryPending = false;
+
+function recoveryList(entries, empty) {
+  if (!entries.length) return `<p class="note">${escapeHtml(empty)}</p>`;
+  return `<ul class="plain">${entries.map((entry) => `<li><code>${escapeHtml(entry)}</code></li>`).join("")}</ul>`;
+}
+
+function openRecoveryDialog() {
+  if (recoveryPending || document.querySelector("dialog.recovery-dialog")) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "recovery-dialog";
+  dialog.setAttribute("aria-labelledby", "recovery-title");
+  const header = (title, closeLabel = "Close recovery") => `<div class="titlebar"><h2 id="recovery-title">${title}</h2>
+    <button type="button" data-recovery-close aria-label="${closeLabel}">×</button></div>`;
+  dialog.innerHTML = `${header("Restore local admin access")}
+    <p role="status">Checking the saved allowlist…</p>`;
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.addEventListener("cancel", (event) => {
+    if (recoveryPending) event.preventDefault();
+  });
+  dialog.showModal();
+  const close = () => dialog.close();
+  dialog.querySelector("[data-recovery-close]").addEventListener("click", close);
+  Promise.resolve()
+    .then(() => invoke("desktop_admin_recovery_preview"))
+    .then((preview) => {
+      if (!dialog.isConnected) return;
+      const current = preview.current || [];
+      const proposed = preview.proposed || [];
+      const reset = preview.reset || [];
+      const added = proposed.filter((entry) => !current.includes(entry));
+      const removedOnReset = current.filter((entry) => !reset.includes(entry));
+      dialog.innerHTML = `${header("Restore local admin access")}
+        <p>This launcher is blocking the local desktop from opening the console. Review the exact allowlist changes before restoring access.</p>
+        <div class="quit-choice">
+          <h3>Keep existing addresses</h3>
+          <p>${added.length
+            ? `Adds ${added.map((entry) => `<code>${escapeHtml(entry)}</code>`).join(", ")}.`
+            : "The loopback entries are already present."}</p>
+          <p class="note">Existing entries kept:</p>
+          ${recoveryList(current, "No existing entries.")}
+          <button type="button" class="primary" id="recovery-preserve" ${added.length ? "" : "disabled"}>Add loopback access</button>
+        </div>
+        <div class="quit-choice">
+          <h3>Reset to loopback only</h3>
+          <p>Replaces the whole allowlist with the default loopback entries.${
+            removedOnReset.length
+              ? ` Removes ${removedOnReset.map((entry) => `<code>${escapeHtml(entry)}</code>`).join(", ")}.`
+              : " No other entries would be removed."
+          }</p>
+          <p class="note">Resulting allowlist:</p>
+          ${recoveryList(reset, "No entries.")}
+          <label class="toggle"><input type="checkbox" id="recovery-reset-confirm" />
+            I understand this replaces the current allowlist</label>
+          <button type="button" class="danger" id="recovery-reset" disabled>Reset to loopback only</button>
+        </div>
+        <div id="recovery-feedback"></div>
+        <div class="actions"><button type="button" id="recovery-cancel">Cancel</button></div>`;
+      const feedback = dialog.querySelector("#recovery-feedback");
+      const buttons = () => dialog.querySelectorAll("button, input");
+      const closeButtons = dialog.querySelectorAll("[data-recovery-close]");
+      closeButtons.forEach((button) => button.addEventListener("click", close));
+      dialog.querySelector("#recovery-cancel").addEventListener("click", close);
+      const confirmReset = dialog.querySelector("#recovery-reset-confirm");
+      const resetButton = dialog.querySelector("#recovery-reset");
+      confirmReset.addEventListener("change", () => { resetButton.disabled = !confirmReset.checked; });
+      const restore = async (resetMode) => {
+        if (recoveryPending) return;
+        recoveryPending = true;
+        buttons().forEach((item) => { item.disabled = true; });
+        feedback.innerHTML = '<p role="status">Restoring local admin access and checking the result…</p>';
+        try {
+          const result = await invoke("desktop_recover_admin_access", { reset: resetMode });
+          recoveryPending = false;
+          if (!dialog.isConnected) return;
+          const addedEntries = result.addresses.filter((entry) => !result.previous.includes(entry));
+          const removedEntries = result.previous.filter((entry) => !result.addresses.includes(entry));
+          let summary = "Local admin access restored.";
+          if (result.mode === "reset") {
+            summary += ` Reset the allowlist to ${result.addresses.join(", ")}.`;
+            if (removedEntries.length) summary += ` Removed ${removedEntries.join(", ")}.`;
+          } else {
+            if (addedEntries.length) summary += ` Added ${addedEntries.join(", ")}.`;
+            if (removedEntries.length) summary += ` Removed ${removedEntries.join(", ")}.`;
+            if (!addedEntries.length && !removedEntries.length) summary += " The allowlist did not change.";
+          }
+          if (mode === "status") {
+            try { await refreshStatus(true); } catch { /* The dialog still reports the confirmed result. */ }
+          } else if (mode === "quit") {
+            try { await renderQuit(); } catch { /* Keep the confirmation visible. */ }
+          }
+          dialog.innerHTML = `${header("Local admin access restored")}
+            <p role="status" id="recovery-summary">${escapeHtml(summary)}</p>
+            <p>Open the console to continue. Its settings will reload from the updated allowlist.</p>
+            <div id="recovery-feedback"></div>
+            <div class="actions">
+              <button type="button" id="recovery-success-close">Close</button>
+              <button type="button" class="primary" id="recovery-open-console">Open console</button>
+            </div>`;
+          const closeSuccess = async () => {
+            close();
+            if (mode === "main") await prepareMain();
+          };
+          dialog.querySelector("[data-recovery-close]").addEventListener("click", closeSuccess);
+          dialog.querySelector("#recovery-success-close").addEventListener("click", closeSuccess);
+          dialog.querySelector("#recovery-open-console").addEventListener("click", async () => {
+            const successFeedback = dialog.querySelector("#recovery-feedback");
+            const openButtons = dialog.querySelectorAll("button");
+            openButtons.forEach((button) => { button.disabled = true; });
+            try {
+              if (mode === "main") {
+                close();
+                await prepareMain();
+              } else if (mode === "status") {
+                await refreshStatus(true);
+                await invoke("desktop_open_console");
+                close();
+              } else {
+                await invoke("desktop_prepare");
+                await invoke("desktop_open_console");
+                close();
+                await invoke("desktop_cancel_quit");
+              }
+            } catch (error) {
+              successFeedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+              openButtons.forEach((button) => { button.disabled = false; });
+            }
+          });
+        } catch (error) {
+          recoveryPending = false;
+          if (!dialog.isConnected) return;
+          buttons().forEach((item) => { item.disabled = false; });
+          if (!resetMode) {
+            const preserve = dialog.querySelector("#recovery-preserve");
+            if (preserve) preserve.disabled = !added.length;
+          } else {
+            const confirm = dialog.querySelector("#recovery-reset-confirm");
+            const reset = dialog.querySelector("#recovery-reset");
+            if (reset) reset.disabled = !confirm?.checked;
+          }
+          feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+        }
+      };
+      dialog.querySelector("#recovery-preserve").addEventListener("click", () => restore(false));
+      resetButton.addEventListener("click", () => restore(true));
+    })
+    .catch((error) => {
+      if (!dialog.isConnected) return;
+      dialog.innerHTML = `${header("Restore local admin access")}
+        <div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>
+        <div class="actions"><button type="button" id="recovery-cancel">Close</button></div>`;
+      dialog.querySelector("[data-recovery-close]").addEventListener("click", close);
+      dialog.querySelector("#recovery-cancel").addEventListener("click", close);
+    });
+}
+
 function renderMainNotice(state) {
   const service = state.phase === "service-mismatch";
   const pkg = state.phase === "package-mismatch";
@@ -245,17 +402,7 @@ function renderMainNotice(state) {
     ${logsBlock(state)}
   </section>`;
   const feedback = document.querySelector("#notice-feedback");
-  document.querySelector("#reset-admin-access")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      await invoke("desktop_reset_admin_access");
-      await prepareMain();
-    } catch (error) {
-      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
-      button.disabled = false;
-    }
-  });
+  document.querySelector("#reset-admin-access")?.addEventListener("click", openRecoveryDialog);
   bindServiceControls(state);
   document.querySelector("#retry").addEventListener("click", () => prepareMain());
   document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
@@ -415,14 +562,14 @@ function renderStatus(state) {
       button.disabled = false;
     }
   });
-  for (const [id, command] of [["restore-access", "desktop_reset_admin_access"], ["show-setup","desktop_show_setup"], ["start-user","desktop_prepare"]]) {
+  document.getElementById("restore-access")?.addEventListener("click", openRecoveryDialog);
+  for (const [id, command] of [["show-setup","desktop_show_setup"], ["start-user","desktop_prepare"]]) {
     document.getElementById(id)?.addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
       try {
         await invoke(command);
         await refreshStatus(true);
-        if (id === "restore-access") await invoke("desktop_open_console");
       } catch (error) {
         document.querySelector("#status-feedback").textContent = errorText(error);
       } finally { button.disabled = false; }
@@ -557,12 +704,7 @@ async function renderQuit(problem = "") {
   };
   document.querySelector("#quit-recheck")?.addEventListener("click", () => renderQuit(problem));
   document.querySelector("#quit-engine")?.addEventListener("click", () => runQuit("stop-desktop"));
-  document.querySelector("#quit-restore")?.addEventListener("click", async () => {
-    try {
-      await invoke("desktop_reset_admin_access");
-      await renderQuit(problem);
-    } catch (error) { await renderQuit(errorText(error)); }
-  });
+  document.querySelector("#quit-restore")?.addEventListener("click", openRecoveryDialog);
   document.querySelector("#manage-service")?.addEventListener("click", async () => {
     try {
       await invoke("desktop_open_status");

@@ -242,28 +242,140 @@ test("a detached desktop engine can be stopped without treating it as a service"
     });
 });
 
-test("status recheck is read-only and recovery is available from status and quit", async ({
+test("status recheck is read-only and recovery previews before adding loopback access", async ({
   page,
 }) => {
-  const calls = await desktop(page, () => ({
-    ...ready,
-    phase: "failed",
-    serviceMode: false,
-    serviceActions: [],
-    adminAccessBlocked: true,
-  }));
+  let blocked = true;
+  const calls = await desktop(page, (command) => {
+    if (command === "desktop_admin_recovery_preview")
+      return {
+        current: ["192.0.2.1/32"],
+        proposed: ["192.0.2.1/32", "127.0.0.1/32", "::1/128"],
+        reset: ["127.0.0.1/32", "::1/128"],
+      };
+    if (command === "desktop_recover_admin_access") {
+      blocked = false;
+      return {
+        mode: "preserve",
+        previous: ["192.0.2.1/32"],
+        addresses: ["192.0.2.1/32", "127.0.0.1/32", "::1/128"],
+      };
+    }
+    if (command === "desktop_open_console") return null;
+    return {
+      ...ready,
+      serviceMode: false,
+      serviceActions: [],
+      adminAccessBlocked: blocked,
+      ...(blocked ? { phase: "failed" } : {}),
+    };
+  });
   await page.goto("https://desktop.test/index.html?mode=status");
   await page.getByText("Recheck engine").click();
   await expect(page.getByText("Restore loopback admin access")).toBeVisible();
   await expect(page.getByText("Admin access blocked")).toBeVisible();
   await expect(page.getByText("Startup failed")).toHaveCount(0);
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
-  await page.goto("https://desktop.test/index.html?mode=quit");
-  await expect(page.getByText("Stop applications and quit")).toHaveCount(0);
+  const before = calls.length;
   await page.getByText("Restore loopback admin access").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Adds 127.0.0.1/32, ::1/128.");
+  await expect(dialog).toContainText("192.0.2.1/32");
+  await expect(
+    dialog.getByRole("button", { name: "Reset to loopback only" }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Add loopback access" }).click();
+  await expect(dialog.getByRole("status")).toContainText(
+    "Local admin access restored. Added 127.0.0.1/32, ::1/128.",
+  );
+  expect(calls.slice(before).map((c) => [c.command, c.args])).toEqual([
+    ["desktop_admin_recovery_preview", {}],
+    ["desktop_recover_admin_access", { reset: false }],
+    ["desktop_state", { refreshService: true }],
+  ]);
+  await expect(page.getByText("Admin access blocked")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Open console" }).click();
   await expect
-    .poll(() => calls.some((c) => c.command === "desktop_reset_admin_access"))
-    .toBe(true);
+    .poll(() => calls.at(-1))
+    .toEqual({ command: "desktop_open_console", args: {} });
+  await expect(dialog).toHaveCount(0);
+});
+
+test("full allowlist reset requires confirmation and quit opens a fresh console", async ({
+  page,
+}) => {
+  let blocked = true;
+  const calls = await desktop(page, (command, args) => {
+    if (command === "desktop_admin_recovery_preview")
+      return {
+        current: ["192.0.2.1/32", "198.51.100.7/32"],
+        proposed: [
+          "192.0.2.1/32",
+          "198.51.100.7/32",
+          "127.0.0.1/32",
+          "::1/128",
+        ],
+        reset: ["127.0.0.1/32", "::1/128"],
+      };
+    if (command === "desktop_recover_admin_access") {
+      blocked = false;
+      return {
+        mode: args.reset ? "reset" : "preserve",
+        previous: ["192.0.2.1/32", "198.51.100.7/32"],
+        addresses: ["127.0.0.1/32", "::1/128"],
+      };
+    }
+    if (
+      command === "desktop_prepare" ||
+      command === "desktop_open_console" ||
+      command === "desktop_cancel_quit"
+    )
+      return command === "desktop_prepare" ? ready : null;
+    if (command === "desktop_state")
+      return {
+        ...ready,
+        adminAccessBlocked: blocked,
+        ...(blocked
+          ? { phase: "failed", serviceMode: false, serviceActions: [] }
+          : {}),
+      };
+    return ready;
+  });
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await expect(page.getByText("Stop everything and quit")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Restore loopback admin access" })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Adds 127.0.0.1/32, ::1/128.");
+  await expect(dialog).toContainText("198.51.100.7/32");
+  const reset = dialog.getByRole("button", { name: "Reset to loopback only" });
+  await expect(reset).toBeDisabled();
+  await dialog
+    .getByLabel("I understand this replaces the current allowlist")
+    .check();
+  await expect(reset).toBeEnabled();
+  await reset.click();
+  await expect(dialog.getByRole("status")).toContainText(
+    "Local admin access restored. Reset the allowlist to 127.0.0.1/32, ::1/128. Removed 192.0.2.1/32, 198.51.100.7/32.",
+  );
+  expect(
+    calls.find((call) => call.command === "desktop_recover_admin_access")?.args,
+  ).toEqual({ reset: true });
+  await expect(
+    page.getByRole("button", { name: "Stop everything and quit" }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "Open console" }).click();
+  await expect
+    .poll(() =>
+      calls.slice(-3).map((call) => [call.command, call.args] as const),
+    )
+    .toEqual([
+      ["desktop_prepare", {}],
+      ["desktop_open_console", {}],
+      ["desktop_cancel_quit", {}],
+    ]);
+  await expect(dialog).toHaveCount(0);
 });
 
 test("failed shutdown stays unconfirmed after checking again", async ({

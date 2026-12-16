@@ -7,8 +7,9 @@ use neosco_launcher_desktop::downloads::{
 };
 use neosco_launcher_desktop::lifecycle::{
     control_service, enter_console, failed_state, inspect_engine, inspect_service, install_service,
-    open_in_browser, prepare_engine, quit_engine, reset_admin_access, DesktopPhase, EnginePaths,
-    EngineProcess, Host, Prepared, QuitChoice, ServiceAction,
+    open_in_browser, prepare_engine, preview_admin_recovery, quit_engine, recover_admin_access,
+    AdminRecoveryPreview, AdminRecoveryResult, DesktopPhase, EnginePaths, EngineProcess, Host,
+    Prepared, QuitChoice, ServiceAction,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
@@ -103,6 +104,22 @@ fn now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_secs())
         .unwrap_or_default()
+}
+
+fn recovery_discovery(inner: &mut Inner) -> Result<(Discovery, EnginePaths), String> {
+    if inner.busy {
+        return Err("Another desktop operation is in progress.".into());
+    }
+    let discovery = inner.discovery.clone().ok_or_else(|| {
+        "The launcher engine is not running. Check again, then retry.".to_string()
+    })?;
+    let paths = inner.paths.clone().ok_or("Desktop paths unavailable.")?;
+    if inner.host.read_discovery(&paths.runtime_path)?.as_ref() != Some(&discovery)
+        || !inner.host.admin_blocked(&discovery)?
+    {
+        return Err("Engine or access changed. Check status again.".into());
+    }
+    Ok((discovery, paths))
 }
 
 impl Controller {
@@ -414,24 +431,22 @@ impl Controller {
         Ok(Self::build_view(&inner, false))
     }
 
-    fn reset_admin_access(&self) -> Result<(), String> {
+    fn admin_recovery_preview(&self) -> Result<AdminRecoveryPreview, String> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        if inner.busy {
-            return Err("Another desktop operation is in progress.".into());
-        }
-        let discovery = inner.discovery.clone().ok_or_else(|| {
-            "The launcher engine is not running. Check again, then retry.".to_string()
-        })?;
-        let paths = inner.paths.clone().ok_or("Desktop paths unavailable.")?;
-        if inner.host.read_discovery(&paths.runtime_path)?.as_ref() != Some(&discovery)
-            || !inner.host.admin_blocked(&discovery)?
-        {
-            return Err("Engine or access changed. Check status again.".into());
-        }
-        reset_admin_access(&mut inner.host, &discovery)
+        let (discovery, _) = recovery_discovery(&mut inner)?;
+        preview_admin_recovery(&mut inner.host, &discovery)
+    }
+
+    fn recover_admin_access(&self, reset: bool) -> Result<AdminRecoveryResult, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        let (discovery, _) = recovery_discovery(&mut inner)?;
+        recover_admin_access(&mut inner.host, &discovery, reset)
     }
 
     fn enter_console_url(&self) -> Result<String, String> {
@@ -891,9 +906,22 @@ fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn desktop_reset_admin_access(controller: State<'_, Shared>) -> Result<(), String> {
+async fn desktop_admin_recovery_preview(
+    controller: State<'_, Shared>,
+) -> Result<AdminRecoveryPreview, String> {
     let shared: Shared = Arc::clone(controller.inner());
-    tauri::async_runtime::spawn_blocking(move || shared.reset_admin_access())
+    tauri::async_runtime::spawn_blocking(move || shared.admin_recovery_preview())
+        .await
+        .map_err(|err| format!("Admin allowlist recovery preview failed: {err}"))?
+}
+
+#[tauri::command]
+async fn desktop_recover_admin_access(
+    controller: State<'_, Shared>,
+    reset: bool,
+) -> Result<AdminRecoveryResult, String> {
+    let shared: Shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.recover_admin_access(reset))
         .await
         .map_err(|err| format!("Admin allowlist recovery failed: {err}"))?
 }
@@ -1172,7 +1200,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop_prepare,
-            desktop_reset_admin_access,
+            desktop_admin_recovery_preview,
+            desktop_recover_admin_access,
             desktop_state,
             desktop_control_service,
             desktop_show_setup,

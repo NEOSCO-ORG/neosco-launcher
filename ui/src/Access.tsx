@@ -176,7 +176,7 @@ export function Access(props: Props) {
             <div className="env" key={u.username}>
               <UserRound size={18} />
               <div>
-                <h3>{u.username}</h3>
+                <h2 className="row-title">{u.username}</h2>
                 <small>
                   {u.disabled
                     ? "Disabled"

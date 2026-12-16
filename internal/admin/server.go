@@ -189,6 +189,8 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 	s.handleAPI("GET "+api+"access/allowlist", s.global(s.adminAccess))
 	s.handleAPI("POST "+api+"access/allowlist", s.global(s.adminAccess))
 	s.handleAPI("POST "+api+"access/allowlist/reset", s.resetAdminAccess)
+	s.handleAPI("GET "+api+"access/allowlist/recovery", s.previewAdminRecovery)
+	s.handleAPI("POST "+api+"access/allowlist/recovery", s.recoverAdminAccess)
 	s.handleAPI("GET "+api+"updates", s.global(s.updates))
 	s.handleAPI("POST "+api+"updates/configure", s.global(s.configureUpdates))
 	s.handleAPI("POST "+api+"updates/check", s.global(s.checkUpdates))
@@ -218,17 +220,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	health := r.Method == http.MethodGet && (path == Base+"livez" || path == Base+"readyz")
 	// Health checks must stay reachable even when the admin allowlist is
 	// misconfigured; the desktop and update watchdog use readyz.
-	localReset := r.Method == http.MethodPost && path == api+"access/allowlist/reset" && address.IsLoopback()
-	if localReset {
-		s.mu.Lock()
-		token := s.localToken
-		s.mu.Unlock()
-		if token == "" || !same(r.Header.Get("X-Neosco-Local-Token"), token) {
+	localRecovery := address.IsLoopback() &&
+		((r.Method == http.MethodPost && (path == api+"access/allowlist/reset" || path == api+"access/allowlist/recovery")) ||
+			(r.Method == http.MethodGet && path == api+"access/allowlist/recovery"))
+	if localRecovery {
+		if !s.localCredentialValid(r) {
 			fail(w, 401, "credential", "Use the local launcher credential.")
 			return
 		}
 	}
-	allowed := health || localReset
+	allowed := health || localRecovery
 	if !allowed {
 		allowed = false
 		if err == nil {

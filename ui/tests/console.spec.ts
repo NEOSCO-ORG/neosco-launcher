@@ -443,9 +443,53 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Return to available policies" })
         .click();
       await expect(page.getByLabel("Policy scope")).toHaveValue("");
+      await page.goto(url + "secops/rules?scope=Integration-Lab%2Fservice");
+      await expect(
+        page.getByRole("heading", { name: "Policy link is invalid" }),
+      ).toBeVisible();
+      await expect(page.getByLabel("Policy scope")).toHaveCount(0);
+      expect(new URL(page.url()).searchParams.get("scope")).toBe(
+        "Integration-Lab/service",
+      );
+      await page.getByRole("button", { name: "Open Global policy" }).click();
+      await expect(page.getByLabel("Policy scope")).toHaveValue("");
+      expect(new URL(page.url()).search).toBe("");
+      await page.goto(url + "secops/rules?scope=integration-lab%2FBad-Key");
+      await expect(
+        page.getByRole("heading", { name: "Policy link is invalid" }),
+      ).toBeVisible();
+      await expect(page.getByLabel("Policy scope")).toHaveCount(0);
+      expect(new URL(page.url()).searchParams.get("scope")).toBe(
+        "integration-lab/Bad-Key",
+      );
+      await page
+        .getByRole("button", { name: "Open Integration Lab policy" })
+        .click();
+      await expect(page.getByLabel("Policy scope")).toHaveValue(
+        "integration-lab",
+      );
+      await expect(page.getByLabel("Application scope")).toHaveValue("");
+      await page.goto(url + "installation?launcher=Bad-Key");
+      await expect(
+        page.getByRole("heading", { name: "Launcher link is invalid" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Installation" }),
+      ).toHaveCount(0);
+      expect(new URL(page.url()).searchParams.get("launcher")).toBe("Bad-Key");
+      await page
+        .getByRole("button", { name: "Continue with local launcher" })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "Installation" }),
+      ).toBeVisible();
+      expect(new URL(page.url()).search).toBe("");
       await page
         .getByRole("button", { name: "Environments", exact: true })
         .click();
+      await expect(
+        page.getByRole("heading", { name: "Integration Lab", level: 2 }),
+      ).toBeVisible();
       await page.getByRole("button", { name: "New environment" }).click();
       await page
         .getByRole("dialog")
@@ -1762,7 +1806,7 @@ test("embedded console runs offline, protects setup and persists the environment
       ])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
       await page
-        .getByRole("link", { name: "Manage service in Integration Lab" })
+        .getByRole("link", { name: /Manage service.* in Integration Lab/ })
         .click();
       await expect(page).toHaveURL(
         /environments\/integration-lab\/apps\/service$/,
@@ -1780,7 +1824,7 @@ test("embedded console runs offline, protects setup and persists the environment
           .getByRole("combobox", { name: "Go to section" })
           .getByRole("option", { name: "Users" }),
       ).toHaveCount(0);
-      await page.getByRole("button", { name: "Search workspace" }).click();
+      await page.getByRole("button", { name: /^Search/ }).click();
       await page
         .getByRole("combobox", {
           name: "Find a section, environment or application",
@@ -2021,7 +2065,7 @@ test("a local editor accepts the desktop folder choice and removes controls when
     await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "All environments" }).click();
     const portal = page.getByRole("link", {
-      name: "Manage portal in Training",
+      name: /Manage portal.* in Training/,
     });
     await expect(portal).toContainText("Running");
     await portal.click();

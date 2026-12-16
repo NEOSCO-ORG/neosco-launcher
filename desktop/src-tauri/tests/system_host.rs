@@ -99,12 +99,33 @@ fn readyz_login_and_control_endpoints() {
     assert!(request.contains(&format!("Origin: http://{address}")));
     assert!(request.ends_with("{}"));
 
-    let (address, received) = serve_once("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
-    client.reset_admin_access(&discovery(address)).unwrap();
+    let (address, received) = serve_once(
+        "HTTP/1.1 200 OK\r\nContent-Length: 112\r\nContent-Type: application/json\r\n\r\n{\"current\":[\"192.0.2.1/32\"],\"proposed\":[\"192.0.2.1/32\",\"127.0.0.1/32\"],\"reset\":[\"127.0.0.1/32\"]}",
+    );
+    let preview = client.preview_admin_recovery(&discovery(address)).unwrap();
+    assert_eq!(
+        preview.proposed,
+        vec!["192.0.2.1/32".to_string(), "127.0.0.1/32".to_string()]
+    );
     let request = received.recv().unwrap();
-    assert!(request.starts_with("POST /neosco-launcher/api/v1/access/allowlist/reset HTTP/1.1\r\n"));
+    assert!(
+        request.starts_with("GET /neosco-launcher/api/v1/access/allowlist/recovery HTTP/1.1\r\n")
+    );
     assert!(request.contains("X-Neosco-Local-Token: local-secret\r\n"));
-    assert!(request.ends_with("{}"));
+
+    let (address, received) = serve_once(
+        "HTTP/1.1 200 OK\r\nContent-Length: 101\r\nContent-Type: application/json\r\n\r\n{\"mode\":\"preserve\",\"previous\":[\"192.0.2.1/32\"],\"addresses\":[\"192.0.2.1/32\",\"127.0.0.1/32\"]}",
+    );
+    let recovered = client
+        .recover_admin_access(&discovery(address), false)
+        .unwrap();
+    assert_eq!(recovered.mode, "preserve");
+    let request = received.recv().unwrap();
+    assert!(
+        request.starts_with("POST /neosco-launcher/api/v1/access/allowlist/recovery HTTP/1.1\r\n")
+    );
+    assert!(request.contains("X-Neosco-Local-Token: local-secret\r\n"));
+    assert!(request.ends_with("{\"reset\":false}"));
 
     let (address, received) = serve_once(
         "HTTP/1.1 200 OK\r\nContent-Length: 25\r\nContent-Type: application/json\r\n\r\n{\"stopped\":2,\"failed\":0}",

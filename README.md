@@ -59,8 +59,11 @@ the current view: `/neosco-launcher/environments`,
 `/neosco-launcher/environments/{key}/databases` or `/sources`, and section paths
 such as `/neosco-launcher/secops/{rules|pages|analytics|live|bans}` with an
 optional `?scope=environment/application`. Remote linked-launcher context is
-kept in `?launcher={key}`. The engine serves the console entry point for these
-paths and returns 404 for unknown API and asset paths.
+kept in `?launcher={key}`. Malformed `scope` or `launcher` values are treated
+as invalid links: the console explains the problem and offers explicit choices
+instead of silently widening the policy scope or switching to the local
+launcher. The engine serves the console entry point for these paths and
+returns 404 for unknown API and asset paths.
 
 Signed-in console tabs subscribe to the authenticated SSE stream at
 `GET /neosco-launcher/api/v1/events`. Successful mutations from any tab, CLI,
@@ -109,8 +112,10 @@ with no privilege escalation, captures engine stdout/stderr in
 `logs/desktop-engine.log`, and persists the engine and shell logs under the
 private data directory. If startup fails, the window shows the error, the log
 paths and the recent engine log output, with a button to open the log folder.
-The shell marks the engine it starts as desktop managed so the engine's own
-update action refuses to overwrite the desktop package sidecar.
+Known configuration failures such as an out-of-range `NEOSCO_ADMIN_PORT` are
+translated into an actionable message with the allowed range near the retry
+action. The shell marks the engine it starts as desktop managed so the engine's
+own update action refuses to overwrite the desktop package sidecar.
 
 The shell compares the running engine's `/readyz` build identity with the
 bundled engine's `version` output. For a mismatched user-mode engine it asks
@@ -1291,17 +1296,26 @@ current list before Host and Origin validation; removing the address currently
 in use locks that client out immediately. Changes are audited as
 `access.configure`.
 
-If you lock yourself out, restore loopback access without editing the database:
-use **Restore loopback admin access** in the desktop error view, or run the
-local-credential command while the engine is running or stopped:
+If you lock yourself out, restore access without editing the database:
+use **Restore loopback admin access** in the desktop error view, status or
+quit window. The desktop previews the current entries and offers two choices:
+**Add loopback access** keeps existing valid entries and adds the missing
+`127.0.0.1/32` and `::1/128` entries, while **Reset to loopback only** replaces
+the whole allowlist and requires a confirmation checkbox. After restoring, the
+desktop reports the added and removed entries and opens a fresh console
+session. The local recovery API is `GET`/`POST
+/neosco-launcher/api/v1/access/allowlist/recovery` with the discovery
+credential; the POST body `{"reset":false}` preserves existing entries and
+`{"reset":true}` performs the full reset. For an offline or terminal recovery,
+run:
 
 ```sh
 ./bin/neosco-launcher reset-admin-allowlist --data-dir ./data
 ```
 
-The command resets the allowlist to `127.0.0.1/32` and `::1/128` and records
-the change. `GET /neosco-launcher/livez` and `/neosco-launcher/readyz` ignore
-the allowlist so the desktop shell and health checks can still see a healthy
+The CLI resets the allowlist to `127.0.0.1/32` and `::1/128` and records the
+change. `GET /neosco-launcher/livez` and `/neosco-launcher/readyz` ignore the
+allowlist so the desktop shell and health checks can still see a healthy
 engine that is otherwise locked out.
 
 ### Open a local browser sign-in link

@@ -2,8 +2,10 @@ package state
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +50,30 @@ func TestAdminAllowlist(t *testing.T) {
 	events, err := s.Audit()
 	if err != nil || len(events) == 0 || events[0].Action != "access.configure" || events[0].Target != "admin-allowlist" {
 		t.Fatal("allowlist audit", events, err)
+	}
+}
+
+func TestAddDefaultAdminAllowlistPreservesOtherEntries(t *testing.T) {
+	merged, err := AddDefaultAdminAllowlist([]string{"192.0.2.5", "::1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "192.0.2.5/32 ::1/128 127.0.0.1/32"
+	if joined := strings.Join(merged, " "); joined != want {
+		t.Fatalf("merged allowlist = %q, want %q", joined, want)
+	}
+	if _, err = AddDefaultAdminAllowlist(nil); !errors.Is(err, ErrInvalid) {
+		t.Fatal("empty existing allowlist accepted")
+	}
+	if _, err = AddDefaultAdminAllowlist([]string{"bad"}); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid existing allowlist accepted")
+	}
+	full := make([]string, 63)
+	for i := range full {
+		full[i] = fmt.Sprintf("10.0.%d.%d/32", i/200, i%200+1)
+	}
+	full = append(full, "127.0.0.1/32")
+	if _, err = AddDefaultAdminAllowlist(full); !errors.Is(err, ErrInvalid) {
+		t.Fatal("full allowlist accepted an extra loopback entry")
 	}
 }

@@ -3,8 +3,8 @@ use crate::http;
 #[cfg(any(target_os = "macos", test))]
 use crate::lifecycle::ServiceAction;
 use crate::lifecycle::{
-    tail_file, ApiFailure, EnginePaths, EngineProcess, Host, LaunchSpec, LoginLink, ReadyInfo,
-    StopSummary,
+    tail_file, AdminRecoveryPreview, AdminRecoveryResult, ApiFailure, EnginePaths, EngineProcess,
+    Host, LaunchSpec, LoginLink, ReadyInfo, StopSummary,
 };
 use serde::Deserialize;
 use std::env;
@@ -281,24 +281,61 @@ impl Host for SystemHost {
         })
     }
 
-    fn reset_admin_access(&mut self, discovery: &Discovery) -> Result<(), String> {
-        let url = endpoint(discovery, "api/v1/access/allowlist/reset")?;
+    fn preview_admin_recovery(
+        &mut self,
+        discovery: &Discovery,
+    ) -> Result<AdminRecoveryPreview, String> {
+        let url = endpoint(discovery, "api/v1/access/allowlist/recovery")?;
         let token = local_token(discovery)?;
         let origin = origin(discovery)?;
         let response = http::request(
             &url,
-            "POST",
+            "GET",
             &[("X-Neosco-Local-Token", token), ("Origin", origin)],
-            Some("{}"),
+            None,
             self.timeouts.http,
         )?;
-        if !matches!(response.status, 200 | 204) {
+        if response.status != 200 {
             return Err(json_message(
                 &response.body,
-                &format!("allowlist reset returned status {}", response.status),
+                &format!(
+                    "admin access recovery preview returned status {}",
+                    response.status
+                ),
             ));
         }
-        Ok(())
+        serde_json::from_slice(&response.body)
+            .map_err(|_| "invalid admin access recovery preview".to_string())
+    }
+
+    fn recover_admin_access(
+        &mut self,
+        discovery: &Discovery,
+        reset: bool,
+    ) -> Result<AdminRecoveryResult, String> {
+        let url = endpoint(discovery, "api/v1/access/allowlist/recovery")?;
+        let token = local_token(discovery)?;
+        let origin = origin(discovery)?;
+        let body = if reset {
+            "{\"reset\":true}"
+        } else {
+            "{\"reset\":false}"
+        };
+        let response = http::request(
+            &url,
+            "POST",
+            &[("X-Neosco-Local-Token", token), ("Origin", origin)],
+            Some(body),
+            self.timeouts.http,
+        )?;
+        if response.status != 200 {
+            return Err(json_message(
+                &response.body,
+                &format!("admin access recovery returned status {}", response.status),
+            ));
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| "invalid admin access recovery result".to_string())
     }
 
     fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String> {

@@ -1037,13 +1037,27 @@ The console sends `keepAccess: true` on save. An HTTP 409 `lockout` leaves the
 list unchanged and offers to add that address or explicitly disconnect.
 API clients omitting the flag retain their existing behavior.
 
-Allowlist lockout is recoverable without editing state: loopback-only
+Allowlist lockout is recoverable without editing state. Loopback-only
 `POST api/v1/access/allowlist/reset` requires the owner-only discovery
 credential, restores `127.0.0.1/32 ::1/128`, and the CLI
 `reset-admin-allowlist --data-dir DIR` uses that endpoint when the engine is
-running or opens state offline after the engine stops. The desktop error view
-offers the same loopback recovery when its local login receives an
-allowlist 403 and preserves the healthy engine instead of restarting it.
+running or opens state offline after the engine stops.
+
+The desktop recovery flow uses local-credential
+`GET`/`POST api/v1/access/allowlist/recovery`. GET returns `current`, the
+safe `proposed` merge of existing valid entries plus missing loopback entries,
+and the loopback-only `reset` list. POST accepts `{"reset":false}` to apply
+the merge or `{"reset":true}` to replace the list, returning `mode`,
+`previous` and `addresses`. The desktop error, status and quit views preview
+the exact entries before acting: adding loopback preserves existing addresses,
+while a full reset requires an explicit confirmation checkbox. A successful
+recovery reports what changed, refreshes the desktop state and opens a fresh
+console session so the console does not retain a denied screen or stale
+“Allowlist saved” state. The console clears its saved confirmation whenever
+the allowlist query changes externally. Tests cover state merging, preview and
+both recovery modes, local credential and input validation, the desktop
+preview/confirmation flow and fresh-console navigation.
+
 `GET /neosco-launcher/livez` and `/readyz` bypass the allowlist so health
 checks and the desktop readiness probe cannot restart a locked-out engine.
 Tests cover the reset API credential, offline and running-engine CLI paths,
@@ -1245,10 +1259,12 @@ package-managed mismatches are non-destructive: the engine is left running and
 the UI shows an upgrade notice. `publicAddress` and fallback detection show the
 actual public listener address for the engine session. Startup failure exposes
 the desktop log, launcher log and recent engine output; data-directory lock
-contention detected in engine output is reported as an actionable message
-instead of a generic exit or timeout. When local login is blocked by the admin
-IP allowlist, the desktop preserves the healthy engine and offers **Restore
-loopback admin access** using the local discovery credential.
+contention and known configuration errors such as an out-of-range
+`NEOSCO_ADMIN_PORT` (with the allowed range) or invalid port-range settings are
+reported as actionable messages instead of a generic exit or timeout. When
+local login is blocked by the admin IP allowlist, the desktop preserves the
+healthy engine and offers reviewed **Restore loopback admin access** using the
+local discovery credential.
 
 Tauri window handlers implement close-to-tray when tray initialization
 succeeds. Linux tray library panics are caught so a missing appindicator
@@ -1402,9 +1418,20 @@ sections, `/environments/{key}` application views, nested `/databases` and
 `?scope=environment/application`. Remote linked-launcher context is stored in
 `?launcher={key}`. Browser back/forward, refresh and desktop/webview reloads
 preserve the selected section, environment, nested application view, SecOps tab
-and scope, and remote launcher. The admin server serves the SPA entry point for
-known console routes and returns 404 for unknown API, asset, login, health and
-metric paths; tests cover fallback, reserved paths and browser reloads.
+and scope, and remote launcher. Malformed `scope` or `launcher` query values
+are retained as unavailable destinations rather than cleaned into a broader
+policy or the local launcher; the unavailable view explains the invalid link
+and requires an explicit choice of Global policy, an environment policy, or
+the local launcher. The admin server serves the SPA entry point for known
+console routes and returns 404 for unknown API, asset, login, health and
+metric paths; tests cover fallback, reserved paths, browser reloads and
+malformed saved links.
+
+Console accessibility uses visible label text in accessible names for workspace
+search, environment breadcrumbs, app-directory toggles and app links. Environment
+and user cards use level-two headings under the page heading, and unavailable
+destinations have a level-one heading. An axe-core WCAG 2/2.1 A/AA and
+best-practice scan of the console routes has no reported violations.
 
 The policy editor groups overrides by purpose. The engine supplies selectable
 country codes from the policy validator even before network data is available.

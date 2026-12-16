@@ -135,6 +135,8 @@ function AdminAccess({ session }: { session: Session }) {
     queryKey: ["admin-access"],
     queryFn: () => api<Allowlist>("access/allowlist"),
   });
+  const [savedAddresses, setSavedAddresses] = useState("");
+  const currentAddresses = view.data?.addresses.join("\n") ?? "";
   const save = useMutation({
     mutationFn: ({
       addresses,
@@ -148,8 +150,11 @@ function AdminAccess({ session }: { session: Session }) {
         { addresses, keepAccess: disconnect ? undefined : true },
         session.csrf,
       ),
+    onMutate: () => setSavedAddresses(""),
+    onError: () => setSavedAddresses(""),
     onSuccess: async () => {
-      await view.refetch();
+      const next = await view.refetch();
+      setSavedAddresses(next.data?.addresses.join("\n") ?? "");
     },
   });
   const locked =
@@ -171,7 +176,7 @@ function AdminAccess({ session }: { session: Session }) {
       <Feedback error={view.error ?? save.error} />
       {view.data && (
         <form
-          key={view.data.addresses.join("\n")}
+          key={currentAddresses}
           onSubmit={(e) => {
             e.preventDefault();
             const text = String(
@@ -191,10 +196,13 @@ function AdminAccess({ session }: { session: Session }) {
             Allowed admin addresses
             <NetworkList
               name="addresses"
-              onChange={() => save.reset()}
+              onChange={() => {
+                save.reset();
+                setSavedAddresses("");
+              }}
               rows={4}
               required
-              defaultValue={view.data.addresses.join("\n")}
+              defaultValue={currentAddresses}
             />
           </label>
           <p className="hint">
@@ -237,7 +245,11 @@ function AdminAccess({ session }: { session: Session }) {
           >
             {locked ? "Save and disconnect" : "Save allowlist"}
           </button>
-          {save.isSuccess && <small role="status">Allowlist saved</small>}
+          {save.isSuccess &&
+            savedAddresses === currentAddresses &&
+            savedAddresses !== "" && (
+              <small role="status">Allowlist saved</small>
+            )}
         </form>
       )}
     </section>

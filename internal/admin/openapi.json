@@ -1003,6 +1003,150 @@
         "operationId": "resetAdminAllowlist"
       }
     },
+    "/access/allowlist/recovery": {
+      "get": {
+        "summary": "Preview local admin allowlist recovery using the local discovery credential",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-Neosco-Local-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Owner-only credential from runtime discovery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current allowlist, preserve-existing merge, and full loopback reset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "current",
+                    "proposed",
+                    "reset"
+                  ],
+                  "properties": {
+                    "current": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "proposed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "previewAdminAllowlistRecovery"
+      },
+      "post": {
+        "summary": "Restore local admin access using the local discovery credential",
+        "description": "By default adds loopback entries while preserving existing valid entries. Set reset to true to replace the complete allowlist with the default loopback entries.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-Neosco-Local-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Owner-only credential from runtime discovery"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reset": {
+                    "type": "boolean",
+                    "description": "Replace the entire allowlist with the default loopback entries."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Allowlist restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "mode",
+                    "previous",
+                    "addresses"
+                  ],
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "preserve",
+                        "reset"
+                      ]
+                    },
+                    "previous": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "addresses": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "operationId": "recoverAdminAllowlist"
+      }
+    },
     "/updates": {
       "get": {
         "summary": "Read launcher update configuration, last check and apply status as a global administrator",

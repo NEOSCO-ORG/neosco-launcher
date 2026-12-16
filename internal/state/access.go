@@ -12,6 +12,32 @@ func DefaultAdminAllowlist() []string {
 	return []string{"127.0.0.1/32", "::1/128"}
 }
 
+// AddDefaultAdminAllowlist adds the default loopback entries to a valid
+// allowlist without removing existing entries. It returns the normalized list.
+func AddDefaultAdminAllowlist(entries []string) ([]string, error) {
+	raw, err := normalizeAllowlist(entries)
+	if err != nil {
+		return nil, err
+	}
+	merged := strings.Fields(raw)
+	for _, fallback := range DefaultAdminAllowlist() {
+		found := false
+		for _, entry := range merged {
+			if entry == fallback {
+				found = true
+				break
+			}
+		}
+		if !found {
+			merged = append(merged, fallback)
+		}
+	}
+	if len(merged) > 64 {
+		return nil, ErrInvalid
+	}
+	return merged, nil
+}
+
 func normalizeAllowlist(entries []string) (string, error) {
 	if len(entries) == 0 || len(entries) > 64 {
 		return "", ErrInvalid

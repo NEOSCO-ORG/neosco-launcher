@@ -15,7 +15,13 @@ export function AppDirectory({ env }: { env: Environment }) {
         aria-expanded={expanded}
         aria-controls={"children-" + env.key}
         aria-label={
-          (expanded ? "Collapse" : "Expand") + " app list for " + env.name
+          (expanded ? "Collapse" : "Expand") +
+          " " +
+          count +
+          " " +
+          (count === 1 ? "app" : "apps") +
+          " for " +
+          env.name
         }
         onClick={() => setExpanded(!expanded)}
       >
@@ -37,7 +43,9 @@ export function AppDirectory({ env }: { env: Environment }) {
                 href={routeURL(target)}
                 aria-label={
                   "Manage " +
-                  (displayName ? displayName + " (" + key + ")" : key) +
+                  (displayName || key) +
+                  (status ? " · " + status : "") +
+                  (displayName && displayName !== key ? " " + key : "") +
                   " in " +
                   env.name
                 }

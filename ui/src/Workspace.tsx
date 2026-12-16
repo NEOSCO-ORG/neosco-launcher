@@ -484,6 +484,19 @@ export function Workspace({ session }: { session: Session }) {
   const current = data?.environments.find((e) => e.key === selected);
   const role = session.roles[selected];
   const admin = session.global || role === "admin";
+  const invalidScope = route.invalidScope === true;
+  const invalidLauncher = route.invalidLauncher === true;
+  const editableEnvs =
+    data?.environments.filter(
+      (env) => session.global || session.roles[env.key] === "admin",
+    ) ?? [];
+  const openPolicyScope = (environment: string) =>
+    navigateRoute({
+      section: route.section,
+      sub: route.section === "SecOps" ? route.sub || "rules" : "",
+      scopeEnv: environment,
+      scopeApp: "",
+    });
   const unavailable =
     route.unavailable ||
     tab !== route.section ||
@@ -574,7 +587,7 @@ export function Workspace({ session }: { session: Session }) {
             {current ? (
               <>
                 <button
-                  aria-label="Environment directory"
+                  aria-label="Environments directory"
                   className="crumb"
                   onClick={() => select("")}
                 >
@@ -689,13 +702,81 @@ export function Workspace({ session }: { session: Session }) {
             !error &&
             (unavailable ? (
               <section className="empty">
-                <h2>Destination unavailable</h2>
-                <p>
-                  This link is unavailable for your account or no longer exists.
-                </p>
-                <button onClick={() => setTab("Environments")}>
-                  Return to environments
-                </button>
+                {invalidScope || invalidLauncher ? (
+                  <>
+                    <h1>
+                      {invalidScope && invalidLauncher
+                        ? "Link is invalid"
+                        : invalidScope
+                          ? "Policy link is invalid"
+                          : "Launcher link is invalid"}
+                    </h1>
+                    <p>
+                      {invalidScope && invalidLauncher
+                        ? "The launcher and policy scope in this link are not valid. No policy or remote launcher was selected."
+                        : invalidScope
+                          ? "The policy scope in this link is not valid. No policy was loaded or changed. Choose where to go next."
+                          : "The launcher in this link is not valid. No remote launcher was selected. Choose where to go next."}
+                    </p>
+                    <div className="actions">
+                      {invalidScope && route.section === "SecOps" && (
+                        <>
+                          {session.global && (
+                            <button
+                              className="primary"
+                              onClick={() => openPolicyScope("")}
+                            >
+                              Open Global policy
+                            </button>
+                          )}
+                          {editableEnvs.map((env, index) => (
+                            <button
+                              key={env.key}
+                              className={
+                                !session.global && index === 0 ? "primary" : ""
+                              }
+                              onClick={() => openPolicyScope(env.key)}
+                            >
+                              Open {env.name} policy
+                            </button>
+                          ))}
+                        </>
+                      )}
+                      {invalidScope &&
+                        route.section === "Shared secrets" &&
+                        session.global && (
+                          <button
+                            className="primary"
+                            onClick={() => openPolicyScope("")}
+                          >
+                            Open shared secrets
+                          </button>
+                        )}
+                      {invalidLauncher && (
+                        <button
+                          className={invalidScope ? "" : "primary"}
+                          onClick={() => changeLauncher("")}
+                        >
+                          Continue with local launcher
+                        </button>
+                      )}
+                      <button onClick={() => setTab("Environments")}>
+                        Return to environments
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <h1>Destination unavailable</h1>
+                    <p>
+                      This link is unavailable for your account or no longer
+                      exists.
+                    </p>
+                    <button onClick={() => setTab("Environments")}>
+                      Return to environments
+                    </button>
+                  </>
+                )}
               </section>
             ) : current ? (
               <Applications
@@ -821,7 +902,7 @@ export function Workspace({ session }: { session: Session }) {
                               <Layers3 size={17} />
                             </div>
                             <div>
-                              <h3>{e.name}</h3>
+                              <h2 className="row-title">{e.name}</h2>
                               <code>{e.key}</code>
                               {e.paused && <small> · Stopped</small>}
                               {e.stableOnly && <small> · Stable only</small>}

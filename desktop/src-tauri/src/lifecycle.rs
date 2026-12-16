@@ -196,6 +196,22 @@ pub struct StopSummary {
     pub failed: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminRecoveryPreview {
+    pub current: Vec<String>,
+    pub proposed: Vec<String>,
+    pub reset: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminRecoveryResult {
+    pub mode: String,
+    pub previous: Vec<String>,
+    pub addresses: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApiFailure {
     pub status: Option<u16>,
@@ -233,7 +249,15 @@ pub trait Host {
     fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String>;
     fn admin_blocked(&mut self, discovery: &Discovery) -> Result<bool, String>;
     fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure>;
-    fn reset_admin_access(&mut self, discovery: &Discovery) -> Result<(), String>;
+    fn preview_admin_recovery(
+        &mut self,
+        discovery: &Discovery,
+    ) -> Result<AdminRecoveryPreview, String>;
+    fn recover_admin_access(
+        &mut self,
+        discovery: &Discovery,
+        reset: bool,
+    ) -> Result<AdminRecoveryResult, String>;
     fn stop_apps(&mut self, discovery: &Discovery) -> Result<StopSummary, String>;
     fn stop_engine(&mut self, discovery: &Discovery) -> Result<(), String>;
     fn wait_unavailable(
@@ -358,8 +382,19 @@ fn connect_login(host: &mut dyn Host, discovery: &Discovery, state: &mut Prepare
     }
 }
 
-pub fn reset_admin_access(host: &mut dyn Host, discovery: &Discovery) -> Result<(), String> {
-    host.reset_admin_access(discovery)
+pub fn preview_admin_recovery(
+    host: &mut dyn Host,
+    discovery: &Discovery,
+) -> Result<AdminRecoveryPreview, String> {
+    host.preview_admin_recovery(discovery)
+}
+
+pub fn recover_admin_access(
+    host: &mut dyn Host,
+    discovery: &Discovery,
+    reset: bool,
+) -> Result<AdminRecoveryResult, String> {
+    host.recover_admin_access(discovery, reset)
 }
 
 fn data_directory_locked(tail: &str) -> bool {
@@ -371,10 +406,48 @@ fn lock_contention_message() -> String {
     "Another launcher process is already using this data directory. Stop that process or wait for it to exit, then check again.".into()
 }
 
+fn admin_port_error(tail: &str) -> Option<String> {
+    const MARKER: &str = "NEOSCO_ADMIN_PORT must be within ";
+    let start = tail.find(MARKER)? + MARKER.len();
+    let rest = &tail[start..];
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '–' || c == '-'))
+        .unwrap_or(rest.len());
+    let range = &rest[..end];
+    if range.is_empty() || !range.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!(
+        "The configured admin port is outside the allowed range. Set NEOSCO_ADMIN_PORT to a value from {range}, then check again."
+    ))
+}
+
+fn port_range_error(tail: &str) -> Option<String> {
+    if tail.contains("launcher port range must be within 1024–65535")
+        || tail.contains("launcher port range must be within 1024-65535")
+    {
+        return Some(
+            "The configured port range is invalid. Choose a range within 1024–65535 that fits at least two full blocks, then check again.".into(),
+        );
+    }
+    for name in ["NEOSCO_PORT_START", "NEOSCO_PORT_END", "NEOSCO_BLOCK_SIZE"] {
+        if tail.contains(&format!("invalid {name}")) {
+            return Some(format!(
+                "The configured {name} value is invalid. Check the port range settings, then check again."
+            ));
+        }
+    }
+    None
+}
+
 fn startup_failure_message(host: &dyn Host, paths: &EnginePaths, fallback: String) -> String {
     let tail = host.tail_log(&paths.engine_log, 6000);
     if data_directory_locked(&tail) {
         lock_contention_message()
+    } else if let Some(message) = admin_port_error(&tail) {
+        message
+    } else if let Some(message) = port_range_error(&tail) {
+        message
     } else {
         fallback
     }

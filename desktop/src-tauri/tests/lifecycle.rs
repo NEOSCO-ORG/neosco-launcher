@@ -63,8 +63,10 @@ struct FakeHost {
     service_state: Option<(Discovery, ReadyInfo)>,
     log_tail: String,
     login_calls: usize,
-    reset_admin_calls: usize,
-    reset_admin_error: Option<String>,
+    preview_admin_calls: usize,
+    recover_admin_calls: usize,
+    recover_reset: Option<bool>,
+    recovery_error: Option<String>,
     stop_apps_calls: usize,
     stop_engine_calls: usize,
     launch_calls: usize,
@@ -99,8 +101,10 @@ impl FakeHost {
             service_state: None,
             log_tail: String::new(),
             login_calls: 0,
-            reset_admin_calls: 0,
-            reset_admin_error: None,
+            preview_admin_calls: 0,
+            recover_admin_calls: 0,
+            recover_reset: None,
+            recovery_error: None,
             stop_apps_calls: 0,
             stop_engine_calls: 0,
             launch_calls: 0,
@@ -155,12 +159,39 @@ impl Host for FakeHost {
         self.login_calls += 1;
         self.login.clone()
     }
-    fn reset_admin_access(&mut self, _discovery: &Discovery) -> Result<(), String> {
-        self.reset_admin_calls += 1;
-        match &self.reset_admin_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
+    fn preview_admin_recovery(
+        &mut self,
+        _discovery: &Discovery,
+    ) -> Result<AdminRecoveryPreview, String> {
+        self.preview_admin_calls += 1;
+        if let Some(error) = &self.recovery_error {
+            return Err(error.clone());
         }
+        Ok(AdminRecoveryPreview {
+            current: vec!["192.0.2.1/32".into()],
+            proposed: vec!["192.0.2.1/32".into(), "127.0.0.1/32".into()],
+            reset: vec!["127.0.0.1/32".into()],
+        })
+    }
+    fn recover_admin_access(
+        &mut self,
+        _discovery: &Discovery,
+        reset: bool,
+    ) -> Result<AdminRecoveryResult, String> {
+        self.recover_admin_calls += 1;
+        self.recover_reset = Some(reset);
+        if let Some(error) = &self.recovery_error {
+            return Err(error.clone());
+        }
+        Ok(AdminRecoveryResult {
+            mode: if reset { "reset" } else { "preserve" }.into(),
+            previous: vec!["192.0.2.1/32".into()],
+            addresses: if reset {
+                vec!["127.0.0.1/32".into()]
+            } else {
+                vec!["192.0.2.1/32".into(), "127.0.0.1/32".into()]
+            },
+        })
     }
     fn stop_apps(&mut self, _discovery: &Discovery) -> Result<StopSummary, String> {
         self.stop_apps_calls += 1;
@@ -364,8 +395,16 @@ fn allowlist_blocked_engine_is_preserved_and_recoverable() {
     assert!(outcome.discovery.is_some());
     assert_eq!(host.launch_calls, 0);
     let discovery = outcome.discovery.as_ref().unwrap();
-    reset_admin_access(&mut host, discovery).unwrap();
-    assert_eq!(host.reset_admin_calls, 1);
+    let preview = preview_admin_recovery(&mut host, discovery).unwrap();
+    assert_eq!(
+        preview.proposed,
+        vec!["192.0.2.1/32".to_string(), "127.0.0.1/32".to_string()]
+    );
+    let recovered_access = recover_admin_access(&mut host, discovery, false).unwrap();
+    assert_eq!(recovered_access.mode, "preserve");
+    assert_eq!(host.preview_admin_calls, 1);
+    assert_eq!(host.recover_admin_calls, 1);
+    assert_eq!(host.recover_reset, Some(false));
 
     host.login = Ok(link());
     let recovered = prepare_engine(&mut host, &paths);
@@ -545,6 +584,33 @@ fn startup_failure_and_timeout_include_log_and_cleanup() {
         .as_ref()
         .unwrap()
         .load(Ordering::SeqCst));
+}
+
+#[test]
+fn invalid_port_configuration_is_surfaced_before_the_raw_log() {
+    let paths = paths();
+    let mut host = FakeHost::new("0.5.0+new");
+    host.launch_behavior = LaunchBehavior::ExitImmediately;
+    host.log_tail = r#"{"level":"ERROR","msg":"launcher.startup-failed","stage":"state","error":"initialize state: NEOSCO_ADMIN_PORT must be within 20000–20015"}"#.into();
+    let outcome = prepare_engine(&mut host, &paths);
+    assert_eq!(outcome.state.phase, DesktopPhase::Failed);
+    let error = outcome.state.error.unwrap_or_default();
+    assert!(
+        error.contains("NEOSCO_ADMIN_PORT") && error.contains("20000–20015"),
+        "unexpected error: {error}"
+    );
+    assert!(outcome.state.log_tail.is_some());
+
+    let mut host = FakeHost::new("0.5.0+new");
+    host.launch_behavior = LaunchBehavior::ExitImmediately;
+    host.log_tail =
+        r#"{"level":"ERROR","msg":"launcher.startup-failed","error":"launcher port range must be within 1024–65535 and fit at least two full blocks"}"#.into();
+    let outcome = prepare_engine(&mut host, &paths);
+    let error = outcome.state.error.unwrap_or_default();
+    assert!(
+        error.contains("1024–65535") && error.contains("port range"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

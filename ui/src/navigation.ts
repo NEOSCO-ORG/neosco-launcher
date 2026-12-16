@@ -24,6 +24,8 @@ const keyPattern = /^[a-z][a-z0-9-]{0,39}$/;
 
 export type LauncherRoute = {
   unavailable?: boolean;
+  invalidScope?: boolean;
+  invalidLauncher?: boolean;
   section: string;
   environment: string;
   application: string;
@@ -71,6 +73,8 @@ function clean(route: LauncherRoute): LauncherRoute {
   const launcher = keyPattern.test(route.launcher) ? route.launcher : "";
   return {
     unavailable: route.unavailable,
+    invalidScope: route.invalidScope === true,
+    invalidLauncher: route.invalidLauncher === true,
     section,
     environment,
     application,
@@ -124,17 +128,36 @@ function parseLocation(): LauncherRoute {
   }
   let scopeEnv = "";
   let scopeApp = "";
+  let invalidScope = false;
   if (section === "SecOps" || section === "Shared secrets") {
     const scope = params.get("scope") ?? "";
-    const slash = scope.indexOf("/");
-    if (slash >= 0) {
-      scopeEnv = scope.slice(0, slash);
-      scopeApp = scope.slice(slash + 1);
-    } else {
-      scopeEnv = scope;
+    if (scope) {
+      const slash = scope.indexOf("/");
+      if (slash < 0) {
+        if (keyPattern.test(scope)) scopeEnv = scope;
+        else invalidScope = true;
+      } else {
+        const env = scope.slice(0, slash);
+        const app = scope.slice(slash + 1);
+        if (
+          keyPattern.test(env) &&
+          keyPattern.test(app) &&
+          !app.includes("/")
+        ) {
+          scopeEnv = env;
+          scopeApp = app;
+        } else {
+          invalidScope = true;
+        }
+      }
     }
   }
+  const rawLauncher = params.get("launcher") ?? "";
+  const invalidLauncher = !!rawLauncher && !keyPattern.test(rawLauncher);
+  const launcher = rawLauncher && !invalidLauncher ? rawLauncher : "";
   const unavailable =
+    invalidScope ||
+    invalidLauncher ||
     segments.some((s) => !keyPattern.test(s)) ||
     (section === "Environments"
       ? segments.length > 4 ||
@@ -147,6 +170,8 @@ function parseLocation(): LauncherRoute {
         : segments.length > 1);
   return clean({
     unavailable,
+    invalidScope,
+    invalidLauncher,
     section,
     environment,
     application,
@@ -154,7 +179,7 @@ function parseLocation(): LauncherRoute {
     sub,
     scopeEnv,
     scopeApp,
-    launcher: params.get("launcher") ?? "",
+    launcher,
   });
 }
 
@@ -227,6 +252,8 @@ export function navigateRoute(
   const next = clean({
     ...current,
     unavailable: false,
+    invalidScope: false,
+    invalidLauncher: false,
     ...(patch.environment !== undefined && { application: "" }),
     ...patch,
   });
@@ -239,6 +266,8 @@ export function navigateRoute(
   const target = window.location.pathname + window.location.search;
   const same =
     next.unavailable === current.unavailable &&
+    next.invalidScope === current.invalidScope &&
+    next.invalidLauncher === current.invalidLauncher &&
     next.section === current.section &&
     next.environment === current.environment &&
     next.application === current.application &&

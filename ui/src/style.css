@@ -385,6 +385,13 @@ dl,
   margin-bottom: 12px;
   stroke-width: 1.5;
 }
+.empty h1 {
+  font-size: 19px;
+}
+.row-title {
+  font-size: 14px;
+  letter-spacing: -0.015em;
+}
 .env-group + .env-group {
   margin-top: 16px;
 }

@@ -8,15 +8,19 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
+func (s *Server) localCredentialValid(r *http.Request) bool {
+	s.mu.Lock()
+	token := s.localToken
+	s.mu.Unlock()
+	return token != "" && same(r.Header.Get("X-Neosco-Local-Token"), token)
+}
+
 func (s *Server) resetAdminAccess(w http.ResponseWriter, r *http.Request) {
 	var req struct{}
 	if !decode(w, r, &req) {
 		return
 	}
-	s.mu.Lock()
-	token := s.localToken
-	s.mu.Unlock()
-	if token == "" || !same(r.Header.Get("X-Neosco-Local-Token"), token) {
+	if !s.localCredentialValid(r) {
 		fail(w, 401, "credential", "Use the local launcher credential.")
 		return
 	}
@@ -25,6 +29,64 @@ func (s *Server) resetAdminAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+// previewAdminRecovery lets the desktop show the current allowlist, the
+// safe merge that adds loopback entries only, and the full loopback reset.
+func (s *Server) previewAdminRecovery(w http.ResponseWriter, r *http.Request) {
+	if !s.localCredentialValid(r) {
+		fail(w, 401, "credential", "Use the local launcher credential.")
+		return
+	}
+	current, err := s.db.AdminAllowlist()
+	if err != nil {
+		current = []string{}
+	}
+	proposed, mergeErr := state.AddDefaultAdminAllowlist(current)
+	if mergeErr != nil {
+		proposed = append([]string{}, current...)
+	}
+	respond(w, 200, map[string]any{
+		"current":  current,
+		"proposed": proposed,
+		"reset":    state.DefaultAdminAllowlist(),
+	})
+}
+
+func (s *Server) recoverAdminAccess(w http.ResponseWriter, r *http.Request) {
+	if !s.localCredentialValid(r) {
+		fail(w, 401, "credential", "Use the local launcher credential.")
+		return
+	}
+	var req struct {
+		Reset bool
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	previous, err := s.db.AdminAllowlist()
+	if err != nil {
+		previous = []string{}
+	}
+	mode := "reset"
+	next := state.DefaultAdminAllowlist()
+	if !req.Reset {
+		mode = "preserve"
+		next, err = state.AddDefaultAdminAllowlist(previous)
+		if err != nil {
+			fail(w, 409, "allowlist", "Cannot preserve the current allowlist. Reset to loopback only instead.")
+			return
+		}
+	}
+	if err = s.db.SetAdminAllowlist("local-recovery", next); err != nil {
+		fail(w, 500, "state", "Cannot restore the admin address allowlist.")
+		return
+	}
+	respond(w, 200, map[string]any{
+		"mode":      mode,
+		"previous":  previous,
+		"addresses": next,
+	})
 }
 
 func (s *Server) adminAccess(w http.ResponseWriter, r *http.Request, v session) {
