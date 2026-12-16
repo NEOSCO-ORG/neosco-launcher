@@ -112,7 +112,7 @@ function Editor({
       if (action === "save") update(view);
     },
   });
-  const view = edit.data ?? current;
+  const view = edit.variables === "preview" && edit.data ? edit.data : current;
   const bytes = new TextEncoder().encode(draft.template).length;
   const dirty =
     draft.template !== current.saved.template ||
@@ -170,6 +170,7 @@ function Editor({
             {dirty && !edit.data ? "Saved page" : "Preview"} · {view.source}
           </h3>
           <iframe
+            key={view.preview}
             className="error-preview"
             sandbox=""
             title="Error page preview"

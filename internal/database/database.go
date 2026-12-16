@@ -18,6 +18,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -26,6 +27,10 @@ import (
 )
 
 var ErrConnect = errors.New("check the database address, TLS certificate, user and password")
+var ErrTLS = errors.New("database TLS negotiation failed. Check TLS support and the server certificate. For a verified local-only server, review the loopback option")
+var ErrAuth = errors.New("the database rejected the account. Check the username and password")
+var ErrNetwork = errors.New("could not reach the database. Check the host, port and listener")
+var ErrReadOnly = errors.New("write blocked in read-only mode. Review the statement before enabling writes for one statement")
 var ErrQuery = errors.New("query failed, check the statement and database permissions")
 var ErrLimit = errors.New("result size limit reached, select fewer columns or shorter values")
 var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
@@ -158,6 +163,26 @@ func (t Target) open(readOnly bool) (*sql.DB, error) {
 	}
 }
 
+// Map only recognized failures. Raw driver messages can include connection details.
+func connectionFailure(err error) error {
+	var pg *pgconn.PgError
+	var my *mysql.MySQLError
+	var cert *tls.CertificateVerificationError
+	var network *net.OpError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.As(err, &pg) && (pg.Code == "28P01" || pg.Code == "28000"), errors.As(err, &my) && my.Number == 1045:
+		return ErrAuth
+	case errors.As(err, &cert), errors.Is(err, mysql.ErrNoTLS), strings.Contains(err.Error(), "server refused TLS connection"):
+		return ErrTLS
+	case errors.As(err, &network):
+		return ErrNetwork
+	default:
+		return ErrConnect
+	}
+}
+
 func (t Target) Check(ctx context.Context, create bool) error {
 	if !t.valid() {
 		return state.ErrInvalid
@@ -196,7 +221,7 @@ func (t Target) Check(ctx context.Context, create bool) error {
 		query = "SELECT 1 FROM DUAL"
 	}
 	if err = db.QueryRowContext(ctx, query).Scan(&n); err != nil {
-		return ErrConnect
+		return connectionFailure(err)
 	}
 	return nil
 }

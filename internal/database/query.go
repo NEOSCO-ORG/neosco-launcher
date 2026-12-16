@@ -169,7 +169,7 @@ func (t Target) Run(ctx context.Context, q Query) (Result, error) {
 	case "SELECT", "WITH":
 	case "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP":
 		if !q.Write {
-			return result, state.ErrInvalid
+			return result, ErrReadOnly
 		}
 	default:
 		return result, state.ErrInvalid

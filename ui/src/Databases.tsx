@@ -1,3 +1,4 @@
+import { useDraft } from "./drafts";
 import { KeyField } from "./FormFields";
 import { Backups } from "./Backups";
 import { useEffect, useRef, useState } from "react";
@@ -321,6 +322,8 @@ function download(key: string, result: Result, csv: boolean) {
 }
 
 function Console({ profile, path, session }: Props & { profile: Profile }) {
+  const text = useDraft<string>("sql", path, JSON.stringify(profile));
+  const [sql, changeSql] = useState(() => text.read() ?? "SELECT 1");
   const [write, enable] = useState(false);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
@@ -397,7 +400,13 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
           <textarea
             name="sql"
             rows={4}
-            defaultValue="SELECT 1"
+            value={sql}
+            onChange={(e) => {
+              const next = e.target.value;
+              changeSql(next);
+              text.write(next);
+              run.reset();
+            }}
             required
             maxLength={6000}
             disabled={run.isPending}
@@ -516,7 +525,8 @@ export function Databases({
     queryKey: ["databases", path, session.username],
     queryFn: () => api<Profile[]>(path),
   });
-  const [active, select] = useState("");
+  const database = useDraft<string>("active-db", path);
+  const [active, select] = useState(() => database.read() ?? "");
   const admin = session.global || session.roles[env.key] === "admin";
   const profile = data?.find((d) => d.key === active) ?? data?.[0];
   return (
@@ -544,7 +554,10 @@ export function Databases({
             Current database
             <select
               value={profile.key}
-              onChange={(e) => select(e.target.value)}
+              onChange={(e) => {
+                database.write(e.target.value);
+                select(e.target.value);
+              }}
             >
               {data.map((d) => (
                 <option value={d.key} key={d.key}>

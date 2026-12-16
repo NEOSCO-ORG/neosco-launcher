@@ -101,6 +101,8 @@ test("embedded console runs offline, protects setup and persists the environment
       origin = new URL(url).origin;
       await page.goto(url);
       await check(url);
+      // Detach the live stream before intentionally shutting down this instance.
+      await page.goto("about:blank");
     } finally {
       engine.kill("SIGTERM");
       await closed;
@@ -273,6 +275,17 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toHaveText("Missing 404");
       await page.getByRole("button", { name: "Save page" }).click();
       await expect(page.getByText("Error page saved")).toBeVisible();
+      const savedHeading = page
+        .frameLocator('iframe[title="Error page preview"]')
+        .getByRole("heading");
+      await expect(savedHeading).toHaveText("Missing 404");
+      for (const label of ["Try later", "Missing {{status}}"]) {
+        await page.getByLabel("HTML template").fill("<h1>" + label + "</h1>");
+        await page.getByRole("button", { name: "Save page" }).click();
+        await expect(savedHeading).toHaveText(
+          label.replace("{{status}}", "404"),
+        );
+      }
       await expect
         .poll(() => new URL(page.url()).pathname + new URL(page.url()).search)
         .toBe("/neosco-launcher/secops/pages?scope=integration-lab");
@@ -353,6 +366,18 @@ test("embedded console runs offline, protects setup and persists the environment
         .check();
       await page.getByRole("button", { name: "Preview rules" }).click();
       await expect(page.getByText(/both lists.*Canada/)).toBeVisible();
+      const apply = page.getByRole("button", { name: "Apply policy" });
+      await expect(apply).toBeDisabled();
+      await page.getByLabel(/every allowed country/).check();
+      await expect(apply).toBeEnabled();
+      await page.getByRole("button", { name: "Error pages" }).click();
+      await page.getByRole("button", { name: "Security rules" }).click();
+      await expect(page.getByText(/Unsaved rules/)).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /Remove Canada from/ }),
+      ).toHaveCount(2);
+      await page.getByRole("button", { name: "Preview rules" }).click();
+      await expect(apply).toBeDisabled();
       await page.getByRole("checkbox", { name: "Denied countries" }).uncheck();
       await expect(
         page.getByRole("button", { name: "Apply policy" }),
@@ -422,6 +447,15 @@ test("embedded console runs offline, protects setup and persists the environment
       const statement = page.getByLabel("SQL statement");
       const writes = page.getByLabel("Enable writes");
       await statement.fill("CREATE TABLE example (label TEXT)");
+      await writes.check();
+      await page
+        .getByRole("button", { name: "Applications", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "Databases", exact: true })
+        .click();
+      await expect(statement).toHaveValue("CREATE TABLE example (label TEXT)");
+      await expect(writes).not.toBeChecked();
       await writes.check();
       await page.getByRole("button", { name: "Run and commit" }).click();
       await expect(writes).not.toBeChecked();
@@ -1233,11 +1267,16 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.unroute(fleetApply);
       await page.unroute(fleetCheck);
       await page.getByLabel("Active launcher").selectOption("remote-lab");
-      await expect(page.getByText("Remote launcher")).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Remote lab unavailable" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Retry connection" }),
+      ).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Return to local launcher" }),
       ).toBeVisible();
-      await expect(page.getByText(/Managing/)).toContainText("Remote lab");
+      await expect(page.getByText(/Managing/)).toHaveCount(0);
       await page
         .getByRole("button", { name: "Return to local launcher" })
         .click();

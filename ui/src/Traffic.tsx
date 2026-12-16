@@ -10,7 +10,8 @@ import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
-import { useState } from "react";
+import { useDraft } from "./drafts";
+import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
 import { Feedback, JumpTo } from "./shared";
@@ -241,8 +242,22 @@ function Editor({
   current: View;
   update: (view: View) => void;
 }) {
+  const cache = useDraft<{
+    settings: View["settings"];
+    revision: string;
+    sample: Record<string, string>;
+  }>("policy", scope.environment, scope.app);
+  const [restored, restore] = useState(() => cache.read());
+  const [dirty, markDirty] = useState(!!restored);
+  const [confirmed, confirmBlock] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const [enabled, set] = useState<Partial<Record<Key, boolean>>>(() =>
-    Object.fromEntries(Object.keys(current.settings).map((key) => [key, true])),
+    Object.fromEntries(
+      Object.keys(restored?.settings ?? current.settings).map((key) => [
+        key,
+        true,
+      ]),
+    ),
   );
   const [draft, stage] = useState<{
     settings: View["settings"];
@@ -250,7 +265,9 @@ function Editor({
     view: View;
   }>();
   const [saved, mark] = useState(false);
-  const [baseRevision, setBaseRevision] = useState(current.revision);
+  const [baseRevision, setBaseRevision] = useState(
+    restored?.revision ?? current.revision,
+  );
   const [resetId, reset] = useState(0);
   const stale = baseRevision !== current.revision;
   const allowedCountries = draft?.view.effective.allowCountries;
@@ -259,12 +276,67 @@ function Editor({
     Array.isArray(allowedCountries) && Array.isArray(deniedCountries)
       ? allowedCountries.filter((code) => deniedCountries.includes(code))
       : [];
+  const blocksAll =
+    Array.isArray(allowedCountries) &&
+    allowedCountries.length > 0 &&
+    conflicts.length === allowedCountries.length;
+  const [liveConflict, warn] = useState<string[]>([]);
+  // Child editors encode their committed rows in hidden inputs.
+  useLayoutEffect(() => {
+    if (
+      !dirty ||
+      stale ||
+      !formRef.current ||
+      formRef.current.querySelector("fieldset:disabled")
+    )
+      return;
+    const form = new FormData(formRef.current);
+    const settings: View["settings"] = {};
+    for (const key of Object.keys(fields) as Key[]) {
+      if (!enabled[key]) continue;
+      const raw = String(form.get(key) ?? "");
+      const initial = current.effective[key];
+      settings[key] = Array.isArray(initial)
+        ? raw.split("\n").filter(Boolean)
+        : typeof initial === "boolean"
+          ? form.has(key)
+          : raw;
+    }
+    const sample = Object.fromEntries(
+      ["method", "path", "address", "forwarded"].map((k) => [
+        k,
+        String(form.get(k) ?? ""),
+      ]),
+    );
+    cache.write({ revision: baseRevision, settings, sample });
+    const allow = enabled.allowCountries
+      ? settings.allowCountries
+      : current.inherited.allowCountries;
+    const deny = enabled.denyCountries
+      ? settings.denyCountries
+      : current.inherited.denyCountries;
+    const overlap =
+      Array.isArray(allow) && Array.isArray(deny)
+        ? allow.filter((code) => deny.includes(code))
+        : [];
+    if (overlap.join() !== liveConflict.join()) warn(overlap);
+  });
+  const [, tick] = useState(0);
   function changed() {
+    markDirty(true);
+    confirmBlock(false);
+    tick((n) => n + 1);
     mark(false);
     stage(undefined);
   }
   function reloadPolicy() {
-    changed();
+    cache.clear();
+    restore(undefined);
+    markDirty(false);
+    warn([]);
+    confirmBlock(false);
+    stage(undefined);
+    mark(false);
     setBaseRevision(current.revision);
     set(
       Object.fromEntries(
@@ -295,6 +367,11 @@ function Editor({
           session.csrf,
         );
         stage(undefined);
+        cache.clear();
+        restore(undefined);
+        markDirty(false);
+        warn([]);
+        confirmBlock(false);
         setBaseRevision(result.revision);
         update(result);
         mark(true);
@@ -334,19 +411,40 @@ function Editor({
         },
         session.csrf,
       );
+      confirmBlock(false);
       stage({ settings, sample, view });
     },
   });
   return (
     <form
       className="site"
-      onChange={changed}
+      ref={formRef}
+      onChange={(e) => {
+        if (e.target.id !== "ack-country-block") changed();
+      }}
       onSubmit={(e) => {
         e.preventDefault();
         edit.mutate(new FormData(e.currentTarget));
       }}
     >
       <h2>Security rules</h2>
+      {dirty && (
+        <div className="actions">
+          <strong>
+            Unsaved rules · {scope.app || scope.environment || "Global"}
+          </strong>
+          <button
+            type="button"
+            disabled={edit.isPending}
+            onClick={() => {
+              if (window.confirm("Discard unsaved rules in this scope?"))
+                reloadPolicy();
+            }}
+          >
+            Discard draft
+          </button>
+        </div>
+      )}
       <p>
         Check a setting to change it here. Uncheck it to use the parent setting.
         Preview the result before applying it.
@@ -434,7 +532,7 @@ function Editor({
               )
               .map((key) => {
                 const [title, hint] = fields[key];
-                const value = current.effective[key];
+                const value = restored?.settings[key] ?? current.effective[key];
                 return (
                   <div className="release" key={key}>
                     <label className="toggle">
@@ -451,18 +549,21 @@ function Editor({
                       Inherited · {settingText(key, current.inherited[key])}
                     </span>
                     {key in current.settings && (
-                      <strong>Active · {settingText(key, value)}</strong>
+                      <strong>
+                        Active · {settingText(key, current.effective[key])}
+                      </strong>
                     )}
+                    {(key === "allowCountries" || key === "denyCountries") &&
+                      liveConflict.length > 0 && (
+                        <strong role="alert">
+                          Also on the other list. Blocked —{" "}
+                          {countryList(liveConflict)}
+                        </strong>
+                      )}
                     {enabled[key] && (
                       <>
                         {key === "stages" && Array.isArray(value) ? (
-                          <StageOrder
-                            initial={value}
-                            onChange={() => {
-                              stage(undefined);
-                              mark(false);
-                            }}
-                          />
+                          <StageOrder initial={value} onChange={changed} />
                         ) : (key === "allowCountries" ||
                             key === "denyCountries") &&
                           Array.isArray(value) &&
@@ -558,28 +659,45 @@ function Editor({
         Check admission at this scope without contacting an app or consuming
         rate limits. Child overrides can change the result.
       </p>
-      <fieldset className="policy-fields" disabled={edit.isPending || stale}>
+      <fieldset
+        key={"sample-" + resetId}
+        className="policy-fields"
+        disabled={edit.isPending || stale}
+      >
         <label>
           Peer IP
-          <input name="address" defaultValue="192.0.2.10" required />
+          <input
+            name="address"
+            defaultValue={restored?.sample.address ?? "192.0.2.10"}
+            required
+          />
         </label>
         <label>
           Forwarded addresses
-          <input name="forwarded" placeholder="Optional" />
+          <input
+            name="forwarded"
+            defaultValue={restored?.sample.forwarded}
+            placeholder="Optional"
+          />
         </label>
         <label>
           Request method
           <input
             name="method"
             list="request-methods"
-            defaultValue="GET"
+            defaultValue={restored?.sample.method ?? "GET"}
             pattern="[A-Z]{1,20}"
             required
           />
         </label>
         <label>
           Application path
-          <input name="path" defaultValue="/" pattern="/.*" required />
+          <input
+            name="path"
+            defaultValue={restored?.sample.path ?? "/"}
+            pattern="/.*"
+            required
+          />
         </label>
       </fieldset>
       <button type="submit" disabled={edit.isPending || stale}>
@@ -635,10 +753,33 @@ function Editor({
               </p>
             ))}
           </details>
+          <strong>
+            Applies to{" "}
+            {scope.app
+              ? scope.environment + "/" + scope.app
+              : scope.environment || "all environments"}
+          </strong>
+          {conflicts.length > 0 && (
+            <p role="alert">
+              Denied countries take priority. Blocked — {countryList(conflicts)}
+            </p>
+          )}
+          {blocksAll && (
+            <label className="check">
+              <input
+                id="ack-country-block"
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => confirmBlock(e.target.checked)}
+              />
+              I understand that every allowed country will be blocked when
+              country checks run.
+            </label>
+          )}
           <button
             type="button"
             className="primary"
-            disabled={edit.isPending}
+            disabled={edit.isPending || (blocksAll && !confirmed)}
             onClick={() => edit.mutate(null)}
           >
             Apply policy

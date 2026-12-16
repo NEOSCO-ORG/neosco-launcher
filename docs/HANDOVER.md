@@ -1707,3 +1707,8 @@ separate shutdown action that revalidates its discovery identity and uses authen
 shutdown. External and service engines retain their own lifecycle. Desktop status
 can reopen first-run setup or restore loopback administration after an address lockout.
 The application workspace hides stale health and actions when the connection fails.
+
+SQL text and unsubmitted policy overrides survive navigation in the same signed-in
+window, scoped by launcher and target. Refreshing or signing out drops drafts.
+Write authorization and policy previews always require a fresh decision. A preview
+that denies every allowed country requires acknowledgment before applying.

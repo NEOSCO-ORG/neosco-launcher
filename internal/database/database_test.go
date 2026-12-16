@@ -71,7 +71,7 @@ func exercise(t *testing.T, target Target) {
 	label := rand.Text()
 	run("INSERT INTO example VALUES (1,'"+label+"')", true)
 	run("INSERT INTO example VALUES (2,NULL)", true)
-	if _, err := target.Run(ctx, Query{SQL: "DELETE FROM example"}); err != state.ErrInvalid {
+	if _, err := target.Run(ctx, Query{SQL: "DELETE FROM example"}); err != ErrReadOnly {
 		t.Fatal("write without explicit mode")
 	}
 	if _, err := target.Run(ctx, Query{SQL: "WITH sample AS (SELECT 1) DELETE FROM example"}); err == nil {
@@ -105,5 +105,14 @@ func exercise(t *testing.T, target Target) {
 		if len(rows.Rows) != 1 || *rows.Rows[0][0] != label {
 			t.Fatal("restored data mismatch")
 		}
+	}
+}
+
+func TestActionableDatabaseErrors(t *testing.T) {
+	if connectionFailure(errors.New("connection: server refused TLS connection")) != ErrTLS || connectionFailure(errors.New("unknown private detail")) != ErrConnect {
+		t.Fatal("unexpected connection guidance")
+	}
+	if _, err := (Target{}).Run(t.Context(), Query{SQL: "DELETE FROM inventory"}); err != ErrReadOnly {
+		t.Fatalf("expected a blocked write, got %v", err)
 	}
 }

@@ -205,7 +205,9 @@ func databaseError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch err {
-	case database.ErrNative, database.ErrDestination:
+	case database.ErrReadOnly:
+		fail(w, 400, "read_only", err.Error())
+	case database.ErrNative, database.ErrDestination, database.ErrNetwork, database.ErrAuth, database.ErrTLS:
 		fail(w, 422, "database", err.Error())
 	case context.Canceled, context.DeadlineExceeded:
 		fail(w, 408, "cancelled", "The query was cancelled or reached its timeout.")

@@ -1,3 +1,4 @@
+import { SessionDrafts } from "./drafts";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queries, api, ApiError, type Session } from "./api";
@@ -36,7 +37,9 @@ function App() {
       </main>
     );
   return data.username ? (
-    <Workspace session={data} />
+    <SessionDrafts key={data.csrf}>
+      <Workspace session={data} />
+    </SessionDrafts>
   ) : (
     <SignIn session={data} />
   );
