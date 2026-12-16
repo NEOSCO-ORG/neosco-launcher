@@ -201,7 +201,13 @@ func Stop() error {
 	return systemdRun("stop", systemdUnit)
 }
 
-func Restart() error {
+func Restart() error { return restartSystemd(false) }
+
+// RestartRestored runs only after the update helper restores the old launcher.
+// A failed candidate can exhaust the unit's start budget before rollback.
+func RestartRestored() error { return restartSystemd(true) }
+
+func restartSystemd(restored bool) error {
 	if err := systemdRequireRoot(); err != nil {
 		return err
 	}
@@ -210,7 +216,23 @@ func Restart() error {
 	} else if err != nil {
 		return err
 	}
-	return systemdRun("restart", systemdUnit)
+	err := systemdRun("restart", systemdUnit)
+	if err == nil || !restored {
+		return err
+	}
+	result, queryErr := systemdExec("systemctl", "show", "--property=Result", "--value", systemdUnit)
+	if queryErr != nil || strings.TrimSpace(string(result)) != "start-limit-hit" {
+		return err
+	}
+	// Retry the restored executable once. Do not change the unit's limits or
+	// reset any other service. The caller still verifies the running version.
+	if resetErr := systemdRun("reset-failed", systemdUnit); resetErr != nil {
+		return errors.Join(err, resetErr)
+	}
+	if retryErr := systemdRun("start", systemdUnit); retryErr != nil {
+		return errors.Join(err, retryErr)
+	}
+	return nil
 }
 
 func PlatformManager() string { return "systemd" }

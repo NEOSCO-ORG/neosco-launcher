@@ -307,8 +307,12 @@ func (f *fakeSystem) StopService(kind string) error {
 	f.calls = append(f.calls, "stop-service")
 	return nil
 }
-func (f *fakeSystem) RestartService(kind string) error {
-	f.calls = append(f.calls, "service")
+func (f *fakeSystem) RestartService(kind string, restored bool) error {
+	if restored {
+		f.calls = append(f.calls, "restored-service")
+	} else {
+		f.calls = append(f.calls, "service")
+	}
 	f.restarts = append(f.restarts, kind)
 	return f.restartErr
 }
@@ -452,6 +456,9 @@ func TestApplyPlanServiceManager(t *testing.T) {
 	if status.State != "rolled-back" || strings.Join(sys.restarts, ",") != "systemd,systemd" || len(sys.replaces) != 2 || sys.replaces[1][1] != plan.Backup {
 		t.Fatal("service rollback", status, sys.calls, sys.restarts, sys.replaces)
 	}
+	if strings.Join(sys.calls, ",") != "shutdown,wait,replace,service,ready,stop-service,replace,restored-service,ready" {
+		t.Fatal("rollback must restart and check the restored build", sys.calls)
+	}
 }
 
 func TestPlanValidationAndTamper(t *testing.T) {
@@ -504,11 +511,11 @@ func TestApplyPlanServiceManagerKinds(t *testing.T) {
 	if err := ApplyPlan(plan, &fakeSystem{}); !errors.Is(err, ErrMetadata) {
 		t.Fatal("invalid service manager plan accepted", err)
 	}
-	if err := (DefaultSystem{}).RestartService("upstart"); err == nil {
+	if err := (DefaultSystem{}).RestartService("upstart", false); err == nil {
 		t.Fatal("default restart accepted unknown service manager")
 	}
 	if runtime.GOOS != "windows" {
-		if err := (DefaultSystem{}).RestartService("windows"); err == nil {
+		if err := (DefaultSystem{}).RestartService("windows", true); err == nil {
 			t.Fatal("platform mismatch accepted")
 		}
 	}
@@ -558,7 +565,7 @@ func TestRollbackRestoresMigratedState(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "candidate failed after migration") || !sys.restored || status.State != "rolled-back" {
 				t.Fatalf("failed recovery: %v %+v", err, status)
 			}
-			if manager != "" && !strings.Contains(strings.Join(sys.calls, ","), "service,stop-service,replace,service") {
+			if manager != "" && !strings.Contains(strings.Join(sys.calls, ","), "service,stop-service,replace,restored-service") {
 				t.Fatal(sys.calls)
 			}
 			if files, _ := filepath.Glob(filepath.Join(Dir(dir), "state-before-update-*")); len(files) > 0 {

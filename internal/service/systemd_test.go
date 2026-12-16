@@ -144,3 +144,45 @@ func TestSystemdInstallRollbackAndEscaping(t *testing.T) {
 		t.Fatal("unit escaping", unit)
 	}
 }
+
+func TestSystemdStartLimitDuringRollback(t *testing.T) {
+	for _, tt := range []struct {
+		name, result, fail, want string
+		restored, success        bool
+	}{
+		{"ordinary restart", "start-limit-hit", "", "restart", false, false},
+		{"different failure", "exit-code", "", "restart,show", true, false},
+		{"query failure", "start-limit-hit", "show", "restart,show", true, false},
+		{"reset failure", "start-limit-hit", "reset-failed", "restart,show,reset-failed", true, false},
+		{"retry failure", "start-limit-hit", "start", "restart,show,reset-failed,start", true, false},
+		{"restored", "start-limit-hit", "", "restart,show,reset-failed,start", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			systemdTest(t, "")
+			if err := writeUnit(systemdPath(), "test"); err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			systemdExec = func(name string, args ...string) ([]byte, error) {
+				if name != "systemctl" || args[len(args)-1] != systemdUnit {
+					t.Fatalf("unexpected target %s %v", name, args)
+				}
+				calls = append(calls, args[0])
+				if args[0] == "restart" || args[0] == tt.fail {
+					return nil, errors.New("synthetic failure")
+				}
+				if args[0] == "show" {
+					return []byte(tt.result + "\n"), nil
+				}
+				return nil, nil
+			}
+			restart := Restart
+			if tt.restored {
+				restart = RestartRestored
+			}
+			if err := restart(); (err == nil) != tt.success || strings.Join(calls, ",") != tt.want {
+				t.Fatalf("calls %v, error %v", calls, err)
+			}
+		})
+	}
+}

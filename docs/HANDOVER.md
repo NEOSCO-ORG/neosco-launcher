@@ -1623,6 +1623,12 @@ application must remain in SQLite and the failed candidate's change must
 be absent. The drill refuses an existing service registration. Ordinary Go
 test runs skip the native drill and never register a service.
 
+The Linux drill exposed a rollback failure after several rapid service
+starts. If systemd refuses to restart the restored executable and reports
+`start-limit-hit`, the update helper resets the failed state for this unit
+alone and retries once. It still requires the previous build to answer the
+readiness check. Ordinary starts and candidate launches retain their limits.
+
 ## Fleet update review
 
 The console requires a successful check for the selected version on each

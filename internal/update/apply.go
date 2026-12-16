@@ -32,7 +32,7 @@ type System interface {
 	Start(executable, dataDir string) (Running, error)
 	Ready(runtimePath, adminURL, version string, timeout time.Duration, running Running) error
 	StopService(kind string) error
-	RestartService(kind string) error
+	RestartService(kind string, restored bool) error
 }
 
 type DefaultSystem struct{}
@@ -186,12 +186,15 @@ func (DefaultSystem) StopService(kind string) error {
 	return service.Stop()
 }
 
-func (DefaultSystem) RestartService(kind string) error {
+func (DefaultSystem) RestartService(kind string, restored bool) error {
 	if !service.SupportedManager(kind) {
 		return fmt.Errorf("unsupported service manager %q", kind)
 	}
 	if kind != service.PlatformManager() {
 		return fmt.Errorf("service manager %q does not match this platform", kind)
+	}
+	if restored {
+		return service.RestartRestored()
 	}
 	return service.Restart()
 }
@@ -265,11 +268,11 @@ func ApplyPlan(plan Plan, sys System) error {
 		return failBeforeShutdown(err)
 	}
 	timeout := time.Duration(plan.WatchdogSeconds) * time.Second
-	start := func(version string) (Running, error) {
+	start := func(version string, restored bool) (Running, error) {
 		var running Running
 		var err error
 		if plan.ServiceManager != "" {
-			err = sys.RestartService(plan.ServiceManager)
+			err = sys.RestartService(plan.ServiceManager, restored)
 		} else {
 			running, err = sys.Start(plan.Executable, plan.DataDir)
 		}
@@ -283,7 +286,7 @@ func ApplyPlan(plan Plan, sys System) error {
 	}
 	snapshot, err := saveSnapshot(plan.DataDir)
 	if err != nil {
-		_, restartErr := start(plan.PreviousVersion)
+		_, restartErr := start(plan.PreviousVersion, false)
 		return failBeforeShutdown(errors.Join(fmt.Errorf("save pre-update state: %w", err), restartErr))
 	}
 	status.Message = "Installing staged launcher."
@@ -293,7 +296,7 @@ func ApplyPlan(plan Plan, sys System) error {
 	installed := false
 	if err = sys.Replace(plan.Executable, plan.Staged, 0755); err == nil {
 		installed = true
-		running, err = start(plan.Version)
+		running, err = start(plan.Version, false)
 	} else {
 		err = fmt.Errorf("install staged launcher: %w", err)
 	}
@@ -319,7 +322,7 @@ func ApplyPlan(plan Plan, sys System) error {
 					return err
 				}
 			}
-			_, err := start(plan.PreviousVersion)
+			_, err := start(plan.PreviousVersion, true)
 			return err
 		}
 		if rollbackErr := rollback(); rollbackErr != nil {
