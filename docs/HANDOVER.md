@@ -1743,3 +1743,10 @@ New inbound credentials default to viewer. Allowing administration from
 any address requires an explicit choice in the console. Audit events list
 the most recent activity first with text and outcome filters. The update
 panel disables unsigned checks and links to the complete desktop package.
+
+The Linux desktop was exercised in an isolated graphical session with a local
+test site. Choosing a folder passed the selected directory to the editor.
+Quitting just the desktop left both listeners responding. After reconnection,
+Stop everything closed both ports. Desktop status restored loopback access
+after an intentional address restriction. A read-only check left a stopped
+engine offline, and the explicit start action brought it back.

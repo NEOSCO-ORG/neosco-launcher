@@ -255,6 +255,8 @@ test("status recheck is read-only and recovery is available from status and quit
   await page.goto("https://desktop.test/index.html?mode=status");
   await page.getByText("Recheck engine").click();
   await expect(page.getByText("Restore loopback admin access")).toBeVisible();
+  await expect(page.getByText("Admin access blocked")).toBeVisible();
+  await expect(page.getByText("Startup failed")).toHaveCount(0);
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
   await page.goto("https://desktop.test/index.html?mode=quit");
   await expect(page.getByText("Stop applications and quit")).toHaveCount(0);
@@ -275,4 +277,33 @@ test("failed shutdown stays unconfirmed after checking again", async ({
   await page.getByText("Stop applications and quit").click();
   await page.getByText("Check again").click();
   await expect(page.getByRole("alert")).toContainText("unconfirmed");
+});
+
+test("offline user engines do not claim a running owner or suggest installing a service", async ({
+  page,
+}) => {
+  const calls = await desktop(page, () => ({
+    ...stopped,
+    phase: "failed",
+    serviceMode: false,
+    serviceManager: "",
+    serviceSupported: true,
+    serviceActions: [],
+    error: "Engine offline",
+  }));
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await expect(page.getByText("Engine unavailable")).toBeVisible();
+  await expect(
+    page.getByText(/Reconnected desktop engine|Currently running under/),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Install as service" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Recheck engine" }).click();
+  await expect(
+    page.getByRole("button", {
+      name: "Start engine and resume configured apps",
+    }),
+  ).toBeVisible();
+  expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
 });

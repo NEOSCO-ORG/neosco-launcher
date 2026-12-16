@@ -19,6 +19,8 @@ const phaseLabels = {
   "service-mismatch": ["Different versions", "warn"],
   "service-unreachable": ["Console offline", "warn"],
   "package-mismatch": ["Package update required", "warn"],
+  blocked: ["Admin access blocked", "bad"],
+  unavailable: ["Engine unavailable", "warn"],
   failed: ["Startup failed", "bad"],
 };
 
@@ -213,7 +215,7 @@ function renderMainNotice(state) {
   const pkg = state.phase === "package-mismatch";
   const failed = state.phase === "failed";
   const stopped = state.phase === "service-stopped";
-  const title = stopped ? "Mac service stopped"
+  const title = state.adminAccessBlocked ? "Restore local access" : stopped ? "Mac service stopped"
     : state.phase === "service-unreachable" ? "Mac service running, console unavailable"
     : state.phase === "ready" ? "Mac service ready"
     : service ? (state.serviceActions?.includes("upgrade") ? "Upgrade the Mac service" : "Service version mismatch")
@@ -221,7 +223,7 @@ function renderMainNotice(state) {
       ? "Package-managed engine update required"
       : "Launcher could not start";
   app.innerHTML = `<section class="card">
-    <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.phase)}</div>
+    <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.adminAccessBlocked ? "blocked" : state.phase)}</div>
     <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
     ${actionErrorPanel(state.actionError)}
     <div class="grid">
@@ -308,9 +310,14 @@ let lastState = null;
 
 function renderStatus(state) {
   const engine = state;
-  const phase = engine.phase;
+  const phase = engine.adminAccessBlocked ? "blocked" : engine.phase === "failed" ? "unavailable" : engine.phase;
+  const userOffline = !engine.serviceMode && !engine.engineUrl;
   const serviceButton = engine.serviceMode
     ? serviceControls(engine) || `<p>Check the registered service in ${escapeHtml(engine.serviceManager || "the host service manager")}.</p>`
+    : engine.adminAccessBlocked
+      ? "<p>Restore local access before installing a service.</p>"
+    : userOffline
+      ? "<p>Connect to the engine before installing a service.</p>"
     : engine.serviceSupported
       ? `<p>Currently running under your account. Installing a service briefly interrupts the console while applications stay running. The service starts at boot.</p>
          <details><summary>Manual installation command</summary><code>${escapeHtml(engine.serviceInstallCommand)}</code></details>
@@ -348,7 +355,7 @@ function renderStatus(state) {
         <div class="stat"><strong>Running engine version</strong><span>${escapeHtml(engine.runningVersion || "Unavailable")}</span></div>
         <div class="stat"><strong>Build match</strong><span>${!engine.runningVersion ? "Unavailable" : engine.matchOk ? "Matches" : "Mismatch"}</span></div>
         <div class="stat"><strong>Mode</strong><span>${engine.serviceMode ? "Service mode · " + escapeHtml(engine.serviceManager || "") : "User mode"}</span></div>
-        <div class="stat"><strong>Engine ownership</strong><span>${engine.desktopManaged ? (engine.serviceMode ? "Desktop package · service" : engine.engineOwned ? "Started by this desktop" : "Reconnected desktop engine") : engine.owner === "package" ? "System package" : "External user process"}</span></div>
+        <div class="stat"><strong>Engine ownership</strong><span>${userOffline ? "Unavailable" : engine.desktopManaged ? (engine.serviceMode ? "Desktop package · service" : engine.engineOwned ? "Started by this desktop" : "Reconnected desktop engine") : engine.owner === "package" ? "System package" : "External user process"}</span></div>
         <div class="stat"><strong>Public listener</strong><span>${escapeHtml(engine.publicAddress || "Unavailable")}</span></div>
         <div class="stat"><strong>Admin listener</strong><span>${escapeHtml(engine.engineUrl || "Unavailable")}</span></div>
         <div class="stat"><strong>Tray restore</strong><span>${state.trayAvailable ? "Available" : "Unavailable — closing opens the quit prompt"}</span></div>
@@ -357,7 +364,7 @@ function renderStatus(state) {
       <div class="actions">
         ${engine.adminAccessBlocked ? '<button class="primary" id="restore-access">Restore loopback admin access</button>' : ""}
         ${engine.setupRequired ? '<button id="show-setup">Show setup code</button>' : ""}
-        ${!engine.engineUrl && !engine.serviceMode && !state.busy ? '<button id="start-user">Start engine and resume configured apps</button>' : ""}
+        ${userOffline && !engine.adminAccessBlocked && !state.busy ? '<button id="start-user">Start engine and resume configured apps</button>' : ""}
         ${engine.phase === "ready" ? '<button type="button" class="primary" id="open-console">Open console</button>' : ""}
         ${engine.engineUrl && !engine.adminAccessBlocked ? '<button type="button" id="open-browser">Open in browser</button>' : ""}
         <button type="button" id="recheck" ${state.busy ? "disabled" : ""}>${state.busy ? "Working…" : "Recheck engine"}</button>
