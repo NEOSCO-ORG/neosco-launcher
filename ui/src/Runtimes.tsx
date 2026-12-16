@@ -255,9 +255,9 @@ function InventoryItem({
             {item.name === "java" &&
               (javaLTS.includes(major) ? (
                 <label>
-                  Compare with
+                  <span>Compare with</span>
                   <select
-                    aria-label={"Compare with for " + title(item)}
+                    aria-label={"Compare with " + title(item)}
                     value={name}
                     disabled={action.busy}
                     onChange={(e) => {

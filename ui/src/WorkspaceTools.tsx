@@ -37,6 +37,50 @@ export function WorkspaceTools({
   const [theme, setTheme] = useState<string>(readTheme);
   const [text, setText] = useState("");
   const [active, highlight] = useState(0);
+  const [destination, jumpTo] = useState<string>();
+  useEffect(() => {
+    if (!destination) return;
+    const panel = document.querySelector(".panel");
+    if (!panel) return;
+    // Settings above the destination can expand after their requests finish.
+    // Hold the selected section in view only until the operator takes over.
+    let focused = false;
+    const align = () => {
+      const target = document.getElementById(destination);
+      if (!target) return;
+      const first = !focused;
+      if (first) {
+        target.focus({ preventScroll: true });
+        focused = true;
+      }
+      const bounds = target.getBoundingClientRect();
+      if (first || bounds.top < 0 || bounds.bottom > innerHeight)
+        target.scrollIntoView({ block: "start" });
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(panel);
+    const stop = () => jumpTo(undefined);
+    const timer = window.setTimeout(stop, 4000);
+    const events = [
+      "keydown",
+      "pointerdown",
+      "wheel",
+      "touchstart",
+      "popstate",
+    ];
+    for (const type of events)
+      window.addEventListener(type, stop, {
+        capture: true,
+        once: true,
+        passive: true,
+      });
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      for (const type of events) window.removeEventListener(type, stop, true);
+    };
+  }, [destination]);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const words = text.toLowerCase().trim().split(/\s+/);
@@ -183,18 +227,7 @@ export function WorkspaceTools({
     if (!item) return;
     dialog.current?.close();
     navigate(item.section, item.key, item.app, item.view, item.sub);
-    if (item.anchor) {
-      const anchor = item.anchor;
-      const end = performance.now() + 4000;
-      function jump() {
-        const target = document.getElementById(anchor);
-        if (target) {
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: "start" });
-        } else if (performance.now() < end) setTimeout(jump, 100);
-      }
-      requestAnimationFrame(() => requestAnimationFrame(jump));
-    }
+    jumpTo(item.anchor);
   }
   return (
     <>

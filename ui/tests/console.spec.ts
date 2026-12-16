@@ -196,6 +196,18 @@ test("embedded console runs offline, protects setup and persists the environment
         "dark",
       );
       await page.getByLabel("Theme", { exact: true }).selectOption("system");
+      let releaseSettings!: () => void;
+      const heldSettings = new Promise<void>((resolve) => {
+        releaseSettings = resolve;
+      });
+      await page.route(
+        "**/api/v1/updates",
+        async (route) => {
+          await heldSettings;
+          await route.continue();
+        },
+        { times: 1 },
+      );
       for (const [term, anchor] of [
         ["runtime", "runtimes"],
         ["update", "launcher-updates"],
@@ -209,6 +221,11 @@ test("embedded console runs offline, protects setup and persists the environment
           .fill(term);
         await page.keyboard.press("Enter");
         await expect(page.locator("#" + anchor)).toBeInViewport();
+        if (term === "runtime") {
+          releaseSettings();
+          await expect(page.getByLabel("Check interval hours")).toBeVisible();
+          await expect(page.locator("#runtimes")).toBeInViewport();
+        }
       }
       await page.keyboard.press("Control+k");
       await page
@@ -323,6 +340,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("HTML template")).toHaveValue(
         "<h1>Missing {{status}}</h1>",
       );
+      await page.getByRole("button", { name: "Restore inheritance" }).click();
+      await page.getByRole("button", { name: "Save page" }).click();
+      await expect(page.getByText("Error page saved")).toBeVisible();
+      await expect(savedHeading).not.toHaveText("Missing 404");
+      await page.getByLabel("Policy scope").selectOption("");
+      await expect(page.getByLabel("HTML template")).toHaveValue("");
+      await page.getByLabel("Policy scope").selectOption("integration-lab");
+      await expect(page.getByLabel("HTML template")).toHaveValue("");
       await page.getByRole("button", { name: "Security rules" }).click();
       await page.getByRole("checkbox", { name: "Evaluation order" }).check();
       await page.getByRole("button", { name: "Move method up" }).click();
@@ -454,9 +479,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Integration Lab", exact: true }),
       ).toBeVisible();
+      await page.keyboard.press("Control+k");
       await page
-        .getByRole("button", { name: "Databases", exact: true })
-        .click();
+        .getByRole("combobox", {
+          name: "Find a section, environment or application",
+        })
+        .fill("database integration");
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(/integration-lab\/databases$/);
       await page.getByRole("button", { name: "Add database" }).click();
       await page.getByLabel("Database key").fill("store");
       await page.getByRole("button", { name: "Create database" }).click();
@@ -683,6 +713,16 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         editor.getByLabel("Executable", { exact: true }),
       ).toHaveValue(process.execPath);
+      await expect(editor.getByLabel("Installed runtime")).toHaveValue(
+        process.execPath,
+      );
+      await editor
+        .getByLabel("Executable", { exact: true })
+        .fill("/custom/runtime");
+      await expect(editor.getByLabel("Installed runtime")).toHaveValue("");
+      await editor
+        .getByLabel("Installed runtime")
+        .selectOption(process.execPath);
       await editor.getByLabel("Health path").fill("//invalid");
       await expect(editor.locator("input[name=health]:invalid")).toHaveCount(1);
       await editor.getByLabel("Health path").fill("/health");
@@ -830,6 +870,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("No sources connected")).toBeVisible();
       await page.getByRole("button", { name: "Add release source" }).click();
       await expect(page.getByLabel("Base URL")).toHaveValue("");
+      await page.getByLabel("Source type").selectOption("direct");
+      await expect(page.getByLabel("Repository key")).toBeVisible();
+      await expect(page.getByText(/Enter the catalog root/)).toBeVisible();
+      await page.getByLabel("Source type").selectOption("keeper");
       await page
         .getByRole("combobox", { name: "Credential" })
         .selectOption("login");
@@ -1616,6 +1660,9 @@ test("embedded console runs offline, protects setup and persists the environment
           .getByRole("group", { name: /version unknown/ })
           .getByRole("button"),
       ).toHaveCount(0);
+      await expect(
+        oldJava.getByText("Compare with", { exact: true }),
+      ).toBeVisible();
       await oldJava.getByRole("combobox").selectOption("corretto");
       await expect(oldJava.getByText(/already installed/)).toHaveCount(0);
       await oldJava.getByRole("button", { name: "Check for update" }).click();
@@ -1891,6 +1938,110 @@ test("embedded console runs offline, protects setup and persists the environment
     expect(errors).toEqual([]);
   } finally {
     source.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a local editor accepts the desktop folder choice and removes controls when the engine exits", async ({
+  page,
+}) => {
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-interruption-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
+    NEOSCO_ADMIN_PORT: "20005",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
+  };
+  const site = join(dir, "public");
+  await mkdir(site);
+  await writeFile(join(site, "index.html"), "sample");
+  const engine = spawn(binary, ["serve"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(engine, "close");
+  try {
+    const url = await Promise.race([
+      once(engine.stdout, "data").then(([data]) =>
+        String(data).trim().split(" ").at(-1)!,
+      ),
+      closed.then(() => {
+        throw Error("Temporary launcher stopped");
+      }),
+    ]);
+    await page.addInitScript(() =>
+      Object.assign(window, { __NEOSCO_DESKTOP__: true }),
+    );
+    await page.goto(url);
+    await page
+      .getByLabel("Setup code")
+      .fill(
+        execFileSync(binary, ["setup-code"], { env, encoding: "utf8" }).trim(),
+      );
+    await page.getByLabel("Username").fill("operator");
+    await page.getByLabel("Password", { exact: true }).fill(randomUUID());
+    await page.getByRole("button", { name: "Create administrator" }).click();
+    await page
+      .getByRole("button", { name: "Create your first environment" })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Display name").fill("Training");
+    await page.getByLabel("Environment key").fill("Bad Key");
+    await page.getByRole("button", { name: "Create environment" }).click();
+    await expect(page.getByLabel("Environment key")).toBeFocused();
+    await expect(
+      page.getByLabel("Environment key"),
+    ).toHaveAccessibleDescription(/lowercase/);
+    await page.getByLabel("Environment key").fill("training");
+    await page.getByRole("button", { name: "Create environment" }).click();
+    await page.getByRole("button", { name: "Applications" }).click();
+    await expect(
+      page.getByRole("button", { name: "Schedule downtime" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "New application" }).click();
+    await page.getByLabel("Application key").fill("portal");
+    await expect(
+      dialog.getByRole("button", { name: /Choose folder/ }),
+    ).toBeVisible();
+    await page.evaluate(
+      (folder) =>
+        window.dispatchEvent(
+          new CustomEvent("neosco-site-folder", { detail: folder }),
+        ),
+      site,
+    );
+    await expect(page.getByLabel("Site directory")).toHaveValue(site);
+    await page.getByRole("button", { name: "Create application" }).click();
+    await page.getByRole("button", { name: "Start site" }).click();
+    await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "All environments" }).click();
+    const portal = page.getByRole("link", {
+      name: "Manage portal in Training",
+    });
+    await expect(portal).toContainText("Running");
+    await portal.click();
+    await expect(
+      page.getByRole("button", { name: "Pause public traffic now" }),
+    ).toBeVisible();
+    engine.kill("SIGTERM");
+    await closed;
+    await expect(page.getByText("Local launcher unavailable")).toBeVisible();
+    await expect(page.getByText(/Last connected/)).toBeVisible();
+    await expect(page.getByText("Healthy", { exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Pause public traffic now" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(1);
+  } finally {
+    if (!engine.killed) engine.kill("SIGTERM");
+    await closed;
     await rm(dir, { recursive: true, force: true });
   }
 });
