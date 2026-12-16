@@ -200,9 +200,12 @@ The desktop shell is a Tauri 2 tray and webview application that connects to the
 bundled or local engine through the private runtime discovery file and local
 credential. User mode starts the bundled engine without privilege escalation;
 closing hides to the tray when available and otherwise opens the explicit quit
-prompt. Service mode is installed through the same native service lifecycle and
-is never killed for a version mismatch; package-managed and desktop-managed
-engines are never overwritten by engine self-update. Applications survive quit
+prompt. A version mismatch leaves the service running. On macOS, after
+replacing the app in place, choose **Upgrade service** to load its new engine.
+This briefly interrupts the listeners and preserves running applications.
+**Desktop Status and Service** also offers manual start, stop and restart for
+the registered Mac service. Engine self-update never overwrites a package
+or desktop installation. Applications survive quit
 when the operator chooses to leave the engine detached. Desktop packages ship
 the engine as a sidecar and retain their own explicit update path without
 background self-installation.

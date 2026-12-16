@@ -1,5 +1,7 @@
 use crate::discovery::{self, Discovery};
 use crate::http;
+#[cfg(any(target_os = "macos", test))]
+use crate::lifecycle::ServiceAction;
 use crate::lifecycle::{
     tail_file, ApiFailure, EnginePaths, EngineProcess, Host, LaunchSpec, LoginLink, ReadyInfo,
     StopSummary,
@@ -117,24 +119,50 @@ impl Host for SystemHost {
         if !output.status.success() {
             return Err("Could not read the registered Mac service.".into());
         }
-        matches_launchd_job(&output.stdout, paths)
+        if !matches_launchd_job(&output.stdout, paths)? {
+            return Ok(false);
+        }
+        let bundled = env::current_exe().ok().and_then(|exe| {
+            exe.parent()?
+                .join("../Resources/neosco-launcher")
+                .canonicalize()
+                .ok()
+        });
+        if bundled.is_none() || bundled != paths.engine_binary.canonicalize().ok() {
+            return Err("Open the Mac app that installed this service to manage it.".into());
+        }
+        Ok(true)
     }
 
     #[cfg(target_os = "macos")]
-    fn start_launchd(&mut self) -> Result<(), String> {
-        // Only this fixed system job may be started with administrator rights.
+    fn launchd_pid(&self) -> Result<Option<u32>, String> {
+        let result = run_command(
+            Path::new("/bin/launchctl"),
+            &["print", "system/com.neosco.launcher"],
+            Duration::from_secs(4),
+        )?;
+        if !result.status.success() {
+            return Err("The Mac service is installed but launchd could not confirm its status. Check the service registration and permissions.".into());
+        }
+        parse_launchd_status(&result.stdout)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn operate_launchd(&mut self, action: ServiceAction, pid: Option<u32>) -> Result<(), String> {
+        let script = launchd_command(action, pid)?;
         let result = run_command(
             Path::new("/usr/bin/osascript"),
-            &[
-                "-e",
-                r#"do shell script "/bin/launchctl kickstart system/com.neosco.launcher" with administrator privileges"#,
-            ],
+            &["-e", &script],
             Duration::from_secs(180),
         )?;
         if !result.status.success() {
-            return Err(
-                "Start cancelled or denied. Check administrator permission and try again.".into(),
-            );
+            if String::from_utf8_lossy(&result.stderr).contains("(-128)") {
+                return Err(
+                    "Administrator authorization was cancelled. No service command was sent."
+                        .into(),
+                );
+            }
+            return Err("macOS could not complete the service action. Check administrator permission, service status and logs before retrying.".into());
         }
         Ok(())
     }
@@ -411,6 +439,53 @@ struct CommandOutput {
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn parse_launchd_status(output: &[u8]) -> Result<Option<u32>, String> {
+    let text = String::from_utf8_lossy(output);
+    // Nested entries (e.g. resource coalitions) have their own state.
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::trim)
+    };
+    if field("\tpath = ") != Some("/Library/LaunchDaemons/com.neosco.launcher.plist") {
+        return Err(
+            "launchd is using a different service registration. Check the installed app.".into(),
+        );
+    }
+    match (field("\tstate = "), field("\tpid = ")) {
+        (Some("running"), Some(pid)) => pid
+            .parse::<u32>()
+            .ok()
+            .filter(|p| *p > 0)
+            .map(Some)
+            .ok_or_else(|| "Invalid Mac service process ID.".into()),
+        (Some("not running" | "waiting" | "exited"), None) => Ok(None),
+        _ => Err("The Mac service is changing state or its status is unknown. Check again.".into()),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn launchd_command(action: ServiceAction, pid: Option<u32>) -> Result<String, String> {
+    // No paths, credentials or shell fragments from the webview. Re-check the
+    // process after authorization, before asking the fixed job to exit.
+    let verb = match (action, pid) {
+        (ServiceAction::Start, None) => "start",
+        (ServiceAction::Stop, Some(1..)) => "stop",
+        (ServiceAction::Upgrade | ServiceAction::Restart, Some(1..)) => "restart",
+        _ => return Err("The Mac service changed. Check again.".into()),
+    };
+    let command = format!(
+        "set -- {verb} {}\n{}",
+        pid.unwrap_or_default(),
+        include_str!("launchd_control.sh")
+    );
+    Ok(format!(
+        "do shell script {} with administrator privileges",
+        apple_script_string(&command).replace('\n', "\\n")
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn matches_launchd_job(json: &[u8], paths: &EnginePaths) -> Result<bool, String> {
     let args: Vec<String> =
         serde_json::from_slice(json).map_err(|_| "Invalid Mac service arguments.")?;
@@ -653,4 +728,41 @@ fn match_launchd_installation_before_controlling_it() {
         matches_launchd_job(br#"["/elsewhere","serve","--data-dir","/data"]"#, &paths).is_err()
     );
     assert!(matches_launchd_job(b"invalid", &paths).is_err());
+}
+
+#[test]
+fn launchd_status_requires_a_known_registration_and_consistent_job_state() {
+    let job = |fields: &str| {
+        format!("system/com.neosco.launcher = {{\n\tpath = /Library/LaunchDaemons/com.neosco.launcher.plist\n{fields}\n\t\tstate = active\n}}")
+    };
+    assert_eq!(
+        parse_launchd_status(job("\tstate = running\n\tpid = 1234").as_bytes()).unwrap(),
+        Some(1234)
+    );
+    assert_eq!(
+        parse_launchd_status(job("\tstate = not running").as_bytes()).unwrap(),
+        None
+    );
+    for fields in [
+        "",
+        "\tstate = running",
+        "\tstate = running\n\tpid = 0",
+        "\tstate = waiting\n\tpid = 4",
+        "\tstate = spawning",
+    ] {
+        assert!(parse_launchd_status(job(fields).as_bytes()).is_err());
+    }
+    assert!(parse_launchd_status(b"\tstate = not running").is_err());
+}
+
+#[test]
+fn administrator_command_only_targets_the_reviewed_job_and_process() {
+    assert!(launchd_command(ServiceAction::Start, Some(123)).is_err());
+    assert!(launchd_command(ServiceAction::Restart, None).is_err());
+    assert!(launchd_command(ServiceAction::Stop, Some(0)).is_err());
+    let command = launchd_command(ServiceAction::Upgrade, Some(123)).unwrap();
+    assert!(command.contains("set -- restart 123"));
+    assert!(command.contains("system/com.neosco.launcher"));
+    assert!(command.contains("kill SIGTERM"));
+    assert!(!command.contains("kickstart -k"));
 }

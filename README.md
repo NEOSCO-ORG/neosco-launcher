@@ -116,9 +116,23 @@ The shell compares the running engine's `/readyz` build identity with the
 bundled engine's `version` output. For a mismatched user-mode engine it asks
 the old engine to shut down gracefully without stop-all, waits for it to exit,
 starts the matching bundled engine and lets startup reconciliation re-adopt
-surviving applications. A service-mode engine or a package-managed engine is
-never terminated on mismatch: the shell shows a clear upgrade notice and
-leaves it running for the service manager or package manager.
+surviving applications. A service or package mismatch leaves the engine
+running until an operator acts.
+
+On macOS, replacing the app in Applications can leave the previous service
+process running. Choose **Upgrade service** on the version screen or in
+**Desktop Status and Service**, review both builds and approve the macOS
+prompt. The service uses the engine in the installed app. The console and
+public listener briefly go offline while the engine restarts and reconnects
+to surviving applications. The desktop checks the new process and exact build
+before reconnecting. It does not download another package.
+
+For the Mac service installed by this app, **Restart service** uses the same
+build. **Stop service** leaves applications running and the service installed.
+**Start service** brings it back. If the console is unreachable, open
+**Desktop Status and Service** and check the service before retrying. The
+desktop cannot confirm that applications stopped while the engine is offline.
+Other installations remain under their own service or package manager.
 
 Closing the main window hides it to the tray when a native tray is available;
 clicking the tray icon or its **Open Neosco Launcher** item, or activating the

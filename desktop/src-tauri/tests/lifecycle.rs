@@ -57,6 +57,8 @@ struct FakeHost {
     launch_behavior: LaunchBehavior,
     service_supported: bool,
     managed_by_launchd: bool,
+    service_actions: Vec<ServiceAction>,
+    native_pid: Option<u32>,
     service_install: Result<String, String>,
     service_state: Option<(Discovery, ReadyInfo)>,
     log_tail: String,
@@ -91,6 +93,8 @@ impl FakeHost {
             launch_behavior: LaunchBehavior::NeverReady,
             service_supported: true,
             managed_by_launchd: false,
+            service_actions: Vec::new(),
+            native_pid: None,
             service_install: Ok("installed".into()),
             service_state: None,
             log_tail: String::new(),
@@ -112,7 +116,20 @@ impl Host for FakeHost {
     fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
         Ok(self.managed_by_launchd)
     }
-    fn start_launchd(&mut self) -> Result<(), String> {
+    fn launchd_pid(&self) -> Result<Option<u32>, String> {
+        Ok(self
+            .native_pid
+            .or_else(|| self.discovery.as_ref().and_then(|d| d.pid)))
+    }
+    fn operate_launchd(&mut self, action: ServiceAction, pid: Option<u32>) -> Result<(), String> {
+        assert_eq!(pid, self.launchd_pid()?);
+        self.service_actions.push(action);
+        if action == ServiceAction::Stop {
+            self.discovery = None;
+            self.ready = None;
+            self.native_pid = None;
+            return Ok(());
+        }
         let (discovery, ready) = self.service_state.clone().ok_or("cancelled")?;
         self.discovery = Some(discovery);
         self.ready = Some(ready);
@@ -813,8 +830,8 @@ fn launch_error_is_reported_with_log_tail() {
 #[test]
 fn stop_and_reopen_registered_mac_service_only_by_explicit_choice() {
     let paths = paths();
-    let mut host = FakeHost::new("0.5.0+new");
-    let mut mac = discovery("0.5.0+new");
+    let mut host = FakeHost::new(BUILD);
+    let mut mac = discovery(BUILD);
     mac.service_manager = Some("launchd".into());
     mac.owner = Some("desktop".into());
     host.discovery = Some(mac.clone());
@@ -865,18 +882,211 @@ fn stop_and_reopen_registered_mac_service_only_by_explicit_choice() {
         prepare_engine(&mut host, &paths).state.phase,
         DesktopPhase::ServiceStopped
     );
-    let cancelled = prepare_with_service(&mut host, &paths, true);
-    assert!(cancelled.state.notice.unwrap().contains("cancelled"));
+    let stopped = inspect_service(&mut host, &paths).unwrap().state;
+    assert_eq!(stopped.service_actions, [ServiceAction::Start]);
+    let cancelled = control_service(&mut host, &paths, &stopped, ServiceAction::Start).unwrap_err();
+    assert!(cancelled.contains("cancelled"));
     host.service_state = Some((
         mac,
         ReadyInfo {
             status: "ready".into(),
-            version: "0.5.0+new".into(),
+            version: BUILD.into(),
         },
     ));
-    let outcome = prepare_with_service(&mut host, &paths, true);
+    control_service(&mut host, &paths, &stopped, ServiceAction::Start).unwrap();
+    let outcome = prepare_engine(&mut host, &paths);
     assert_eq!(outcome.state.phase, DesktopPhase::Ready);
     assert!(outcome.state.service_mode);
     assert!(outcome.state.navigate_url.is_some());
     assert_eq!(host.launch_calls, 0);
+}
+
+const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+new");
+
+fn mac_engine(version: &str, pid: u32) -> (Discovery, ReadyInfo) {
+    let mut d = discovery(version);
+    d.service_manager = Some("launchd".into());
+    d.owner = Some("desktop".into());
+    d.pid = Some(pid);
+    (
+        d,
+        ReadyInfo {
+            status: "ready".into(),
+            version: version.into(),
+        },
+    )
+}
+
+fn mac_service(version: &str) -> FakeHost {
+    let mut host = FakeHost::new(BUILD);
+    host.managed_by_launchd = true;
+    let (d, r) = mac_engine(version, 1111);
+    host.discovery = Some(d);
+    host.ready = Some(r);
+    host
+}
+
+#[test]
+fn upgrade_then_restart_verifies_new_pid_and_exact_build_and_preserves_apps() {
+    let paths = paths();
+    let mut host = mac_service("0.7.2+old");
+    let review = prepare_engine(&mut host, &paths).state;
+    assert_eq!(review.phase, DesktopPhase::ServiceMismatch);
+    assert_eq!(
+        review.service_actions,
+        [ServiceAction::Upgrade, ServiceAction::Stop]
+    );
+    assert!(host.service_actions.is_empty());
+    assert!(control_service(&mut host, &paths, &review, ServiceAction::Restart).is_err());
+    assert!(host.service_actions.is_empty());
+    assert!(
+        control_service(&mut host, &paths, &review, ServiceAction::Upgrade)
+            .unwrap_err()
+            .contains("cancelled")
+    );
+    assert_eq!(host.discovery.as_ref().unwrap().pid, Some(1111));
+    host.service_state = Some(mac_engine(BUILD, 2222));
+    let upgraded = control_service(&mut host, &paths, &review, ServiceAction::Upgrade).unwrap();
+    assert_eq!(upgraded.state.engine_pid, Some(2222));
+    assert_eq!(
+        upgraded.state.service_actions,
+        [ServiceAction::Restart, ServiceAction::Stop]
+    );
+    host.service_state = Some(mac_engine(BUILD, 3333));
+    let restarted =
+        control_service(&mut host, &paths, &upgraded.state, ServiceAction::Restart).unwrap();
+    assert_eq!(restarted.state.engine_pid, Some(3333));
+    assert_eq!(restarted.state.phase, DesktopPhase::Ready);
+    let stopped =
+        control_service(&mut host, &paths, &restarted.state, ServiceAction::Stop).unwrap();
+    assert_eq!(stopped.state.phase, DesktopPhase::ServiceStopped);
+    assert_eq!(
+        (
+            host.stop_apps_calls,
+            host.launch_calls,
+            host.install_service_calls,
+            host.login_calls
+        ),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn service_control_rejects_downgrade_drift_and_wrong_owner() {
+    let paths = paths();
+    for version in [
+        "99.0.0",
+        "unrecognized",
+        concat!(env!("CARGO_PKG_VERSION"), "+other"),
+    ] {
+        let mut host = mac_service(version);
+        let state = prepare_engine(&mut host, &paths).state;
+        assert_eq!(state.service_actions, [ServiceAction::Stop]);
+        assert!(control_service(&mut host, &paths, &state, ServiceAction::Upgrade).is_err());
+        assert!(host.service_actions.is_empty());
+    }
+    let mut host = mac_service(BUILD);
+    let review = prepare_engine(&mut host, &paths).state;
+    host.discovery.as_mut().unwrap().pid = Some(123);
+    assert!(control_service(&mut host, &paths, &review, ServiceAction::Stop).is_err());
+    host.native_pid = Some(1111);
+    assert!(inspect_service(&mut host, &paths).is_err());
+    host.discovery.as_mut().unwrap().pid = Some(1111);
+    host.expected = Ok("99.0.0".into());
+    assert!(control_service(&mut host, &paths, &review, ServiceAction::Restart).is_err());
+    host.discovery.as_mut().unwrap().owner = Some("package".into());
+    assert!(control_service(&mut host, &paths, &review, ServiceAction::Stop).is_err());
+    host.managed_by_launchd = false;
+    assert!(control_service(&mut host, &paths, &review, ServiceAction::Stop).is_err());
+    assert!(host.service_actions.is_empty());
+}
+
+#[test]
+fn cannot_claim_restart_when_old_process_survives_or_wrong_build_answers() {
+    let paths = paths();
+    for (version, pid, error) in [
+        (BUILD, 1111, "in time"),
+        ("0.7.2+old", 3333, "different build"),
+    ] {
+        let mut host = mac_service(BUILD);
+        let review = prepare_engine(&mut host, &paths).state;
+        host.service_state = Some(mac_engine(version, pid));
+        let err = control_service(&mut host, &paths, &review, ServiceAction::Restart).unwrap_err();
+        assert!(err.contains(error));
+        assert_eq!(host.stop_apps_calls, 0);
+    }
+}
+
+#[test]
+fn disconnected_mac_service_never_spawns_a_competitor_or_confirms_app_shutdown() {
+    let paths = paths();
+    let mut host = mac_service(BUILD);
+    let cached = host.discovery.clone();
+    host.ready = None;
+    let offline = prepare_engine(&mut host, &paths);
+    assert_eq!(offline.state.phase, DesktopPhase::ServiceUnreachable);
+    assert!(offline.discovery.is_none());
+    assert_eq!(
+        offline.state.service_actions,
+        [ServiceAction::Restart, ServiceAction::Stop]
+    );
+    host.stop_apps_error = Some("connection refused".into());
+    let err = quit_engine(
+        &mut host,
+        &paths,
+        cached.as_ref(),
+        false,
+        QuitChoice::StopService,
+    )
+    .unwrap_err();
+    assert!(err.contains("Could not confirm") && err.contains("connection refused"));
+    host.discovery.as_mut().unwrap().local_token = Some("replaced".into());
+    assert!(quit_engine(
+        &mut host,
+        &paths,
+        cached.as_ref(),
+        false,
+        QuitChoice::StopService
+    )
+    .is_err());
+    host.discovery = None;
+    host.native_pid = Some(1111);
+    let no_record = prepare_engine(&mut host, &paths);
+    assert_eq!(no_record.state.phase, DesktopPhase::ServiceUnreachable);
+    assert_eq!(no_record.state.service_actions, [ServiceAction::Stop]);
+    assert!(quit_engine(
+        &mut host,
+        &paths,
+        cached.as_ref(),
+        false,
+        QuitChoice::StopService
+    )
+    .is_err());
+    quit_engine(&mut host, &paths, None, false, QuitChoice::LeaveRunning).unwrap();
+    assert_eq!(
+        (
+            host.stop_apps_calls,
+            host.stop_engine_calls,
+            host.launch_calls
+        ),
+        (1, 0, 0)
+    );
+    control_service(&mut host, &paths, &no_record.state, ServiceAction::Stop).unwrap();
+}
+
+#[test]
+fn quit_reports_partial_stop_if_service_still_running() {
+    let paths = paths();
+    let mut host = mac_service(BUILD);
+    let cached = host.discovery.clone();
+    host.native_pid = Some(1111);
+    let err = quit_engine(
+        &mut host,
+        &paths,
+        cached.as_ref(),
+        false,
+        QuitChoice::StopService,
+    )
+    .unwrap_err();
+    assert!(err.contains("Applications stopped") && err.contains("still reports"));
 }

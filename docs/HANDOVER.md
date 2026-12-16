@@ -1251,6 +1251,22 @@ data directory before stopping applications and requesting a clean local
 shutdown. On reopen, a matching offline registration offers an administrator-
 approved start of the fixed launchd job. The shell keeps the data directory
 free for that service.
+
+The desktop checks the registered Mac job independently of HTTP readiness.
+It matches the executable and data directory, compares the native PID with
+runtime discovery, and rechecks the reviewed builds and process before
+service control. A newer installed release offers **Upgrade service**.
+A matching build offers **Restart service**. These operations use one macOS
+authorization, recheck the PID, request SIGTERM, wait for a clean stop and
+start the fixed job without force. Readiness requires a new PID and the
+exact bundled build. Service controls never send stop-all. Quit refreshes
+service state, checks the local session before stop-all, and distinguishes
+unconfirmed application shutdown from a later service shutdown failure.
+The hosted Mac desktop drill uses a temporary installation to check the
+service payload and process adoption. Authorization uses the runner's
+noninteractive administrator access. The graphical prompt needs a manual
+check on a Mac.
+
 External HTTP(S)/mail links open in the system browser and new windows are
 denied; downloads use sanitized collision-safe paths in the user Downloads
 directory and failures raise the status window. The main window uses a

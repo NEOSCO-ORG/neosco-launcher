@@ -291,6 +291,78 @@ def windows(root, data, previous, expected):
     wait("uninstaller", lambda: not install.exists() and not shortcut.exists() and registered_version() is None)
 
 
+def verify_mac_service(root, app, previous, expected):
+    """Exercise the shipped service script on a disposable hosted Mac only."""
+    plist = Path("/Library/LaunchDaemons/com.neosco.launcher.plist")
+    if plist.exists() or subprocess.run(
+        ["/bin/launchctl", "print", "system/com.neosco.launcher"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode == 0:
+        raise RuntimeError("refusing to change an existing Mac service")
+    installed = root / "Service.app"
+    data = root / "service settings"
+    data.mkdir(mode=0o700)
+    runtime = data / "runtime.json"
+    log = data / "logs" / "desktop.log"
+    engine = installed / "Contents/Resources/neosco-launcher"
+    shell = installed / "Contents/MacOS/neosco-launcher-desktop"
+    script = Path("desktop/src-tauri/src/launchd_control.sh").read_text()
+
+    def control(verb, pid):
+        # Run the same AppleScript shell payload with CI authorization.
+        command = json.dumps(f"set -- {verb} {pid}\n{script}")
+        subprocess.run(["sudo", "-n", "/usr/bin/osascript", "-e", f"do shell script {command}"],
+                       check=True, timeout=35)
+
+    def ready(version, last_pid=None):
+        wait("Mac service runtime", lambda: runtime.exists() and json.loads(runtime.read_bytes())["pid"] != last_pid)
+        rt = json.loads(runtime.read_bytes())
+        if rt.get("owner") != "desktop" or rt.get("serviceManager") != "launchd" or rt["version"] != version:
+            raise RuntimeError("unexpected Mac service discovery")
+        local_api(rt, "session")
+        return rt
+
+    def check_window(phase):
+        offset = log.stat().st_size if log.exists() else 0
+        env = dict(os.environ, NEOSCO_DESKTOP_DATA_DIR=str(data))
+        desktop = subprocess.Popen([shell], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            wait(phase, lambda: log.exists() and f"prepare phase={phase}".encode() in log.read_bytes()[offset:])
+        finally:
+            desktop.terminate()
+            desktop.wait(timeout=20)
+
+    subprocess.run(["ditto", app.parent / "Previous.app", installed], check=True)
+    subprocess.run(["sudo", "-n", engine, "service", "install", "--data-dir", data], check=True, timeout=30)
+    try:
+        old = ready(previous)
+        child = start_fixture(old)
+        installed.rename(root / "Old.app")
+        subprocess.run(["ditto", app, installed], check=True)
+        check_window("ServiceMismatch")
+        control("restart", old["pid"])
+        upgraded = ready(expected, old["pid"])
+        check_window("Ready")
+        if app_pid(upgraded) != child:
+            raise RuntimeError("service upgrade lost the application process")
+        control("stop", upgraded["pid"])
+        wait("service stop", lambda: not runtime.exists())
+        check_window("ServiceStopped")
+        control("start", 0)
+        started = ready(expected, upgraded["pid"])
+        check_window("Ready")
+        if app_pid(started) != child:
+            raise RuntimeError("service stop and start replaced the application process")
+        result, _ = local_api(started, "service/stop-all", {"confirm": True},
+                              {"X-Neosco-Local-Token": started["localToken"]})
+        if result["failed"] or result["stopped"] != 1:
+            raise RuntimeError("service could not stop the adopted application")
+        control("stop", started["pid"])
+        print("Verified Mac service upgrade, stop, start and application adoption")
+    finally:
+        subprocess.run(["sudo", "-n", engine, "service", "uninstall"], check=True, timeout=30)
+
+
 def macos(root, data, previous, expected):
     app = Path(os.environ["RUNNER_TEMP"]) / "Neosco Launcher.app"
     archive, = Path("dist").glob("*-universal.tar.gz")
@@ -310,6 +382,7 @@ def macos(root, data, previous, expected):
             old_engine = app.parent / "Previous.app/Contents/Resources/neosco-launcher"
             verify_upgrade(shell, engine, old_engine, data, previous, expected)
         shutil.rmtree(installed)
+    verify_mac_service(root, app, previous, expected)
 
 
 if __name__ == "__main__":

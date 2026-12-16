@@ -257,3 +257,26 @@ ul.plain {
 .spacer {
   flex: 1;
 }
+dialog {
+  width: min(410px, 92vw);
+  padding: 18px;
+  color: inherit;
+  border: 1px solid #ccd7e8;
+  border-radius: 12px;
+  box-shadow: 0 16px 50px #14203930;
+}
+dialog::backdrop {
+  background: #14203955;
+}
+dialog .actions {
+  justify-content: flex-end;
+}
+.service-build {
+  color: #1d458a;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  margin-bottom: 10px;
+}
+#service-progress:not(:empty) {
+  margin-top: 8px;
+}

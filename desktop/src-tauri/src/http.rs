@@ -54,7 +54,7 @@ pub fn request(
         .first()
         .ok_or_else(|| "local launcher requests must target loopback".to_string())?;
     let mut stream = TcpStream::connect_timeout(&address, timeout)
-        .map_err(|_| "cannot reach the local launcher".to_string())?;
+        .map_err(|err| format!("Cannot reach the local launcher at {address} ({err})."))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let mut path = parsed.path().to_string();

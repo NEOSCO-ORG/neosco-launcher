@@ -5,6 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use url::Url;
 
+mod mac_service;
+pub use mac_service::{control_service, inspect_service, ServiceAction};
+
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -62,6 +65,7 @@ impl EnginePaths {
 pub enum DesktopPhase {
     Ready,
     ServiceStopped,
+    ServiceUnreachable,
     ServiceMismatch,
     PackageMismatch,
     Failed,
@@ -91,6 +95,8 @@ pub struct Prepared {
     pub console_url: Option<String>,
     pub navigate_url: Option<String>,
     pub service_mode: bool,
+    #[serde(default)]
+    pub service_actions: Vec<ServiceAction>,
     pub service_manager: Option<String>,
     pub owner: Option<String>,
     pub desktop_managed: bool,
@@ -136,6 +142,7 @@ impl Prepared {
             console_url: None,
             navigate_url: None,
             service_mode: false,
+            service_actions: Vec::new(),
             service_manager: None,
             owner: None,
             desktop_managed: false,
@@ -214,8 +221,11 @@ pub trait Host {
     fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
         Ok(false)
     }
-    fn start_launchd(&mut self) -> Result<(), String> {
-        Err("This host does not support starting a launchd service.".into())
+    fn launchd_pid(&self) -> Result<Option<u32>, String> {
+        Err("Mac service status is unavailable on this host.".into())
+    }
+    fn operate_launchd(&mut self, _action: ServiceAction, _pid: Option<u32>) -> Result<(), String> {
+        Err("Mac service controls are unavailable on this host.".into())
     }
     fn expected_version(&mut self, engine: &Path) -> Result<String, String>;
     fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
@@ -392,14 +402,6 @@ pub fn validate_login_link(discovery: &Discovery, link: &str) -> Result<(), Stri
 /// bundled engine. A mismatched user-mode engine is stopped without stopping
 /// applications, then the bundled engine starts and re-adopts survivors.
 pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutcome {
-    prepare_with_service(host, paths, false)
-}
-
-pub fn prepare_with_service(
-    host: &mut dyn Host,
-    paths: &EnginePaths,
-    start_service: bool,
-) -> PreparedOutcome {
     let state = Prepared::base(paths, host.system_service_supported());
     let expected = match host.expected_version(&paths.engine_binary) {
         Ok(value) => value,
@@ -414,6 +416,17 @@ pub fn prepare_with_service(
     };
     let mut state = state;
     state.expected_version = expected.clone();
+
+    // A registered job owns this data directory even when its HTTP listener
+    // is down. Never start a competing user-mode engine during recovery.
+    match host.launchd_manages(paths) {
+        Ok(true) => {
+            return mac_service::read_status(host, paths, &expected, true)
+                .unwrap_or_else(|err| fail(state, host, paths, err));
+        }
+        Err(err) => return fail(state, host, paths, err),
+        Ok(false) => {}
+    }
 
     let existing = match host.read_discovery(&paths.runtime_path) {
         Ok(value) => value,
@@ -437,7 +450,7 @@ pub fn prepare_with_service(
                 if state.service_mode {
                     state.phase = DesktopPhase::ServiceMismatch;
                     state.notice = Some(format!(
-                        "The running host-service engine reports {}. This desktop bundles {}. The service was left running; update the installed service package before reconnecting.",
+                        "The running host-service engine reports {}. This desktop bundles {}. The service was left running because another installation manages it. Check the registered executable and service manager before reconnecting.",
                         info.version, expected
                     ));
                     return PreparedOutcome {
@@ -491,43 +504,6 @@ pub fn prepare_with_service(
                 // report a clear startup error if another engine still owns it.
             }
         }
-    }
-
-    // A cleanly stopped launchd job stays registered. Never race it with a
-    // user-mode process that would take its data directory and listeners.
-    match host.launchd_manages(paths) {
-        Err(err) => return fail(state, host, paths, err),
-        Ok(true) => {
-            state.service_mode = true;
-            state.service_manager = Some("launchd".into());
-            state.phase = DesktopPhase::ServiceStopped;
-            state.notice = Some("The registered Mac service is offline. Start it to reopen the console. macOS will ask for administrator permission.".into());
-            if start_service {
-                match host
-                    .start_launchd()
-                    .and_then(|_| wait_service_ready(host, paths, &expected))
-                {
-                    Ok(outcome) => return outcome,
-                    Err(err) => {
-                        state.notice = Some(format!("Could not start the Mac service: {err}"))
-                    }
-                }
-            }
-            return PreparedOutcome {
-                state,
-                discovery: None,
-                process: None,
-            };
-        }
-        Ok(false) if start_service => {
-            return fail(
-                state,
-                host,
-                paths,
-                "The registered Mac service could not be found for this installation.".into(),
-            )
-        }
-        Ok(false) => {}
     }
 
     let spec = LaunchSpec {
@@ -692,24 +668,33 @@ pub fn quit_engine(
         return Ok(());
     }
     let stop_service = matches!(choice, QuitChoice::StopService);
-    let Some(discovery) = discovery else {
-        return if stop_service {
-            Err("No host service is connected.".into())
-        } else {
-            Ok(())
-        };
-    };
+    let changed = "The engine changed or went offline. Application shutdown is unconfirmed. Check status before retrying, or quit the desktop only.";
+    let discovery = discovery.ok_or(changed)?;
+    let current = host.read_discovery(&paths.runtime_path)?.ok_or(changed)?;
+    validate_discovery(&current)?;
+    if current.pid != discovery.pid
+        || current.local_token != discovery.local_token
+        || current.url != discovery.url
+        || current.owner != discovery.owner
+        || current.service_manager != discovery.service_manager
+    {
+        return Err(changed.into());
+    }
     if stop_service
         && (discovery.service_manager.as_deref() != Some("launchd")
             || discovery.owner.as_deref() != Some("desktop")
-            || !host.launchd_manages(paths)?)
+            || !host.launchd_manages(paths)?
+            || discovery.pid.is_none()
+            || host.launchd_pid()? != discovery.pid)
     {
         return Err(
-            "Only the Mac service registered for this desktop installation can be stopped here."
+            "Only the Mac service registered for this desktop installation can be stopped here. Check service status and try again."
                 .into(),
         );
     }
-    let summary = host.stop_apps(discovery)?;
+    let summary = host.stop_apps(discovery).map_err(|err| format!(
+        "Could not confirm that applications stopped. {err} Check engine status and retry, or quit the desktop only."
+    ))?;
     if summary.failed > 0 {
         return Err(format!("{} application(s) failed to stop.", summary.failed));
     }
@@ -721,8 +706,26 @@ pub fn quit_engine(
                 .unwrap_or_default()
                 .is_empty())
     {
-        host.stop_engine(discovery)?;
-        host.wait_unavailable(&paths.runtime_path, discovery, paths.timeouts.shutdown)?;
+        let partial = |err: String| {
+            format!("Applications stopped. Engine shutdown is unconfirmed. {err} Check status before retrying.")
+        };
+        if let Err(err) = host.stop_engine(discovery) {
+            // A lost HTTP reply does not mean the service is still running.
+            if !stop_service || host.launchd_pid().map_err(partial)?.is_some() {
+                return Err(partial(err));
+            }
+        }
+        host.wait_unavailable(&paths.runtime_path, discovery, paths.timeouts.shutdown)
+            .map_err(partial)?;
+        if stop_service {
+            let started = Instant::now();
+            while let Some(pid) = host.launchd_pid().map_err(partial)? {
+                if discovery.pid != Some(pid) || started.elapsed() >= paths.timeouts.shutdown {
+                    return Err(partial("macOS still reports a running service.".into()));
+                }
+                thread::sleep(paths.timeouts.poll);
+            }
+        }
     }
     Ok(())
 }
@@ -747,6 +750,15 @@ fn wait_service_ready(
                             .as_deref()
                             .is_some_and(|m| !m.is_empty())
                     {
+                        if host.launchd_manages(paths)? {
+                            let outcome = mac_service::read_status(host, paths, expected, true)?;
+                            if outcome.state.phase == DesktopPhase::Ready {
+                                return Ok(outcome);
+                            }
+                            return Err(
+                                "Check the installed service and its running version.".into()
+                            );
+                        }
                         state.running_version = Some(info.version);
                         fill_discovery(&mut state, &discovery);
                         state.service_mode = true;

@@ -16,7 +16,8 @@ const brandLogo = (size = 28) =>
 const phaseLabels = {
   ready: ["Ready", "ok"],
   "service-stopped": ["Service offline", "warn"],
-  "service-mismatch": ["Service upgrade required", "warn"],
+  "service-mismatch": ["Different versions", "warn"],
+  "service-unreachable": ["Console offline", "warn"],
   "package-mismatch": ["Package update required", "warn"],
   failed: ["Startup failed", "bad"],
 };
@@ -106,13 +107,105 @@ function renderSetup(state) {
   document.querySelector("#setup-logs")?.addEventListener("click", (event) => openLogs(event.currentTarget));
 }
 
+const serviceLabels = {
+  upgrade: "Upgrade service",
+  restart: "Restart service",
+  stop: "Stop service",
+  start: "Start service",
+};
+let servicePending = false;
+
+function serviceControls(state) {
+  const actions = state.serviceActions || [];
+  if (!actions.length) return "";
+  return `<div class="actions service-controls">
+    ${actions.map((key) => `<button type="button" data-service="${key}"
+      class="${key === "stop" ? "danger" : "primary"}" ${state.busy ? "disabled" : ""}>${serviceLabels[key]}</button>`).join("")}
+  </div>
+  <p class="note">${actions.includes("start")
+    ? "Starts the installed Mac service. macOS will ask for administrator permission."
+    : "Service controls leave applications running. To stop applications too, choose Quit…"} </p>
+  <div role="status" id="service-progress"></div>`;
+}
+
+function reviewService(state, action, button) {
+  if (action === "start") return Promise.resolve(true);
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-labelledby", "review-title");
+  dialog.setAttribute("aria-describedby", "review-effect");
+  const stop = action === "stop";
+  const effect = stop
+    ? "The console and public listener will close until the service starts again. The service stays installed and can start at boot."
+    : "The console and public listener will briefly go offline. The desktop will reconnect after it verifies the new process and version.";
+  dialog.innerHTML = `<form method="dialog">
+    <h2 id="review-title">${serviceLabels[action]}?</h2>
+    <div class="service-build">${escapeHtml(state.runningVersion || "Current Mac service")}
+      ${action === "upgrade" ? " → " + escapeHtml(state.expectedVersion) : ""}</div>
+    <p id="review-effect">${effect}</p>
+    <p>Application processes stay running. macOS will ask for administrator permission.</p>
+    <div class="actions">
+      <button value="cancel" autofocus>Cancel</button>
+      <button class="${stop ? "danger" : "primary"}" value="confirm">Confirm ${action}</button>
+    </div>
+  </form>`;
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      button.focus();
+      resolve(dialog.returnValue === "confirm");
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+function bindServiceControls(state) {
+  for (const button of app.querySelectorAll("[data-service]")) {
+    button.addEventListener("click", async () => {
+      if (servicePending) return;
+      servicePending = true;
+      const action = button.dataset.service;
+      const progress = document.querySelector("#service-progress");
+      const enabled = app.querySelectorAll("button:enabled");
+      try {
+        if (!await reviewService(state, action, button)) return;
+        enabled.forEach((item) => { item.disabled = true; });
+        progress.textContent = "Checking the service, requesting permission and verifying the result…";
+        const next = await invoke("desktop_control_service", {
+          request: {
+            action,
+            enginePid: state.enginePid ?? null,
+            expectedVersion: state.expectedVersion,
+            runningVersion: state.runningVersion ?? null,
+          },
+        });
+        if (mode === "status") {
+          lastState = next;
+          renderStatus(next);
+        } else if (next.phase === "ready" && !next.actionError) {
+          await prepareMain();
+        } else {
+          renderMainNotice(next);
+        }
+      } catch (error) {
+        progress.innerHTML = actionErrorPanel(errorText(error));
+      } finally {
+        servicePending = false;
+        enabled.forEach((item) => { item.disabled = false; });
+      }
+    });
+  }
+}
+
 function renderMainNotice(state) {
   const service = state.phase === "service-mismatch";
   const pkg = state.phase === "package-mismatch";
   const failed = state.phase === "failed";
   const stopped = state.phase === "service-stopped";
-  const title = stopped ? "Start the Mac service" : service
-    ? "Host service upgrade required"
+  const title = stopped ? "Mac service stopped"
+    : state.phase === "service-unreachable" ? "Mac service running, console unavailable"
+    : state.phase === "ready" ? "Mac service ready"
+    : service ? (state.serviceActions?.includes("upgrade") ? "Upgrade the Mac service" : "Service version mismatch")
     : pkg
       ? "Package-managed engine update required"
       : "Launcher could not start";
@@ -126,11 +219,11 @@ function renderMainNotice(state) {
       <div class="stat"><strong>Engine mode</strong><span>${state.serviceMode ? "Service mode · " + escapeHtml(state.serviceManager || "") : "User mode"}</span></div>
       <div class="stat"><strong>Engine URL</strong><span>${escapeHtml(state.engineUrl || "Unavailable")}</span></div>
     </div>
+    ${serviceControls(state)}
     <div class="actions">
       ${state.adminAccessBlocked ? '<button type="button" class="primary" id="reset-admin-access">Restore loopback admin access</button>' : ""}
-      ${stopped ? '<button type="button" class="primary" id="start-service">Start service</button>' : ""}
-      <button type="button" class="${state.adminAccessBlocked || stopped ? "" : "primary"}" id="retry">Check again</button>
-      ${service || pkg ? '<button type="button" id="open-browser">Open existing console in browser</button>' : ""}
+      <button type="button" class="${state.adminAccessBlocked || state.serviceActions?.length ? "" : "primary"}" id="retry">Check again</button>
+      ${(service || pkg) && state.engineUrl ? '<button type="button" id="open-browser">Open existing console in browser</button>' : ""}
       <button type="button" id="open-status">Desktop status and service</button>
       ${failed ? '<button type="button" id="open-logs-main">Open log folder</button>' : ""}
       <button type="button" id="quit-dialog">Quit…</button>
@@ -150,15 +243,16 @@ function renderMainNotice(state) {
       button.disabled = false;
     }
   });
-  document.querySelector("#start-service")?.addEventListener("click", () => prepareMain(true));
+  bindServiceControls(state);
   document.querySelector("#retry").addEventListener("click", () => prepareMain());
   document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
-    event.currentTarget.disabled = true;
+    const button = event.currentTarget;
+    button.disabled = true;
     try {
       await invoke("desktop_open_browser");
     } catch (error) {
       feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
-      event.currentTarget.disabled = false;
+      button.disabled = false;
     }
   });
   document.querySelector("#open-status").addEventListener("click", async () => {
@@ -178,10 +272,10 @@ function renderMainNotice(state) {
   });
 }
 
-async function prepareMain(startService = false) {
+async function prepareMain() {
   app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
-    const state = await invoke("desktop_prepare", { startService });
+    const state = await invoke("desktop_prepare");
     if (state.phase === "ready") {
       if (state.setupRequired) {
         renderSetup(state);
@@ -205,7 +299,7 @@ function renderStatus(state) {
   const engine = state;
   const phase = engine.phase;
   const serviceButton = engine.serviceMode
-    ? `<div class="banner info">Managed by the <strong>${escapeHtml(engine.serviceManager || "host")}</strong> service. Launcher upgrades restart through the service manager.</div>`
+    ? serviceControls(engine) || `<p>Check the registered service in ${escapeHtml(engine.serviceManager || "the host service manager")}.</p>`
     : engine.serviceSupported
       ? `<p>${escapeHtml(state.serviceExplanation)}</p>
          <p class="note">Command: <code>${escapeHtml(engine.serviceInstallCommand)}</code></p>
@@ -241,7 +335,7 @@ function renderStatus(state) {
       <div class="grid">
         <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(engine.expectedVersion || "Unknown")}</span></div>
         <div class="stat"><strong>Running engine version</strong><span>${escapeHtml(engine.runningVersion || "Unavailable")}</span></div>
-        <div class="stat"><strong>Build match</strong><span>${engine.matchOk ? "Matches" : "Mismatch"}</span></div>
+        <div class="stat"><strong>Build match</strong><span>${!engine.runningVersion ? "Unavailable" : engine.matchOk ? "Matches" : "Mismatch"}</span></div>
         <div class="stat"><strong>Mode</strong><span>${engine.serviceMode ? "Service mode · " + escapeHtml(engine.serviceManager || "") : "User mode"}</span></div>
         <div class="stat"><strong>Engine ownership</strong><span>${engine.desktopManaged ? "Desktop managed" : engine.owner === "package" ? "System package" : "External user process"}</span></div>
         <div class="stat"><strong>Public listener</strong><span>${escapeHtml(engine.publicAddress || "Unavailable")}</span></div>
@@ -250,19 +344,19 @@ function renderStatus(state) {
       </div>
       ${engine.publicFallback ? `<div class="banner info">Preferred public port ${escapeHtml(engine.preferredPublicPort)} was unavailable. Using <strong>${escapeHtml(engine.publicAddress)}</strong> for this engine session; the choice stays stable until the engine restarts.</div>` : ""}
       <div class="actions">
-        <button type="button" class="primary" id="open-console" ${engine.phase === "ready" ? "" : "disabled"}>Open console</button>
-        <button type="button" id="open-browser" ${engine.engineUrl ? "" : "disabled"}>Open in browser</button>
+        ${engine.phase === "ready" ? '<button type="button" class="primary" id="open-console">Open console</button>' : ""}
+        ${engine.engineUrl ? '<button type="button" id="open-browser">Open in browser</button>' : ""}
         <button type="button" id="recheck" ${state.busy ? "disabled" : ""}>${state.busy ? "Working…" : "Recheck engine"}</button>
         <button type="button" id="quit-dialog">Quit…</button>
       </div>
       <div id="status-feedback"></div>
     </section>
     <section class="card">
-      <h2>Install as service</h2>
-      <ul class="plain">
+      <h2>${engine.serviceMode ? "Host service" : "Install as service"}</h2>
+      ${engine.serviceMode ? "" : `<ul class="plain">
         <li><strong>User mode</strong> runs under your account and desktop session.</li>
         <li><strong>Service mode</strong> installs one native service named <code>neosco-launcher</code> that starts at boot, manages every application, survives restarts and re-adopts applications after upgrades.</li>
-      </ul>
+      </ul>`}
       ${serviceButton}
       <div id="service-feedback"></div>
     </section>
@@ -284,6 +378,7 @@ function renderStatus(state) {
       <p>${escapeHtml(engine.desktopUpdateNote)}</p>
       <p class="note">External links open in your system browser. One-time browser sessions are creation-only explicit actions through the local discovery credential.</p>
     </section>`;
+  bindServiceControls(state);
   const feedback = document.querySelector("#status-feedback");
   document.querySelector("#open-console")?.addEventListener("click", async () => {
     try {
@@ -304,12 +399,15 @@ function renderStatus(state) {
     }
   });
   document.querySelector("#recheck")?.addEventListener("click", async (event) => {
-    event.currentTarget.disabled = true;
+    const button = event.currentTarget;
+    button.disabled = true;
     try {
-      await invoke("desktop_prepare");
-      await refreshStatus();
+      if (!engine.serviceActions?.length) await invoke("desktop_prepare");
+      await refreshStatus(true);
     } catch (error) {
-      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
+      feedback.innerHTML = actionErrorPanel(errorText(error));
+    } finally {
+      button.disabled = false;
     }
   });
   document.querySelector("#quit-dialog")?.addEventListener("click", async () => {
@@ -342,13 +440,15 @@ function renderStatus(state) {
   });
 }
 
-async function refreshStatus() {
+async function refreshStatus(refreshService = false) {
+  if (servicePending) return;
   try {
-    const state = await invoke("desktop_state");
+    const state = await invoke("desktop_state", { refreshService });
+    if (servicePending) return;
     if (
       !lastState ||
       JSON.stringify(state) !== JSON.stringify(lastState) ||
-      !document.querySelector("#open-console")
+      !document.querySelector("#recheck")
     ) {
       lastState = state;
       renderStatus(state);
@@ -359,24 +459,27 @@ async function refreshStatus() {
 }
 
 function startStatus() {
-  refreshStatus();
+  refreshStatus(true);
+  window.addEventListener("focus", () => refreshStatus(true));
   statusTimer = setInterval(refreshStatus, 2000);
   window.addEventListener("beforeunload", () => clearInterval(statusTimer));
 }
 
-async function renderQuit() {
+async function renderQuit(problem = "") {
   let state;
   try {
-    state = await invoke("desktop_state");
+    state = await invoke("desktop_state", { refreshService: true });
   } catch (error) {
-    renderError(errorText(error));
-    return;
+    state = { error: errorText(error) };
   }
-  const canStopService = state.serviceManager === "launchd" && state.desktopManaged;
-  const running = Boolean(state.engineUrl);
+  const canStopService = state.serviceActions?.includes("stop");
+  const running = Boolean(state.engineUrl) && !state.busy;
+  const offline = state.busy ? "An engine operation is in progress. Check again when it finishes."
+    : state.error || state.notice || "The engine is unavailable. Applications may still be running.";
   const stopOwned = state.engineOwned && !state.serviceMode;
   app.innerHTML = `<section class="card">
     <div class="brand-title">${brandLogo(32)}<h1>Quit Neosco Launcher?</h1></div>
+    <div id="quit-feedback">${actionErrorPanel(problem)}</div>
     ${running ? `
       <div class="quit-choice">
         <strong>Keep everything running</strong>
@@ -395,22 +498,35 @@ async function renderQuit() {
         <p>Stop applications and the Mac service. Both ports close. The service stays installed and can start again at boot.</p>
         <button type="button" class="danger" id="quit-service">Stop everything and quit</button>
       </div>` : ""}
-    ` : '<p>No engine is connected. Quitting closes only the desktop app.</p><button type="button" id="quit-leave">Quit desktop only</button>'}
-    <div id="quit-feedback"></div>
-    <div class="actions"><button type="button" id="quit-cancel">Cancel</button></div>
+    ` : `<p class="banner warn">${escapeHtml(offline)}</p>
+      <p>The desktop cannot verify application shutdown. Quitting closes only this app.</p>
+      <button type="button" id="quit-leave" ${state.busy ? "disabled" : ""}>Quit desktop only</button>`}
+    <div class="actions">
+      ${problem || !running ? '<button type="button" class="primary" id="manage-service">Desktop status and service</button><button type="button" id="quit-recheck">Check again</button>' : ""}
+      <button type="button" id="quit-cancel">Cancel</button>
+    </div>
   </section>`;
   const feedback = document.querySelector("#quit-feedback");
   const runQuit = async (choice) => {
     const buttons = app.querySelectorAll("button");
     buttons.forEach((button) => { button.disabled = true; });
-    feedback.textContent = "Quitting…";
+    feedback.setAttribute("role", "status");
+    feedback.textContent = choice === "leave-running" ? "Quitting…" : "Stopping applications and checking the result…";
     try {
-      await invoke("desktop_quit", { choice });
+      await invoke("desktop_quit", { choice, enginePid: state.enginePid ?? null });
     } catch (error) {
-      feedback.innerHTML = `<div class="banner error" role="alert">${escapeHtml(errorText(error))}</div>`;
-      buttons.forEach((button) => { button.disabled = false; });
+      await renderQuit(errorText(error));
     }
   };
+  document.querySelector("#quit-recheck")?.addEventListener("click", () => renderQuit());
+  document.querySelector("#manage-service")?.addEventListener("click", async () => {
+    try {
+      await invoke("desktop_open_status");
+      await invoke("desktop_cancel_quit");
+    } catch (error) {
+      feedback.innerHTML = actionErrorPanel(errorText(error));
+    }
+  });
   document.querySelector("#quit-stop")?.addEventListener("click", () => runQuit("stop-apps"));
   document.querySelector("#quit-service")?.addEventListener("click", () => runQuit("stop-service"));
   document.querySelector("#quit-leave").addEventListener("click", () => runQuit("leave-running"));

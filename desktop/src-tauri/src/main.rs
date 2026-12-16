@@ -6,14 +6,14 @@ use neosco_launcher_desktop::downloads::{
     suggested_name_from_url, DownloadRecord,
 };
 use neosco_launcher_desktop::lifecycle::{
-    enter_console, failed_state, install_service, open_in_browser, prepare_engine,
-    prepare_with_service, quit_engine, reset_admin_access, DesktopPhase, EnginePaths,
-    EngineProcess, Prepared, QuitChoice,
+    control_service, enter_console, failed_state, inspect_service, install_service,
+    open_in_browser, prepare_engine, quit_engine, reset_admin_access, DesktopPhase, EnginePaths,
+    EngineProcess, Prepared, QuitChoice, ServiceAction,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -54,6 +54,15 @@ struct Inner {
 
 struct Controller {
     inner: Mutex<Inner>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceRequest {
+    action: ServiceAction,
+    engine_pid: Option<u32>,
+    expected_version: String,
+    running_version: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -202,7 +211,7 @@ impl Controller {
         }
     }
 
-    fn prepare_view(&self, start_service: bool) -> DesktopView {
+    fn prepare_view(&self) -> DesktopView {
         let mut inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return self.state_view(),
@@ -244,7 +253,7 @@ impl Controller {
             }
         }
         let previous_process_alive = inner.process.is_some();
-        let outcome = prepare_with_service(&mut inner.host, &paths, start_service);
+        let outcome = prepare_engine(&mut inner.host, &paths);
         let mut state = outcome.state;
         if let Some(process) = outcome.process {
             inner.process = Some(process);
@@ -273,11 +282,100 @@ impl Controller {
         Self::build_view(&inner, true)
     }
 
+    fn service_view(&self, request: Option<ServiceRequest>) -> Result<DesktopView, String> {
+        let lock = || {
+            self.inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())
+        };
+        let mut inner = lock()?;
+        let current = inner.state.as_ref().filter(|s| {
+            s.service_manager.as_deref() == Some("launchd")
+                && s.desktop_managed
+                && (!s.service_actions.is_empty() || s.phase == DesktopPhase::Failed)
+        });
+        if request.is_none() && (inner.busy || current.is_none()) {
+            return Ok(Self::build_view(&inner, false));
+        }
+        if inner.busy {
+            return Err("Another desktop operation is in progress.".into());
+        }
+        let reviewed = current
+            .ok_or("Check the registered Mac service first.")?
+            .clone();
+        let paths = inner
+            .paths
+            .clone()
+            .ok_or("Desktop paths are unavailable.")?;
+        let mut host = inner.host.clone();
+        inner.busy = true;
+        drop(inner);
+
+        // Keep window events and state reads responsive during the native prompt.
+        let mut failure = None;
+        let result = if let Some(req) = request {
+            let result = if reviewed.engine_pid != req.engine_pid
+                || reviewed.expected_version != req.expected_version
+                || reviewed.running_version != req.running_version
+            {
+                Err("The service changed. Review its current status before retrying.".into())
+            } else {
+                control_service(&mut host, &paths, &reviewed, req.action)
+            };
+            write_desktop_log(
+                &paths,
+                &format!(
+                    "Mac service {:?} pid={:?} verified={}",
+                    req.action,
+                    reviewed.engine_pid,
+                    result.is_ok()
+                ),
+            );
+            result.or_else(|err| {
+                failure = Some(err);
+                inspect_service(&mut host, &paths)
+            })
+        } else {
+            inspect_service(&mut host, &paths)
+        };
+
+        let mut inner = lock()?;
+        inner.busy = false;
+        inner.action_error = failure;
+        match result {
+            Ok(mut outcome) => {
+                if outcome.discovery.is_some()
+                    && outcome.discovery == inner.discovery
+                    && outcome.state.phase == DesktopPhase::Ready
+                {
+                    outcome.state.setup_required = reviewed.setup_required;
+                    if reviewed.admin_access_blocked {
+                        outcome.state = reviewed;
+                    }
+                }
+                inner.discovery = outcome.discovery;
+                inner.state = Some(outcome.state);
+            }
+            Err(err) => {
+                let mut state = failed_state(&paths, err);
+                state.service_mode = true;
+                state.service_manager = Some("launchd".into());
+                state.desktop_managed = true;
+                inner.state = Some(state);
+                inner.discovery = None;
+            }
+        }
+        Ok(Self::build_view(&inner, false))
+    }
+
     fn reset_admin_access(&self) -> Result<(), String> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        if inner.busy {
+            return Err("Another desktop operation is in progress.".into());
+        }
         let discovery = inner.discovery.clone().ok_or_else(|| {
             "The launcher engine is not running. Check again, then retry.".to_string()
         })?;
@@ -289,6 +387,9 @@ impl Controller {
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        if inner.busy {
+            return Err("Another desktop operation is in progress.".into());
+        }
         let state = inner
             .state
             .clone()
@@ -313,6 +414,9 @@ impl Controller {
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        if inner.busy {
+            return Err("Another desktop operation is in progress.".into());
+        }
         let discovery = inner
             .discovery
             .clone()
@@ -407,11 +511,19 @@ impl Controller {
         }
     }
 
-    fn quit(&self, choice: QuitChoice) -> Result<(), String> {
+    fn quit(&self, choice: QuitChoice, reviewed_pid: Option<u32>) -> Result<(), String> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        if inner.busy {
+            return Err("Wait for the current desktop operation to finish.".into());
+        }
+        if choice != QuitChoice::LeaveRunning
+            && inner.discovery.as_ref().and_then(|d| d.pid) != reviewed_pid
+        {
+            return Err("The engine changed. Review the current status and retry.".into());
+        }
         let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
         let discovery = inner.discovery.clone();
         let owned = inner
@@ -419,14 +531,18 @@ impl Controller {
             .as_ref()
             .map(|state| state.engine_owned)
             .unwrap_or(false);
-        let result = quit_engine(
-            &mut inner.host,
-            &paths,
-            discovery.as_ref(),
-            owned,
-            choice.clone(),
-        );
-        if result.is_ok() {
+        inner.busy = true;
+        let mut host = inner.host.clone();
+        drop(inner);
+        let result = quit_engine(&mut host, &paths, discovery.as_ref(), owned, choice.clone());
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.")?;
+        inner.busy = false;
+        if let Err(err) = &result {
+            write_desktop_log(&paths, &format!("quit {choice:?} failed: {err}"));
+        } else {
             // Dropping the handle never kills a detached engine. Stop-apps
             // already requested graceful shutdown for a desktop-owned engine.
             inner.process.take();
@@ -688,21 +804,50 @@ async fn desktop_reset_admin_access(controller: State<'_, Shared>) -> Result<(),
 }
 
 #[tauri::command]
-async fn desktop_prepare(
-    controller: State<'_, Shared>,
-    start_service: Option<bool>,
-) -> Result<DesktopView, String> {
+async fn desktop_prepare(controller: State<'_, Shared>) -> Result<DesktopView, String> {
     let shared: Shared = Arc::clone(controller.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        shared.prepare_view(start_service.unwrap_or(false))
-    })
-    .await
-    .map_err(|err| format!("Desktop startup failed: {err}"))
+    tauri::async_runtime::spawn_blocking(move || shared.prepare_view())
+        .await
+        .map_err(|err| format!("Desktop startup failed: {err}"))
 }
 
 #[tauri::command]
-fn desktop_state(controller: State<'_, Shared>) -> DesktopView {
-    controller.state_view()
+async fn desktop_state(
+    controller: State<'_, Shared>,
+    refresh_service: Option<bool>,
+) -> Result<DesktopView, String> {
+    if !refresh_service.unwrap_or(false) {
+        return Ok(controller.state_view());
+    }
+    let shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.service_view(None))
+        .await
+        .map_err(|err| format!("Service check failed: {err}"))?
+}
+
+#[tauri::command]
+async fn desktop_control_service(
+    window: tauri::WebviewWindow,
+    controller: State<'_, Shared>,
+    request: ServiceRequest,
+) -> Result<DesktopView, String> {
+    let shared = Arc::clone(controller.inner());
+    let view = tauri::async_runtime::spawn_blocking(move || shared.service_view(Some(request)))
+        .await
+        .map_err(|err| format!("Service operation failed: {err}"))??;
+    // The status window never receives setup credentials or sign-in URLs.
+    // Reload the main shell so it leaves any stale console session behind.
+    if window.label() == "status" && view.action_error.is_none() {
+        if let Some(main) = window.app_handle().get_webview_window("main") {
+            let mut url = window.url().map_err(|err| err.to_string())?;
+            if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
+                url.set_query(None);
+                main.navigate(url)
+                    .map_err(|err| format!("Check the main window: {err}"))?;
+            }
+        }
+    }
+    Ok(view)
 }
 
 #[tauri::command]
@@ -755,10 +900,11 @@ async fn desktop_quit(
     app: AppHandle,
     controller: State<'_, Shared>,
     choice: String,
+    engine_pid: Option<u32>,
 ) -> Result<(), String> {
     let choice = service_choice(&choice)?;
     let shared: Shared = Arc::clone(controller.inner());
-    let result = tauri::async_runtime::spawn_blocking(move || shared.quit(choice))
+    let result = tauri::async_runtime::spawn_blocking(move || shared.quit(choice, engine_pid))
         .await
         .map_err(|err| format!("Quit failed: {err}"))?;
     result?;
@@ -904,6 +1050,7 @@ fn main() {
             desktop_prepare,
             desktop_reset_admin_access,
             desktop_state,
+            desktop_control_service,
             desktop_enter_console,
             desktop_open_browser,
             desktop_open_console,
