@@ -13,9 +13,14 @@ function GuidedInput({ title, ...props }: InputProps & { title: string }) {
         autoCorrect="off"
         {...props}
         aria-describedby={id}
-        title={title}
+        onInvalid={(event) => {
+          event.preventDefault();
+          const field = event.currentTarget;
+          if (!field.form || field.form.querySelector(":invalid") === field)
+            field.focus();
+        }}
       />
-      <small className="field-tip" id={id} aria-hidden="true">
+      <small className="field-tip" id={id}>
         {title}
       </small>
     </>

@@ -29,7 +29,7 @@ function useInventory() {
   });
 }
 export function Executable({ path }: { path?: string }) {
-  const runtime = useRef<HTMLInputElement>(null);
+  const [executable, setExecutable] = useState(path ?? "");
   const { data, error } = useInventory();
   return (
     <>
@@ -37,11 +37,10 @@ export function Executable({ path }: { path?: string }) {
         <label>
           Installed runtime
           <select
-            defaultValue=""
-            onChange={(e) => {
-              if (runtime.current) runtime.current.value = e.target.value;
-              e.target.value = "";
-            }}
+            value={
+              data.some((item) => item.path === executable) ? executable : ""
+            }
+            onChange={(e) => setExecutable(e.target.value)}
           >
             <option value="">Choose an executable to fill the path</option>
             {data.map((item) => (
@@ -56,10 +55,10 @@ export function Executable({ path }: { path?: string }) {
       <label>
         Executable
         <input
-          ref={runtime}
+          onChange={(e) => setExecutable(e.target.value)}
           required
           name="path"
-          defaultValue={path}
+          value={executable}
           placeholder="Absolute path to a trusted executable"
         />
       </label>
@@ -247,7 +246,7 @@ function InventoryItem({
     <div className="release" role="group" aria-label={title(item)}>
       <div className="titlebar">
         <strong>
-          {title(item)}
+          Installed · {title(item)}
           {item.provider &&
             (item.provider === "java" ? " · Temurin" : " · Corretto")}
         </strong>
@@ -255,18 +254,21 @@ function InventoryItem({
           <div className="actions">
             {item.name === "java" &&
               (javaLTS.includes(major) ? (
-                <select
-                  aria-label={"Check " + title(item) + " against"}
-                  value={name}
-                  disabled={action.busy}
-                  onChange={(e) => {
-                    action.reset();
-                    select(e.target.value as Distribution);
-                  }}
-                >
-                  <option value="java">{distributions.java}</option>
-                  <option value="corretto">{distributions.corretto}</option>
-                </select>
+                <label>
+                  Compare with
+                  <select
+                    aria-label={"Compare with for " + title(item)}
+                    value={name}
+                    disabled={action.busy}
+                    onChange={(e) => {
+                      action.reset();
+                      select(e.target.value as Distribution);
+                    }}
+                  >
+                    <option value="java">{distributions.java}</option>
+                    <option value="corretto">{distributions.corretto}</option>
+                  </select>
+                </label>
               ) : (
                 <small>{distributions[name]}</small>
               ))}
@@ -359,7 +361,7 @@ function Review({
     );
   return (
     <div className="release">
-      <strong>{label}</strong>
+      <strong>Candidate · {label}</strong>
       <code>{pkg.url}</code>
       <code>SHA-256 {pkg.digest}</code>
       <p className="hint">

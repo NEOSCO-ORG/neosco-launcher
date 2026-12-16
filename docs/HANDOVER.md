@@ -1712,3 +1712,17 @@ SQL text and unsubmitted policy overrides survive navigation in the same signed-
 window, scoped by launcher and target. Refreshing or signing out drops drafts.
 Write authorization and policy previews always require a fresh decision. A preview
 that denies every allowed country requires acknowledgment before applying.
+
+## Application management and deployment review
+
+The directory includes route and supervision status. Search links directly to
+authorized settings, databases and release sources. Unknown and restricted
+destinations share a recovery page. The desktop folder chooser returns its
+selection only to the original local editor. Browsers and linked launchers
+use paths on the target host.
+
+Scheduling defaults to a future window. Immediate downtime and readiness
+overrides require an explicit decision with the target visible. The catalog
+separates completed installations from live releases by comparing the active
+package, health and traffic holds. Installation leaves other runtime paths
+and running applications unchanged.

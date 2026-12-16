@@ -780,15 +780,56 @@ fn handle_download<R: Runtime>(
     }
 }
 
+// Keep the native picker outside the remote console's IPC permissions.
+// Only return the choice to the original, local application editor.
+fn choose_site_folder<R: Runtime>(app: AppHandle<R>, origin: String) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(main) = app.get_webview_window("main") else {
+            return;
+        };
+        let Ok(url) = main.url() else { return };
+        if url.origin().ascii_serialization() != origin
+            || !url.path().starts_with("/neosco-launcher/environments/")
+            || url.query().is_some()
+        {
+            return;
+        }
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Select a public site folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        let (Ok(location), Ok(path)) = (
+            serde_json::to_string(url.as_str()),
+            serde_json::to_string(&folder),
+        ) else {
+            return;
+        };
+        let _ = main.eval(format!("if (location.href === {location}) window.dispatchEvent(new CustomEvent('neosco-site-folder', {{detail: {path}}}))"));
+    });
+}
+
 fn apply_window_handlers<R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'_, R, M>,
     controller: Shared,
-    allow_engine: bool,
+    main_app: Option<AppHandle<R>>,
 ) -> WebviewWindowBuilder<'_, R, M> {
     let nav_controller = controller.clone();
     let download_controller = controller;
     builder
-        .on_navigation(move |url| allow_navigation(url, &nav_controller, allow_engine))
+        .on_navigation(move |url| {
+            if url.path() == "/neosco-launcher/desktop/choose-folder" {
+                if let Some(app) = &main_app {
+                    let origin = url.origin().ascii_serialization();
+                    if nav_controller.engine_origin().as_deref() == Some(&origin) {
+                        choose_site_folder(app.clone(), origin);
+                    }
+                }
+                return false;
+            }
+            allow_navigation(url, &nav_controller, main_app.is_some())
+        })
         .on_new_window(move |url, _features| {
             if new_window_is_external(url.as_str()) {
                 let _ = open::that(url.as_str());
@@ -824,7 +865,7 @@ fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     .title("Neosco Launcher Desktop")
     .inner_size(780.0, 780.0)
     .min_inner_size(560.0, 520.0);
-    apply_window_handlers(builder, controller, false)
+    apply_window_handlers(builder, controller, None)
         .build()
         .map_err(|err| format!("Could not open the desktop status window: {err}"))?;
     Ok(())
@@ -843,7 +884,7 @@ fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             .inner_size(560.0, 530.0)
             .min_inner_size(460.0, 340.0)
             .always_on_top(true);
-    apply_window_handlers(builder, controller, false)
+    apply_window_handlers(builder, controller, None)
         .build()
         .map_err(|err| format!("Could not open the quit window: {err}"))?;
     Ok(())
@@ -858,11 +899,21 @@ async fn desktop_reset_admin_access(controller: State<'_, Shared>) -> Result<(),
 }
 
 #[tauri::command]
-async fn desktop_prepare(controller: State<'_, Shared>) -> Result<DesktopView, String> {
+async fn desktop_prepare(
+    window: tauri::WebviewWindow,
+    controller: State<'_, Shared>,
+) -> Result<DesktopView, String> {
     let shared: Shared = Arc::clone(controller.inner());
-    tauri::async_runtime::spawn_blocking(move || shared.prepare_view())
-        .await
-        .map_err(|err| format!("Desktop startup failed: {err}"))
+    let sensitive = window.label() == "main";
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut view = shared.prepare_view();
+        if !sensitive {
+            view.engine = view.engine.sanitized();
+        }
+        view
+    })
+    .await
+    .map_err(|err| format!("Desktop startup failed: {err}"))
 }
 
 #[tauri::command]
@@ -1145,9 +1196,10 @@ fn main() {
                     .title("Neosco Launcher")
                     .inner_size(1180.0, 780.0)
                     .min_inner_size(720.0, 520.0);
-            let main = apply_window_handlers(builder, main_controller.clone(), true)
-                .build()
-                .map_err(|err| format!("Could not create the main window: {err}"))?;
+            let main =
+                apply_window_handlers(builder, main_controller.clone(), Some(app_handle.clone()))
+                    .build()
+                    .map_err(|err| format!("Could not create the main window: {err}"))?;
 
             let menu = build_tray_menu(app, "tray")?;
             let tray_controller = setup_controller.clone();

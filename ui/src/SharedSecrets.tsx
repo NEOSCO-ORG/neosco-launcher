@@ -1,3 +1,4 @@
+import { navigateRoute, useLauncherRoute } from "./navigation";
 import { VariableName } from "./FormFields";
 import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -22,6 +23,7 @@ async function refresh() {
 }
 
 function Editor({ session, environments, item }: Props & { item?: Shared }) {
+  const { scopeEnv } = useLauncherRoute();
   const dialog = useRef<HTMLDialogElement>(null);
   const [clear, remove] = useState(false);
   const save = useMutation({
@@ -115,7 +117,11 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
                       name="env"
                       type="checkbox"
                       value={env.key}
-                      defaultChecked={item?.environments?.includes(env.key)}
+                      defaultChecked={
+                        item
+                          ? item.environments?.includes(env.key)
+                          : scopeEnv === env.key
+                      }
                     />
                     {env.name}
                   </label>
@@ -151,6 +157,8 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
 }
 
 export function SharedSecrets(props: Props) {
+  const { scopeEnv, scopeApp } = useLauncherRoute();
+  const source = props.environments.find((e) => e.key === scopeEnv);
   const { data, error } = useQuery({
     queryKey: ["shared", "global", props.session.username],
     queryFn: () => api<Shared[]>("shared-secrets"),
@@ -161,6 +169,23 @@ export function SharedSecrets(props: Props) {
         <h1>Shared secrets</h1>
         <Editor {...props} />
       </div>
+      {source && scopeApp && (
+        <p>
+          <button
+            onClick={() =>
+              navigateRoute({
+                section: "Environments",
+                environment: scopeEnv,
+                application: scopeApp,
+                view: "",
+              })
+            }
+          >
+            Back to {source.name} / {scopeApp}
+          </button>{" "}
+          New secrets will initially select {source.name}.
+        </p>
+      )}
       <p>
         Choose which environments can use a variable. An administrator must then
         grant it to each process.
@@ -241,7 +266,27 @@ export function Grants({
         </p>
         <Feedback error={save.error ?? error} />
         {data?.length === 0 && (
-          <p>No shared secrets delegated to this environment.</p>
+          <>
+            <p>No shared secrets delegated to this environment.</p>
+            {session.global ? (
+              <button
+                onClick={() =>
+                  navigateRoute({
+                    section: "Shared secrets",
+                    scopeEnv: env.key,
+                    scopeApp: app,
+                  })
+                }
+              >
+                Manage shared secrets for {env.name}
+              </button>
+            ) : (
+              <p>
+                Ask a global administrator to share a secret with {env.name}{" "}
+                first.
+              </p>
+            )}
+          </>
         )}
         {!error &&
           data?.map((item) => {

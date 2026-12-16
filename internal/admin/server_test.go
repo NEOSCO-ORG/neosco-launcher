@@ -292,7 +292,7 @@ func TestApplicationPermissions(t *testing.T) {
 		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, token, 204)
 		c, csrf := signIn(t, s, role, pass, "")
 		overview := request(t, s, "overview", "", c, csrf, 200).Body.String()
-		if !strings.Contains(overview, `"apps":[{"key":"site","displayName":"Main site"}]`) || strings.Contains(overview, "restricted") || strings.Contains(overview, "hidden") || strings.Contains(overview, dir) {
+		if !strings.Contains(overview, `"apps":[{"status":"Stopped","key":"site","displayName":"Main site"}]`) || strings.Contains(overview, "restricted") || strings.Contains(overview, "hidden") || strings.Contains(overview, dir) {
 			t.Fatalf("unexpected app directory for %s", role)
 		}
 		request(t, s, path, body, c, csrf, 403)

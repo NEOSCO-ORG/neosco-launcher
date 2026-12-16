@@ -472,6 +472,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, v session) {
 	visible := make([]entry, 0, len(items))
 	for _, item := range items {
 		if v.identity.Role(item.Key) != "" {
+			if s.host != nil {
+				for i, app := range directory[item.Key] {
+					directory[item.Key][i].Status = s.host.DirectoryStatus(item.Key, app.Key)
+				}
+			}
 			visible = append(visible, entry{Environment: item, Apps: directory[item.Key]})
 		}
 	}

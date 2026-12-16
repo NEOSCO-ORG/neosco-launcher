@@ -59,3 +59,50 @@ func (h *Host) Observed(a state.Application, healthy bool) string {
 	}
 	return "unhealthy"
 }
+
+// DirectoryStatus reads the routing and supervision snapshots. Listing a
+// directory never opens a new connection to each application.
+func (h *Host) DirectoryStatus(env, key string) string {
+	if h.Paused(env) {
+		return "Paused"
+	}
+	if active, waiting := h.Scheduled(env, key); active {
+		if waiting {
+			return "Awaiting readiness"
+		}
+		return "Maintenance"
+	}
+	a := state.Application{Environment: env, Key: key}
+	prefix := a.Prefix()
+	h.routesMu.RLock()
+	route, found := h.routes[prefix]
+	h.routesMu.RUnlock()
+	if found {
+		a = route
+	}
+	if a.Maintenance {
+		return "On hold"
+	}
+	if a.Stopping {
+		return "Stopping"
+	}
+	if _, ok := h.starting.Load(prefix); ok {
+		return "Starting"
+	}
+	if _, ok := h.failedStarts.Load(prefix); ok {
+		return "Failed"
+	}
+	if a.Active == nil {
+		return "Stopped"
+	}
+	if h.Address == "" {
+		return "Unavailable"
+	}
+	if a.Active.Kind == "static" && a.Active.APIApp == "" && !h.Healthy(a) {
+		return "Unavailable"
+	}
+	if failed, ok := h.failures.Load(prefix); ok && failed.(probeStreak).process == a.Process {
+		return "Health check failed"
+	}
+	return "Running"
+}

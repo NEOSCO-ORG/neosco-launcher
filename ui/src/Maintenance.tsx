@@ -13,7 +13,12 @@ export type WindowEntry = {
 type Props = {
   session: Session;
   environment: string;
-  apps: { key: string }[];
+  apps: {
+    key: string;
+    healthy: boolean;
+    running: boolean;
+    displayName?: string;
+  }[];
   windows: WindowEntry[];
   onlyApp?: string;
 };
@@ -36,37 +41,50 @@ export function Maintenance({
   onlyApp,
 }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  const override = useRef<HTMLDialogElement>(null);
+  const [review, setReview] = useState("");
+  const reviewed = windows.find((w) => w.id === review);
+  const [immediate, setImmediate] = useState(false);
   const [entire, choose] = useState(true);
   const all = !onlyApp && entire;
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const from = new Date(start).getTime();
+  const from = immediate ? Date.now() : new Date(start).getTime();
   const until = new Date(end).getTime();
   const scope = selected.filter((key) => apps.some((app) => app.key === key));
   const now = Date.now() / 1000;
   const minutes = Math.ceil((until - Math.max(from, now * 1000)) / 60000);
   const problem =
-    !start || !end
+    (!immediate && !start) || !end
       ? "Choose both times."
-      : until <= from
-        ? "The end must be later than the start."
-        : until <= now * 1000
-          ? "Choose an end time in the future."
-          : !all && !onlyApp && !scope.length
-            ? "Select at least one application or choose the entire environment."
-            : "";
+      : !immediate && from <= Date.now()
+        ? "Choose a future time or select Start now."
+        : until <= from
+          ? "The end must be later than the start."
+          : until <= now * 1000
+            ? "Choose an end time in the future."
+            : !all && !onlyApp && !scope.length
+              ? "Select at least one application or choose the entire environment."
+              : "";
   const admin = session.global || session.roles[environment] === "admin";
   const operator = admin || session.roles[environment] === "operator";
   const submit = useMutation({
     mutationFn: (input: FormData | { action: string; id: string }) => {
+      const current = Math.floor(Date.now() / 1000);
+      if (
+        input instanceof FormData &&
+        !immediate &&
+        instant(String(input.get("start"))) <= current
+      )
+        throw new Error("Choose a future time or select Start now.");
       const payload =
         input instanceof FormData
           ? {
               action: "schedule",
               all,
               apps: onlyApp ? [onlyApp] : input.getAll("apps"),
-              starts: instant(String(input.get("start"))),
+              starts: immediate ? current : instant(String(input.get("start"))),
               ends: instant(String(input.get("end"))),
             }
           : input;
@@ -78,6 +96,7 @@ export function Maintenance({
     },
     onSuccess: async () => {
       ref.current?.close();
+      override.current?.close();
       await queries.invalidateQueries({ queryKey: ["apps", environment] });
     },
   });
@@ -90,8 +109,9 @@ export function Maintenance({
             choose(true);
             setSelected([]);
             const now = new Date();
-            setStart(local(now));
-            setEnd(local(new Date(now.getTime() + 3600000)));
+            setImmediate(false);
+            setStart(local(new Date(now.getTime() + 3600000)));
+            setEnd(local(new Date(now.getTime() + 7200000)));
             ref.current?.showModal();
           }}
         >
@@ -120,16 +140,37 @@ export function Maintenance({
             </button>
           </div>
           <p>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
-          <label>
-            Window starts
+          <label className="toggle">
             <input
-              type="datetime-local"
-              name="start"
-              required
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
+              type="radio"
+              name="when"
+              checked={!immediate}
+              onChange={() => setImmediate(false)}
             />
+            Schedule for later
           </label>
+          <label className="toggle">
+            <input
+              type="radio"
+              name="when"
+              checked={immediate}
+              onChange={() => setImmediate(true)}
+            />
+            Start now
+          </label>
+          {!immediate && (
+            <label>
+              Window starts
+              <input
+                type="datetime-local"
+                name="start"
+                required
+                min={local(new Date(Date.now() + 60000))}
+                value={start}
+                onChange={(e) => setStart(e.target.value)}
+              />
+            </label>
+          )}
           <label>
             Window ends
             <input
@@ -137,7 +178,7 @@ export function Maintenance({
               name="end"
               required
               value={end}
-              min={start}
+              min={immediate ? local(new Date(Date.now() + 60000)) : start}
               onChange={(e) => setEnd(e.target.value)}
             />
           </label>
@@ -203,13 +244,53 @@ export function Maintenance({
           )}
           <Feedback error={submit.error} />
           <button className="primary" disabled={submit.isPending || !!problem}>
-            Schedule window
+            {immediate
+              ? "Start downtime now"
+              : "Schedule window " +
+                (start ? new Date(from).toLocaleString() : "")}{" "}
+            ·{" "}
+            {onlyApp || (all ? "All apps in " + environment : scope.join(", "))}
           </button>
         </form>
       </dialog>
       {submit.variables && !(submit.variables instanceof FormData) && (
         <Feedback error={submit.error} />
       )}
+      <dialog ref={override} aria-label="Review readiness override">
+        {reviewed ? (
+          <>
+            <h2>Override readiness in {environment}?</h2>
+            <p>
+              {new Date(reviewed.starts * 1000).toLocaleString()} –{" "}
+              {new Date(reviewed.ends * 1000).toLocaleString()}
+            </p>
+            {apps
+              .filter((a) => !reviewed.app || reviewed.app === a.key)
+              .map((a) => (
+                <p key={a.key}>
+                  {a.displayName} ({a.key}) ·{" "}
+                  {!a.running ? "Stopped" : a.healthy ? "Healthy" : "Unhealthy"}
+                </p>
+              ))}
+            <p>
+              Removing this window can send traffic to an unhealthy application.
+              Other holds still apply.
+            </p>
+            <Feedback error={submit.error} />
+            <button
+              disabled={!admin || submit.isPending}
+              onClick={() =>
+                submit.mutate({ action: "override", id: reviewed.id })
+              }
+            >
+              Resume traffic anyway
+            </button>
+          </>
+        ) : (
+          <p>This window is no longer active.</p>
+        )}
+        <button onClick={() => override.current?.close()}>Cancel</button>
+      </dialog>
       {windows.map((w) => (
         <section className="release" key={w.id}>
           <strong>
@@ -239,12 +320,9 @@ export function Maintenance({
               <button
                 disabled={submit.isPending}
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      "Remove this hold even if the application is unhealthy?",
-                    )
-                  )
-                    submit.mutate({ action: "override", id: w.id });
+                  submit.reset();
+                  setReview(w.id);
+                  override.current?.showModal();
                 }}
               >
                 Override readiness

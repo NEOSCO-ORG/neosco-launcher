@@ -23,7 +23,7 @@ export function AppDirectory({ env }: { env: Environment }) {
         {count} {count === 1 ? "app" : "apps"}
       </button>
       <ul id={"children-" + env.key} hidden={!expanded}>
-        {env.apps.map(({ key, displayName }) => {
+        {env.apps.map(({ key, displayName, status }) => {
           const target = {
             ...route,
             section: "Environments",
@@ -56,6 +56,19 @@ export function AppDirectory({ env }: { env: Environment }) {
               >
                 <Box size={14} aria-hidden />
                 <span>{displayName || key}</span>
+                {status && (
+                  <small
+                    className={
+                      status === "Running"
+                        ? "hint"
+                        : status === "Stopped"
+                          ? ""
+                          : "warning"
+                    }
+                  >
+                    · {status}
+                  </small>
+                )}
                 {displayName && displayName !== key && <code>{key}</code>}
               </a>
             </li>

@@ -23,6 +23,7 @@ const secopsTabs = ["rules", "pages", "analytics", "live", "bans"];
 const keyPattern = /^[a-z][a-z0-9-]{0,39}$/;
 
 export type LauncherRoute = {
+  unavailable?: boolean;
   section: string;
   environment: string;
   application: string;
@@ -61,13 +62,15 @@ function clean(route: LauncherRoute): LauncherRoute {
   const sub =
     section === "SecOps" && secopsTabs.includes(route.sub) ? route.sub : "";
   const scopeEnv =
-    section === "SecOps" && keyPattern.test(route.scopeEnv)
+    (section === "SecOps" || section === "Shared secrets") &&
+    keyPattern.test(route.scopeEnv)
       ? route.scopeEnv
       : "";
   const scopeApp =
     scopeEnv && keyPattern.test(route.scopeApp) ? route.scopeApp : "";
   const launcher = keyPattern.test(route.launcher) ? route.launcher : "";
   return {
+    unavailable: route.unavailable,
     section,
     environment,
     application,
@@ -110,14 +113,18 @@ function parseLocation(): LauncherRoute {
     environment = segments[1] ?? "";
     if (segments[2] === "apps") application = segments[3] ?? "";
     else view = segments[2] ?? "";
-  } else if (segments[0] && pathSections[segments[0]]) {
+  } else if (segments[0] && Object.hasOwn(pathSections, segments[0])) {
     section = pathSections[segments[0]];
   } else if (segments.length > 0) {
-    return clean({ ...emptyRoute, launcher: params.get("launcher") ?? "" });
+    return clean({
+      ...emptyRoute,
+      unavailable: true,
+      launcher: params.get("launcher") ?? "",
+    });
   }
   let scopeEnv = "";
   let scopeApp = "";
-  if (section === "SecOps") {
+  if (section === "SecOps" || section === "Shared secrets") {
     const scope = params.get("scope") ?? "";
     const slash = scope.indexOf("/");
     if (slash >= 0) {
@@ -127,7 +134,19 @@ function parseLocation(): LauncherRoute {
       scopeEnv = scope;
     }
   }
+  const unavailable =
+    segments.some((s) => !keyPattern.test(s)) ||
+    (section === "Environments"
+      ? segments.length > 4 ||
+        (segments[2] === "apps"
+          ? !application
+          : segments.length > 3 ||
+            (!!view && !["databases", "sources"].includes(view)))
+      : section === "SecOps"
+        ? segments.length > 2 || (!!sub && !secopsTabs.includes(sub))
+        : segments.length > 1);
   return clean({
+    unavailable,
     section,
     environment,
     application,
@@ -143,7 +162,7 @@ export function routeURL(route: LauncherRoute) {
   const next = clean(route);
   const params = new URLSearchParams();
   if (next.launcher) params.set("launcher", next.launcher);
-  if (next.section === "SecOps") {
+  if (next.section === "SecOps" || next.section === "Shared secrets") {
     const scope = next.scopeEnv
       ? next.scopeEnv + (next.scopeApp ? "/" + next.scopeApp : "")
       : "";
@@ -167,7 +186,10 @@ export function routeURL(route: LauncherRoute) {
 let current = parseLocation();
 if (typeof window !== "undefined") {
   const canonical = routeURL(current);
-  if (canonical !== window.location.pathname + window.location.search) {
+  if (
+    !current.unavailable &&
+    canonical !== window.location.pathname + window.location.search
+  ) {
     window.history.replaceState(null, "", canonical);
   }
 }
@@ -204,6 +226,7 @@ export function navigateRoute(
 ) {
   const next = clean({
     ...current,
+    unavailable: false,
     ...(patch.environment !== undefined && { application: "" }),
     ...patch,
   });
@@ -215,6 +238,7 @@ export function navigateRoute(
   const url = routeURL(next);
   const target = window.location.pathname + window.location.search;
   const same =
+    next.unavailable === current.unavailable &&
     next.section === current.section &&
     next.environment === current.environment &&
     next.application === current.application &&

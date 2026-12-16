@@ -53,7 +53,7 @@ export async function sourceFixture(dir: string) {
   }
   await writeFile(
     join(dir, "server.cjs"),
-    'require("node:http").createServer((req,res)=>res.end("package ready")).listen(+process.env.PORT,process.env.HOST)',
+    'require("node:http").createServer((req,res)=>res.end("package ready")).listen(+process.env.PORT,process.env.HOST);setInterval(()=>{if(!require("node:fs").existsSync(__filename))process.exit()},200).unref()',
   );
   const payload = execFileSync("tar", ["-czf", "-", "-C", dir, "server.cjs"]);
   const path = "objects/server.tar.gz";

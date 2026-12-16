@@ -62,6 +62,8 @@ function Connect({
       <button
         className={source ? "" : "primary"}
         onClick={() => {
+          setDirect(!!source?.repository);
+          setInteractive(false);
           connect.reset();
           dialog.current?.showModal();
         }}
@@ -70,7 +72,7 @@ function Connect({
       </button>
       <dialog
         ref={dialog}
-        aria-label="Connect to Artifact Keeper"
+        aria-label={source ? "Replace credential" : "Add release source"}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
           connect.reset();
@@ -83,7 +85,11 @@ function Connect({
           }}
         >
           <div className="titlebar">
-            <h2>Artifact Keeper</h2>
+            <h2>
+              {source
+                ? "Replace credential for " + source.name
+                : "Add release source"}
+            </h2>
             <button
               type="button"
               aria-label="Close"
@@ -92,6 +98,20 @@ function Connect({
               <X size={18} />
             </button>
           </div>
+          <label>
+            Source type
+            <select
+              value={direct ? "direct" : "keeper"}
+              disabled={!!source}
+              onChange={(e) => {
+                setDirect(e.target.value === "direct");
+                setInteractive(false);
+              }}
+            >
+              <option value="keeper">Artifact Keeper</option>
+              <option value="direct">Direct HTTPS catalog</option>
+            </select>
+          </label>
           <label>
             Source key
             <KeyField
@@ -107,22 +127,12 @@ function Connect({
               name="url"
               readOnly={!!source}
               defaultValue={source?.url}
-              placeholder="https://…"
+              placeholder={
+                direct
+                  ? "https://releases.example.test/catalog"
+                  : "https://artifacts.example.test"
+              }
             />
-          </label>
-          <label>
-            Source type
-            <select
-              value={direct ? "direct" : "keeper"}
-              disabled={!!source}
-              onChange={(e) => {
-                setDirect(e.target.value === "direct");
-                setInteractive(false);
-              }}
-            >
-              <option value="keeper">Artifact Keeper</option>
-              <option value="direct">Direct HTTPS catalog</option>
-            </select>
           </label>
           {direct && (
             <label>
@@ -147,6 +157,11 @@ function Connect({
             />
             Use as default source
           </label>
+          <p className="hint">
+            {direct
+              ? "Enter the catalog root, its repository key and a read-only token."
+              : "Enter the Artifact Keeper server address. Use a read token or sign in with an account allowed to browse releases."}
+          </p>
           <label>
             Credential
             <select

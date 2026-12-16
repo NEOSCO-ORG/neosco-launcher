@@ -1,18 +1,24 @@
 import { ProcessVariables, readVariables } from "./ProcessVariables";
 import { KeyField, VariableName, PublicAPI, HealthPath } from "./FormFields";
-import { navigateRoute } from "./navigation";
+import { desktop } from "./SignIn";
+import { navigateRoute, useLauncherRoute } from "./navigation";
 import { EnvironmentControls } from "./EnvironmentControls";
 import { Supervision, type Policy, type Recovery } from "./Supervision";
 import { Executable, RuntimeEditor } from "./Runtimes";
 import { Maintenance, type WindowEntry } from "./Maintenance";
 import { Databases } from "./Databases";
 import { Grants } from "./SharedSecrets";
-import { Deployment, type HistoryEntry, type Approval } from "./Deployment";
+import {
+  appAddress,
+  Deployment,
+  type HistoryEntry,
+  type Approval,
+} from "./Deployment";
 import { Sources } from "./Sources";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
-import { api, queries, type Environment, type Session } from "./api";
+import { api, ApiError, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
@@ -214,6 +220,84 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
     </>
   );
 }
+function SiteDirectory({
+  initial,
+  error,
+  clear,
+}: {
+  initial?: string;
+  error?: string;
+  clear: () => void;
+}) {
+  const local = !useLauncherRoute().launcher && desktop;
+  const [path, setPath] = useState(initial ?? "");
+  const [touched, touch] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const invalid = !/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(path);
+  useEffect(() => {
+    if (!local) return;
+    const receive = (e: Event) => {
+      if (
+        input.current?.closest("dialog[open]") &&
+        e instanceof CustomEvent &&
+        typeof e.detail === "string"
+      ) {
+        setPath(e.detail);
+        touch(true);
+        clear();
+      }
+    };
+    window.addEventListener("neosco-site-folder", receive);
+    return () => window.removeEventListener("neosco-site-folder", receive);
+  }, [local, clear]);
+  useEffect(() => {
+    input.current?.setCustomValidity(
+      invalid ? "Enter an absolute folder path." : "",
+    );
+    if (error) input.current?.focus();
+  }, [invalid, error]);
+  return (
+    <>
+      <label>
+        Site directory
+        <input
+          required
+          name="path"
+          ref={input}
+          value={path}
+          aria-invalid={!!error || (touched && invalid)}
+          onInvalid={(e) => {
+            e.preventDefault();
+            touch(true);
+            e.currentTarget.focus();
+          }}
+          onChange={(e) => {
+            setPath(e.target.value);
+            touch(true);
+            clear();
+          }}
+          placeholder="Absolute path to the built site"
+        />
+      </label>
+      {local && (
+        <button
+          type="button"
+          onClick={() =>
+            location.assign("/neosco-launcher/desktop/choose-folder")
+          }
+        >
+          Choose folder…
+        </button>
+      )}
+      {error || (invalid && touched) ? (
+        <p role="alert" className="error">
+          {error ||
+            "Use the full folder path on the launcher host, such as /srv/site or C:\\Sites\\Public."}
+        </p>
+      ) : null}
+    </>
+  );
+}
 function Editor({ session, env, app }: Props & { app?: App }) {
   const [editorId, resetEditor] = useState(0);
   const [probe, setProbe] = useState(app?.desired?.probe || "http");
@@ -403,15 +487,16 @@ function Editor({ session, env, app }: Props & { app?: App }) {
             </>
           ) : (
             <>
-              <label>
-                Site directory
-                <input
-                  required
-                  name="path"
-                  defaultValue={app?.desired?.path}
-                  placeholder="Absolute path to the built site"
-                />
-              </label>
+              <SiteDirectory
+                initial={app?.desired?.path}
+                error={
+                  save.error instanceof ApiError &&
+                  save.error.code === "site-path"
+                    ? save.error.message
+                    : undefined
+                }
+                clear={save.reset}
+              />
               <p className="hint">
                 Choose a directory containing only public files and an
                 index.html.
@@ -441,7 +526,9 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                   : "Changes take effect on reload."
                 : "This application stays stopped until you start it."}
           </p>
-          <Feedback error={save.error} />
+          {!(
+            save.error instanceof ApiError && save.error.code === "site-path"
+          ) && <Feedback error={save.error} />}
           <button className="primary" disabled={save.isPending}>
             {app ? "Save settings" : "Create application"}
           </button>
@@ -955,16 +1042,9 @@ function Item({
   automatic: boolean;
   paused: boolean;
 }) {
+  const pause = useRef<HTMLDialogElement>(null);
   const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
-  const publicURL = automatic
-    ? app.tlsDomain
-      ? "https://" +
-        app.tlsDomain +
-        ":" +
-        address.split(":")[1] +
-        (appDomain ? "/" : "/" + app.route.alias + "/")
-      : ""
-    : (secure ? "https://" : "http://") + address + app.prefix;
+  const publicURL = appAddress(app, address, secure, automatic);
   const actions = useMutation({
     mutationFn: (action: string) =>
       api(endpoint(env) + "/" + app.key + "/" + action, {}, session.csrf),
@@ -972,6 +1052,7 @@ function Item({
   });
   const change = (action: string, title: string) => (
     <button
+      className={action === "start" ? "primary" : undefined}
       disabled={actions.isPending || (!address && action === "start")}
       onClick={() => actions.mutate(action)}
     >
@@ -1018,7 +1099,11 @@ function Item({
           : app.probe === "process"
             ? "Worker"
             : "HTTP process"}{" "}
-        · Desired {app.desiredState} · Observed {app.observedState}
+        {app.desiredState !== app.observedState && (
+          <>
+            · Desired {app.desiredState} · Observed {app.observedState}
+          </>
+        )}
       </small>
       {paused ? (
         <small>Environment traffic is paused</small>
@@ -1119,12 +1204,6 @@ function Item({
           change("keep-stopped", "Keep stopped")}
         {canControl &&
           !paused &&
-          !app.running &&
-          (app.maintenance
-            ? change("resume", "Remove hold")
-            : change("hold", "Hold while stopped"))}
-        {canControl &&
-          !paused &&
           (app.stopping ? (
             change("stop", "Retry stop")
           ) : app.running ? (
@@ -1147,13 +1226,23 @@ function Item({
               {!app.pending && app.kind === "process" && address && (
                 <RestartProcess app={app} env={env} session={session} />
               )}
-              {app.maintenance
-                ? change("resume", "Resume")
-                : change("hold", "Maintenance")}
+              {app.maintenance ? (
+                change("resume", "Resume")
+              ) : (
+                <button
+                  disabled={actions.isPending}
+                  onClick={() => {
+                    actions.reset();
+                    pause.current?.showModal();
+                  }}
+                >
+                  Pause public traffic now
+                </button>
+              )}
               {change("stop", "Stop")}
             </>
           ) : app.version && app.installedUnchanged ? (
-            change("start", "Start")
+            change("start", app.kind === "static" ? "Start site" : "Start")
           ) : app.version ? (
             session.global &&
             app.desired?.release && (
@@ -1173,9 +1262,49 @@ function Item({
           ) : app.desired?.args?.some((arg) => arg.includes("{release}")) ? (
             <span>Deploy from Release sources</span>
           ) : (
-            change("start", "Start")
+            change("start", app.kind === "static" ? "Start site" : "Start")
+          ))}
+        {canControl &&
+          !paused &&
+          !app.running &&
+          (app.maintenance ? (
+            change("resume", "Remove hold")
+          ) : (
+            <details>
+              <summary>Keep traffic paused on start</summary>
+              <p>
+                The application will start, but visitors will see a maintenance
+                page until you remove the hold.
+              </p>
+              {change("hold", "Hold while stopped")}
+            </details>
           ))}
       </div>
+      {canControl && app.running && !app.maintenance && !paused && (
+        <dialog ref={pause} aria-label="Pause public traffic">
+          <h2>
+            Pause traffic to {env.name} / {app.key}?
+          </h2>
+          <p>
+            Visitors to {publicURL || app.prefix} will receive a maintenance
+            response until you resume traffic. The application keeps running.
+          </p>
+          <Feedback error={actions.error} />
+          <div className="actions">
+            <button onClick={() => pause.current?.close()}>Cancel</button>
+            <button
+              disabled={actions.isPending}
+              onClick={() =>
+                actions.mutate("hold", {
+                  onSuccess: () => pause.current?.close(),
+                })
+              }
+            >
+              Pause traffic
+            </button>
+          </div>
+        </dialog>
+      )}
       <Feedback error={actions.error} />
       {(session.global || session.roles[env.key] === "admin") && (
         <div className="app-settings">
@@ -1215,7 +1344,7 @@ function Item({
           <DeleteApplication session={session} env={env} app={app} />
         </div>
       )}
-      {session.global && app.retainArtifacts && (
+      {session.global && app.version && app.retainArtifacts && (
         <Retention env={env} app={app} session={session} />
       )}
       {session.global && <DisplayName env={env} app={app} session={session} />}
@@ -1349,6 +1478,12 @@ export function Applications({
             <p className="hint">
               Environment · {env.name} ({env.key})
             </p>
+            {!canInspect && (
+              <p role="status">
+                <strong>View only in {env.name}</strong> · Ask an administrator
+                for operator access to control this application.
+              </p>
+            )}
             <Item
               key={focused.key}
               app={focused}
@@ -1407,7 +1542,9 @@ export function Applications({
               Release sources
             </button>
           )}
-          {session.global && <Editor env={env} session={session} />}
+          {session.global && !!data?.apps.length && (
+            <Editor env={env} session={session} />
+          )}
         </div>
       </div>
       <p>
@@ -1420,7 +1557,7 @@ export function Applications({
           {data.route.default ? "· Default environment" : ""}
         </p>
       )}
-      {data && canInspect && (
+      {data && (data.apps.length > 0 || data.paused) && canInspect && (
         <EnvironmentControls
           session={session}
           env={env}
@@ -1479,7 +1616,7 @@ export function Applications({
           ))}
         </section>
       )}
-      {data && (
+      {data && (data.apps.length > 0 || data.windows.length > 0) && (
         <Maintenance
           environment={env.key}
           session={session}
@@ -1495,6 +1632,7 @@ export function Applications({
               ? "Add a local application to publish it under this environment."
               : "Ask a global administrator to add an application."}
           </p>
+          {session.global && <Editor env={env} session={session} />}
         </div>
       )}
       {data?.apps.map((a) => (

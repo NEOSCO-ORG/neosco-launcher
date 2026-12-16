@@ -356,6 +356,7 @@ func ValidProbe(mode, path string) bool {
 // AppLabel is the part of an application a viewer can use for navigation.
 // Keep configuration, log locations and process metadata out of the overview.
 type AppLabel struct {
+	Status      string `json:"status,omitempty"`
 	Key         string `json:"key"`
 	DisplayName string `json:"displayName,omitempty"`
 }

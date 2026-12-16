@@ -130,6 +130,9 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			row["desired"] = a.Desired
 			if a.Active != nil {
 				row["activeApiVersion"] = a.Active.APIVersion
+				if a.Active.Release != nil {
+					row["activeRelease"] = a.Active.Release
+				}
 			}
 			row["retainArtifacts"] = a.RetainArtifacts
 			if a.Desired.Kind == "process" {
@@ -175,6 +178,10 @@ func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	err := s.host.Configure(v.user, env, req.Key, req.Config, req.Create)
+	if req.Config.Kind == "static" && (errors.Is(err, hosting.ErrConfiguration) || errors.Is(err, hosting.ErrDirectory)) {
+		fail(w, 400, "site-path", "Choose a readable public folder outside launcher storage that contains an index.html file.")
+		return
+	}
 	if errors.Is(err, state.ErrInvalid) {
 		fail(w, 400, "entry", "Check the process variable names, values and count. Installed packages also need an argument beginning with {release}/.")
 		return

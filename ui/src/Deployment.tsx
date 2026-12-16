@@ -1,3 +1,4 @@
+import { navigateRoute } from "./navigation";
 import { KeyField, PublicAPI, BaseURL } from "./FormFields";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -39,7 +40,38 @@ type Defaults = {
   compatibility?: Compatibility;
   requiredVariables?: string[];
 };
+export function appAddress(
+  app: {
+    tlsDomain?: string;
+    route: { alias: string; domain: string };
+    prefix: string;
+    probe?: string;
+  },
+  address: string,
+  secure: boolean,
+  automatic: boolean,
+) {
+  if (!address || app.probe === "process") return "";
+  if (!automatic)
+    return (secure ? "https://" : "http://") + address + app.prefix;
+  if (!app.tlsDomain) return "";
+  return (
+    "https://" +
+    app.tlsDomain +
+    address.slice(address.lastIndexOf(":")) +
+    (app.tlsDomain === app.route.domain ? "/" : "/" + app.route.alias + "/")
+  );
+}
 type Target = {
+  activeRelease?: Approval;
+  displayName?: string;
+  tlsDomain?: string;
+  prefix: string;
+  route: { alias: string; domain: string };
+  healthy: boolean;
+  maintenance: boolean;
+  scheduled: boolean;
+  history?: HistoryEntry[];
   key: string;
   kind: string;
   running: boolean;
@@ -172,9 +204,51 @@ export function Deployment({
   const base = "environments/" + env.key;
   const targets = useQuery({
     queryKey: ["apps", env.key, session.username],
-    queryFn: () => api<{ apps: Target[] }>(base + "/apps"),
+    queryFn: () =>
+      api<{
+        apps: Target[];
+        address: string;
+        paused: boolean;
+        tls?: { automatic?: boolean };
+      }>(base + "/apps"),
     enabled: open,
   });
+  const snapshot = targets.data;
+  const address = (a: Target) =>
+    snapshot
+      ? appAddress(
+          a,
+          snapshot.address,
+          !!snapshot.tls,
+          !!snapshot.tls?.automatic,
+        )
+      : "";
+  const name = (a: Target) =>
+    a.displayName ? a.displayName + " (" + a.key + ")" : a.key;
+  const source = (r?: Approval) =>
+    r
+      ? [r.source, r.repository, r.channel, r.version].join(" / ")
+      : "Local configuration";
+  const live =
+    !app && !targets.error && !snapshot?.paused
+      ? snapshot?.apps.filter((a) => {
+          const current = a.activeRelease;
+          return (
+            a.healthy &&
+            !a.stopping &&
+            !a.scheduled &&
+            !a.maintenance &&
+            current &&
+            current.source === release.source &&
+            current.repository === release.repository &&
+            current.channel === release.channel &&
+            current.component === release.component &&
+            current.variant === release.variant &&
+            current.sha256 === release.sha256 &&
+            current.version === release.version
+          );
+        })
+      : [];
   const processRelease = kind === "process";
   const target = targets.data?.apps.find((a) => a.key === existing);
   const binding = app ? release : target?.desired?.release;
@@ -232,15 +306,16 @@ export function Deployment({
       ]
     : [];
   const deploy = useMutation({
-    mutationFn: (form: FormData) =>
-      api(
+    mutationFn: async (form: FormData) => {
+      const key = existing || String(form.get("app"));
+      await api(
         base + "/deploy",
         {
           ...release,
           required: binding
             ? (binding.required ?? [])
             : form.getAll("required"),
-          app: existing || form.get("app"),
+          app: key,
           create: !existing && !processRelease,
           downtime: form.has("downtime"),
           useDefaults: form.getAll("useDefaults"),
@@ -253,7 +328,9 @@ export function Deployment({
           externalApiVersion: form.get("externalApiVersion") ?? "",
         },
         session.csrf,
-      ),
+      );
+      return { key, version: release.version, sha: release.sha256 };
+    },
     onSuccess: async () => {
       dialog.current?.close();
       await Promise.all([
@@ -283,9 +360,45 @@ export function Deployment({
       >
         {action}
       </button>
-      {deploy.isSuccess && (
-        <span role="status">Deployed {release.version}</span>
+      {deploy.data?.sha === release.sha256 && (
+        <p role="status">
+          Installed {deploy.data.version} on {deploy.data.key} ·{" "}
+          {new Date(deploy.submittedAt).toLocaleTimeString()}
+        </p>
       )}
+      {live?.map((a) => (
+        <section key={a.key} className="release">
+          <strong>Currently live on {name(a)}</strong>
+          <div className="actions">
+            <button
+              onClick={() =>
+                navigateRoute({
+                  section: "Environments",
+                  environment: env.key,
+                  application: a.key,
+                  view: "",
+                })
+              }
+            >
+              Manage {a.key}
+            </button>
+            {address(a) && (
+              <a href={address(a)} target="_blank" rel="noreferrer">
+                {address(a)}
+              </a>
+            )}
+          </div>
+          <details>
+            <summary>Deployment history for {a.key}</summary>
+            {a.history?.map((h) => (
+              <p key={h.id}>
+                {h.release?.version ?? "Local application"} ·{" "}
+                {new Date(h.installed).toLocaleString()} · {h.actor}
+              </p>
+            ))}
+          </details>
+        </section>
+      ))}
       <dialog
         ref={dialog}
         aria-label={action}
@@ -351,13 +464,34 @@ export function Deployment({
                   })
                   .map((a) => (
                     <option value={a.key} key={a.key}>
-                      {a.key}
+                      {name(a)} · {address(a) || "No public URL"} ·{" "}
+                      {source(a.activeRelease ?? a.desired?.release)}
                     </option>
                   ))}
               </select>
             </label>
           ) : (
             <p>Application · {app}</p>
+          )}
+          {target && (
+            <section className="release">
+              <strong>
+                {env.name} / {name(target)}
+              </strong>
+              <span>{address(target) || "No public URL"}</span>
+              <span>
+                Before ·{" "}
+                {source(target.activeRelease ?? target.desired?.release)}
+                {!target.running ? " (stopped)" : ""}
+              </span>
+              <span>After · {source(release)}</span>
+              {!processRelease && !target.desired?.release && (
+                <p>
+                  The package replaces the local site on this route. The
+                  original folder remains on disk.
+                </p>
+              )}
+            </section>
           )}
           {binding ? (
             binding.required?.length ? (
@@ -540,6 +674,8 @@ export function Deployment({
             disabled={
               deploy.isPending ||
               inspect.isPending ||
+              !!targets.error ||
+              (!!existing && !target) ||
               (processRelease && !target)
             }
           >
@@ -548,8 +684,10 @@ export function Deployment({
               : rollback
                 ? "Confirm rollback"
                 : processRelease
-                  ? "Deploy process"
-                  : "Deploy site"}
+                  ? "Deploy process to " + existing
+                  : target
+                    ? "Replace site " + name(target)
+                    : "Deploy site"}
           </button>
         </form>
       </dialog>

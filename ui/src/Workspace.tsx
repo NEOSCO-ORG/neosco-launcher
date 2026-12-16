@@ -14,7 +14,7 @@ import { Transfer } from "./Transfer";
 import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
 import { Security } from "./Security";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useLayoutEffect } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -50,10 +50,12 @@ import { navigateRoute, useLauncherRoute } from "./navigation";
 import { setLauncherEventsPaused, useLauncherEvents } from "./events";
 import { useLauncherRum } from "./rum";
 function NewEnvironment({
+  first,
   global,
   csrf,
   env,
 }: {
+  first?: boolean;
   global: boolean;
   csrf: string;
   env?: Overview["environments"][number];
@@ -110,7 +112,7 @@ function NewEnvironment({
         ) : (
           <>
             <Plus size={17} />
-            New environment
+            {first ? "Create your first environment" : "New environment"}
           </>
         )}
       </button>
@@ -472,35 +474,29 @@ export function Workspace({ session }: { session: Session }) {
     useQuery({
       queryKey: ["overview", session.username, launcherKey],
       queryFn: () => api<Overview>("overview"),
+      refetchInterval: tab === "Environments" && !selected ? 15000 : false,
     });
   useEffect(() => {
     if (activeLauncher.current === launcherKey) return;
     activeLauncher.current = launcherKey;
     void switchLauncher(launcherKey);
   }, [launcherKey]);
-  useEffect(() => {
-    if (!data) return;
-    if (tab !== route.section) {
-      navigateRoute(
-        {
-          section: tab,
-          environment: "",
-          view: "",
-          sub: "",
-          scopeEnv: "",
-          scopeApp: "",
-        },
-        { replace: true },
-      );
-    } else if (
-      route.environment &&
-      !data.environments.some((e) => e.key === route.environment)
-    ) {
-      navigateRoute({ environment: "", view: "" }, { replace: true });
-    }
-  }, [data, tab, route.section, route.environment]);
   const current = data?.environments.find((e) => e.key === selected);
-  useEffect(() => {
+  const role = session.roles[selected];
+  const admin = session.global || role === "admin";
+  const unavailable =
+    route.unavailable ||
+    tab !== route.section ||
+    (selected && !current) ||
+    (route.view === "sources" && !admin) ||
+    (route.view === "databases" && !admin && role !== "operator") ||
+    (tab === "SecOps" &&
+      ["rules", "pages", "bans"].includes(route.sub) &&
+      !session.global &&
+      !(route.scopeEnv
+        ? session.roles[route.scopeEnv] === "admin"
+        : Object.values(session.roles).includes("admin")));
+  useLayoutEffect(() => {
     window.scrollTo(0, 0);
   }, [tab, selected, route.view, route.application, launcherKey]);
   const groups = data
@@ -608,13 +604,14 @@ export function Workspace({ session }: { session: Session }) {
             <WorkspaceTools
               sections={menus.map((m) => m.name)}
               environments={data?.environments ?? []}
-              navigate={(section, key, application) =>
+              session={session}
+              navigate={(section, key, application, view = "", sub = "") =>
                 navigateRoute({
                   section,
                   environment: section === "Environments" ? key : "",
                   application,
-                  view: "",
-                  sub: "",
+                  view,
+                  sub,
                   scopeEnv: "",
                   scopeApp: "",
                 })
@@ -690,7 +687,17 @@ export function Workspace({ session }: { session: Session }) {
           )}
           {data &&
             !error &&
-            (current ? (
+            (unavailable ? (
+              <section className="empty">
+                <h2>Destination unavailable</h2>
+                <p>
+                  This link is unavailable for your account or no longer exists.
+                </p>
+                <button onClick={() => setTab("Environments")}>
+                  Return to environments
+                </button>
+              </section>
+            ) : current ? (
               <Applications
                 key={current.key}
                 application={route.application}
@@ -775,26 +782,33 @@ export function Workspace({ session }: { session: Session }) {
                         csrf={session.csrf}
                         environments={data.environments}
                       />
-                      <NewEnvironment
-                        global={session.global}
-                        csrf={session.csrf}
-                      />
+                      {data.environments.length > 0 && (
+                        <NewEnvironment
+                          global={session.global}
+                          csrf={session.csrf}
+                        />
+                      )}
                     </div>
                   )}
                 </div>
-                <p>
-                  Choose an app to manage it directly, or open Applications for
-                  the whole environment.
-                </p>
+                {data.environments.length > 0 && (
+                  <p>
+                    Choose an app to manage it directly, or open Applications
+                    for the whole environment.
+                  </p>
+                )}
                 {data.environments.length === 0 ? (
                   <div className="empty">
                     <Box size={38} />
                     <h2>No environments yet</h2>
                     <p>
                       {session.global
-                        ? "Create your first environment to reserve its ports."
+                        ? "An environment groups applications that belong together. Start with a name like Testing or Production."
                         : "No environments have been assigned to you."}
                     </p>
+                    {session.global && (
+                      <NewEnvironment first global csrf={session.csrf} />
+                    )}
                   </div>
                 ) : (
                   groups.map(([label, items]) => (

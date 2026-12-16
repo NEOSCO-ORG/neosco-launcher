@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
-import type { Environment } from "./api";
+import type { Environment, Session } from "./api";
 
 const storageKey = "neosco.theme";
 function readTheme() {
@@ -19,12 +19,20 @@ export function applyTheme(theme = readTheme()) {
 
 export function WorkspaceTools({
   sections,
+  session,
   environments,
   navigate,
 }: {
+  session: Session;
   sections: string[];
   environments: Environment[];
-  navigate: (section: string, key: string, app: string) => void;
+  navigate: (
+    section: string,
+    key: string,
+    app: string,
+    view?: string,
+    sub?: string,
+  ) => void;
 }) {
   const [theme, setTheme] = useState<string>(readTheme);
   const [text, setText] = useState("");
@@ -32,7 +40,20 @@ export function WorkspaceTools({
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const words = text.toLowerCase().trim().split(/\s+/);
-  const choices = [
+  const canEditRules =
+    session.global || Object.values(session.roles).includes("admin");
+  type Choice = {
+    section: string;
+    key: string;
+    app: string;
+    label: string;
+    context: string;
+    aliases?: string;
+    view?: string;
+    sub?: string;
+    anchor?: string;
+  };
+  const items: Choice[] = [
     ...sections.map((section) => ({
       section,
       key: "",
@@ -40,6 +61,46 @@ export function WorkspaceTools({
       label: section,
       context: "",
     })),
+    ...(session.global
+      ? [
+          ["Installed runtimes", "java node jdk runtime upgrade", "runtimes"],
+          ["Launcher updates", "update version upgrade", "launcher-updates"],
+          ["Host service", "restart service startup", "service"],
+          ["Diagnostics", "checks troubleshooting", "diagnostics"],
+          ["Launcher logs", "log file", "launcher-logs"],
+        ].map(([label, aliases, anchor]) => ({
+          label,
+          aliases,
+          anchor,
+          section: "Installation",
+          context: "Installation",
+          app: "",
+          key: "",
+        }))
+      : []),
+    ...(canEditRules
+      ? [
+          {
+            label: "Country access rules",
+            aliases: "allow deny block countries security",
+            anchor: "rules-allowCountries",
+            section: "SecOps",
+            sub: "rules",
+            context: "SecOps",
+            app: "",
+            key: "",
+          },
+          {
+            label: "Error pages",
+            aliases: "maintenance page",
+            section: "SecOps",
+            sub: "pages",
+            context: "SecOps",
+            app: "",
+            key: "",
+          },
+        ]
+      : []),
     ...environments.flatMap((env) => {
       const context = env.name + " · " + env.key;
       return [
@@ -50,6 +111,33 @@ export function WorkspaceTools({
           label: env.name,
           context: env.key,
         },
+        ...(session.global ||
+        ["admin", "operator"].includes(session.roles[env.key])
+          ? [
+              {
+                section: "Environments",
+                key: env.key,
+                app: "",
+                label: "Databases",
+                aliases: "sql database backup query",
+                view: "databases",
+                context,
+              },
+            ]
+          : []),
+        ...(session.global || session.roles[env.key] === "admin"
+          ? [
+              {
+                section: "Environments",
+                key: env.key,
+                app: "",
+                label: "Release sources",
+                aliases: "deploy artifact catalog",
+                view: "sources",
+                context,
+              },
+            ]
+          : []),
         ...(env.apps ?? []).map((app) => ({
           section: "Environments",
           key: env.key,
@@ -59,9 +147,11 @@ export function WorkspaceTools({
         })),
       ];
     }),
-  ].filter((item) => {
+  ];
+  const choices = items.filter((item) => {
     const match = [
       item.label,
+      item.aliases,
       item.context,
       item.app,
       item.key + "/" + item.app,
@@ -92,7 +182,19 @@ export function WorkspaceTools({
     const item = choices[i];
     if (!item) return;
     dialog.current?.close();
-    navigate(item.section, item.key, item.app);
+    navigate(item.section, item.key, item.app, item.view, item.sub);
+    if (item.anchor) {
+      const anchor = item.anchor;
+      const end = performance.now() + 4000;
+      function jump() {
+        const target = document.getElementById(anchor);
+        if (target) {
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: "start" });
+        } else if (performance.now() < end) setTimeout(jump, 100);
+      }
+      requestAnimationFrame(() => requestAnimationFrame(jump));
+    }
   }
   return (
     <>
@@ -179,7 +281,14 @@ export function WorkspaceTools({
               type="button"
               tabIndex={-1}
               id={"choice-" + i}
-              key={item.section + "/" + item.key + "/" + item.app}
+              key={JSON.stringify([
+                item.section,
+                item.key,
+                item.app,
+                item.view,
+                item.sub,
+                item.anchor,
+              ])}
               aria-selected={i === selected}
               onClick={() => choose(i)}
             >
