@@ -7,9 +7,11 @@ import (
 )
 
 type StatusApplication struct {
-	Key     string `json:"key"`
-	Kind    string `json:"kind"`
-	Visible bool   `json:"visible"`
+	DisplayName string `json:"displayName,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Key         string `json:"key"`
+	Kind        string `json:"kind"`
+	Visible     bool   `json:"visible"`
 }
 type StatusEnvironment struct {
 	Key     string              `json:"key"`
@@ -23,10 +25,11 @@ type StatusView struct {
 	Environments []StatusEnvironment `json:"environments"`
 }
 type StatusUpdate struct {
-	Enabled      bool     `json:"enabled"`
-	Title        string   `json:"title"`
-	Environments []string `json:"environments"`
-	Applications []string `json:"applications"`
+	Labels       map[string]string `json:"labels,omitempty"`
+	Enabled      bool              `json:"enabled"`
+	Title        string            `json:"title"`
+	Environments []string          `json:"environments"`
+	Applications []string          `json:"applications"`
 }
 
 func (s *Store) Status() (StatusView, error) {
@@ -46,14 +49,23 @@ func (s *Store) Status() (StatusView, error) {
 		index[e.Key] = len(out.Environments)
 		out.Environments = append(out.Environments, StatusEnvironment{Key: e.Key, Name: e.Name, Visible: e.StatusVisible, Apps: []StatusApplication{}})
 	}
-	apps, err := s.Applications("")
+	rows, err := s.db.Query("SELECT environment,key,display_name,public_label,status_visible,json_extract(desired,'$.kind') FROM applications ORDER BY environment,key")
 	if err != nil {
 		return out, err
 	}
-	for _, a := range apps {
-		if i, ok := index[a.Environment]; ok {
-			out.Environments[i].Apps = append(out.Environments[i].Apps, StatusApplication{Key: a.Key, Kind: a.Desired.Kind, Visible: a.StatusVisible})
+	defer rows.Close()
+	for rows.Next() {
+		var env string
+		var a StatusApplication
+		if err = rows.Scan(&env, &a.Key, &a.DisplayName, &a.Label, &a.Visible, &a.Kind); err != nil {
+			return out, err
 		}
+		if i, ok := index[env]; ok {
+			out.Environments[i].Apps = append(out.Environments[i].Apps, a)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
 	}
 	return out, nil
 }
@@ -89,6 +101,7 @@ func (s *Store) SaveStatus(actor string, u StatusUpdate) error {
 	}
 	type visibility struct {
 		key     string
+		label   string
 		visible bool
 	}
 	var envs []visibility
@@ -107,7 +120,7 @@ func (s *Store) SaveStatus(actor string, u StatusUpdate) error {
 	if err = envRows.Close(); err != nil {
 		return err
 	}
-	appRows, err := tx.Query("SELECT environment,key,status_visible FROM applications ORDER BY environment,key")
+	appRows, err := tx.Query("SELECT environment,key,status_visible,public_label FROM applications ORDER BY environment,key")
 	if err != nil {
 		return err
 	}
@@ -115,7 +128,7 @@ func (s *Store) SaveStatus(actor string, u StatusUpdate) error {
 	for appRows.Next() {
 		var row visibility
 		var app string
-		if err = appRows.Scan(&app, &row.key, &row.visible); err != nil {
+		if err = appRows.Scan(&app, &row.key, &row.visible, &row.label); err != nil {
 			appRows.Close()
 			return err
 		}
@@ -150,6 +163,12 @@ func (s *Store) SaveStatus(actor string, u StatusUpdate) error {
 	for _, row := range apps {
 		knownApp[row.key] = true
 	}
+	for key, label := range u.Labels {
+		label = strings.TrimSpace(label)
+		if !knownApp[key] || (label != "" && !validStatusTitle(label)) {
+			return ErrInvalid
+		}
+	}
 	for key := range appSet {
 		if !knownApp[key] {
 			return ErrInvalid
@@ -176,11 +195,15 @@ func (s *Store) SaveStatus(actor string, u StatusUpdate) error {
 	}
 	for _, row := range apps {
 		want := appSet[row.key]
-		if want == row.visible {
+		label := row.label
+		if value, set := u.Labels[row.key]; set {
+			label = strings.TrimSpace(value)
+		}
+		if want == row.visible && label == row.label {
 			continue
 		}
 		env, app, _ := strings.Cut(row.key, "/")
-		if _, err = tx.Exec("UPDATE applications SET status_visible=? WHERE environment=? AND key=?", want, env, app); err != nil {
+		if _, err = tx.Exec("UPDATE applications SET status_visible=?,public_label=? WHERE environment=? AND key=?", want, label, env, app); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'status.application',?)", actor, row.key); err != nil {

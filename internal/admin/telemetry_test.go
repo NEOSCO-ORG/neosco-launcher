@@ -23,14 +23,25 @@ func TestTelemetrySettings(t *testing.T) {
 	request(t, s, "telemetry", "", viewer, auth, 403)
 	request(t, s, "telemetry", `{"action":"disable"}`, viewer, auth, 403)
 	token := rand.Text()
-	body := fmt.Sprintf(`{"action":"enable","settings":{"endpoint":"https://collector.example.test","token":%q,"level":"info","sample":25}}`, token)
+	body := fmt.Sprintf(`{"action":"enable","settings":{"endpoint":"https://collector.example.test/confidential-path","token":%q,"level":"info","sample":25}}`, token)
 	request(t, s, "telemetry", strings.Replace(body, "https:", "http:", 1), owner, csrf, 400)
 	on := request(t, s, "telemetry", body, owner, csrf, 200)
 	status := request(t, s, "telemetry", "", owner, csrf, 200)
 	audit := request(t, s, "audit", "", owner, csrf, 200)
 	result := on.Body.String() + status.Body.String() + audit.Body.String()
-	if strings.Contains(result, token) || strings.Contains(result, "collector.example.test") || !strings.Contains(result, `"enabled":true`) {
+	if strings.Contains(result, token) || strings.Contains(result, "confidential-path") || !strings.Contains(result, `"host":"collector.example.test"`) || !strings.Contains(result, `"enabled":true`) {
 		t.Fatal("unsafe configuration")
+	}
+	request(t, s, "telemetry", `{"action":"test"}`, viewer, auth, 403)
+	request(t, s, "telemetry", `{"action":"pause"}`, owner, csrf, 200)
+	h.Telemetry.Load(s.db)
+	if status := h.Telemetry.Status(); status.Enabled || !status.Paused || !status.Authenticated {
+		t.Fatal("paused settings lost")
+	}
+	request(t, s, "telemetry", `{"action":"test"}`, owner, csrf, 422)
+	request(t, s, "telemetry", `{"action":"resume"}`, owner, csrf, 200)
+	if !h.Telemetry.Status().Enabled {
+		t.Fatal("resume failed")
 	}
 	request(t, s, "telemetry", `{"action":"disable"}`, owner, csrf, 200)
 	if h.Telemetry.Status().Enabled {

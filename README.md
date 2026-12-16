@@ -854,13 +854,17 @@ A global administrator can open **Metrics → OpenTelemetry** and enter an
 HTTPS collector base URL and an optional token or credential. Choose **Bearer
 token** for an `Authorization: Bearer` header, or **Basic credential** for an
 `Authorization: Basic` header; a Base64 `email:token` value is sent as-is and a
-plain `user:password` value is Base64-encoded. Both values are encrypted and
-write-only. The launcher adds `/v1/metrics`, `/v1/traces` and `/v1/logs` and
+plain `user:password` value is Base64-encoded. The launcher encrypts the saved settings.
+Only the host and authentication method are shown after saving. The launcher adds `/v1/metrics`, `/v1/traces` and `/v1/logs` and
 uses [OTLP/HTTP binary protobuf](https://opentelemetry.io/docs/specs/otlp/#otlphttp).
 Use a collector that accepts all three signals, such as an OTLP/HTTP endpoint
 that returns any 2xx response. A change takes effect without restarting
-applications. Replacing or disabling the collector discards queued events and
-cancels delivery. Recovery restores leave export disabled.
+the launcher. **Test saved collector** sends one sample metric. It leaves
+queued events and the last scheduled result intact. **Pause export** keeps
+the encrypted settings for **Resume export**. **Disable export and erase
+settings** removes them. Pausing, replacing or removing a collector cancels
+delivery and discards queued events. Running applications retain the settings
+they received at startup. Recovery restores leave export disabled.
 
 The request percentage controls successful HTTP and health check spans.
 Failures and lifecycle events bypass sampling. Choose **Errors** to export
@@ -1144,12 +1148,15 @@ As a global administrator, open **Public status**. The page is disabled by
 default. Set a title of up to 80 characters, select **Enable public status
 page**, and choose each environment and application that should appear. Both
 the environment and the application must be selected. Database applications
-never appear. Save to publish.
+never appear. Each selected application can have a separate public name
+of up to 80 characters. The preview shows the exact name visitors will see.
+An empty public name uses the application key. Save to publish, then check
+the visible application count and listener address.
 
 The public listener serves the unauthenticated HTML page at
 `/neosco-launcher/status` and `/neosco-launcher/status/`. It shares the
-application TLS configuration. It shows escaped display names, application
-keys and only **Operational**, **Maintenance**, **Degraded** or **Unavailable**.
+application TLS configuration. It shows escaped environment and public application
+names and only **Operational**, **Maintenance**, **Degraded** or **Unavailable**.
 Environment names are shown only when they have a visible application. A
 stopped or failed application is unavailable, a maintenance hold or scheduled
 window is maintenance, and a failed health check is degraded. No paths,

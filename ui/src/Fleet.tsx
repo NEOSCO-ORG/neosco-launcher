@@ -222,13 +222,17 @@ function SpokeEditor({
 function LinkEditor({ session }: { session: Session }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [created, setCreated] = useState<LinkToken>();
+  const [role, chooseRole] = useState("viewer");
+  const [addresses, setAddresses] = useState("");
+  const unrestricted =
+    role === "admin" && !addresses.split(/[\n,]+/).some((v) => v.trim());
   const create = useMutation({
     mutationFn: (form: FormData) =>
       api<LinkToken>(
         "fleet/links",
         {
           name: String(form.get("name") ?? "").trim(),
-          role: String(form.get("role") ?? "admin"),
+          role: String(form.get("role") ?? "viewer"),
           ipAllow: String(form.get("ipAllow") ?? "")
             .split(/[\n,]+/)
             .map((item) => item.trim())
@@ -249,6 +253,8 @@ function LinkEditor({ session }: { session: Session }) {
         type="button"
         onClick={() => {
           create.reset();
+          chooseRole("viewer");
+          setAddresses("");
           dialog.current?.showModal();
         }}
       >
@@ -281,7 +287,11 @@ function LinkEditor({ session }: { session: Session }) {
           </label>
           <label>
             Maximum relay role
-            <select name="role" defaultValue="admin">
+            <select
+              name="role"
+              value={role}
+              onChange={(e) => chooseRole(e.target.value)}
+            >
               <option value="admin">Administrator</option>
               <option value="operator">Operator</option>
               <option value="viewer">Viewer</option>
@@ -292,6 +302,8 @@ function LinkEditor({ session }: { session: Session }) {
             <NetworkList
               separateCommas
               name="ipAllow"
+              value={addresses}
+              onChange={(e) => setAddresses(e.target.value)}
               rows={3}
               placeholder="192.0.2.10&#10;198.51.100.0/24"
             />
@@ -300,6 +312,12 @@ function LinkEditor({ session }: { session: Session }) {
             An empty allowlist permits any address that has the credential. The
             token is shown once and can be rotated or revoked later.
           </p>
+          {unrestricted && (
+            <label className="toggle">
+              <input required type="checkbox" />
+              Allow administration from any address with this credential
+            </label>
+          )}
           <Feedback error={create.error} />
           <button className="primary" disabled={create.isPending}>
             Create credential

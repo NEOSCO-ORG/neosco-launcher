@@ -385,3 +385,25 @@ func TestBrowserRUMQueueAndSignals(t *testing.T) {
 		t.Fatal("RUM flush", traces, logsSeen, e.Status())
 	}
 }
+
+func TestSavedCollectorProbe(t *testing.T) {
+	token := rand.Text()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/private/v1/metrics" {
+			t.Error("unexpected request")
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+	e := new(Exporter)
+	e.apply(&Settings{Endpoint: server.URL + "/private", Token: token, Level: "info"})
+	defer e.apply(nil)
+	e.Start("deployment", "lab", "site", nil).End(200, false)
+	if err := e.Test(t.Context(), server.Client().Transport); err != nil {
+		t.Fatal(err)
+	}
+	if e.Status().State != "pending" || len(e.queue) != 1 {
+		t.Fatal("test consumed production events")
+	}
+}

@@ -66,6 +66,7 @@ test("embedded console runs offline, protects setup and persists the environment
     if (
       e.text().includes("status of 422") &&
       (e.location().url.endsWith("/runtimes") ||
+        e.location().url.endsWith("/telemetry") ||
         e.location().url.endsWith("/updates/check"))
     )
       return;
@@ -144,6 +145,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Add destination" }).click();
       await page.getByLabel("Destination key").fill("notify");
       await page.getByLabel("Telegram bot token").fill("123:" + randomUUID());
+      await expect(page.getByText(/Create a bot with/)).toBeVisible();
       await page.getByLabel("Numeric chat ID").fill("-1001");
       await page.getByRole("button", { name: "Save destination" }).click();
       await expect(page.getByText("notify · Telegram bot")).toBeVisible();
@@ -1100,6 +1102,17 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.locator(".rows").getByText("success", { exact: true }).first(),
       ).toBeVisible();
+      await page.getByLabel("Search activity").fill("user created");
+      await expect(
+        page.getByText("User created", { exact: true }),
+      ).toBeVisible();
+      await page.getByLabel("Failures only").check();
+      await expect(page.getByText("user.create", { exact: true })).toHaveCount(
+        0,
+      );
+      await page.getByLabel("Failures only").uncheck();
+      await page.getByLabel("Search activity").clear();
+      await page.getByText("Audit retention settings").click();
       await expect(page.getByLabel("Retention days")).toHaveValue("90");
       await page.getByLabel("Retention days").fill("30");
       await page.getByLabel("Expired-event handling").selectOption("archive");
@@ -1143,17 +1156,27 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("Show site (static)")).toBeDisabled();
       await showLab.check();
       await expect(page.getByLabel("Show site (static)")).toBeChecked();
+      await page.getByLabel("Public name for site").fill("Public portal");
+      await expect(page.getByText(/Visitors will see/)).toContainText(
+        "Public portal",
+      );
       await page.getByLabel("Enable public status page").check();
       await page.getByRole("button", { name: "Save public status" }).click();
       await expect(page.getByRole("status")).toContainText(
         "Public status saved",
       );
+      await expect(
+        page.getByText("Published · 1 visible application"),
+      ).toBeVisible();
+      await expect(page.getByRole("link", { name: statusURL })).toBeVisible();
+      await expect(page.getByText(/Local only. This listener/)).toBeVisible();
       const statusResponse = await page.request.get(statusURL);
       expect(statusResponse.status()).toBe(200);
       const statusPage = await statusResponse.text();
       expect(statusPage).toContain("Service availability");
       expect(statusPage).toContain("Integration Lab");
       expect(statusPage).toContain("Operational");
+      expect(statusPage).toContain("Public portal");
       expect(statusPage).not.toContain("store");
       expect(statusPage).not.toContain(site);
       await page.getByRole("button", { name: "Metrics", exact: true }).click();
@@ -1181,6 +1204,19 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByRole("button", { name: "Replace collector" }),
       ).toBeVisible();
       await expect(page.getByText(/Process injection on/)).toBeVisible();
+      await expect(page.getByText(/Saved collector ·/)).toContainText(
+        new URL(source.url).host,
+      );
+      await page.getByRole("button", { name: "Test saved collector" }).click();
+      await expect(page.getByText(/Collector test failed/)).toContainText(
+        "401",
+      );
+      await page.getByRole("button", { name: "Pause export" }).click();
+      await expect(page.getByText(/Settings remain saved/)).toBeVisible();
+      await page.getByRole("button", { name: "Resume export" }).click();
+      await expect(
+        page.getByRole("button", { name: "Pause export" }),
+      ).toBeVisible();
       await expect(page.getByText(/Launcher browser RUM on/)).toBeVisible();
       await expect(
         page.getByLabel("Collector token or credential (optional)"),
@@ -1216,6 +1252,15 @@ test("embedded console runs offline, protects setup and persists the environment
         name: "New link credential",
       });
       await linkDialog.getByLabel("Credential name").fill("browser hub");
+      await expect(linkDialog.getByLabel("Maximum relay role")).toHaveValue(
+        "viewer",
+      );
+      await linkDialog.getByLabel("Maximum relay role").selectOption("admin");
+      await expect(linkDialog.getByLabel(/Allow administration/)).toBeVisible();
+      await linkDialog
+        .getByRole("button", { name: "Create credential" })
+        .click();
+      await expect(linkDialog).toBeVisible();
       await linkDialog
         .getByLabel("Allowed hub addresses (optional, one per line)")
         .fill("127.0.0.1/32");
@@ -1387,10 +1432,12 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Check interval hours").fill("12");
       await page.getByRole("button", { name: "Save update settings" }).click();
       await expect(page.getByText("Update settings saved")).toBeVisible();
-      await page.getByRole("button", { name: "Check for updates" }).click();
       await expect(
-        page.getByText(/update public key is not configured/),
-      ).toBeVisible();
+        page.getByRole("button", { name: "Check for updates" }),
+      ).toBeDisabled();
+      await expect(
+        page.getByRole("link", { name: /complete desktop package/ }),
+      ).toHaveAttribute("href", /releases\/latest$/);
       await page.getByLabel("Check interval hours").fill("0");
       await page.getByRole("button", { name: "Save update settings" }).click();
       await expect(page.getByText("Update settings saved")).toBeVisible();

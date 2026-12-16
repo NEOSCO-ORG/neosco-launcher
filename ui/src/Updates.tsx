@@ -127,11 +127,16 @@ export function Updates({ session }: { session: Session }) {
       {data && (
         <>
           {!data.keyConfigured && (
-            <p role="alert">
-              Update signing key is not configured. Set NEOSCO_UPDATE_PUBLIC_KEY
-              or build with a pinned public key before checking or installing
-              updates.
-            </p>
+            <div className="release">
+              <a target="_blank" rel="noreferrer" href={releases + "/latest"}>
+                Get the complete desktop package
+              </a>
+              <p>
+                Update signing key is not configured. Signed checks require a
+                build with a pinned public key or a trusted
+                NEOSCO_UPDATE_PUBLIC_KEY. Restart the launcher after setting it.
+              </p>
+            </div>
           )}
           {data.desktopManaged && (
             <p className="hint">
@@ -186,7 +191,12 @@ export function Updates({ session }: { session: Session }) {
               </button>
               <button
                 type="button"
-                disabled={check.isPending || save.isPending || apply.isPending}
+                disabled={
+                  !data.keyConfigured ||
+                  check.isPending ||
+                  save.isPending ||
+                  apply.isPending
+                }
                 onClick={() => check.mutate(data.check)}
               >
                 {check.isPending ? "Checking…" : "Check for updates"}
@@ -196,7 +206,7 @@ export function Updates({ session }: { session: Session }) {
               <small role="status">Update settings saved</small>
             )}
           </form>
-          {!check.isPending && failure ? (
+          {!data.keyConfigured ? null : !check.isPending && failure ? (
             <Feedback error={failure} />
           ) : (
             !check.isPending &&

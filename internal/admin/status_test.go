@@ -30,6 +30,9 @@ func TestPublicStatusAPI(t *testing.T) {
 		t.Fatal("status inventory", w.Body.String(), err)
 	}
 	for _, body := range []string{
+		`{"title":"Title","labels":{"lab/site":"Name
+second"}}`,
+		`{"title":"Title","labels":{"lab/missing":"Missing"}}`,
 		`{"enabled":true,"title":"","environments":[],"applications":[]}`,
 		`{"enabled":true,"title":"` + strings.Repeat("x", 81) + `","environments":[],"applications":[]}`,
 		`{"enabled":true,"title":"Status","environments":["missing"],"applications":[]}`,

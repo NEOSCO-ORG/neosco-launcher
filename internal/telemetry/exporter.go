@@ -26,6 +26,7 @@ import (
 )
 
 type Settings struct {
+	Paused      bool   `json:"paused,omitempty"`
 	Endpoint    string `json:"endpoint"`
 	Token       string `json:"token"`
 	Auth        string `json:"auth,omitempty"`
@@ -70,17 +71,20 @@ func (c Settings) authorization() string {
 }
 
 type Status struct {
-	Enabled     bool   `json:"enabled"`
-	State       string `json:"state"`
-	Message     string `json:"message,omitempty"`
-	Auth        string `json:"auth"`
-	Dropped     uint64 `json:"dropped"`
-	Sample      int    `json:"sample"`
-	TrustParent bool   `json:"trustParent"`
-	Inject      bool   `json:"injectApps"`
-	Rum         bool   `json:"rum"`
-	Level       string `json:"level"`
-	LastAttempt int64  `json:"lastAttempt"`
+	Host          string `json:"host,omitempty"`
+	Authenticated bool   `json:"authenticated"`
+	Paused        bool   `json:"paused,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	State         string `json:"state"`
+	Message       string `json:"message,omitempty"`
+	Auth          string `json:"auth"`
+	Dropped       uint64 `json:"dropped"`
+	Sample        int    `json:"sample"`
+	TrustParent   bool   `json:"trustParent"`
+	Inject        bool   `json:"injectApps"`
+	Rum           bool   `json:"rum"`
+	Level         string `json:"level"`
+	LastAttempt   int64  `json:"lastAttempt"`
 }
 type session struct {
 	config Settings
@@ -120,7 +124,17 @@ func (e *Exporter) apply(c *Settings) {
 	if c != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		e.current = &session{*c, ctx, cancel}
-		e.status = Status{Enabled: true, State: "pending", Auth: c.authMode(), Sample: c.Sample, TrustParent: c.TrustParent, Inject: c.Inject, Rum: c.Rum, Level: c.Level}
+		e.status = Status{Enabled: true, State: "pending", Auth: c.authMode(), Sample: c.Sample, TrustParent: c.TrustParent, Inject: c.Inject, Rum: c.Rum, Level: c.Level, Authenticated: c.authorization() != ""}
+		if endpoint, err := url.Parse(c.Endpoint); err == nil {
+			e.status.Host = endpoint.Host
+		}
+		if c.Paused {
+			cancel()
+			e.current = nil
+			e.status.Paused = true
+			e.status.Enabled = false
+			e.status.State = "paused"
+		}
 	}
 }
 
@@ -180,6 +194,53 @@ func (e *Exporter) Configure(db *state.Store, actor string, c *Settings) error {
 		return err
 	}
 	e.apply(c)
+	return nil
+}
+
+// Pause retains the encrypted configuration. A paused exporter has no active
+// session, so it cannot collect events or inject credentials into new processes.
+func (e *Exporter) Pause(db *state.Store, actor string, paused bool) error {
+	e.edit.Lock()
+	defer e.edit.Unlock()
+	raw, err := db.Telemetry()
+	if err != nil {
+		return err
+	}
+	var c Settings
+	if json.Unmarshal(raw, &c) != nil || !c.Valid() {
+		return ErrSettings
+	}
+	c.Paused = paused
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err = db.SetTelemetry(actor, data); err != nil {
+		return err
+	}
+	e.apply(&c)
+	return nil
+}
+
+// Test sends one synthetic metric using the saved session. It cannot consume
+// queued events or overwrite the most recent scheduled export outcome.
+func (e *Exporter) Test(ctx context.Context, transport http.RoundTripper) error {
+	e.mu.Lock()
+	current := e.current
+	e.mu.Unlock()
+	if current == nil {
+		return errors.New("Enable export before testing the saved collector.")
+	}
+	probe := Exporter{current: current}
+	probe.flush(ctx, transport, func() []Point { return []Point{{Name: "launcher.collector.test", Value: 1}} })
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if current != e.current {
+		return errors.New("Collector settings changed. Test again.")
+	}
+	if probe.status.State != "accepted" {
+		return errors.New(probe.status.Message)
+	}
 	return nil
 }
 

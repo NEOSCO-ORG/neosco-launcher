@@ -124,7 +124,11 @@ func (h *Host) publicStatusView(view state.StatusView) (publicStatusPage, error)
 				continue
 			}
 			status := h.publicApplicationState(a)
-			item.Apps = append(item.Apps, publicApplicationView{Key: app.Key, Status: status, Label: publicStatusLabel(status)})
+			label := app.Label
+			if label == "" {
+				label = app.Key
+			}
+			item.Apps = append(item.Apps, publicApplicationView{Key: label, Status: status, Label: publicStatusLabel(status)})
 			if publicStatusRank[status] > publicStatusRank[item.Status] {
 				item.Status = status
 			}

@@ -104,6 +104,11 @@ func TestPublicStatusPageAndProbes(t *testing.T) {
 	if w := get("/neosco-launcher/status", "HEAD"); w.Code != 200 || w.Body.Len() != 0 {
 		t.Fatal("status HEAD", w.Code, w.Body.String())
 	}
+	must(db.SetDisplayName("owner", "lab", "site", "internal display name"))
+	must(db.SaveStatus("owner", state.StatusUpdate{Enabled: true, Title: "Status", Environments: []string{"lab"}, Applications: []string{"lab/site"}, Labels: map[string]string{"lab/site": "Public <portal>"}}))
+	if body = check("Public &lt;portal&gt;"); strings.Contains(body, "internal display name") || strings.Contains(body, "Public <portal>") {
+		t.Fatal("unsafe public label")
+	}
 	must(h.Change("owner", "lab", "site", "hold"))
 	check("Maintenance")
 	must(h.Change("owner", "lab", "site", "resume"))

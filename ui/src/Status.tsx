@@ -1,20 +1,33 @@
+import { useLauncherRoute } from "./navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
 
 type StatusView = {
+  address?: string;
+  secure?: boolean;
+  automatic?: boolean;
   enabled: boolean;
   title: string;
   environments: {
     key: string;
     name: string;
     visible: boolean;
-    apps: { key: string; kind: string; visible: boolean }[];
+    apps: {
+      key: string;
+      kind: string;
+      visible: boolean;
+      label?: string;
+      displayName?: string;
+    }[];
   }[];
 };
 
 function Visibility({ env }: { env: StatusView["environments"][number] }) {
+  const [names, edit] = useState(() =>
+    Object.fromEntries(env.apps.map((a) => [a.key, a.label ?? ""])),
+  );
   const [shown, show] = useState(env.visible);
   const [selection, set] = useState(() =>
     env.apps.filter((a) => a.visible).map((a) => a.key),
@@ -36,21 +49,47 @@ function Visibility({ env }: { env: StatusView["environments"][number] }) {
         {env.apps.map((app) => {
           const checked = selection.includes(app.key);
           return (
-            <label className="toggle" key={app.key}>
+            <div key={app.key}>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  disabled={!shown}
+                  checked={checked}
+                  onChange={(e) =>
+                    set(
+                      e.target.checked
+                        ? [...selection, app.key]
+                        : selection.filter((v) => v !== app.key),
+                    )
+                  }
+                />
+                Show {app.displayName ? app.displayName + " · " : ""}
+                {app.key} ({app.kind})
+              </label>
               <input
-                type="checkbox"
-                disabled={!shown}
-                checked={checked}
-                onChange={(e) =>
-                  set(
-                    e.target.checked
-                      ? [...selection, app.key]
-                      : selection.filter((v) => v !== app.key),
-                  )
-                }
+                type="hidden"
+                name={"label/" + env.key + "/" + app.key}
+                value={names[app.key]}
               />
-              Show {app.key} ({app.kind})
-            </label>
+              {shown && checked && (
+                <>
+                  <label>
+                    Public name for {app.key}
+                    <input
+                      maxLength={80}
+                      value={names[app.key]}
+                      placeholder={app.key}
+                      onChange={(e) =>
+                        edit({ ...names, [app.key]: e.target.value })
+                      }
+                    />
+                  </label>
+                  <small>
+                    Visitors will see “{names[app.key]?.trim() || app.key}”
+                  </small>
+                </>
+              )}
+            </div>
           );
         })}
       </div>
@@ -81,6 +120,7 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
       title: string;
       environments: string[];
       applications: string[];
+      labels: Record<string, string>;
     }) => api("status", body, session.csrf),
     onSuccess: async () => {
       await queries.invalidateQueries({ queryKey: ["status"] });
@@ -98,6 +138,11 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
           title: String(form.get("title") ?? ""),
           environments: form.getAll("environment").map(String),
           applications: form.getAll("application").map(String),
+          labels: Object.fromEntries(
+            Array.from(form.entries())
+              .filter(([key]) => key.startsWith("label/"))
+              .map(([key, value]) => [key.slice(6), String(value).trim()]),
+          ),
         });
       }}
     >
@@ -115,7 +160,9 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
         and readiness probes are available at
         <code> /neosco-launcher/livez</code> and
         <code> /neosco-launcher/readyz</code>. It shows only state, environment
-        names and application keys. Database applications are never listed.
+        names and the public names you choose. Leave a public name empty to show
+        the application key. Internal display names stay private. Database
+        applications are never listed.
       </p>
       <p className="hint">
         Select both an environment and its applications to publish them. Leaving
@@ -134,6 +181,70 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
   );
 }
 
+function Publication({ data }: { data: StatusView }) {
+  const remote = !!useLauncherRoute().launcher;
+  const count = data.enabled
+    ? data.environments
+        .filter((e) => e.visible)
+        .reduce((n, e) => n + e.apps.filter((a) => a.visible).length, 0)
+    : 0;
+  let address: URL | undefined;
+  if (data.address) {
+    try {
+      address = new URL(
+        (data.secure ? "https://" : "http://") +
+          data.address +
+          "/neosco-launcher/status",
+      );
+    } catch {
+      /* listener unavailable */
+    }
+  }
+  const local =
+    !!address && /^(127\.|localhost$|\[::1\]$)/.test(address.hostname);
+  const wildcard = address && ["0.0.0.0", "[::]"].includes(address.hostname);
+  const thisHost =
+    !remote && /^(127\.|localhost$|\[::1\]$)/.test(location.hostname);
+  if (address && (wildcard || data.automatic) && !remote)
+    address.hostname = location.hostname;
+  const link =
+    address &&
+    !(
+      (local && !thisHost) ||
+      (remote && (wildcard || data.automatic)) ||
+      (data.automatic && thisHost)
+    );
+  return (
+    <div className="release">
+      <strong>
+        {data.enabled ? "Published" : "Unpublished"} · {count} visible{" "}
+        {count === 1 ? "application" : "applications"}
+      </strong>
+      {data.enabled &&
+        (link && address ? (
+          <a target="_blank" rel="noreferrer" href={address.href}>
+            {address.href}
+          </a>
+        ) : (
+          <span>
+            {!address
+              ? "Public listener unavailable"
+              : data.automatic
+                ? "Use the configured HTTPS domain with /neosco-launcher/status"
+                : address.href}
+          </span>
+        ))}
+      {local && (
+        <p>
+          Local only. This listener accepts connections from the launcher host.
+        </p>
+      )}
+      {wildcard && (
+        <p>Use a reachable launcher hostname when sharing this link.</p>
+      )}
+    </div>
+  );
+}
 export function PublicStatus({ session }: { session: Session }) {
   const { data, error } = useQuery({
     queryKey: ["status"],
@@ -149,6 +260,7 @@ export function PublicStatus({ session }: { session: Session }) {
       <Feedback error={error} />
       {data && (
         <section className="site">
+          <Publication data={data} />
           <StatusForm session={session} data={data} />
         </section>
       )}

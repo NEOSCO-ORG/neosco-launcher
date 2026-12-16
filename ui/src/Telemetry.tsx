@@ -6,6 +6,9 @@ import { Feedback } from "./shared";
 
 type Status = {
   enabled: boolean;
+  host?: string;
+  authenticated: boolean;
+  paused?: boolean;
   state: string;
   message?: string;
   auth: string;
@@ -25,6 +28,18 @@ export function Telemetry({ session }: { session: Session }) {
     queryKey: key,
     queryFn: ({ signal }) => api<Status>("telemetry", undefined, "", signal),
     refetchInterval: 10000,
+  });
+  const probe = useMutation({
+    mutationFn: () => api("telemetry", { action: "test" }, session.csrf),
+  });
+  const pause = useMutation({
+    mutationFn: (action: "pause" | "resume") =>
+      api<Status>("telemetry", { action }, session.csrf),
+    onSuccess: async (status) => {
+      probe.reset();
+      await queries.cancelQueries({ queryKey: key });
+      queries.setQueryData(key, status);
+    },
   });
   const update = useMutation({
     gcTime: 0,
@@ -52,6 +67,8 @@ export function Telemetry({ session }: { session: Session }) {
       await queries.cancelQueries({ queryKey: key });
       queries.setQueryData(key, status);
       form.current?.reset();
+      probe.reset();
+      pause.reset();
     },
   });
   return (
@@ -67,11 +84,62 @@ export function Telemetry({ session }: { session: Session }) {
         seconds. Exports include environment and application keys across this
         launcher.
       </p>
-      <Feedback error={error ?? update.error} />
+      <Feedback error={error ?? update.error ?? pause.error} />
       {data && (
         <>
-          {data.enabled && (
+          {(data.enabled || data.paused) && (
             <div className="release">
+              <strong>
+                Saved collector · {data.host} ·{" "}
+                {data.authenticated
+                  ? data.auth === "basic"
+                    ? "Basic authentication"
+                    : "Bearer token"
+                  : "No authentication"}
+              </strong>
+              {data.paused ? (
+                <p>Export paused. Settings remain saved.</p>
+              ) : (
+                <span>
+                  Last export ·{" "}
+                  {data.state === "pending"
+                    ? "Waiting for first export"
+                    : data.state === "accepted"
+                      ? "Accepted"
+                      : "Failed"}
+                </span>
+              )}
+              <div className="actions">
+                {data.enabled && (
+                  <button
+                    disabled={
+                      probe.isPending || update.isPending || pause.isPending
+                    }
+                    onClick={() => probe.mutate()}
+                  >
+                    {probe.isPending ? "Testing…" : "Test saved collector"}
+                  </button>
+                )}
+                <button
+                  disabled={
+                    pause.isPending || update.isPending || probe.isPending
+                  }
+                  onClick={() => pause.mutate(data.paused ? "resume" : "pause")}
+                >
+                  {data.paused ? "Resume export" : "Pause export"}
+                </button>
+              </div>
+              <p className="hint">
+                The test sends one sample metric. Pausing discards pending
+                events and keeps your settings. Already running processes keep
+                their startup settings.
+              </p>
+              {probe.isSuccess && <p role="status">Test metric accepted.</p>}
+              {probe.error && (
+                <p role="alert">
+                  Collector test failed · {probe.error.message}
+                </p>
+              )}
               <span>
                 Sample {data.sample}% · Log level {data.level} ·{" "}
                 {data.trustParent
@@ -79,14 +147,16 @@ export function Telemetry({ session }: { session: Session }) {
                   : "New trace IDs"}{" "}
                 · Process injection {data.injectApps ? "on" : "off"}
               </span>
-              <span>
-                {data.lastAttempt
-                  ? "Last attempt " +
-                    new Date(data.lastAttempt * 1000).toLocaleString()
-                  : "Waiting for first export"}{" "}
-                · {data.dropped} events dropped at capacity
-                {data.rum ? " · Launcher browser RUM on" : ""}
-              </span>
+              {data.enabled && (
+                <span>
+                  {data.lastAttempt
+                    ? "Last attempt " +
+                      new Date(data.lastAttempt * 1000).toLocaleString()
+                    : "Waiting for first export"}{" "}
+                  · {data.dropped} events dropped at capacity
+                  {data.rum ? " · Launcher browser RUM on" : ""}
+                </span>
+              )}
               {data.state === "failed" && data.message && (
                 <p role="alert">Last failure: {data.message}</p>
               )}
@@ -106,7 +176,7 @@ export function Telemetry({ session }: { session: Session }) {
             onSubmit={(e) => {
               e.preventDefault();
               if (
-                data.enabled &&
+                (data.enabled || data.paused) &&
                 !window.confirm(
                   "Replace the collector settings and discard pending events?",
                 )
@@ -143,7 +213,7 @@ export function Telemetry({ session }: { session: Session }) {
               </label>
             </div>
             <p className="hint">
-              The address and credential are write-only. Re-enter both to
+              The full address and credential are hidden. Re-enter both to
               replace the settings. An empty credential removes authentication.
               Use Bearer for a token, or Basic for a Base64 email:token
               credential (paste the encoded value or user:token).
@@ -205,13 +275,23 @@ export function Telemetry({ session }: { session: Session }) {
               checks. Errors and lifecycle events bypass sampling.
             </p>
             <div className="actions">
-              <button disabled={update.isPending}>
-                {data.enabled ? "Replace collector" : "Enable export"}
+              <button
+                disabled={
+                  update.isPending || pause.isPending || probe.isPending
+                }
+              >
+                {data.paused
+                  ? "Replace and enable collector"
+                  : data.enabled
+                    ? "Replace collector"
+                    : "Enable export"}
               </button>
-              {(data.enabled || data.state === "invalid") && (
+              {(data.enabled || data.paused || data.state === "invalid") && (
                 <button
                   type="button"
-                  disabled={update.isPending}
+                  disabled={
+                    update.isPending || pause.isPending || probe.isPending
+                  }
                   onClick={() => {
                     if (
                       window.confirm(
@@ -221,7 +301,7 @@ export function Telemetry({ session }: { session: Session }) {
                       update.mutate(null);
                   }}
                 >
-                  Disable export
+                  Disable export and erase settings
                 </button>
               )}
             </div>

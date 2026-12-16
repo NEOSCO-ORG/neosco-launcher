@@ -14,7 +14,21 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, v session) {
 			fail(w, 500, "state", "Cannot read public status settings.")
 			return
 		}
-		respond(w, 200, view)
+		var address string
+		secure, automatic := false, false
+		if s.host != nil {
+			address = s.host.Address
+			if tls := s.host.TLS.Status(); tls != nil {
+				secure = true
+				automatic = tls.Automatic
+			}
+		}
+		respond(w, 200, struct {
+			state.StatusView
+			Address   string `json:"address"`
+			Secure    bool   `json:"secure"`
+			Automatic bool   `json:"automatic"`
+		}{view, address, secure, automatic})
 		return
 	}
 	var req state.StatusUpdate
@@ -23,7 +37,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	if err := s.db.SaveStatus(v.user, req); err != nil {
 		if errors.Is(err, state.ErrInvalid) {
-			fail(w, 400, "status", "Enter a title of up to 80 characters and choose existing environments or applications.")
+			fail(w, 400, "status", "Use up to 80 characters for each title or public name and choose existing environments or applications.")
 			return
 		}
 		fail(w, 500, "state", "Cannot save public status settings.")

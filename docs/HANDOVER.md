@@ -639,6 +639,12 @@ as a sanitized status message. The worker does not retry or persist batches.
 The launcher cancels in-flight requests when configuration changes. Already
 accepted data stays with the collector.
 
+The administrator sees the collector host and authentication mode. The
+test action sends one synthetic metric in a separate batch. Pause persists
+the encrypted settings and cancels the current session. Resume starts a new
+one. Disable removes the settings. Replacing or stopping a session discards
+queued events. Already running processes keep their injected environment.
+
 Collector settings support `bearer` (default) and `basic` authorization modes.
 Bearer sends `Authorization: Bearer <token>`; Basic accepts a Base64
 `email:token` value as-is or Base64-encodes a plain `user:password` value.
@@ -860,6 +866,10 @@ per-application visibility flags. Database profiles have no application rows
 and cannot be selected. Global administrators read and save settings at GET and
 POST `status`; visibility changes and the page configuration are audited. New
 environments and applications start hidden, and the page starts disabled.
+Schema 46 adds an optional public label stored on each application. The
+visitor page falls back to the key. It never substitutes the internal display
+name. Status updates accept a labels map keyed by environment/application.
+An omitted entry keeps its label and an empty string clears it.
 
 The public listener serves `/neosco-launcher/status` and its trailing-slash
 form with a strict no-script policy and fixed safe status labels. It requires
@@ -1726,3 +1736,10 @@ overrides require an explicit decision with the target visible. The catalog
 separates completed installations from live releases by comparing the active
 package, health and traffic holds. Installation leaves other runtime paths
 and running applications unchanged.
+
+## Administration safeguards
+
+New inbound credentials default to viewer. Allowing administration from
+any address requires an explicit choice in the console. Audit events list
+the most recent activity first with text and outcome filters. The update
+panel disables unsigned checks and links to the complete desktop package.

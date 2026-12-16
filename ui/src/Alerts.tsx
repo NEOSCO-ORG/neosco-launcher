@@ -153,6 +153,13 @@ function Editor({
               <MailFields />
             ) : kind === "telegram" ? (
               <>
+                <p className="hint">
+                  Create a bot with @BotFather in Telegram. Start a chat with
+                  the bot or add it to your group and send a message. Use the
+                  numeric chat ID from that conversation’s bot update. Keep the
+                  minus sign for groups, for example −100••••1234. Save first,
+                  then use the test action to verify delivery.
+                </p>
                 <label>
                   Telegram bot token
                   <input

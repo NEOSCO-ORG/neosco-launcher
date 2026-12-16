@@ -295,7 +295,21 @@ function AuditRetention({
     </section>
   );
 }
+const auditTitles: Record<string, string> = {
+  "user.create": "User created",
+  "user.update": "User updated",
+  "audit.retention": "Retention changed",
+  "status.configure": "Public status settings saved",
+  login: "Sign-in",
+  logout: "Sign-out",
+};
+function auditTitle(action: string) {
+  const words = action.replace(/[._-]+/g, " ");
+  return auditTitles[action] ?? words.charAt(0).toUpperCase() + words.slice(1);
+}
 export function Audit({ session }: { session: Session }) {
+  const [text, filter] = useState("");
+  const [failed, failures] = useState(false);
   const { data, error } = useQuery({
     queryKey: ["audit"],
     queryFn: () => api<Event[]>("audit"),
@@ -305,27 +319,64 @@ export function Audit({ session }: { session: Session }) {
     queryKey: ["audit-retention"],
     queryFn: () => api<AuditPolicy>("audit/retention"),
   });
+  const events = data?.filter(
+    (e) =>
+      (!failed || e.outcome !== "success") &&
+      [e.action, auditTitle(e.action), e.actor, e.target, e.outcome, e.source]
+        .join(" ")
+        .toLowerCase()
+        .includes(text.trim().toLowerCase()),
+  );
   return (
     <>
       <h1>Audit log</h1>
-      <p>Last 200 events in UTC.</p>
+      <p>Latest 200 events · newest first · UTC</p>
+      <div className="actions">
+        <label>
+          Search activity
+          <input
+            type="search"
+            placeholder="Action, user or target"
+            value={text}
+            onChange={(e) => filter(e.target.value)}
+          />
+        </label>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={failed}
+            onChange={(e) => failures(e.target.checked)}
+          />
+          Failures only
+        </label>
+      </div>
       <Feedback error={error ?? retention.error} />
-      {retention.data && (
-        <AuditRetention session={session} policy={retention.data} />
-      )}
-      {data && (
+      {events?.length === 0 && <p>No matching activity.</p>}
+      {events && (
         <div className="rows">
-          {data.map((e, i) => (
+          {events.map((e, i) => (
             <div className="env" key={i}>
-              <strong>{e.actor}</strong>
-              <code>{e.action}</code>
-              {e.target}
-              <span>{e.outcome}</span>
-              {e.source && <span>from {e.source}</span>}
-              <span>{e.time}</span>
+              <div>
+                <strong>{auditTitle(e.action)}</strong>
+                <p>{e.target || "Launcher"}</p>
+                <small>{e.action}</small>
+              </div>
+              <div>
+                {e.actor} {e.source && <small>from {e.source}</small>}
+              </div>
+              <span className={e.outcome === "success" ? "" : "error"}>
+                {e.outcome}
+              </span>
+              <time>{e.time}</time>
             </div>
           ))}
         </div>
+      )}
+      {retention.data && (
+        <details>
+          <summary>Audit retention settings</summary>
+          <AuditRetention session={session} policy={retention.data} />
+        </details>
       )}
     </>
   );
