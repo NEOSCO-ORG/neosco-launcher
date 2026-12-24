@@ -209,8 +209,7 @@ label {
   font-weight: 600;
   color: #2a3d5f;
 }
-input,
-textarea {
+input {
   font: inherit;
   min-width: 0;
   padding: 6px 8px;
@@ -253,6 +252,16 @@ ul.plain {
   gap: 7px;
   flex-wrap: wrap;
   align-items: center;
+}
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.titlebar h2 {
+  margin: 0;
 }
 .spacer {
   flex: 1;

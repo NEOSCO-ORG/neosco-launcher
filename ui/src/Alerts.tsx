@@ -77,6 +77,7 @@ function Editor({
       await refresh();
     },
   });
+  const [openKey, setOpenKey] = useState(0);
   return (
     <>
       <button
@@ -84,6 +85,7 @@ function Editor({
         onClick={() => {
           save.reset();
           choose(item?.kind ?? "telegram");
+          setOpenKey((n) => n + 1);
           dialog.current?.showModal();
         }}
       >
@@ -92,12 +94,16 @@ function Editor({
       <dialog
         ref={dialog}
         aria-label="Alert destination"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
-          save.reset();
+          if (!save.isPending) save.reset();
         }}
       >
         <form
+          key={openKey}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -108,6 +114,7 @@ function Editor({
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />

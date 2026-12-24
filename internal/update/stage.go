@@ -196,6 +196,7 @@ func SelfCheck(ctx context.Context, staged, version string) error {
 	job, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(job, staged, "version")
+	hideWindow(cmd)
 	cmd.Env = selfCheckEnv()
 	out := &limitedBuffer{max: 4096}
 	cmd.Stdout = out

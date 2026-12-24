@@ -116,3 +116,16 @@ func TestActionableDatabaseErrors(t *testing.T) {
 		t.Fatalf("expected a blocked write, got %v", err)
 	}
 }
+
+func TestSQLiteCheckCleansUpFileOnFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fresh.db")
+	target := Target{Profile: state.Database{Key: "fresh", Engine: "sqlite"}, Path: path}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := target.Check(ctx, true); err == nil {
+		t.Fatal("expected cancelled check to fail")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected failed create to remove sqlite file, stat err=%v", err)
+	}
+}

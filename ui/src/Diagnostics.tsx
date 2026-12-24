@@ -75,7 +75,11 @@ export function Diagnostics({ session }: Props) {
           </p>
           <ul className="diagnostics">
             {results.map((row) => (
-              <Result session={session} key={row.name} check={row} />
+              <Result
+                session={session}
+                key={`${run.submittedAt}:${row.name}`}
+                check={row}
+              />
             ))}
           </ul>
         </>

@@ -1777,3 +1777,64 @@ Quitting just the desktop left both listeners responding. After reconnection,
 Stop everything closed both ports. Desktop status restored loopback access
 after an intentional address restriction. A read-only check left a stopped
 engine offline, and the explicit start action brought it back.
+
+## Reliability, Windows/macOS and UI hardening
+
+An end-to-end audit addressed deadlock, hang, concurrency, platform-specific
+and console UI defects across the Go engine, Rust desktop shell, packaging and
+React console:
+
+- **Process, logging and service lifecycle (Go)**: Closed the parent's pipe read
+  handle before writing log-redaction setup JSON to prevent 4 KiB Windows/Unix
+  pipe deadlocks while holding `Host.mu`, and reopened active logs on transient
+  rotation failures instead of letting the logger exit. Switched `launcherlog`
+  to write `launcher.log` before mirroring stderr best-effort so Windows Session
+  0 services and detached daemons keep file logs. Wired shutdown context
+  cancellation through startup reconciliation and supervision launch/retire
+  paths, matched Windows job-object exit detection across supervision and
+  hosting, and cleaned up orphaned process groups on early failure. Made macOS
+  `launchd` stop idempotent and synchronous with a 15s timeout before `SIGKILL`
+  (and graceful stop before `kickstart` on restart). Configured Windows SCM
+  query permissions for non-admin status checks, recovery actions on install,
+  and stop-before-delete on failed install; added `CREATE_NO_WINDOW` to Windows
+  update and native database subprocesses and process-group cancellation on
+  Unix. Refreshed maintenance windows and cleared `paused` state when deleting
+  environments or applications.
+- **Admin, traffic, fleet and database concurrency (Go)**: Swapped traffic ban
+  maps atomically under lock during `Engine.Reload` and serialized GeoIP
+  reloads/refreshes. Fixed nil-cookie dereference and mutex lock-up in `logout`
+  and `factor`, released `Server.mu` around `onClaim` and `loginLink` I/O,
+  fixed `RotateFleetLink` scanning the stale `rotated` column, rejected leading
+  slashes in `RelayPath`, reused shared fleet transports, propagated hub
+  shutdown into proxied SSE streams, bounded relay lockout tracking, cleaned up
+  newly created SQLite files on failed `Check`, recognized MySQL/MariaDB
+  backtick identifiers, and aligned `openapi.json` schemas.
+- **Desktop shell and packaging (Rust / NSIS / macOS)**: Replaced blocking
+  folder dialogs with parented `rfd::AsyncFileDialog` (fixing macOS AppKit
+  main-thread crashes), released the state mutex before blocking I/O and
+  subprocesses, converted blocking Tauri commands to `async` + `spawn_blocking`,
+  and enforced `CmdOrCtrl+Q` / `ExitRequested` interception. Added bounded
+  reader threads to `run_command` to prevent stdout/stderr pipe deadlocks,
+  added Windows `CREATE_NO_WINDOW` and PowerShell `-Verb RunAs` service install
+  elevation, fixed `http.rs` `Content-Length`/chunked completion without waiting
+  for TCP EOF plus `checked_add` overflow protection, tightened
+  `launchd_control.sh` first-match-wins parsing, and hardened NSIS uninstall
+  ordering and macOS `Info.plist` metadata.
+- **Console and desktop UI (React / JS / CSS)**: Added a top-level and
+  route-level `ErrorBoundary`, synchronized launcher switching to prevent
+  cross-launcher cache flashes, added exponential backoff and visibility
+  pausing to event streams, stopped swallowing `ErrorPages` save feedback while
+  resetting drafts on reload, fixed `Fleet` spoke editing and `Traffic` draft
+  typing, guarded modal dialogs against dismissal while mutations are pending,
+  hardened `Maintenance` local-time parsing and `AltGr+K` shortcut handling,
+  avoided local loopback links in remote launcher context, and completed dark
+  theme styles for `.warning`, `textarea`, `.remote-pill` and analytics charts.
+
+Verified on Linux x86_64 with `npm --prefix ui run check`, `lint`, `build`,
+Playwright (`CHROMIUM_PATH=/usr/bin/google-chrome npm --prefix ui test`, 11/11
+passing), `gofmt`, `go vet ./...` across Linux, `GOOS=windows`,
+`GOOS=darwin GOARCH=amd64`, and `GOOS=darwin GOARCH=arm64`, full Go
+`go test -race` across all packages, and Rust `cargo clippy --all-targets -- -D warnings`
+plus `cargo test` (44/44 passing). Physical Windows and macOS runtime behavior
+remains to be exercised on native hosts.
+

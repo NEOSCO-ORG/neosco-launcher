@@ -5,7 +5,11 @@ const names = new Intl.DisplayNames(["en"], { type: "region" });
 // The engine also accepts historical codes. Never silently change an
 // existing policy to the region today's locale data associates with a code.
 function currentRegion(code: string) {
-  return new Intl.Locale("und-" + code).region === code;
+  try {
+    return new Intl.Locale("und-" + code).region === code;
+  } catch {
+    return false;
+  }
 }
 function country(code: string) {
   return currentRegion(code)

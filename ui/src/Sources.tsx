@@ -57,6 +57,7 @@ function Connect({
       await queries.invalidateQueries({ queryKey: ["sources", path] });
     },
   });
+  const [openKey, setOpenKey] = useState(0);
   return (
     <>
       <button
@@ -65,6 +66,7 @@ function Connect({
           setDirect(!!source?.repository);
           setInteractive(false);
           connect.reset();
+          setOpenKey((n) => n + 1);
           dialog.current?.showModal();
         }}
       >
@@ -73,12 +75,16 @@ function Connect({
       <dialog
         ref={dialog}
         aria-label={source ? "Replace credential" : "Add release source"}
+        onCancel={(e) => {
+          if (connect.isPending) e.preventDefault();
+        }}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
-          connect.reset();
+          if (!connect.isPending) connect.reset();
         }}
       >
         <form
+          key={openKey}
           onSubmit={(e) => {
             e.preventDefault();
             connect.mutate(new FormData(e.currentTarget));
@@ -93,6 +99,7 @@ function Connect({
             <button
               type="button"
               aria-label="Close"
+              disabled={connect.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />

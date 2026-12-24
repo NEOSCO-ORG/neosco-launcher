@@ -84,6 +84,7 @@ const refresh = (env: Environment) =>
   queries.invalidateQueries({ queryKey: ["apps", env.key] });
 function RouteEditor({ session, env, route }: Props & { route: Route }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [openKey, setOpenKey] = useState(0);
   const [needsHost, setNeedsHost] = useState(false);
   const save = useMutation({
     mutationFn: (fields: FormData) =>
@@ -109,6 +110,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
       <button
         onClick={() => {
           save.reset();
+          setOpenKey((n) => n + 1);
           setNeedsHost(!!route.canonical && route.canonical !== "off");
           dialog.current?.showModal();
         }}
@@ -118,10 +120,13 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
       <dialog
         ref={dialog}
         aria-label="Public route"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
-          key={JSON.stringify(route)}
+          key={`${openKey}:${JSON.stringify(route)}`}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -132,6 +137,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />
@@ -232,8 +238,16 @@ function SiteDirectory({
   const local = !useLauncherRoute().launcher && desktop;
   const [path, setPath] = useState(initial ?? "");
   const [touched, touch] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const pickTimer = useRef<number | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
   const invalid = !/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(path);
+  useEffect(() => {
+    return () => {
+      if (pickTimer.current !== undefined)
+        window.clearTimeout(pickTimer.current);
+    };
+  }, []);
   useEffect(() => {
     if (!local) return;
     const receive = (e: Event) => {
@@ -242,6 +256,11 @@ function SiteDirectory({
         e instanceof CustomEvent &&
         typeof e.detail === "string"
       ) {
+        setPicking(false);
+        if (pickTimer.current !== undefined) {
+          window.clearTimeout(pickTimer.current);
+          pickTimer.current = undefined;
+        }
         setPath(e.detail);
         touch(true);
         clear();
@@ -282,9 +301,17 @@ function SiteDirectory({
       {local && (
         <button
           type="button"
-          onClick={() =>
-            location.assign("/neosco-launcher/desktop/choose-folder")
-          }
+          disabled={picking}
+          onClick={() => {
+            setPicking(true);
+            if (pickTimer.current !== undefined)
+              window.clearTimeout(pickTimer.current);
+            pickTimer.current = window.setTimeout(() => {
+              setPicking(false);
+              pickTimer.current = undefined;
+            }, 800);
+            location.assign("/neosco-launcher/desktop/choose-folder");
+          }}
         >
           Choose folder…
         </button>
@@ -367,9 +394,13 @@ function Editor({ session, env, app }: Props & { app?: App }) {
       <dialog
         ref={dialog}
         aria-label="Application settings"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
+          key={editorId}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -380,6 +411,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
             <button
               aria-label="Close"
               type="button"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />
@@ -574,9 +606,12 @@ function Secrets({ env, app, session }: Props & { app: App }) {
       <dialog
         aria-label="Process secrets"
         ref={dialog}
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
-          save.reset();
+          if (!save.isPending) save.reset();
         }}
       >
         <form
@@ -590,6 +625,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />
@@ -757,6 +793,9 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
       <dialog
         ref={dialog}
         aria-label="Delete application"
+        onCancel={(e) => {
+          if (remove.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -772,6 +811,7 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={remove.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />
@@ -947,6 +987,9 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
       <dialog
         aria-label="Restart process"
         ref={dialog}
+        onCancel={(e) => {
+          if (restart.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -960,6 +1003,7 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={restart.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />
@@ -1043,6 +1087,7 @@ function Item({
   paused: boolean;
 }) {
   const pause = useRef<HTMLDialogElement>(null);
+  const remote = !!useLauncherRoute().launcher;
   const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
   const publicURL = appAddress(app, address, secure, automatic);
   const actions = useMutation({
@@ -1121,7 +1166,9 @@ function Item({
           {app.route.default && <small>Default</small>}
           {app.route.port > 0 &&
             (app.portReady ? (
-              app.running && (!automatic || appDomain) ? (
+              app.running &&
+              (!automatic || appDomain) &&
+              (automatic || !remote) ? (
                 <a
                   href={
                     (secure ? "https://" : "http://") +
@@ -1281,7 +1328,13 @@ function Item({
           ))}
       </div>
       {canControl && app.running && !app.maintenance && !paused && (
-        <dialog ref={pause} aria-label="Pause public traffic">
+        <dialog
+          ref={pause}
+          aria-label="Pause public traffic"
+          onCancel={(e) => {
+            if (actions.isPending) e.preventDefault();
+          }}
+        >
           <h2>
             Pause traffic to {env.name} / {app.key}?
           </h2>
@@ -1291,7 +1344,12 @@ function Item({
           </p>
           <Feedback error={actions.error} />
           <div className="actions">
-            <button onClick={() => pause.current?.close()}>Cancel</button>
+            <button
+              disabled={actions.isPending}
+              onClick={() => pause.current?.close()}
+            >
+              Cancel
+            </button>
             <button
               disabled={actions.isPending}
               onClick={() =>
@@ -1465,8 +1523,7 @@ export function Applications({
             </label>
           )}
         </div>
-        <Feedback error={error} />
-        {!data && !error && <p role="status">Loading application…</p>}
+        {!data && <p role="status">Loading application…</p>}
         {data && !focused && (
           <p role="alert">
             This application is no longer available in {env.name}. Choose
@@ -1596,7 +1653,6 @@ export function Applications({
               : ""}
         </p>
       )}
-      <Feedback error={error} />
       {data?.missing && data.missing.length > 0 && (
         <section className="site">
           <h2>Connection setup</h2>

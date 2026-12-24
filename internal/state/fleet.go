@@ -159,7 +159,7 @@ func (s *Store) RotateFleetLink(actor, id string) (FleetLink, string, error) {
 	defer s.vault.RUnlock()
 	err := s.change(actor, "fleet.link.rotate", id, func(tx *sql.Tx) error {
 		var allow string
-		err := tx.QueryRow("SELECT id,name,role,ip_allow,created,rotated,last_used FROM fleet_links WHERE id=?", id).Scan(&link.ID, &link.Name, &link.Role, &allow, &link.Created, &now, &link.LastUsed)
+		err := tx.QueryRow("SELECT id,name,role,ip_allow,created,rotated,last_used FROM fleet_links WHERE id=?", id).Scan(&link.ID, &link.Name, &link.Role, &allow, &link.Created, &link.Rotated, &link.LastUsed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrMissing
 		}

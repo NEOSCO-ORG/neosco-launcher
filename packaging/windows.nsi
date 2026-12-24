@@ -33,23 +33,32 @@ UninstPage instfiles
 
 Section
   !insertmacro RequireClosed
+  ClearErrors
   SetOutPath "$INSTDIR"
   File "..\desktop\src-tauri\target\release\neosco-launcher-desktop.exe"
+  IfErrors busy
   File /oname=neosco-launcher.exe "..\bin\owned\neosco-launcher-windows-amd64.exe"
+  IfErrors busy
   File "..\LICENSE"
+  IfErrors busy
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Neosco Launcher.lnk" "$INSTDIR\neosco-launcher-desktop.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "DisplayName" "Neosco Launcher"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "DisplayIcon" "$INSTDIR\neosco-launcher-desktop.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "Publisher" "Neosco"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "InstallLocation" "$INSTDIR"
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "NoRepair" 1
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
 SectionEnd
 
 Section "Uninstall"
   !insertmacro RequireClosed
   ClearErrors
-  Delete "$INSTDIR\neosco-launcher-desktop.exe"
-  IfErrors busy
   Delete "$INSTDIR\neosco-launcher.exe"
+  IfErrors busy
+  Delete "$INSTDIR\neosco-launcher-desktop.exe"
   IfErrors busy
   Delete "$SMPROGRAMS\Neosco Launcher.lnk"
   Delete "$INSTDIR\LICENSE"

@@ -31,6 +31,16 @@ pub fn request(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
+    if timeout.is_zero() {
+        return Err("local launcher request timeout must be positive".into());
+    }
+    if method.is_empty()
+        || method
+            .bytes()
+            .any(|b| b <= 0x20 || b >= 0x7f || matches!(b, b'\r' | b'\n'))
+    {
+        return Err("invalid local request method".into());
+    }
     let parsed = Url::parse(url).map_err(|_| "local launcher URL is invalid".to_string())?;
     if parsed.scheme() != "http"
         || parsed.username() != ""
@@ -50,13 +60,36 @@ pub fn request(
         .map_err(|_| "cannot resolve local launcher address".to_string())?
         .filter(|addr| addr.ip().is_loopback())
         .collect();
-    let address = *addresses
-        .first()
-        .ok_or_else(|| "local launcher requests must target loopback".to_string())?;
-    let mut stream = TcpStream::connect_timeout(&address, timeout)
-        .map_err(|err| format!("Cannot reach the local launcher at {address} ({err})."))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
+    if addresses.is_empty() {
+        return Err("local launcher requests must target loopback".into());
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut last_err = String::new();
+    let mut connected = None;
+    for address in &addresses {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return Err("local launcher request timed out".into());
+        };
+        match TcpStream::connect_timeout(address, remaining) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(err) => {
+                last_err = format!("Cannot reach the local launcher at {address} ({err}).");
+            }
+        }
+    }
+    let mut stream = connected.ok_or(last_err)?;
+    let remaining = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .ok_or_else(|| "local launcher request timed out".to_string())?;
+    stream
+        .set_read_timeout(Some(remaining))
+        .map_err(|_| "cannot configure local launcher read timeout".to_string())?;
+    stream
+        .set_write_timeout(Some(remaining))
+        .map_err(|_| "cannot configure local launcher write timeout".to_string())?;
     let mut path = parsed.path().to_string();
     if path.is_empty() {
         path.push('/');
@@ -72,7 +105,13 @@ pub fn request(
     };
     let mut payload = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nAccept: application/json\r\n");
     for (name, value) in headers {
-        if value.contains('\r') || value.contains('\n') {
+        if name.is_empty()
+            || name
+                .bytes()
+                .any(|b| b <= 0x20 || b >= 0x7f || b == b':' || b == b'\r' || b == b'\n')
+            || value.contains('\r')
+            || value.contains('\n')
+        {
             return Err("invalid local request header".into());
         }
         payload.push_str(&format!("{name}: {value}\r\n"));
@@ -94,6 +133,10 @@ pub fn request(
     let mut raw = Vec::new();
     let mut buffer = [0u8; 8192];
     loop {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return Err("local launcher request timed out".into());
+        };
+        let _ = stream.set_read_timeout(Some(remaining));
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => {
@@ -101,7 +144,11 @@ pub fn request(
                     return Err("local launcher response is too large".into());
                 }
                 raw.extend_from_slice(&buffer[..n]);
+                if response_complete(&raw, method) {
+                    break;
+                }
             }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err)
                 if err.kind() == std::io::ErrorKind::WouldBlock
                     || err.kind() == std::io::ErrorKind::TimedOut =>
@@ -114,11 +161,107 @@ pub fn request(
     parse_response(&raw)
 }
 
-fn parse_response(raw: &[u8]) -> Result<HttpResponse, String> {
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| "invalid local launcher response".to_string())?;
+fn response_complete(raw: &[u8], method: &str) -> bool {
+    let Some(split) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
+        return false;
+    };
+    let mut lines = head.split("\r\n");
+    let Some(status_line) = lines.next() else {
+        return false;
+    };
+    let Some(status) = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+    else {
+        return false;
+    };
+    if status == 100 {
+        return false;
+    }
+    if method.eq_ignore_ascii_case("HEAD") || (100..200).contains(&status) || status == 204 || status == 304 {
+        return true;
+    }
+    let body = &raw[split + 4..];
+    let mut content_length = None;
+    let mut chunked = false;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            } else if name.eq_ignore_ascii_case("content-length") {
+                if let Ok(len) = value.parse::<usize>() {
+                    content_length = Some(len);
+                }
+            }
+        }
+    }
+    if chunked {
+        chunked_complete(body)
+    } else if let Some(len) = content_length {
+        body.len() >= len
+    } else {
+        false
+    }
+}
+
+fn chunked_complete(mut data: &[u8]) -> bool {
+    loop {
+        let Some(line_end) = data.windows(2).position(|window| window == b"\r\n") else {
+            return false;
+        };
+        let Ok(line) = std::str::from_utf8(&data[..line_end]) else {
+            return false;
+        };
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_text, 16) else {
+            return false;
+        };
+        data = &data[line_end + 2..];
+        if size == 0 {
+            return data.starts_with(b"\r\n")
+                || data.windows(4).any(|window| window == b"\r\n\r\n");
+        }
+        let Some(step) = size.checked_add(2) else {
+            return false;
+        };
+        if data.len() < step || &data[size..step] != b"\r\n" {
+            return false;
+        }
+        data = &data[step..];
+    }
+}
+
+fn parse_response(mut raw: &[u8]) -> Result<HttpResponse, String> {
+    let split = loop {
+        let pos = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .ok_or_else(|| "invalid local launcher response".to_string())?;
+        let head = std::str::from_utf8(&raw[..pos])
+            .map_err(|_| "invalid local launcher response".to_string())?;
+        let status_line = head
+            .split("\r\n")
+            .next()
+            .ok_or_else(|| "invalid local launcher response".to_string())?;
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|value| value.parse::<u16>().ok())
+            .ok_or_else(|| "invalid local launcher response status".to_string())?;
+        if status == 100 {
+            raw = &raw[pos + 4..];
+            continue;
+        }
+        break pos;
+    };
     let head = std::str::from_utf8(&raw[..split])
         .map_err(|_| "invalid local launcher response".to_string())?;
     let mut lines = head.split("\r\n");
@@ -167,11 +310,14 @@ fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             break;
         }
-        if data.len() < size + 2 || &data[size..size + 2] != b"\r\n" {
+        let step = size
+            .checked_add(2)
+            .ok_or_else(|| "invalid chunked local launcher response".to_string())?;
+        if data.len() < step || &data[size..step] != b"\r\n" {
             return Err("truncated chunked local launcher response".into());
         }
         output.extend_from_slice(&data[..size]);
-        data = &data[size + 2..];
+        data = &data[step..];
     }
     Ok(output)
 }
@@ -228,5 +374,48 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("loopback"), "{err}");
+    }
+
+    #[test]
+    fn rejects_zero_timeout() {
+        let err = request(
+            "http://127.0.0.1:8080/neosco-launcher/readyz",
+            "GET",
+            &[],
+            None,
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(err.contains("positive"), "{err}");
+    }
+
+    #[test]
+    fn content_length_completes_without_waiting_for_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            let _ = stream.flush();
+            // Keep socket open until the client has already returned.
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        });
+        let url = format!("http://{address}/neosco-launcher/readyz");
+        let response = request(&url, "GET", &[], None, Duration::from_secs(5)).unwrap();
+        let _ = tx.send(());
+        handle.join().unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.text(), "ok");
+    }
+
+    #[test]
+    fn rejects_chunked_size_overflow() {
+        let huge = format!("{:x}\r\n", usize::MAX);
+        assert!(decode_chunked(huge.as_bytes()).is_err());
     }
 }

@@ -123,6 +123,9 @@ func (h *Host) deleteApplicationLocked(actor, env, key string) error {
 	if err = h.RefreshRoutes(); err != nil {
 		return err
 	}
+	if err = h.refreshWindows(); err != nil {
+		return err
+	}
 	configs := []state.Config{original.Desired}
 	if originalActive != nil {
 		configs = append(configs, *originalActive)
@@ -202,22 +205,33 @@ func (h *Host) DeleteEnvironment(actor, env string, confirm bool) error {
 	if err = h.db.DeleteEnvironment(actor, env); err != nil {
 		return err
 	}
+	h.routesMu.Lock()
+	delete(h.paused, env)
+	h.routesMu.Unlock()
+	var cleanupErr error
 	if err = h.db.RemoveEnvironmentFiles(env); err != nil {
 		h.db.RecordOutcome(actor, "environment.delete-files.failed", env, state.OutcomeFailure)
-		return err
+		cleanupErr = err
 	}
 	if err = h.db.RemoveLogDirectory(env); err != nil {
 		h.db.RecordOutcome(actor, "environment.delete-files.failed", env, state.OutcomeFailure)
-		return err
+		if cleanupErr == nil {
+			cleanupErr = err
+		}
 	}
-	if err = h.RefreshRoutes(); err != nil {
-		return err
+	if err = h.refreshWindows(); err != nil && cleanupErr == nil {
+		cleanupErr = err
+	}
+	if err = h.RefreshRoutes(); err != nil && cleanupErr == nil {
+		cleanupErr = err
 	}
 	if err = h.Traffic.Reload(); err != nil {
 		h.db.RecordOutcome(actor, "environment.reload-failed", env, state.OutcomeFailure)
-		return err
+		if cleanupErr == nil {
+			cleanupErr = err
+		}
 	}
-	return nil
+	return cleanupErr
 }
 
 func (h *Host) removeLogs(env, key string) {

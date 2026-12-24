@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const (
@@ -86,6 +87,16 @@ func ValidateCA(pemText string) error {
 	return nil
 }
 
+var defaultFleetTransport = func() *http.Transport {
+	if def, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := def.Clone()
+		cloned.DisableCompression = true
+		cloned.ResponseHeaderTimeout = 30 * time.Second
+		return cloned
+	}
+	return &http.Transport{DisableCompression: true, ResponseHeaderTimeout: 30 * time.Second}
+}()
+
 // NewHTTPClient disables redirects so relay credentials can never be
 // forwarded to another origin. A custom CA is added to the system roots.
 func NewHTTPClient(base http.RoundTripper, caPEM string) (*http.Client, error) {
@@ -96,11 +107,7 @@ func NewHTTPClient(base http.RoundTripper, caPEM string) (*http.Client, error) {
 		}
 		var tr *http.Transport
 		if base == nil {
-			if def, ok := http.DefaultTransport.(*http.Transport); ok {
-				tr = def.Clone()
-			} else {
-				tr = &http.Transport{}
-			}
+			tr = defaultFleetTransport.Clone()
 		} else if typed, ok := base.(*http.Transport); ok {
 			tr = typed.Clone()
 		} else {
@@ -122,18 +129,21 @@ func NewHTTPClient(base http.RoundTripper, caPEM string) (*http.Client, error) {
 			config.RootCAs = pool
 		}
 		tr.TLSClientConfig = config
+		tr.DisableCompression = true
+		if tr.ResponseHeaderTimeout == 0 {
+			tr.ResponseHeaderTimeout = 30 * time.Second
+		}
 		transport = tr
 	} else if base != nil {
-		transport = base
-	} else if def, ok := http.DefaultTransport.(*http.Transport); ok {
-		cloned := def.Clone()
-		cloned.DisableCompression = true
-		transport = cloned
+		if typed, ok := base.(*http.Transport); ok && !typed.DisableCompression {
+			cloned := typed.Clone()
+			cloned.DisableCompression = true
+			transport = cloned
+		} else {
+			transport = base
+		}
 	} else {
-		transport = http.DefaultTransport
-	}
-	if tr, ok := transport.(*http.Transport); ok {
-		tr.DisableCompression = true
+		transport = defaultFleetTransport
 	}
 	return &http.Client{
 		Transport: transport,

@@ -269,9 +269,10 @@ function createCollector(csrf: string) {
             status: response.status,
           });
         }
-        return response;
       })
       .catch((error) => {
+        if (error instanceof DOMException && error.name === "AbortError")
+          return;
         const duration = performance.now() - started;
         push({
           kind: "request",
@@ -280,7 +281,6 @@ function createCollector(csrf: string) {
           durationMs: Math.min(duration, 3600000),
           status: 0,
         });
-        throw error;
       });
     return result;
   } as typeof window.fetch;
@@ -303,7 +303,7 @@ export function useLauncherRum(session: Session) {
   const route = useLauncherRoute();
   const config = useQuery({
     queryKey: ["rum-config", session.username],
-    queryFn: () => api<Config>("rum"),
+    queryFn: ({ signal }) => api<Config>("rum", undefined, "", signal),
     refetchInterval: 60000,
     enabled: !!session.username,
   });
@@ -325,6 +325,7 @@ export function useLauncherRum(session: Session) {
     enabled,
     route.section,
     route.environment,
+    route.application,
     route.view,
     route.sub,
     route.scopeEnv,

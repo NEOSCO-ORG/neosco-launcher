@@ -88,7 +88,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
 	}
-	admission := &Admission{e, key, p}
+	admission := &Admission{engine: e, key: key, policy: p}
 	keep := false
 	defer func() {
 		if !keep {

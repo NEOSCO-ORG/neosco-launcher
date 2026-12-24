@@ -408,7 +408,9 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setupCode = ""
-		s.onClaim()
+		if onClaim := s.onClaim; onClaim != nil {
+			defer onClaim()
+		}
 	} else {
 		if subtle.ConstantTimeCompare(account.Hash, passwordHash(req.Password, account.Salt)) != 1 || identity.Disabled || err != nil {
 			reject()
@@ -446,10 +448,15 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, v session) {
-	c, _ := r.Cookie(s.cookie)
-	s.mu.Lock()
-	delete(s.sessions, c.Value)
-	s.mu.Unlock()
+	if v.relay {
+		denied(w)
+		return
+	}
+	if c, err := r.Cookie(s.cookie); err == nil && c != nil {
+		s.mu.Lock()
+		delete(s.sessions, c.Value)
+		s.mu.Unlock()
+	}
 	s.db.Record(v.user, "logout", "launcher")
 	http.SetCookie(w, &http.Cookie{Name: s.cookie, Path: api, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)

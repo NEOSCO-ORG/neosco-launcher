@@ -113,11 +113,38 @@ pub fn suggested_name_from_url(raw: &str) -> String {
             .and_then(|mut segments| segments.next_back())
         {
             if !segment.is_empty() {
-                return segment.to_string();
+                return percent_decode_segment(segment);
             }
         }
     }
     "launcher-download.bin".into()
+}
+
+fn percent_decode_segment(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// External links are HTTP(S) URLs outside the engine origin, plus mail and

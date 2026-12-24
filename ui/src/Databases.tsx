@@ -65,6 +65,7 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
       await queries.invalidateQueries({ queryKey: ["databases", path] });
     },
   });
+  const [openKey, setOpenKey] = useState(0);
   return (
     <>
       <button
@@ -72,6 +73,7 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
         onClick={() => {
           change(profile?.engine ?? "sqlite");
           save.reset();
+          setOpenKey((n) => n + 1);
           dialog.current?.showModal();
         }}
       >
@@ -80,12 +82,16 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
       <dialog
         ref={dialog}
         aria-label="Database settings"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
-          save.reset();
+          if (!save.isPending) save.reset();
         }}
       >
         <form
+          key={openKey}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -96,6 +102,7 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />

@@ -86,12 +86,13 @@ function SpokeEditor({
   onSaved: () => Promise<void> | void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [openKey, setOpenKey] = useState(0);
   const save = useMutation({
     mutationFn: (form: FormData) =>
       api(
         "fleet/spokes/configure",
         {
-          key: String(form.get("key") ?? "").trim(),
+          key: editing?.key ?? String(form.get("key") ?? "").trim(),
           name: String(form.get("name") ?? "").trim(),
           url: String(form.get("url") ?? "").trim(),
           credential: String(form.get("credential") ?? ""),
@@ -113,6 +114,7 @@ function SpokeEditor({
         type="button"
         onClick={() => {
           save.reset();
+          setOpenKey((n) => n + 1);
           dialog.current?.showModal();
         }}
       >
@@ -125,9 +127,13 @@ function SpokeEditor({
             ? "Edit linked launcher " + editing.name
             : "Add linked launcher"
         }
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
+          key={openKey}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -138,6 +144,7 @@ function SpokeEditor({
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               ×

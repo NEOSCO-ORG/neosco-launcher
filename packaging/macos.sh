@@ -23,7 +23,9 @@ tar -xOzf "$out/neosco-launcher-$VERSION-macos-universal.tar.gz" LICENSE | cmp L
 lipo -create desktop/src-tauri/target/{x86_64,aarch64}-apple-darwin/release/neosco-launcher-desktop -output "$app/Contents/MacOS/neosco-launcher-desktop"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleDisplayName</key><string>Neosco Launcher</string>
 <key>CFBundleName</key><string>Neosco Launcher</string>
 <key>CFBundleIdentifier</key><string>com.neosco.launcher</string>

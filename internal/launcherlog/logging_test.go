@@ -89,3 +89,26 @@ func TestLogRotation(t *testing.T) {
 		t.Fatal("oldest retained content", string(data))
 	}
 }
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
+func TestResilientMultiWriterSurvivesBrokenSecondary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "launcher.log")
+	w, err := newWriter(path, 1024, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	mw := &resilientMultiWriter{primary: w, secondary: failingWriter{}}
+	msg := "{\"msg\":\"session0-ok\"}\n"
+	n, err := mw.Write([]byte(msg))
+	if err != nil || n != len(msg) {
+		t.Fatalf("expected primary write to succeed despite broken secondary, n=%d err=%v", n, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != msg {
+		t.Fatalf("expected %q in log file, got %q (err=%v)", msg, string(data), err)
+	}
+}

@@ -4,9 +4,11 @@ job=system/com.neosco.launcher
 current_pid() {
     info=$(/bin/launchctl print "$job") || return 1
     printf '%s\n' "$info" | /usr/bin/awk '
-        /^\tpid = / { pid = $3 }
-        /^\tstate = / { state = substr($0, 10) }
+        !path && /^\tpath = / { path = substr($0, 9) }
+        !pid && /^\tpid = / { pid = $3 }
+        !state && /^\tstate = / { state = substr($0, 10) }
         END {
+            if (path != "/Library/LaunchDaemons/com.neosco.launcher.plist") exit 1
             if (state == "running" && pid > 0) print pid
             else if ((state == "not running" || state == "waiting" || state == "exited") && !pid) print 0
             else exit 1

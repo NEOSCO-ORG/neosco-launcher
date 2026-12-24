@@ -19,6 +19,8 @@ export function useLauncherEvents(launcherKey: string) {
     let refreshTimer: number | undefined;
     let lastEventId = "";
     let interrupted = false;
+    let backoffMs = 1500;
+    let waitingForVisible = false;
     const controller = new AbortController();
     const refresh = () => {
       if (paused || refreshTimer !== undefined) return;
@@ -27,26 +29,54 @@ export function useLauncherEvents(launcherKey: string) {
         if (!paused) void queries.invalidateQueries();
       }, 60);
     };
+    const scheduleReconnect = (delayMs: number) => {
+      if (stopped) return;
+      if (document.visibilityState === "hidden") {
+        waitingForVisible = true;
+        return;
+      }
+      if (retry !== undefined) window.clearTimeout(retry);
+      retry = window.setTimeout(() => {
+        retry = undefined;
+        void connect();
+      }, delayMs);
+    };
+    const onVisibility = () => {
+      if (
+        document.visibilityState === "visible" &&
+        waitingForVisible &&
+        !stopped
+      ) {
+        waitingForVisible = false;
+        backoffMs = 1500;
+        void connect();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     const connect = async () => {
       if (stopped) return;
       const attempt = new AbortController();
       const abort = () => attempt.abort();
       controller.signal.addEventListener("abort", abort, { once: true });
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      let unauthorized = false;
       try {
         const response = await fetch(apiURL("events"), {
           signal: attempt.signal,
           headers: lastEventId ? { "Last-Event-ID": lastEventId } : undefined,
         });
         if (response.status === 401) {
+          unauthorized = true;
           void queries.invalidateQueries({ queryKey: ["session"] });
           return;
         }
         if (!response.ok || !response.body) throw new Error("event stream");
+        backoffMs = 1500;
         if (interrupted) {
           interrupted = false;
           refresh();
         }
-        const reader = response.body.getReader();
+        reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
         while (!stopped) {
@@ -72,20 +102,39 @@ export function useLauncherEvents(launcherKey: string) {
         if (stopped) return;
       } finally {
         controller.signal.removeEventListener("abort", abort);
+        if (reader) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Stream may already be closed or aborted.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors on closed streams.
+          }
+        }
         attempt.abort();
       }
       if (!stopped) {
+        if (unauthorized) {
+          scheduleReconnect(5000);
+          return;
+        }
         if (!interrupted && !paused) {
           interrupted = true;
           void queries.invalidateQueries({ queryKey: ["overview"] });
           void queries.invalidateQueries({ queryKey: ["apps"] });
         }
-        retry = window.setTimeout(() => void connect(), 1500);
+        const delay = backoffMs;
+        backoffMs = Math.min(backoffMs * 2, 30000);
+        scheduleReconnect(delay);
       }
     };
     void connect();
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       controller.abort();
       if (retry !== undefined) window.clearTimeout(retry);
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);

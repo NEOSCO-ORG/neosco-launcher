@@ -1,4 +1,55 @@
+import { Component, type ReactNode } from "react";
 import logo from "./assets/logo.png";
+
+type BoundaryProps = {
+  children: ReactNode;
+  resetKey?: string;
+};
+type BoundaryState = {
+  error: Error | null;
+};
+
+export class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): BoundaryState {
+    return { error };
+  }
+
+  componentDidUpdate(prev: BoundaryProps) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <section className="panel" role="alert">
+          <h1>Something went wrong</h1>
+          <p>
+            This view encountered an unexpected error. Reload or try a different
+            section.
+          </p>
+          <div className="actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => this.setState({ error: null })}
+            >
+              Try again
+            </button>
+            <button type="button" onClick={() => location.reload()}>
+              Reload page
+            </button>
+          </div>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function Brand() {
   return (
     <div className="brand">

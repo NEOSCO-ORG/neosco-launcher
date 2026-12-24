@@ -51,7 +51,6 @@ func startRelay(ctx context.Context, dir string, handler *admin.Server, plan sta
 			slog.Error("relay.tls-unavailable", "error", err.Error())
 			return func() {}
 		}
-		go cert.Watch(ctx)
 	case "off":
 		if os.Getenv("NEOSCO_RELAY_ALLOW_HTTP") != "1" {
 			slog.Error("relay.tls-required", "reason", "Set NEOSCO_RELAY_TLS=off and NEOSCO_RELAY_ALLOW_HTTP=1 for an explicit plain-HTTP relay exception.")
@@ -66,6 +65,14 @@ func startRelay(ctx context.Context, dir string, handler *admin.Server, plan sta
 		slog.Error("relay.listener-unavailable", "error", err.Error())
 		return func() {}
 	}
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	if cert != nil {
+		go cert.Watch(watchCtx)
+	}
 	slog.Info("relay.ready", "address", listener.Addr().String(), "tls", cert != nil)
-	return runListener(listener, handler.RelayHandler(), cert)
+	stop := runListener(listener, handler.RelayHandler(), cert)
+	return func() {
+		cancelWatch()
+		stop()
+	}
 }

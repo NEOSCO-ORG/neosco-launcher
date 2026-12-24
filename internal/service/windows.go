@@ -89,12 +89,18 @@ func Install(opts Options) (Status, error) {
 		return Status{Manager: "windows", Name: Name}, windowsWrap(err)
 	}
 	defer s.Close()
+	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
+	}, 86400)
 	if err = s.Start(); err != nil {
 		_ = s.Delete()
 		return Status{Manager: "windows", Name: Name}, windowsWrap(err)
 	}
 	if err = waitWindowsState(s, svc.Running, 15*time.Second); err != nil {
 		_, _ = s.Control(svc.Stop)
+		_ = waitWindowsState(s, svc.Stopped, 15*time.Second)
 		_ = s.Delete()
 		return Status{Manager: "windows", Name: Name}, err
 	}
@@ -134,18 +140,24 @@ func Uninstall() error {
 }
 
 func Query() (Status, error) {
-	m, err := mgr.Connect()
+	h, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
 		return Status{Manager: "windows", Name: Name}, windowsWrap(err)
 	}
+	m := &mgr.Mgr{Handle: h}
 	defer m.Disconnect()
-	s, err := m.OpenService(Name)
+	namePtr, err := windows.UTF16PtrFromString(Name)
+	if err != nil {
+		return Status{Manager: "windows", Name: Name}, err
+	}
+	sh, err := windows.OpenService(m.Handle, namePtr, windows.SERVICE_QUERY_STATUS)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return Status{Manager: "windows", Name: Name}, nil
 	}
 	if err != nil {
 		return Status{Manager: "windows", Name: Name}, windowsWrap(err)
 	}
+	s := &mgr.Service{Name: Name, Handle: sh}
 	defer s.Close()
 	st, err := s.Query()
 	if err != nil {

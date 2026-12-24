@@ -56,7 +56,10 @@ func (h *Host) ReconcileStartup(ctx context.Context) {
 		} else if mode != "always" || a.Process.PID != 0 {
 			continue
 		}
-		if err := h.launch("startup", &a, nil, nil, recovering); err != nil {
+		if err := h.launchCtx(ctx, "startup", &a, nil, nil, recovering); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			h.db.RecordOutcome("startup", "process.startup-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
 			continue
 		}

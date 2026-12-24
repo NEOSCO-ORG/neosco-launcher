@@ -183,10 +183,16 @@ func connectionFailure(err error) error {
 	}
 }
 
-func (t Target) Check(ctx context.Context, create bool) error {
+func (t Target) Check(ctx context.Context, create bool) (retErr error) {
 	if !t.valid() {
 		return state.ErrInvalid
 	}
+	created := false
+	defer func() {
+		if retErr != nil && created {
+			_ = os.Remove(t.Path)
+		}
+	}()
 	if create && t.Profile.Engine == "sqlite" {
 		if err := os.MkdirAll(filepath.Dir(t.Path), 0700); err != nil {
 			return ErrConnect
@@ -198,6 +204,7 @@ func (t Target) Check(ctx context.Context, create bool) error {
 		if err != nil {
 			return ErrConnect
 		}
+		created = true
 		if err = f.Close(); err != nil {
 			return ErrConnect
 		}

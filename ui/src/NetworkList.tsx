@@ -31,6 +31,7 @@ function networkError(value: string, separateCommas: boolean) {
 
 export function NetworkList({
   separateCommas = false,
+  onInput,
   ...props
 }: ComponentProps<"textarea"> & { separateCommas?: boolean }) {
   return (
@@ -39,11 +40,12 @@ export function NetworkList({
       autoCapitalize="off"
       spellCheck={false}
       {...props}
-      onInput={(e) =>
+      onInput={(e) => {
         e.currentTarget.setCustomValidity(
           networkError(e.currentTarget.value, separateCommas),
-        )
-      }
+        );
+        onInput?.(e);
+      }}
     />
   );
 }

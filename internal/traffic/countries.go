@@ -212,7 +212,7 @@ func (e *Engine) RefreshCountries(ctx context.Context, actor string) error {
 	defer e.countryRefresh.Unlock()
 	sources, transport := e.countrySource()
 	if len(sources) == 0 {
-		return e.ReloadCountries(actor)
+		return e.reloadCountriesLocked(actor)
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, countryDownloadTimeout)
 	defer cancel()
@@ -421,9 +421,20 @@ func writeCountryCache(dir string, entries map[netip.Prefix]string) (*countryTab
 	}
 	target := filepath.Join(dir, "geoip.csv")
 	if runtime.GOOS == "windows" {
-		_ = os.Remove(target)
-	}
-	if err = os.Rename(temp, target); err != nil {
+		for attempt := range 5 {
+			if err = os.Rename(temp, target); err == nil {
+				break
+			}
+			_ = os.Remove(target)
+			if err = os.Rename(temp, target); err == nil {
+				break
+			}
+			time.Sleep(time.Duration(attempt+1) * 40 * time.Millisecond)
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else if err = os.Rename(temp, target); err != nil {
 		return nil, err
 	}
 	installed = true

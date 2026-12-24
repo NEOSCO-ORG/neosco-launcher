@@ -6,46 +6,46 @@ use neosco_launcher_desktop::downloads::{
     suggested_name_from_url, DownloadRecord,
 };
 use neosco_launcher_desktop::lifecycle::{
-    control_service, enter_console, failed_state, inspect_engine, inspect_service, install_service,
-    open_in_browser, prepare_engine, preview_admin_recovery, quit_engine, recover_admin_access,
-    AdminRecoveryPreview, AdminRecoveryResult, DesktopPhase, EnginePaths, EngineProcess, Host,
-    Prepared, QuitChoice, ServiceAction,
+    control_service, enter_console, failed_state, inspect_engine, inspect_service,
+    install_service_with_recovery, open_in_browser, prepare_engine, preview_admin_recovery,
+    quit_engine, recover_admin_access, AdminRecoveryPreview, AdminRecoveryResult, DesktopPhase,
+    EnginePaths, EngineProcess, Host, Prepared, QuitChoice, ServiceAction,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
-#[cfg(target_os = "macos")]
-use tauri::RunEvent;
 use tauri::{
-    AppHandle, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, RunEvent, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
 };
 use url::Url;
 
-const SERVICE_EXPLANATION: &str = "User mode runs the engine as your desktop session; quitting or logging out can end it. Service mode installs the single neosco-launcher native service so it starts at boot under systemd, launchd or the Windows Service Control Manager and re-adopts applications across restarts and upgrades. Installing a service requires administrator privileges and stops this user-mode engine without stopping applications.";
-
 type Shared = Arc<Controller>;
+
+const PENDING_DOWNLOAD_TTL_SECS: u64 = 30 * 60;
+const MAX_PENDING_DOWNLOADS: usize = 64;
 
 struct PendingDownload {
     url: String,
     path: PathBuf,
     suggested: String,
+    started_at: u64,
 }
 
 struct Inner {
     paths: Option<EnginePaths>,
-    init_error: Option<String>,
     host: SystemHost,
     state: Option<Prepared>,
     discovery: Option<Discovery>,
     process: Option<Box<dyn EngineProcess>>,
-    tray_available: bool,
     downloads_dir: Option<PathBuf>,
     last_download: Option<DownloadRecord>,
     pending_downloads: Vec<PendingDownload>,
@@ -55,6 +55,37 @@ struct Inner {
 
 struct Controller {
     inner: Mutex<Inner>,
+    tray_available: AtomicBool,
+    allow_exit: AtomicBool,
+    folder_picker_open: AtomicBool,
+}
+
+struct BusyGuard<'a> {
+    controller: &'a Controller,
+    armed: bool,
+}
+
+impl<'a> BusyGuard<'a> {
+    fn new(controller: &'a Controller) -> Self {
+        Self {
+            controller,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(mut inner) = self.controller.inner.lock() {
+                inner.busy = false;
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -76,7 +107,6 @@ struct DesktopView {
     last_download: Option<DownloadRecord>,
     busy: bool,
     service_install_allowed: bool,
-    service_explanation: String,
     action_error: Option<String>,
     desktop_version: String,
 }
@@ -106,7 +136,17 @@ fn now_seconds() -> u64 {
         .unwrap_or_default()
 }
 
-fn recovery_discovery(inner: &mut Inner) -> Result<(Discovery, EnginePaths), String> {
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    } else {
+        a == b
+    }
+}
+
+fn snapshot_recovery_context(
+    inner: &Inner,
+) -> Result<(Discovery, EnginePaths, SystemHost), String> {
     if inner.busy {
         return Err("Another desktop operation is in progress.".into());
     }
@@ -114,12 +154,20 @@ fn recovery_discovery(inner: &mut Inner) -> Result<(Discovery, EnginePaths), Str
         "The launcher engine is not running. Check again, then retry.".to_string()
     })?;
     let paths = inner.paths.clone().ok_or("Desktop paths unavailable.")?;
-    if inner.host.read_discovery(&paths.runtime_path)?.as_ref() != Some(&discovery)
-        || !inner.host.admin_blocked(&discovery)?
+    Ok((discovery, paths, inner.host.clone()))
+}
+
+fn verify_recovery_discovery(
+    host: &mut SystemHost,
+    paths: &EnginePaths,
+    discovery: &Discovery,
+) -> Result<(), String> {
+    if host.read_discovery(&paths.runtime_path)?.as_ref() != Some(discovery)
+        || !host.admin_blocked(discovery)?
     {
         return Err("Engine or access changed. Check status again.".into());
     }
-    Ok((discovery, paths))
+    Ok(())
 }
 
 impl Controller {
@@ -127,40 +175,46 @@ impl Controller {
         Self {
             inner: Mutex::new(Inner {
                 paths: None,
-                init_error: None,
                 host: SystemHost::default(),
                 state: None,
                 discovery: None,
                 process: None,
-                tray_available: false,
                 downloads_dir: downloads_directory(),
                 last_download: None,
                 pending_downloads: Vec::new(),
                 busy: false,
                 action_error: None,
             }),
+            tray_available: AtomicBool::new(false),
+            allow_exit: AtomicBool::new(false),
+            folder_picker_open: AtomicBool::new(false),
         }
     }
 
     fn set_tray_available(&self, available: bool) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.tray_available = available;
-        }
+        self.tray_available.store(available, Ordering::SeqCst);
     }
 
     fn tray_available(&self) -> bool {
-        self.inner
-            .lock()
-            .map(|inner| inner.tray_available)
-            .unwrap_or(false)
+        self.tray_available.load(Ordering::SeqCst)
+    }
+
+    fn mark_exit_allowed(&self) {
+        self.allow_exit.store(true, Ordering::SeqCst);
+    }
+
+    fn exit_allowed(&self) -> bool {
+        self.allow_exit.load(Ordering::SeqCst)
     }
 
     fn desktop_log(&self, message: &str) {
-        if let Ok(inner) = self.inner.lock() {
-            if let Some(paths) = &inner.paths {
-                write_desktop_log(paths, message);
-            }
-        }
+        let paths = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.paths.clone())
+            .unwrap_or_else(fallback_paths);
+        write_desktop_log(&paths, message);
     }
 
     fn set_action_error(&self, message: Option<String>) {
@@ -176,7 +230,7 @@ impl Controller {
         Some(url.origin().ascii_serialization())
     }
 
-    fn build_view(inner: &Inner, include_sensitive: bool) -> DesktopView {
+    fn build_view(&self, inner: &Inner, include_sensitive: bool) -> DesktopView {
         let engine = match &inner.state {
             Some(state) if include_sensitive => state.clone(),
             Some(state) => state.sanitized(),
@@ -194,7 +248,7 @@ impl Controller {
             && !inner.busy;
         DesktopView {
             engine,
-            tray_available: inner.tray_available,
+            tray_available: self.tray_available(),
             downloads_dir: inner
                 .downloads_dir
                 .as_ref()
@@ -202,7 +256,6 @@ impl Controller {
             last_download: inner.last_download.clone(),
             busy: inner.busy,
             service_install_allowed,
-            service_explanation: SERVICE_EXPLANATION.into(),
             action_error: inner.action_error.clone(),
             desktop_version: env!("CARGO_PKG_VERSION").into(),
         }
@@ -210,17 +263,16 @@ impl Controller {
 
     fn state_view(&self) -> DesktopView {
         match self.inner.lock() {
-            Ok(inner) => Self::build_view(&inner, false),
+            Ok(inner) => self.build_view(&inner, false),
             Err(_) => {
                 let paths = fallback_paths();
                 DesktopView {
                     engine: failed_state(&paths, "Desktop state lock is unavailable.".into()),
-                    tray_available: false,
+                    tray_available: self.tray_available(),
                     downloads_dir: None,
                     last_download: None,
                     busy: false,
                     service_install_allowed: false,
-                    service_explanation: SERVICE_EXPLANATION.into(),
                     action_error: None,
                     desktop_version: env!("CARGO_PKG_VERSION").into(),
                 }
@@ -229,49 +281,67 @@ impl Controller {
     }
 
     fn prepare_view(&self) -> DesktopView {
+        let (paths, mut host, previous_owned, previous_process_alive) = {
+            let mut inner = match self.inner.lock() {
+                Ok(inner) => inner,
+                Err(_) => return self.state_view(),
+            };
+            if inner.busy {
+                return self.build_view(&inner, false);
+            }
+            inner.busy = true;
+            inner.action_error = None;
+            let paths = match ensure_paths() {
+                Ok(paths) => {
+                    inner.paths = Some(paths.clone());
+                    paths
+                }
+                Err(err) => {
+                    let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+                    inner.paths = Some(paths.clone());
+                    let state =
+                        failed_state(&paths, format!("Bundled engine is unavailable: {err}"));
+                    inner.state = Some(state);
+                    inner.discovery = None;
+                    inner.process = None;
+                    inner.busy = false;
+                    let view = self.build_view(&inner, true);
+                    drop(inner);
+                    write_desktop_log(&paths, &format!("engine binary resolution failed: {err}"));
+                    return view;
+                }
+            };
+            let previous_owned = inner
+                .state
+                .as_ref()
+                .map(|state| state.engine_owned)
+                .unwrap_or(false);
+            if let Some(mut process) = inner.process.take() {
+                if process.exited() {
+                    let _ = process.kill();
+                } else {
+                    inner.process = Some(process);
+                }
+            }
+            let previous_process_alive = inner.process.is_some();
+            (paths, inner.host.clone(), previous_owned, previous_process_alive)
+        };
+        let mut guard = BusyGuard::new(self);
+        let outcome = prepare_engine(&mut host, &paths);
+        let mut state = outcome.state;
+        let summary = format!(
+            "prepare phase={:?} expected={} running={:?} owned={} error={:?}",
+            state.phase,
+            state.expected_version,
+            state.running_version,
+            state.engine_owned,
+            state.error
+        );
+        write_desktop_log(&paths, &summary);
         let mut inner = match self.inner.lock() {
             Ok(inner) => inner,
             Err(_) => return self.state_view(),
         };
-        if inner.busy {
-            return Self::build_view(&inner, true);
-        }
-        inner.busy = true;
-        inner.action_error = None;
-        let paths = match ensure_paths() {
-            Ok(paths) => {
-                inner.paths = Some(paths.clone());
-                inner.init_error = None;
-                paths
-            }
-            Err(err) => {
-                let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
-                inner.paths = Some(paths.clone());
-                inner.init_error = Some(err.clone());
-                let state = failed_state(&paths, format!("Bundled engine is unavailable: {err}"));
-                inner.state = Some(state);
-                inner.discovery = None;
-                inner.process = None;
-                inner.busy = false;
-                write_desktop_log(&paths, &format!("engine binary resolution failed: {err}"));
-                return Self::build_view(&inner, true);
-            }
-        };
-        let previous_owned = inner
-            .state
-            .as_ref()
-            .map(|state| state.engine_owned)
-            .unwrap_or(false);
-        if let Some(mut process) = inner.process.take() {
-            if process.exited() {
-                let _ = process.kill();
-            } else {
-                inner.process = Some(process);
-            }
-        }
-        let previous_process_alive = inner.process.is_some();
-        let outcome = prepare_engine(&mut inner.host, &paths);
-        let mut state = outcome.state;
         if let Some(process) = outcome.process {
             inner.process = Some(process);
         } else if previous_process_alive
@@ -285,18 +355,10 @@ impl Controller {
             }
         }
         inner.discovery = outcome.discovery;
-        let summary = format!(
-            "prepare phase={:?} expected={} running={:?} owned={} error={:?}",
-            state.phase,
-            state.expected_version,
-            state.running_version,
-            state.engine_owned,
-            state.error
-        );
-        write_desktop_log(&paths, &summary);
         inner.state = Some(state);
         inner.busy = false;
-        Self::build_view(&inner, true)
+        guard.disarm();
+        self.build_view(&inner, true)
     }
 
     fn inspect(&self) -> Result<DesktopView, String> {
@@ -305,7 +367,7 @@ impl Controller {
             .lock()
             .map_err(|_| "Desktop state unavailable.")?;
         if inner.busy {
-            return Ok(Self::build_view(&inner, false));
+            return Ok(self.build_view(&inner, false));
         }
         let paths = inner.paths.clone().ok_or("Desktop paths unavailable.")?;
         let previous = inner.state.clone().ok_or("Engine startup is pending.")?;
@@ -318,7 +380,7 @@ impl Controller {
             .lock()
             .map_err(|_| "Desktop state unavailable.")?;
         if inner.busy || inner.discovery != before {
-            return Ok(Self::build_view(&inner, false));
+            return Ok(self.build_view(&inner, false));
         }
         match result {
             Ok(mut outcome) => {
@@ -342,41 +404,41 @@ impl Controller {
                 inner.discovery = None;
             }
         }
-        Ok(Self::build_view(&inner, false))
+        Ok(self.build_view(&inner, false))
     }
 
-    fn service_view(&self, request: Option<ServiceRequest>) -> Result<DesktopView, String> {
+    fn service_view(&self, req: ServiceRequest) -> Result<DesktopView, String> {
         let lock = || {
             self.inner
                 .lock()
                 .map_err(|_| "Desktop state lock is unavailable.".to_string())
         };
-        let mut inner = lock()?;
-        let current = inner.state.as_ref().filter(|s| {
-            s.service_manager.as_deref() == Some("launchd")
-                && s.desktop_managed
-                && (!s.service_actions.is_empty() || s.phase == DesktopPhase::Failed)
-        });
-        if request.is_none() && (inner.busy || current.is_none()) {
-            return Ok(Self::build_view(&inner, false));
-        }
-        if inner.busy {
-            return Err("Another desktop operation is in progress.".into());
-        }
-        let reviewed = current
-            .ok_or("Check the registered Mac service first.")?
-            .clone();
-        let paths = inner
-            .paths
-            .clone()
-            .ok_or("Desktop paths are unavailable.")?;
-        let mut host = inner.host.clone();
-        inner.busy = true;
-        drop(inner);
+        let (reviewed, paths, mut host) = {
+            let mut inner = lock()?;
+            let current = inner.state.as_ref().filter(|s| {
+                s.service_manager.as_deref() == Some("launchd")
+                    && s.desktop_managed
+                    && (!s.service_actions.is_empty() || s.phase == DesktopPhase::Failed)
+            });
+            if inner.busy {
+                return Err("Another desktop operation is in progress.".into());
+            }
+            let reviewed = current
+                .ok_or("Check the registered Mac service first.")?
+                .clone();
+            let paths = inner
+                .paths
+                .clone()
+                .ok_or("Desktop paths are unavailable.")?;
+            let host = inner.host.clone();
+            inner.busy = true;
+            (reviewed, paths, host)
+        };
+        let mut guard = BusyGuard::new(self);
 
         // Keep window events and state reads responsive during the native prompt.
         let mut failure = None;
-        let result = if let Some(req) = request {
+        let result = {
             let result = if reviewed.engine_pid != req.engine_pid
                 || reviewed.expected_version != req.expected_version
                 || reviewed.running_version != req.running_version
@@ -398,12 +460,11 @@ impl Controller {
                 failure = Some(err);
                 inspect_service(&mut host, &paths)
             })
-        } else {
-            inspect_service(&mut host, &paths)
         };
 
         let mut inner = lock()?;
         inner.busy = false;
+        guard.disarm();
         inner.action_error = failure;
         match result {
             Ok(mut outcome) => {
@@ -428,71 +489,91 @@ impl Controller {
                 inner.discovery = None;
             }
         }
-        Ok(Self::build_view(&inner, false))
+        Ok(self.build_view(&inner, false))
     }
 
     fn admin_recovery_preview(&self) -> Result<AdminRecoveryPreview, String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        let (discovery, _) = recovery_discovery(&mut inner)?;
-        preview_admin_recovery(&mut inner.host, &discovery)
+        let (discovery, paths, mut host) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            snapshot_recovery_context(&inner)?
+        };
+        verify_recovery_discovery(&mut host, &paths, &discovery)?;
+        preview_admin_recovery(&mut host, &discovery)
     }
 
     fn recover_admin_access(&self, reset: bool) -> Result<AdminRecoveryResult, String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        let (discovery, _) = recovery_discovery(&mut inner)?;
-        recover_admin_access(&mut inner.host, &discovery, reset)
+        let (discovery, paths, mut host) = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            let ctx = snapshot_recovery_context(&inner)?;
+            inner.busy = true;
+            ctx
+        };
+        let mut guard = BusyGuard::new(self);
+        verify_recovery_discovery(&mut host, &paths, &discovery)?;
+        let result = recover_admin_access(&mut host, &discovery, reset);
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.busy = false;
+            guard.disarm();
+        }
+        result
     }
 
     fn enter_console_url(&self) -> Result<String, String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        if inner.busy {
-            return Err("Another desktop operation is in progress.".into());
-        }
-        let state = inner
-            .state
-            .clone()
-            .ok_or_else(|| "The desktop engine has not been prepared yet.".to_string())?;
-        if state.phase != DesktopPhase::Ready {
-            return Err(match state.error {
-                Some(error) => error,
-                None => state.notice.unwrap_or_else(|| {
-                    "The running engine is not ready for the console.".to_string()
-                }),
-            });
-        }
-        let discovery = inner
-            .discovery
-            .clone()
-            .ok_or_else(|| "No local engine discovery is available.".to_string())?;
-        enter_console(&mut inner.host, &discovery, state.setup_required)
+        let (discovery, setup_required, mut host) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            if inner.busy {
+                return Err("Another desktop operation is in progress.".into());
+            }
+            let state = inner
+                .state
+                .clone()
+                .ok_or_else(|| "The desktop engine has not been prepared yet.".to_string())?;
+            if state.phase != DesktopPhase::Ready {
+                return Err(match state.error {
+                    Some(error) => error,
+                    None => state.notice.unwrap_or_else(|| {
+                        "The running engine is not ready for the console.".to_string()
+                    }),
+                });
+            }
+            let discovery = inner
+                .discovery
+                .clone()
+                .ok_or_else(|| "No local engine discovery is available.".to_string())?;
+            (discovery, state.setup_required, inner.host.clone())
+        };
+        enter_console(&mut host, &discovery, setup_required)
     }
 
     fn open_browser(&self) -> Result<(), String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        if inner.busy {
-            return Err("Another desktop operation is in progress.".into());
-        }
-        let discovery = inner
-            .discovery
-            .clone()
-            .ok_or_else(|| "No local engine is available to open.".to_string())?;
+        let (discovery, paths, mut host) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            if inner.busy {
+                return Err("Another desktop operation is in progress.".into());
+            }
+            let discovery = inner
+                .discovery
+                .clone()
+                .ok_or_else(|| "No local engine is available to open.".to_string())?;
+            (discovery, inner.paths.clone(), inner.host.clone())
+        };
         let mut opener = |url: &str| {
             open::that(url).map_err(|err| format!("Could not open the system browser: {err}"))
         };
-        let result = open_in_browser(&mut inner.host, &discovery, &mut opener);
-        if let Some(paths) = &inner.paths {
+        let result = open_in_browser(&mut host, &discovery, &mut opener);
+        if let Some(paths) = &paths {
             write_desktop_log(
                 paths,
                 &format!(
@@ -501,16 +582,20 @@ impl Controller {
                 ),
             );
         }
-        inner.action_error = result.as_ref().err().cloned();
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.action_error = result.as_ref().err().cloned();
+        }
         result
     }
 
     fn open_logs(&self) -> Result<(), String> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+        let paths = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            inner.paths.clone().unwrap_or_else(fallback_paths)
+        };
         let dir = paths
             .engine_log
             .parent()
@@ -522,97 +607,127 @@ impl Controller {
     }
 
     fn open_downloads(&self) -> Result<(), String> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        let dir = inner
-            .downloads_dir
-            .clone()
-            .ok_or_else(|| "No user download directory is available.".to_string())?;
+        let dir = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            inner
+                .downloads_dir
+                .clone()
+                .ok_or_else(|| "No user download directory is available.".to_string())?
+        };
         std::fs::create_dir_all(&dir)
             .map_err(|err| format!("Could not create the download directory: {err}"))?;
         open::that(&dir).map_err(|err| format!("Could not open the download directory: {err}"))
     }
 
     fn install_service_view(&self) -> Result<DesktopView, String> {
+        let (paths, expected, discovery, mut host) = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            if inner.busy {
+                return Err("Another desktop engine operation is still running.".into());
+            }
+            let paths = inner
+                .paths
+                .clone()
+                .ok_or_else(|| "The desktop engine paths are not configured.".to_string())?;
+            let expected = inner
+                .state
+                .as_ref()
+                .map(|state| state.expected_version.clone())
+                .unwrap_or_default();
+            let discovery = inner.discovery.clone();
+            let host = inner.host.clone();
+            inner.busy = true;
+            (paths, expected, discovery, host)
+        };
+        let mut guard = BusyGuard::new(self);
+        let result = install_service_with_recovery(&mut host, &paths, discovery.as_ref(), &expected);
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        if inner.busy {
-            return Err("Another desktop engine operation is still running.".into());
-        }
-        inner.busy = true;
-        let paths = inner.paths.clone().ok_or_else(|| {
-            inner.busy = false;
-            "The desktop engine paths are not configured.".to_string()
-        })?;
-        let expected = inner
-            .state
-            .as_ref()
-            .map(|state| state.expected_version.clone())
-            .unwrap_or_default();
-        let discovery = inner.discovery.clone();
-        let result = install_service(&mut inner.host, &paths, discovery.as_ref(), &expected);
         inner.busy = false;
+        guard.disarm();
         match result {
             Ok(outcome) => {
                 inner.state = Some(outcome.state);
                 inner.discovery = outcome.discovery;
-                if let Some(process) = inner.process.take() {
-                    drop(process);
+                if let Some(mut process) = inner.process.take() {
+                    let _ = process.exited();
                 }
+                inner.action_error = None;
+                let view = self.build_view(&inner, false);
+                drop(inner);
                 write_desktop_log(&paths, "host service installed and ready");
-                Ok(Self::build_view(&inner, false))
+                Ok(view)
             }
             Err(err) => {
-                let recovery = prepare_engine(&mut inner.host, &paths);
-                inner.state = Some(recovery.state);
-                inner.discovery = recovery.discovery;
-                inner.process = recovery.process;
-                write_desktop_log(&paths, &format!("host service install failed: {err}"));
-                inner.action_error = Some(err.clone());
-                Err(err)
+                if let Some(recovery) = err.recovery {
+                    if let Some(mut old_process) = inner.process.take() {
+                        let _ = old_process.exited();
+                    }
+                    inner.state = Some(recovery.state);
+                    inner.discovery = recovery.discovery;
+                    inner.process = recovery.process;
+                }
+                inner.action_error = Some(err.message.clone());
+                drop(inner);
+                write_desktop_log(
+                    &paths,
+                    &format!("host service install failed: {}", err.message),
+                );
+                Err(err.message)
             }
         }
     }
 
     fn quit(&self, choice: QuitChoice, reviewed_pid: Option<u32>) -> Result<(), String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        if inner.busy {
-            return Err("Wait for the current desktop operation to finish.".into());
-        }
-        if choice != QuitChoice::LeaveRunning
-            && inner.discovery.as_ref().and_then(|d| d.pid) != reviewed_pid
-        {
-            return Err("The engine changed. Review the current status and retry.".into());
-        }
-        let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
-        let discovery = inner.discovery.clone();
-        let owned = inner
-            .state
-            .as_ref()
-            .map(|state| state.engine_owned)
-            .unwrap_or(false);
-        inner.busy = true;
-        let mut host = inner.host.clone();
-        drop(inner);
+        let (paths, discovery, owned, mut host) = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            if inner.busy {
+                return Err("Wait for the current desktop operation to finish.".into());
+            }
+            if choice != QuitChoice::LeaveRunning
+                && inner.discovery.as_ref().and_then(|d| d.pid) != reviewed_pid
+            {
+                return Err("The engine changed. Review the current status and retry.".into());
+            }
+            let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
+            let discovery = inner.discovery.clone();
+            let owned = inner
+                .state
+                .as_ref()
+                .map(|state| state.engine_owned)
+                .unwrap_or(false);
+            inner.busy = true;
+            (paths, discovery, owned, inner.host.clone())
+        };
+        let mut guard = BusyGuard::new(self);
         let result = quit_engine(&mut host, &paths, discovery.as_ref(), owned, choice.clone());
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "Desktop state lock is unavailable.")?;
         inner.busy = false;
+        guard.disarm();
         if let Err(err) = &result {
+            drop(inner);
             write_desktop_log(&paths, &format!("quit {choice:?} failed: {err}"));
         } else {
             // Dropping the handle never kills a detached engine. Stop-apps
             // already requested graceful shutdown for a desktop-owned engine.
-            inner.process.take();
+            if let Some(mut process) = inner.process.take() {
+                let _ = process.exited();
+            }
+            drop(inner);
             write_desktop_log(
                 &paths,
                 &format!(
@@ -629,19 +744,17 @@ impl Controller {
         result
     }
 
-    fn begin_download(
-        &self,
-        url: &str,
-        initial: Option<&str>,
-    ) -> Result<(PathBuf, String), String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        let dir = inner
-            .downloads_dir
-            .clone()
-            .ok_or_else(|| "No user-visible download directory is available.".to_string())?;
+    fn begin_download(&self, url: &str, initial: Option<&str>) -> Result<PathBuf, String> {
+        let dir = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            inner
+                .downloads_dir
+                .clone()
+                .ok_or_else(|| "No user-visible download directory is available.".to_string())?
+        };
         std::fs::create_dir_all(&dir)
             .map_err(|err| format!("Could not create the download directory: {err}"))?;
         let initial = initial.map(str::trim).filter(|value| !value.is_empty());
@@ -649,6 +762,18 @@ impl Controller {
             Some(value) => value.to_string(),
             None => suggested_name_from_url(url),
         };
+        let now = now_seconds();
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        // Prune stale pending reservations if a webview dropped a download without emitting Finished.
+        inner
+            .pending_downloads
+            .retain(|item| now.saturating_sub(item.started_at) < PENDING_DOWNLOAD_TTL_SECS);
+        while inner.pending_downloads.len() >= MAX_PENDING_DOWNLOADS {
+            inner.pending_downloads.remove(0);
+        }
         let path = available_download_path(&dir, &suggested, |candidate| {
             inner.pending_downloads.iter().any(|item| {
                 item.path
@@ -661,15 +786,16 @@ impl Controller {
             suggested_name: suggested.clone(),
             success: None,
             error: None,
-            at: now_seconds(),
+            at: now,
         };
         inner.pending_downloads.push(PendingDownload {
             url: url.to_string(),
             path: path.clone(),
-            suggested: suggested.clone(),
+            suggested,
+            started_at: now,
         });
         inner.last_download = Some(record);
-        Ok((path, suggested))
+        Ok(path)
     }
 
     fn finish_download(
@@ -683,7 +809,7 @@ impl Controller {
         // use distinct blob URLs and can finish in any order.
         let pending = &mut inner.pending_downloads;
         let index = event_path
-            .and_then(|path| pending.iter().position(|item| item.path == path))
+            .and_then(|path| pending.iter().position(|item| paths_equal(&item.path, path)))
             .or_else(|| pending.iter().position(|item| item.url == url))?;
         let item = pending.remove(index);
         let mut record = DownloadRecord {
@@ -738,6 +864,12 @@ fn is_app_url(url: &Url) -> bool {
         || url.host_str() == Some("localhost") && url.path().starts_with("/index")
 }
 
+fn open_external_async(target: String) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = open::that(target);
+    });
+}
+
 fn allow_navigation(url: &Url, controller: &Shared, allow_engine: bool) -> bool {
     if is_app_url(url) {
         return true;
@@ -750,15 +882,15 @@ fn allow_navigation(url: &Url, controller: &Shared, allow_engine: bool) -> bool 
             return true;
         }
         if navigation_is_external(url.as_str(), engine_origin.as_deref()) {
-            let _ = open::that(url.as_str());
+            open_external_async(url.as_str().to_string());
         }
         return false;
     }
     if url.scheme() == "mailto" || url.scheme() == "tel" {
-        let _ = open::that(url.as_str());
+        open_external_async(url.as_str().to_string());
         return false;
     }
-    true
+    false
 }
 
 fn handle_download<R: Runtime>(
@@ -773,7 +905,7 @@ fn handle_download<R: Runtime>(
                 .and_then(|value| value.to_str())
                 .map(str::to_string);
             match controller.begin_download(url.as_str(), initial.as_deref()) {
-                Ok((path, _suggested)) => {
+                Ok(path) => {
                     *destination = path;
                     true
                 }
@@ -795,10 +927,27 @@ fn handle_download<R: Runtime>(
     }
 }
 
+struct PickerGuard(Shared);
+
+impl Drop for PickerGuard {
+    fn drop(&mut self) {
+        self.0.folder_picker_open.store(false, Ordering::SeqCst);
+    }
+}
+
 // Keep the native picker outside the remote console's IPC permissions.
 // Only return the choice to the original, local application editor.
-fn choose_site_folder<R: Runtime>(app: AppHandle<R>, origin: String) {
-    tauri::async_runtime::spawn_blocking(move || {
+// AsyncFileDialog runs safely on macOS AppKit and stays parented on Windows.
+fn choose_site_folder<R: Runtime>(app: AppHandle<R>, controller: Shared, origin: String) {
+    if controller
+        .folder_picker_open
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _guard = PickerGuard(controller);
         let Some(main) = app.get_webview_window("main") else {
             return;
         };
@@ -809,15 +958,18 @@ fn choose_site_folder<R: Runtime>(app: AppHandle<R>, origin: String) {
         {
             return;
         }
-        let Some(folder) = rfd::FileDialog::new()
+        let Some(handle) = rfd::AsyncFileDialog::new()
             .set_title("Select a public site folder")
+            .set_parent(&main)
             .pick_folder()
+            .await
         else {
             return;
         };
+        let folder = handle.path();
         let (Ok(location), Ok(path)) = (
             serde_json::to_string(url.as_str()),
-            serde_json::to_string(&folder),
+            serde_json::to_string(folder),
         ) else {
             return;
         };
@@ -838,7 +990,7 @@ fn apply_window_handlers<R: Runtime, M: Manager<R>>(
                 if let Some(app) = &main_app {
                     let origin = url.origin().ascii_serialization();
                     if nav_controller.engine_origin().as_deref() == Some(&origin) {
-                        choose_site_folder(app.clone(), origin);
+                        choose_site_folder(app.clone(), nav_controller.clone(), origin);
                     }
                 }
                 return false;
@@ -847,7 +999,7 @@ fn apply_window_handlers<R: Runtime, M: Manager<R>>(
         })
         .on_new_window(move |url, _features| {
             if new_window_is_external(url.as_str()) {
-                let _ = open::that(url.as_str());
+                open_external_async(url.as_str().to_string());
             }
             NewWindowResponse::Deny
         })
@@ -889,6 +1041,7 @@ fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("quit") {
         let _ = window.show();
+        let _ = window.unminimize();
         let _ = window.set_focus();
         return Ok(());
     }
@@ -949,10 +1102,12 @@ async fn desktop_state(
     controller: State<'_, Shared>,
     refresh_service: Option<bool>,
 ) -> Result<DesktopView, String> {
-    if !refresh_service.unwrap_or(false) {
-        return Ok(controller.state_view());
-    }
     let shared = Arc::clone(controller.inner());
+    if !refresh_service.unwrap_or(false) {
+        return tauri::async_runtime::spawn_blocking(move || shared.state_view())
+            .await
+            .map_err(|err| format!("Desktop state failed: {err}"));
+    }
     tauri::async_runtime::spawn_blocking(move || shared.inspect())
         .await
         .map_err(|err| format!("Service check failed: {err}"))?
@@ -965,7 +1120,7 @@ async fn desktop_control_service(
     request: ServiceRequest,
 ) -> Result<DesktopView, String> {
     let shared = Arc::clone(controller.inner());
-    let view = tauri::async_runtime::spawn_blocking(move || shared.service_view(Some(request)))
+    let view = tauri::async_runtime::spawn_blocking(move || shared.service_view(request))
         .await
         .map_err(|err| format!("Service operation failed: {err}"))??;
     // The status window never receives setup credentials or sign-in URLs.
@@ -973,7 +1128,7 @@ async fn desktop_control_service(
     if window.label() == "status" && view.action_error.is_none() {
         if let Some(main) = window.app_handle().get_webview_window("main") {
             let mut url = window.url().map_err(|err| err.to_string())?;
-            if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
+            if is_app_url(&url) {
                 url.set_query(None);
                 main.navigate(url)
                     .map_err(|err| format!("Check the main window: {err}"))?;
@@ -984,11 +1139,17 @@ async fn desktop_control_service(
 }
 
 #[tauri::command]
-fn desktop_show_setup(
+async fn desktop_show_setup(
     window: tauri::WebviewWindow,
     controller: State<'_, Shared>,
 ) -> Result<(), String> {
-    if window.label() != "status" || !controller.state_view().engine.setup_required {
+    let shared = Arc::clone(controller.inner());
+    let setup_required = tauri::async_runtime::spawn_blocking(move || {
+        shared.state_view().engine.setup_required
+    })
+    .await
+    .map_err(|err| format!("Desktop state failed: {err}"))?;
+    if window.label() != "status" || !setup_required {
         return Err("Setup is no longer required.".into());
     }
     let mut url = window.url().map_err(|e| e.to_string())?;
@@ -1003,18 +1164,30 @@ fn desktop_show_setup(
 }
 
 #[tauri::command]
-fn desktop_enter_console(controller: State<'_, Shared>) -> Result<String, String> {
-    controller.enter_console_url()
+async fn desktop_enter_console(controller: State<'_, Shared>) -> Result<String, String> {
+    let shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.enter_console_url())
+        .await
+        .map_err(|err| format!("Console sign-in failed: {err}"))?
 }
 
 #[tauri::command]
-fn desktop_open_browser(controller: State<'_, Shared>) -> Result<(), String> {
-    controller.open_browser()
+async fn desktop_open_browser(controller: State<'_, Shared>) -> Result<(), String> {
+    let shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.open_browser())
+        .await
+        .map_err(|err| format!("Browser open failed: {err}"))?
 }
 
 #[tauri::command]
-fn desktop_open_console(app: AppHandle, controller: State<'_, Shared>) -> Result<(), String> {
-    let url = controller.enter_console_url()?;
+async fn desktop_open_console(
+    app: AppHandle,
+    controller: State<'_, Shared>,
+) -> Result<(), String> {
+    let shared = Arc::clone(controller.inner());
+    let url = tauri::async_runtime::spawn_blocking(move || shared.enter_console_url())
+        .await
+        .map_err(|err| format!("Console sign-in failed: {err}"))??;
     show_main_window(&app);
     let window = app
         .get_webview_window("main")
@@ -1030,13 +1203,19 @@ fn desktop_open_console(app: AppHandle, controller: State<'_, Shared>) -> Result
 }
 
 #[tauri::command]
-fn desktop_open_logs(controller: State<'_, Shared>) -> Result<(), String> {
-    controller.open_logs()
+async fn desktop_open_logs(controller: State<'_, Shared>) -> Result<(), String> {
+    let shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.open_logs())
+        .await
+        .map_err(|err| format!("Log folder open failed: {err}"))?
 }
 
 #[tauri::command]
-fn desktop_open_downloads(controller: State<'_, Shared>) -> Result<(), String> {
-    controller.open_downloads()
+async fn desktop_open_downloads(controller: State<'_, Shared>) -> Result<(), String> {
+    let shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.open_downloads())
+        .await
+        .map_err(|err| format!("Download folder open failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1060,6 +1239,7 @@ async fn desktop_quit(
         .await
         .map_err(|err| format!("Quit failed: {err}"))?;
     result?;
+    controller.mark_exit_allowed();
     app.exit(0);
     Ok(())
 }
@@ -1127,7 +1307,7 @@ fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         true,
         None::<&str>,
     )?;
-    let quit = MenuItem::with_id(app, "app-quit", "Quit…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "app-quit", "Quit…", true, Some("CmdOrCtrl+Q"))?;
     let app_separator = PredefinedMenuItem::separator(app)?;
     let launcher_menu = Submenu::with_items(
         app,
@@ -1166,10 +1346,14 @@ fn menu_action<R: Runtime>(app: &AppHandle<R>, controller: &Shared, action: &str
     match action {
         "open" => show_main_window(app),
         "browser" => {
-            if let Err(err) = controller.open_browser() {
-                controller.set_action_error(Some(err));
-                let _ = show_status_window(app);
-            }
+            let shared = Arc::clone(controller);
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(err) = shared.open_browser() {
+                    shared.set_action_error(Some(err));
+                    let _ = show_status_window(&app_handle);
+                }
+            });
         }
         "status" => {
             if let Err(err) = show_status_window(app) {
@@ -1189,6 +1373,7 @@ fn main() {
     let controller: Shared = Arc::new(Controller::new());
     let setup_controller = controller.clone();
     let menu_controller = controller.clone();
+    let exit_controller = controller.clone();
     let builder = tauri::Builder::default()
         .manage(controller.clone())
         .menu(build_app_menu)
@@ -1303,15 +1488,18 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Neosco Launcher desktop");
     app.run(move |app_handle, event| {
-        #[cfg(target_os = "macos")]
-        {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() && !exit_controller.exit_allowed() {
+                api.prevent_exit();
+                if let Err(err) = show_quit_window(app_handle) {
+                    exit_controller.desktop_log(&err);
+                }
+            }
+        } else {
+            #[cfg(target_os = "macos")]
             if matches!(event, RunEvent::Reopen { .. }) {
                 show_main_window(app_handle);
             }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (app_handle, event);
         }
     });
 }
@@ -1326,10 +1514,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("neosco-overlap-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         controller.inner.lock().unwrap().downloads_dir = Some(dir.clone());
-        let (first, _) = controller
+        let first = controller
             .begin_download("blob:first", Some("export.json"))
             .unwrap();
-        let (second, _) = controller
+        let second = controller
             .begin_download("blob:second", Some("export.json"))
             .unwrap();
         let second_done = controller
@@ -1344,7 +1532,7 @@ mod tests {
         assert!(controller
             .finish_download("blob:unknown", true, None)
             .is_none());
-        let (next, _) = controller
+        let next = controller
             .begin_download("blob:next", Some("export.json"))
             .unwrap();
         assert_eq!(next, first);

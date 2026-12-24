@@ -8,7 +8,7 @@ export type Session = {
   setupRequired: boolean;
   version: string;
 };
-export type AppLabel = { status?: string; key: string; displayName?: string };
+type AppLabel = { status?: string; key: string; displayName?: string };
 export type Environment = {
   apps?: AppLabel[];
   paused?: boolean;
@@ -58,10 +58,10 @@ export function setRemoteLauncher(key: string) {
 }
 export async function switchLauncher(key: string) {
   remoteLauncher = key;
-  await queries.resetQueries({
-    predicate: (q) =>
-      q.queryKey[0] !== "session" && q.queryKey[0] !== "fleet-spokes",
-  });
+  const predicate = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey[0] !== "session" && q.queryKey[0] !== "fleet-spokes";
+  await queries.cancelQueries({ predicate });
+  queries.removeQueries({ predicate });
 }
 export class ApiError extends Error {
   constructor(
@@ -80,7 +80,7 @@ export async function api<T>(
   const r = await fetch(
     apiURL(route),
     body === undefined
-      ? {}
+      ? { signal }
       : {
           method: "POST",
           signal,

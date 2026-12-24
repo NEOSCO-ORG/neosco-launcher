@@ -61,6 +61,9 @@ export function EnvironmentControls({
       <dialog
         ref={dialog}
         aria-label="Environment action"
+        onCancel={(e) => {
+          if (change.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -83,6 +86,7 @@ export function EnvironmentControls({
             <button
               type="button"
               aria-label="Close"
+              disabled={change.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />
@@ -99,13 +103,15 @@ export function EnvironmentControls({
               environment interruption
             </label>
           )}
+          <Feedback error={change.error} />
+          {change.isPending && (
+            <p role="status">Applying environment action…</p>
+          )}
           <button className="primary" disabled={change.isPending}>
             Confirm {action}
           </button>
         </form>
       </dialog>
-      <Feedback error={change.error} />
-      {change.isPending && <p role="status">Applying environment action…</p>}
       {change.data?.length === 0 && action === "reload" && (
         <p role="status">No pending changes on running applications.</p>
       )}

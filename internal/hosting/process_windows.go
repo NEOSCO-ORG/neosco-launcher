@@ -137,6 +137,52 @@ func stopGroup(p state.Process, force bool, _ string) error {
 	return ErrIdentity
 }
 
+func stopLaunched(pid int, jobName string) error {
+	if jobName != "" {
+		if ptr, err := windows.UTF16PtrFromString(jobName); err == nil {
+			if job, err := windows.CreateJobObject(nil, ptr); err == nil {
+				defer windows.CloseHandle(job)
+				return windows.TerminateJobObject(job, 1)
+			}
+		}
+	}
+	if pid <= 1 {
+		return nil
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer proc.Release()
+	return proc.Kill()
+}
+
+func stopOrphanGroup(p state.Process, _ bool) error {
+	if p.Job == "" {
+		return ErrIdentity
+	}
+	ptr, err := windows.UTF16PtrFromString(p.Job)
+	if err != nil {
+		return err
+	}
+	job, err := windows.CreateJobObject(nil, ptr)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(job)
+	var members struct {
+		Assigned, Count uint32
+		PID             uintptr
+	}
+	if err = windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&members)), uint32(unsafe.Sizeof(members)), nil); err != nil {
+		return err
+	}
+	if members.Assigned == 0 {
+		return nil
+	}
+	return windows.TerminateJobObject(job, 1)
+}
+
 func groupGone(p state.Process) bool {
 	if p.Job == "" {
 		return false

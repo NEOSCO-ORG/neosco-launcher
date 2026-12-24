@@ -248,6 +248,54 @@ func TestFleetPlainHTTPExceptionAndRelaySecurity(t *testing.T) {
 	}
 }
 
+func TestRelayPathAndLogoutFactorSafety(t *testing.T) {
+	for _, bad := range []string{"", "/", "//fleet/links", "/logout", "fleet/links", "totp/start"} {
+		if _, allowed, _ := RelayPath(Base + "api/v1/" + bad); allowed {
+			t.Fatalf("RelayPath unexpectedly allowed %q", bad)
+		}
+	}
+	spoke, code := newServer(t)
+	owner, csrf := signIn(t, spoke, "owner", rand.Text(), code)
+	w := request(t, spoke, "fleet/links", `{"name":"hub","role":"admin"}`, owner, csrf, 201)
+	var created struct {
+		Link struct {
+			ID      string `json:"id"`
+			Created int64  `json:"created"`
+		} `json:"link"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Link.ID == "" {
+		t.Fatalf("create link: %v %s", err, w.Body.String())
+	}
+	// Rotating a link must update the Rotated timestamp (not overwrite with stale column).
+	time.Sleep(1100 * time.Millisecond)
+	rotated := request(t, spoke, "fleet/links/rotate", fmt.Sprintf(`{"id":%q}`, created.Link.ID), owner, csrf, 200)
+	var rot struct {
+		Link struct {
+			Rotated int64 `json:"rotated"`
+			Created int64 `json:"created"`
+		} `json:"link"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rotated.Body.Bytes(), &rot); err != nil || rot.Link.Rotated <= rot.Link.Created || rot.Token == "" {
+		t.Fatalf("rotate did not advance rotated timestamp: %s", rotated.Body.String())
+	}
+	// Relay requests must never panic or deadlock when calling logout or totp routes.
+	for _, route := range []string{"logout", "totp/start"} {
+		r := httptest.NewRequest("POST", "http://spoke.example.test/neosco-launcher/api/v1/"+route, strings.NewReader("{}"))
+		r.RemoteAddr = "127.0.0.1:5555"
+		r.Header.Set(fleet.HeaderKey, rot.Token)
+		r.Header.Set(fleet.HeaderDepth, "1")
+		rec := httptest.NewRecorder()
+		spoke.RelayHandler().ServeHTTP(rec, r)
+		if rec.Code != 403 && rec.Code != 404 {
+			t.Fatalf("relay %s returned unexpected status %d", route, rec.Code)
+		}
+	}
+	// Verify server mutex is still responsive after relay logout/factor rejections.
+	request(t, spoke, "overview", "", owner, csrf, 200)
+}
+
 func mustLinkID(t *testing.T, s *Server, name string) string {
 	t.Helper()
 	links, err := s.db.FleetLinks()

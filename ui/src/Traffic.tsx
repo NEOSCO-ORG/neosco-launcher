@@ -300,7 +300,11 @@ function Editor({
         ? raw.split("\n").filter(Boolean)
         : typeof initial === "boolean"
           ? form.has(key)
-          : raw;
+          : typeof initial === "number"
+            ? raw.trim() !== "" && Number.isFinite(Number(raw))
+              ? Number(raw)
+              : initial
+            : raw;
     }
     const sample = Object.fromEntries(
       ["method", "path", "address", "forwarded"].map((k) => [
@@ -613,22 +617,22 @@ function Editor({
                             rows={2}
                             defaultValue={value.join("\n")}
                           />
-                        ) : typeof value === "string" ? (
+                        ) : typeof current.effective[key] === "string" ? (
                           <select
                             name={key}
                             aria-label={title + " override"}
-                            defaultValue={value}
+                            defaultValue={String(value)}
                           >
                             <option value="detect">Detect</option>
                             <option value="block">Block</option>
                             <option value="off">Off</option>
                           </select>
-                        ) : typeof value === "boolean" ? (
+                        ) : typeof current.effective[key] === "boolean" ? (
                           <label className="toggle">
                             <input
                               name={key}
                               type="checkbox"
-                              defaultChecked={value}
+                              defaultChecked={Boolean(value)}
                             />
                             Enabled
                           </label>
@@ -637,7 +641,7 @@ function Editor({
                             aria-label={title + " override"}
                             name={key}
                             type="number"
-                            defaultValue={value}
+                            defaultValue={Number(value)}
                             min={limits[key]?.[0]}
                             max={limits[key]?.[1]}
                             required
@@ -765,7 +769,7 @@ function Editor({
             </p>
           )}
           {blocksAll && (
-            <label className="check">
+            <label className="toggle">
               <input
                 id="ack-country-block"
                 type="checkbox"

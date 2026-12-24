@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Session } from "./api";
 import { Feedback } from "./shared";
 
@@ -45,6 +45,11 @@ const statusLabels: Record<Status["state"], string> = {
 };
 export function Updates({ session }: { session: Session }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState<{
+    version: string;
+    sha256: string;
+    notes?: string;
+  } | null>(null);
   const key = ["updates", session.username];
   const { data, error, refetch } = useQuery({
     queryKey: key,
@@ -103,6 +108,18 @@ export function Updates({ session }: { session: Session }) {
           notes: data.check.notes,
         }
       : null;
+  useEffect(() => {
+    if (!selected || apply.isPending || error || !data) return;
+    if (
+      !portable ||
+      !candidate ||
+      candidate.version !== selected.version ||
+      candidate.sha256 !== selected.sha256
+    ) {
+      dialog.current?.close();
+      setSelected(null);
+    }
+  }, [selected, apply.isPending, error, data, portable, candidate]);
   return (
     <section className="site">
       <div className="titlebar">
@@ -260,6 +277,7 @@ export function Updates({ session }: { session: Session }) {
                     disabled={apply.isPending}
                     onClick={() => {
                       apply.reset();
+                      setSelected(candidate);
                       dialog.current?.showModal();
                     }}
                   >
@@ -288,35 +306,34 @@ export function Updates({ session }: { session: Session }) {
             </div>
           )}
           <dialog
-            key={JSON.stringify([
-              data.url,
-              data.current,
-              candidate?.version,
-              candidate?.sha256,
-              data.packageManaged,
-              data.desktopManaged,
-              data.keyConfigured,
-            ])}
             ref={dialog}
             aria-label="Apply launcher update"
-            onClose={() => dialog.current?.querySelector("form")?.reset()}
+            onCancel={(e) => {
+              if (apply.isPending) e.preventDefault();
+            }}
+            onClose={() => {
+              dialog.current?.querySelector("form")?.reset();
+              if (!apply.isPending) setSelected(null);
+            }}
           >
-            {portable && candidate && (
+            {selected && (
               <form
+                key={`${selected.version}:${selected.sha256}`}
                 onSubmit={(e) => {
                   e.preventDefault();
                   apply.mutate({
-                    version: candidate.version,
-                    sha256: candidate.sha256,
+                    version: selected.version,
+                    sha256: selected.sha256,
                     confirm: new FormData(e.currentTarget).has("confirm"),
                   });
                 }}
               >
                 <div className="titlebar">
-                  <h2>Apply {candidate.version}</h2>
+                  <h2>Apply {selected.version}</h2>
                   <button
                     type="button"
                     aria-label="Close"
+                    disabled={apply.isPending}
                     onClick={() => dialog.current?.close()}
                   >
                     ×
@@ -329,8 +346,8 @@ export function Updates({ session }: { session: Session }) {
                   window, the previous binary is restored automatically. Running
                   applications are left running for adoption.
                 </p>
-                <code>SHA-256 {candidate.sha256}</code>
-                {candidate.notes && <p>{candidate.notes}</p>}
+                <code>SHA-256 {selected.sha256}</code>
+                {selected.notes && <p>{selected.notes}</p>}
                 <label className="toggle">
                   <input type="checkbox" name="confirm" required />I understand
                   that the launcher will restart to install this update

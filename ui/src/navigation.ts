@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export const basePath = "/neosco-launcher/";
+const basePath = "/neosco-launcher/";
 
 const sectionPaths: Record<string, string> = {
   Environments: "environments",

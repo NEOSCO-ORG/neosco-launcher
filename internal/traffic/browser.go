@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,19 +44,26 @@ func (c *concurrency) reserve(key string, limit int) bool {
 func (c *concurrency) release(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.active[key]--
-	if c.active[key] == 0 {
+	n := c.active[key] - 1
+	if n <= 0 {
 		delete(c.active, key)
+		return
 	}
+	c.active[key] = n
 }
 
 type Admission struct {
 	engine *Engine
 	key    string
 	policy *policy
+	closed atomic.Bool
 }
 
-func (a *Admission) Close() { a.engine.concurrent.release(a.key) }
+func (a *Admission) Close() {
+	if a.closed.CompareAndSwap(false, true) {
+		a.engine.concurrent.release(a.key)
+	}
+}
 
 // Keep an upstream response from broadening a launcher-managed browser
 // policy. Do not touch application cookies or authentication.

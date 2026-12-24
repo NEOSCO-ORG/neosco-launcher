@@ -44,7 +44,7 @@ import {
   type Session,
   type Overview,
 } from "./api";
-import { Brand, Local, Feedback, JumpTo } from "./shared";
+import { Brand, Local, Feedback, JumpTo, ErrorBoundary } from "./shared";
 import { Access, Audit } from "./Access";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { setLauncherEventsPaused, useLauncherEvents } from "./events";
@@ -235,6 +235,9 @@ function DeleteEnvironment({
       <dialog
         ref={dialog}
         aria-label="Delete environment"
+        onCancel={(e) => {
+          if (remove.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -248,6 +251,7 @@ function DeleteEnvironment({
             <button
               type="button"
               aria-label="Close"
+              disabled={remove.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />
@@ -328,6 +332,9 @@ function MoveBlock({
       <dialog
         ref={dialog}
         aria-label="Move port block"
+        onCancel={(e) => {
+          if (move.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -342,6 +349,7 @@ function MoveBlock({
             <button
               type="button"
               aria-label="Close"
+              disabled={move.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />
@@ -378,10 +386,13 @@ export function Workspace({ session }: { session: Session }) {
   const route = useLauncherRoute();
   const launcherKey = route.launcher;
   const selected = route.environment;
-  setRemoteLauncher(launcherKey);
-  useLauncherEvents(launcherKey);
+  const [syncedLauncher, setSyncedLauncher] = useState(() => {
+    setRemoteLauncher(launcherKey);
+    return launcherKey;
+  });
+  const launcherReady = syncedLauncher === launcherKey;
+  useLauncherEvents(syncedLauncher);
   useLauncherRum(session);
-  const activeLauncher = useRef(launcherKey);
   const spokes = useQuery({
     queryKey: ["fleet-spokes"],
     queryFn: () =>
@@ -390,8 +401,6 @@ export function Workspace({ session }: { session: Session }) {
   });
   const linked = spokes.data?.find((spoke) => spoke.key === launcherKey);
   const changeLauncher = (key: string) => {
-    activeLauncher.current = key;
-    void switchLauncher(key);
     navigateRoute({
       launcher: key,
       environment: "",
@@ -454,7 +463,7 @@ export function Workspace({ session }: { session: Session }) {
     onSuccess: () => {
       setLauncherEventsPaused(true);
       setRemoteLauncher("");
-      activeLauncher.current = "";
+      setSyncedLauncher("");
       navigateRoute(
         {
           section: "Environments",
@@ -474,13 +483,20 @@ export function Workspace({ session }: { session: Session }) {
     useQuery({
       queryKey: ["overview", session.username, launcherKey],
       queryFn: () => api<Overview>("overview"),
-      refetchInterval: tab === "Environments" && !selected ? 15000 : false,
+      enabled: launcherReady,
+      refetchInterval:
+        launcherReady && tab === "Environments" && !selected ? 15000 : false,
     });
   useEffect(() => {
-    if (activeLauncher.current === launcherKey) return;
-    activeLauncher.current = launcherKey;
-    void switchLauncher(launcherKey);
-  }, [launcherKey]);
+    if (syncedLauncher === launcherKey) return;
+    let cancelled = false;
+    void switchLauncher(launcherKey).then(() => {
+      if (!cancelled) setSyncedLauncher(launcherKey);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [launcherKey, syncedLauncher]);
   const current = data?.environments.find((e) => e.key === selected);
   const role = session.roles[selected];
   const admin = session.global || role === "admin";
@@ -570,6 +586,7 @@ export function Workspace({ session }: { session: Session }) {
           <KeyRound size={16} />
           <strong>{session.username}</strong>
           <button
+            disabled={logout.isPending}
             onClick={() => logout.mutate()}
             aria-label="Sign out"
             title="Sign out"
@@ -669,285 +686,303 @@ export function Workspace({ session }: { session: Session }) {
             </button>
           </div>
         )}
-        <div className="panel" key={launcherKey || "local"}>
-          <Feedback error={logout.error} />
-          {error && (
-            <section className="error" role="alert">
-              <h2>
-                {linked?.name ||
-                  (launcherKey ? "Remote launcher" : "Local launcher")}{" "}
-                unavailable
-              </h2>
-              <p>{error.message}</p>
-              <p>
-                Check failed at {new Date(errorUpdatedAt).toLocaleTimeString()}
-                {dataUpdatedAt
-                  ? " · Last connected " +
-                    new Date(dataUpdatedAt).toLocaleString()
-                  : ""}
-              </p>
-              <div className="actions">
-                <button disabled={isFetching} onClick={() => void refetch()}>
-                  Retry connection
-                </button>
-                {launcherKey && (
-                  <button onClick={() => changeLauncher("")}>
-                    Return to local launcher
+        <div className="panel" key={syncedLauncher || "local"}>
+          <ErrorBoundary
+            resetKey={[
+              syncedLauncher,
+              tab,
+              selected,
+              route.application,
+              route.view,
+              route.sub,
+            ].join(":")}
+          >
+            <Feedback error={logout.error} />
+            {!launcherReady && <p role="status">Switching launcher…</p>}
+            {launcherReady && error && (
+              <section className="error" role="alert">
+                <h2>
+                  {linked?.name ||
+                    (launcherKey ? "Remote launcher" : "Local launcher")}{" "}
+                  unavailable
+                </h2>
+                <p>{error.message}</p>
+                <p>
+                  Check failed at{" "}
+                  {new Date(errorUpdatedAt).toLocaleTimeString()}
+                  {dataUpdatedAt
+                    ? " · Last connected " +
+                      new Date(dataUpdatedAt).toLocaleString()
+                    : ""}
+                </p>
+                <div className="actions">
+                  <button disabled={isFetching} onClick={() => void refetch()}>
+                    Retry connection
                   </button>
-                )}
-              </div>
-            </section>
-          )}
-          {data &&
-            !error &&
-            (unavailable ? (
-              <section className="empty">
-                {invalidScope || invalidLauncher ? (
-                  <>
-                    <h1>
-                      {invalidScope && invalidLauncher
-                        ? "Link is invalid"
-                        : invalidScope
-                          ? "Policy link is invalid"
-                          : "Launcher link is invalid"}
-                    </h1>
-                    <p>
-                      {invalidScope && invalidLauncher
-                        ? "The launcher and policy scope in this link are not valid. No policy or remote launcher was selected."
-                        : invalidScope
-                          ? "The policy scope in this link is not valid. No policy was loaded or changed. Choose where to go next."
-                          : "The launcher in this link is not valid. No remote launcher was selected. Choose where to go next."}
-                    </p>
-                    <div className="actions">
-                      {invalidScope && route.section === "SecOps" && (
-                        <>
-                          {session.global && (
+                  {launcherKey && (
+                    <button onClick={() => changeLauncher("")}>
+                      Return to local launcher
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+            {launcherReady &&
+              data &&
+              !error &&
+              (unavailable ? (
+                <section className="empty">
+                  {invalidScope || invalidLauncher ? (
+                    <>
+                      <h1>
+                        {invalidScope && invalidLauncher
+                          ? "Link is invalid"
+                          : invalidScope
+                            ? "Policy link is invalid"
+                            : "Launcher link is invalid"}
+                      </h1>
+                      <p>
+                        {invalidScope && invalidLauncher
+                          ? "The launcher and policy scope in this link are not valid. No policy or remote launcher was selected."
+                          : invalidScope
+                            ? "The policy scope in this link is not valid. No policy was loaded or changed. Choose where to go next."
+                            : "The launcher in this link is not valid. No remote launcher was selected. Choose where to go next."}
+                      </p>
+                      <div className="actions">
+                        {invalidScope && route.section === "SecOps" && (
+                          <>
+                            {session.global && (
+                              <button
+                                className="primary"
+                                onClick={() => openPolicyScope("")}
+                              >
+                                Open Global policy
+                              </button>
+                            )}
+                            {editableEnvs.map((env, index) => (
+                              <button
+                                key={env.key}
+                                className={
+                                  !session.global && index === 0
+                                    ? "primary"
+                                    : ""
+                                }
+                                onClick={() => openPolicyScope(env.key)}
+                              >
+                                Open {env.name} policy
+                              </button>
+                            ))}
+                          </>
+                        )}
+                        {invalidScope &&
+                          route.section === "Shared secrets" &&
+                          session.global && (
                             <button
                               className="primary"
                               onClick={() => openPolicyScope("")}
                             >
-                              Open Global policy
+                              Open shared secrets
                             </button>
                           )}
-                          {editableEnvs.map((env, index) => (
-                            <button
-                              key={env.key}
-                              className={
-                                !session.global && index === 0 ? "primary" : ""
-                              }
-                              onClick={() => openPolicyScope(env.key)}
-                            >
-                              Open {env.name} policy
-                            </button>
-                          ))}
-                        </>
-                      )}
-                      {invalidScope &&
-                        route.section === "Shared secrets" &&
-                        session.global && (
+                        {invalidLauncher && (
                           <button
-                            className="primary"
-                            onClick={() => openPolicyScope("")}
+                            className={invalidScope ? "" : "primary"}
+                            onClick={() => changeLauncher("")}
                           >
-                            Open shared secrets
+                            Continue with local launcher
                           </button>
                         )}
-                      {invalidLauncher && (
-                        <button
-                          className={invalidScope ? "" : "primary"}
-                          onClick={() => changeLauncher("")}
-                        >
-                          Continue with local launcher
+                        <button onClick={() => setTab("Environments")}>
+                          Return to environments
                         </button>
-                      )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <h1>Destination unavailable</h1>
+                      <p>
+                        This link is unavailable for your account or no longer
+                        exists.
+                      </p>
                       <button onClick={() => setTab("Environments")}>
                         Return to environments
                       </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <h1>Destination unavailable</h1>
-                    <p>
-                      This link is unavailable for your account or no longer
-                      exists.
-                    </p>
-                    <button onClick={() => setTab("Environments")}>
-                      Return to environments
-                    </button>
-                  </>
-                )}
-              </section>
-            ) : current ? (
-              <Applications
-                key={current.key}
-                application={route.application}
-                env={current}
-                session={session}
-                view={route.view}
-                viewChange={(view) => navigateRoute({ view })}
-                back={() => select("")}
-              />
-            ) : tab === "Metrics" ? (
-              <Metrics session={session} />
-            ) : tab === "SecOps" ? (
-              <Traffic session={session} environments={data.environments} />
-            ) : tab === "Alerts" ? (
-              <Alerts session={session} environments={data.environments} />
-            ) : tab === "Shared secrets" && session.global ? (
-              <SharedSecrets
-                session={session}
-                environments={data.environments}
-              />
-            ) : tab === "Users" && session.global ? (
-              <Access session={session} environments={data.environments} />
-            ) : tab === "Audit log" && session.global ? (
-              <Audit session={session} />
-            ) : tab === "Public status" && session.global ? (
-              <PublicStatus session={session} />
-            ) : tab === "Fleet" && session.global ? (
-              <Fleet session={session} />
-            ) : tab === "Security" ? (
-              <Security session={session} />
-            ) : tab === "Installation" ? (
-              <>
-                <h1>Installation</h1>
-                <p>Check how this launcher is running and where it listens.</p>
-                {session.global && (
-                  <JumpTo
-                    sections={{
-                      diagnostics: "Diagnostics",
-                      "launcher-logs": "Logs",
-                      service: "Host service",
-                      "launcher-updates": "Updates",
-                      runtimes: "Runtimes",
-                    }}
-                  />
-                )}
-                <dl>
-                  {Object.entries({
-                    Version: session.version,
-                    "Admin listener": data.address,
-                    "Public listener": data.publicAddress || "Unavailable",
-                    Database: "SQLite · schema " + data.schema,
-                    "Reserved ports": data.firstPort + "–" + data.lastPort,
-                    "Environment port block": data.blockSize + " ports",
-                    "Signed in as": session.username,
-                  }).map(([k, v]) => (
-                    <div key={k}>
-                      <dt>{k}</dt>
-                      <dd>{v}</dd>
-                    </div>
-                  ))}
-                </dl>
-                {session.global && <Diagnostics session={session} />}
-                {session.global && <LauncherLogs session={session} />}
-                {session.global && <HostService session={session} />}
-                {session.global && <Updates session={session} />}
-                {session.global && <RuntimeList session={session} />}
-              </>
-            ) : (
-              <>
-                <div className="titlebar">
-                  <h1>Environments</h1>
-                  <datalist id="environment-groups">
-                    {groups
-                      .filter(([label]) => label)
-                      .map(([label]) => (
-                        <option value={label} key={label} />
-                      ))}
-                  </datalist>
-                  {session.global && (
-                    <div className="flex flex-wrap gap-2">
-                      <Transfer
-                        csrf={session.csrf}
-                        environments={data.environments}
-                      />
-                      {data.environments.length > 0 && (
-                        <NewEnvironment
-                          global={session.global}
-                          csrf={session.csrf}
-                        />
-                      )}
-                    </div>
+                    </>
                   )}
-                </div>
-                {data.environments.length > 0 && (
+                </section>
+              ) : current ? (
+                <Applications
+                  key={current.key}
+                  application={route.application}
+                  env={current}
+                  session={session}
+                  view={route.view}
+                  viewChange={(view) => navigateRoute({ view })}
+                  back={() => select("")}
+                />
+              ) : tab === "Metrics" ? (
+                <Metrics session={session} />
+              ) : tab === "SecOps" ? (
+                <Traffic session={session} environments={data.environments} />
+              ) : tab === "Alerts" ? (
+                <Alerts session={session} environments={data.environments} />
+              ) : tab === "Shared secrets" && session.global ? (
+                <SharedSecrets
+                  session={session}
+                  environments={data.environments}
+                />
+              ) : tab === "Users" && session.global ? (
+                <Access session={session} environments={data.environments} />
+              ) : tab === "Audit log" && session.global ? (
+                <Audit session={session} />
+              ) : tab === "Public status" && session.global ? (
+                <PublicStatus session={session} />
+              ) : tab === "Fleet" && session.global ? (
+                <Fleet session={session} />
+              ) : tab === "Security" ? (
+                <Security session={session} />
+              ) : tab === "Installation" ? (
+                <>
+                  <h1>Installation</h1>
                   <p>
-                    Choose an app to manage it directly, or open Applications
-                    for the whole environment.
+                    Check how this launcher is running and where it listens.
                   </p>
-                )}
-                {data.environments.length === 0 ? (
-                  <div className="empty">
-                    <Box size={38} />
-                    <h2>No environments yet</h2>
-                    <p>
-                      {session.global
-                        ? "An environment groups applications that belong together. Start with a name like Testing or Production."
-                        : "No environments have been assigned to you."}
-                    </p>
+                  {session.global && (
+                    <JumpTo
+                      sections={{
+                        diagnostics: "Diagnostics",
+                        "launcher-logs": "Logs",
+                        service: "Host service",
+                        "launcher-updates": "Updates",
+                        runtimes: "Runtimes",
+                      }}
+                    />
+                  )}
+                  <dl>
+                    {Object.entries({
+                      Version: session.version,
+                      "Admin listener": data.address,
+                      "Public listener": data.publicAddress || "Unavailable",
+                      Database: "SQLite · schema " + data.schema,
+                      "Reserved ports": data.firstPort + "–" + data.lastPort,
+                      "Environment port block": data.blockSize + " ports",
+                      "Signed in as": session.username,
+                    }).map(([k, v]) => (
+                      <div key={k}>
+                        <dt>{k}</dt>
+                        <dd>{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {session.global && <Diagnostics session={session} />}
+                  {session.global && <LauncherLogs session={session} />}
+                  {session.global && <HostService session={session} />}
+                  {session.global && <Updates session={session} />}
+                  {session.global && <RuntimeList session={session} />}
+                </>
+              ) : (
+                <>
+                  <div className="titlebar">
+                    <h1>Environments</h1>
+                    <datalist id="environment-groups">
+                      {groups
+                        .filter(([label]) => label)
+                        .map(([label]) => (
+                          <option value={label} key={label} />
+                        ))}
+                    </datalist>
                     {session.global && (
-                      <NewEnvironment first global csrf={session.csrf} />
+                      <div className="flex flex-wrap gap-2">
+                        <Transfer
+                          csrf={session.csrf}
+                          environments={data.environments}
+                        />
+                        {data.environments.length > 0 && (
+                          <NewEnvironment
+                            global={session.global}
+                            csrf={session.csrf}
+                          />
+                        )}
+                      </div>
                     )}
                   </div>
-                ) : (
-                  groups.map(([label, items]) => (
-                    <div key={label} className="env-group">
-                      {label && <h2 className="group-title">{label}</h2>}
-                      <div className="rows">
-                        {items.map((e) => (
-                          <div key={e.key} className="env environment-row">
-                            <div className="badge">
-                              <Layers3 size={17} />
-                            </div>
-                            <div>
-                              <h2 className="row-title">{e.name}</h2>
-                              <code>{e.key}</code>
-                              {e.paused && <small> · Stopped</small>}
-                              {e.stableOnly && <small> · Stable only</small>}
-                            </div>
-                            <span>
-                              Ports {e.port}–{e.port + data.blockSize - 1}
-                            </span>
-                            <div className="env-actions">
-                              <button onClick={() => select(e.key)}>
-                                Applications
-                              </button>
-                              {(session.global ||
-                                session.roles?.[e.key] === "admin") && (
-                                <NewEnvironment
-                                  global={session.global}
-                                  env={e}
-                                  csrf={session.csrf}
-                                />
-                              )}
-                              {session.global && (
-                                <>
-                                  <MoveBlock
-                                    env={e}
-                                    environments={data.environments}
-                                    firstPort={data.firstPort}
-                                    lastPort={data.lastPort}
-                                    blockSize={data.blockSize}
-                                    csrf={session.csrf}
-                                  />
-                                  <DeleteEnvironment
-                                    env={e}
-                                    csrf={session.csrf}
-                                  />
-                                </>
-                              )}
-                            </div>
-                            <AppDirectory env={e} />
-                          </div>
-                        ))}
-                      </div>
+                  {data.environments.length > 0 && (
+                    <p>
+                      Choose an app to manage it directly, or open Applications
+                      for the whole environment.
+                    </p>
+                  )}
+                  {data.environments.length === 0 ? (
+                    <div className="empty">
+                      <Box size={38} />
+                      <h2>No environments yet</h2>
+                      <p>
+                        {session.global
+                          ? "An environment groups applications that belong together. Start with a name like Testing or Production."
+                          : "No environments have been assigned to you."}
+                      </p>
+                      {session.global && (
+                        <NewEnvironment first global csrf={session.csrf} />
+                      )}
                     </div>
-                  ))
-                )}
-              </>
-            ))}
+                  ) : (
+                    groups.map(([label, items]) => (
+                      <div key={label} className="env-group">
+                        {label && <h2 className="group-title">{label}</h2>}
+                        <div className="rows">
+                          {items.map((e) => (
+                            <div key={e.key} className="env environment-row">
+                              <div className="badge">
+                                <Layers3 size={17} />
+                              </div>
+                              <div>
+                                <h2 className="row-title">{e.name}</h2>
+                                <code>{e.key}</code>
+                                {e.paused && <small> · Stopped</small>}
+                                {e.stableOnly && <small> · Stable only</small>}
+                              </div>
+                              <span>
+                                Ports {e.port}–{e.port + data.blockSize - 1}
+                              </span>
+                              <div className="env-actions">
+                                <button onClick={() => select(e.key)}>
+                                  Applications
+                                </button>
+                                {(session.global ||
+                                  session.roles?.[e.key] === "admin") && (
+                                  <NewEnvironment
+                                    global={session.global}
+                                    env={e}
+                                    csrf={session.csrf}
+                                  />
+                                )}
+                                {session.global && (
+                                  <>
+                                    <MoveBlock
+                                      env={e}
+                                      environments={data.environments}
+                                      firstPort={data.firstPort}
+                                      lastPort={data.lastPort}
+                                      blockSize={data.blockSize}
+                                      csrf={session.csrf}
+                                    />
+                                    <DeleteEnvironment
+                                      env={e}
+                                      csrf={session.csrf}
+                                    />
+                                  </>
+                                )}
+                              </div>
+                              <AppDirectory env={e} />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </>
+              ))}
+          </ErrorBoundary>
         </div>
       </main>
     </div>

@@ -39,6 +39,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
       await queries.invalidateQueries({ queryKey: ["users"] });
     },
   });
+  const [openKey, setOpenKey] = useState(0);
   return (
     <>
       <button
@@ -46,6 +47,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
         onClick={() => {
           setGlobal(user?.global ?? false);
           save.reset();
+          setOpenKey((n) => n + 1);
           dialog.current?.showModal();
         }}
       >
@@ -61,9 +63,13 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
       <dialog
         ref={dialog}
         aria-label={user ? "Manage user" : "New user"}
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
+          key={openKey}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -74,6 +80,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
             <button
               aria-label="Close"
               type="button"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />

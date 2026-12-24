@@ -74,7 +74,7 @@ export function ErrorPages({ session, scope }: Props) {
           status={status}
           current={page.data}
           update={(view) => queries.setQueryData(key, view)}
-          reload={() => void page.refetch()}
+          reload={async () => (await page.refetch()).data}
         />
       )}
     </section>
@@ -92,7 +92,7 @@ function Editor({
   status: number;
   current: View;
   update: (view: View) => void;
-  reload: () => void;
+  reload: () => Promise<View | undefined>;
 }) {
   const [draft, change] = useState(current.saved);
   const edit = useMutation({
@@ -151,7 +151,7 @@ function Editor({
             </p>
           )}
           {scope.app && (
-            <label className="check">
+            <label className="toggle">
               <input
                 type="checkbox"
                 checked={draft.intercept}
@@ -205,7 +205,9 @@ function Editor({
           <button
             onClick={() => {
               edit.reset();
-              reload();
+              void reload().then((fresh) => {
+                if (fresh) change(fresh.saved);
+              });
             }}
           >
             Reload saved page

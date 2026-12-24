@@ -109,6 +109,9 @@ export function HostService({ session }: { session: Session }) {
           <dialog
             ref={dialog}
             aria-label="Stop all applications"
+            onCancel={(e) => {
+              if (stop.isPending) e.preventDefault();
+            }}
             onClose={() => dialog.current?.querySelector("form")?.reset()}
           >
             <form
@@ -123,6 +126,7 @@ export function HostService({ session }: { session: Session }) {
                 <button
                   type="button"
                   aria-label="Close"
+                  disabled={stop.isPending}
                   onClick={() => dialog.current?.close()}
                 >
                   ×

@@ -1,4 +1,4 @@
-import { navigateRoute } from "./navigation";
+import { navigateRoute, useLauncherRoute } from "./navigation";
 import { Telemetry } from "./Telemetry";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
@@ -28,6 +28,7 @@ type Snapshot = {
 };
 
 export function Metrics({ session }: { session: Session }) {
+  const remote = !!useLauncherRoute().launcher;
   const { data, error, dataUpdatedAt, refetch } = useQuery({
     queryKey: ["metrics", session.username],
     queryFn: () => api<Snapshot>("metrics"),
@@ -178,7 +179,11 @@ export function Metrics({ session }: { session: Session }) {
             environments. Use a dedicated random token of 32 to 128 letters,
             digits, hyphens or underscores.
           </p>
-          <code>{window.location.origin}/neosco-launcher/metrics</code>
+          <code>
+            {remote
+              ? "/neosco-launcher/metrics (on the remote launcher host)"
+              : window.location.origin + "/neosco-launcher/metrics"}
+          </code>
           <form
             onSubmit={(e) => {
               e.preventDefault();

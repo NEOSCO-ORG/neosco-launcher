@@ -1174,6 +1174,9 @@
                     "desktopManaged": {
                       "type": "boolean"
                     },
+                    "packageManaged": {
+                      "type": "boolean"
+                    },
                     "serviceManager": {
                       "type": "string"
                     },
@@ -5632,6 +5635,15 @@
                     "enabled": {
                       "type": "boolean"
                     },
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "authenticated": {
+                      "type": "boolean"
+                    },
                     "state": {
                       "type": "string"
                     },
@@ -5675,7 +5687,7 @@
         "operationId": "getTelemetry"
       },
       "post": {
-        "summary": "Replace or disable encrypted collector settings as global administrator",
+        "summary": "Replace, test, pause, resume or disable encrypted collector settings as global administrator",
         "parameters": [
           {
             "name": "Origin",
@@ -5711,16 +5723,15 @@
                     "type": "string",
                     "enum": [
                       "enable",
-                      "disable"
+                      "disable",
+                      "test",
+                      "pause",
+                      "resume"
                     ]
                   },
                   "settings": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": [
-                      "endpoint",
-                      "level"
-                    ],
                     "properties": {
                       "endpoint": {
                         "type": "string",
@@ -5757,6 +5768,9 @@
                       "rum": {
                         "type": "boolean",
                         "description": "Collect launcher browser RUM events through the same collector."
+                      },
+                      "paused": {
+                        "type": "boolean"
                       }
                     }
                   }
@@ -5769,6 +5783,9 @@
           "default": {
             "$ref": "#/components/responses/Error"
           },
+          "204": {
+            "description": "Synthetic collector test succeeded"
+          },
           "200": {
             "description": "Current status without credentials or destination",
             "content": {
@@ -5777,6 +5794,15 @@
                   "type": "object",
                   "properties": {
                     "enabled": {
+                      "type": "boolean"
+                    },
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "authenticated": {
                       "type": "boolean"
                     },
                     "state": {
@@ -6661,7 +6687,8 @@
               "type": "object",
               "properties": {
                 "key": { "type": "string" },
-                "displayName": { "type": "string" }
+                "displayName": { "type": "string" },
+                "status": { "type": "string" }
               },
               "required": ["key"],
               "additionalProperties": false
@@ -6979,6 +7006,15 @@
           },
           "title": {
             "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "secure": {
+            "type": "boolean"
+          },
+          "automatic": {
+            "type": "boolean"
           },
           "environments": {
             "type": "array",

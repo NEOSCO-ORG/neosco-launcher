@@ -84,7 +84,11 @@ func discover(dirs []string) []Runtime {
 			}
 			seen[key] = true
 			item := Runtime{Name: kind, Path: path}
-			item.readVersion(filepath.Dir(filepath.Dir(path)))
+			root := filepath.Dir(path)
+			if strings.EqualFold(filepath.Base(root), "bin") {
+				root = filepath.Dir(root)
+			}
+			item.readVersion(root)
 			out = append(out, item)
 		}
 	}

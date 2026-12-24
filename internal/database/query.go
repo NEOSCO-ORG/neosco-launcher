@@ -84,7 +84,7 @@ func statementTokens(text, engine string) ([]string, string) {
 			}
 			end = i
 			i++
-		case c == '\'' || c == '"' || c == '`' && engine == "sqlite" || c == '[' && (engine == "sqlite" || engine == "sqlserver"):
+		case c == '\'' || c == '"' || c == '`' && (engine == "sqlite" || engine == "mysql" || engine == "mariadb") || c == '[' && (engine == "sqlite" || engine == "sqlserver"):
 			if len(tokens) == 0 {
 				return nil, ""
 			}
@@ -126,12 +126,6 @@ func statementTokens(text, engine string) ([]string, string) {
 		}
 	}
 	return tokens, strings.TrimSpace(text[:end])
-}
-
-// SQL Server and Oracle drivers reject read-only transaction options.
-func readOnlySafe(text string) bool {
-	tokens, _ := statementTokens(text, "sqlserver")
-	return len(tokens) > 0 && safeTokens(tokens)
 }
 
 func safeTokens(tokens []string) bool {

@@ -28,8 +28,27 @@ function local(value: Date) {
     .slice(0, 16);
 }
 function instant(raw: string) {
-  const value = new Date(raw);
-  if (!Number.isFinite(value.getTime()) || local(value) !== raw)
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(
+    raw,
+  );
+  if (!match) throw new Error("Choose a valid local time.");
+  const [, y, m, d, hh, mm, ss = "0"] = match;
+  const year = Number(y);
+  const month = Number(m) - 1;
+  const day = Number(d);
+  const hour = Number(hh);
+  const minute = Number(mm);
+  const second = Number(ss);
+  const value = new Date(year, month, day, hour, minute, second);
+  if (
+    !Number.isFinite(value.getTime()) ||
+    value.getFullYear() !== year ||
+    value.getMonth() !== month ||
+    value.getDate() !== day ||
+    value.getHours() !== hour ||
+    value.getMinutes() !== minute ||
+    value.getSeconds() !== second
+  )
     throw new Error("Choose a valid local time.");
   return value.getTime() / 1000;
 }
@@ -121,6 +140,9 @@ export function Maintenance({
       <dialog
         ref={ref}
         aria-label="Schedule downtime"
+        onCancel={(e) => {
+          if (submit.isPending) e.preventDefault();
+        }}
         onClose={() => ref.current?.querySelector("form")?.reset()}
       >
         <form
@@ -134,6 +156,7 @@ export function Maintenance({
             <button
               type="button"
               aria-label="Close"
+              disabled={submit.isPending}
               onClick={() => ref.current?.close()}
             >
               <X size={16} />
@@ -256,7 +279,13 @@ export function Maintenance({
       {submit.variables && !(submit.variables instanceof FormData) && (
         <Feedback error={submit.error} />
       )}
-      <dialog ref={override} aria-label="Review readiness override">
+      <dialog
+        ref={override}
+        aria-label="Review readiness override"
+        onCancel={(e) => {
+          if (submit.isPending) e.preventDefault();
+        }}
+      >
         {reviewed ? (
           <>
             <h2>Override readiness in {environment}?</h2>
@@ -268,7 +297,7 @@ export function Maintenance({
               .filter((a) => !reviewed.app || reviewed.app === a.key)
               .map((a) => (
                 <p key={a.key}>
-                  {a.displayName} ({a.key}) ·{" "}
+                  {a.displayName ? `${a.displayName} (${a.key})` : a.key} ·{" "}
                   {!a.running ? "Stopped" : a.healthy ? "Healthy" : "Unhealthy"}
                 </p>
               ))}
@@ -289,7 +318,12 @@ export function Maintenance({
         ) : (
           <p>This window is no longer active.</p>
         )}
-        <button onClick={() => override.current?.close()}>Cancel</button>
+        <button
+          disabled={submit.isPending}
+          onClick={() => override.current?.close()}
+        >
+          Cancel
+        </button>
       </dialog>
       {windows.map((w) => (
         <section className="release" key={w.id}>

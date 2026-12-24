@@ -1,6 +1,7 @@
 package hosting
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -74,7 +75,11 @@ func (h *Host) materialize(port int, names []string, values map[string]string) (
 	return dir, nil
 }
 func (h *Host) retire(p state.Process, policy state.Supervision) error {
-	if err := terminateWith(p, policy); err != nil {
+	return h.retireCtx(context.Background(), p, policy)
+}
+
+func (h *Host) retireCtx(ctx context.Context, p state.Process, policy state.Supervision) error {
+	if err := terminateWithCtx(ctx, p, policy); err != nil {
 		return err
 	}
 	if err := h.clearSlot(p.Port); err != nil {

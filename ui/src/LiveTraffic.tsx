@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiURL } from "./api";
+import { apiURL, queries } from "./api";
 type Entry = {
   id: number;
   at: number;
@@ -37,13 +37,20 @@ export function LiveTraffic() {
       if (stream.readyState === EventSource.CLOSED) {
         update([]);
         setCounts({});
+        void queries.invalidateQueries({ queryKey: ["session"] });
       }
     };
     stream.onmessage = (e) => {
-      const batch = JSON.parse(e.data) as Batch;
-      setCounts(batch.counts);
+      let batch: Partial<Batch>;
+      try {
+        batch = JSON.parse(e.data) as Partial<Batch>;
+      } catch {
+        return;
+      }
+      setCounts(batch.counts ?? {});
+      const incoming = Array.isArray(batch.events) ? batch.events : [];
       update((previous) =>
-        [...(batch.reset ? [] : previous), ...batch.events].slice(-2000),
+        [...(batch.reset ? [] : previous), ...incoming].slice(-2000),
       );
     };
     return () => stream.close();

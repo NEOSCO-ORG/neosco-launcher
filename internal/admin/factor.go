@@ -25,13 +25,21 @@ func Recover(db *state.Store, user, password string) error {
 }
 
 func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
+	if v.relay {
+		denied(w)
+		return
+	}
 	var req struct{ Password, Code string }
 	if !decode(w, r, &req) {
 		return
 	}
+	cookie, err := r.Cookie(s.cookie)
+	if err != nil || cookie == nil {
+		denied(w)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cookie, _ := r.Cookie(s.cookie)
 	live, ok := s.sessions[cookie.Value]
 	a, user, err := s.db.Lookup(v.user)
 	if !ok || err != nil || user.Disabled || user.Revision != live.identity.Revision {

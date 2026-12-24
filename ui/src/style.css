@@ -642,10 +642,15 @@ select {
 .healthy {
   color: light-dark(#087755, #65dfb1);
 }
+.warning {
+  color: light-dark(#9a5300, #ffd198);
+}
 textarea {
   padding: 7px 9px;
   border: 1px solid var(--line);
   border-radius: 6px;
+  background: light-dark(white, #172237);
+  color: light-dark(#142039, #edf2ff);
   resize: vertical;
   min-width: 0;
   max-width: 100%;
@@ -869,7 +874,7 @@ details summary {
 }
 .remote-pill i {
   background: #d97706;
-  box-shadow: 0 0 0 4px #fde7c7;
+  box-shadow: 0 0 0 4px light-dark(#fde7c7, #5b3208);
 }
 .remote-banner {
   display: flex;

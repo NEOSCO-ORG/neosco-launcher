@@ -165,9 +165,15 @@ func (h *Host) Logs(env, key string) (string, error) {
 	return "", state.ErrMissing
 }
 func (h *Host) start(actor string, a *state.Application, pub *state.Publication, recheck func() error) error {
-	return h.launch(actor, a, pub, recheck, false)
+	return h.launchCtx(context.Background(), actor, a, pub, recheck, false)
 }
-func (h *Host) launch(actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) (result error) {
+func (h *Host) launch(actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) error {
+	return h.launchCtx(context.Background(), actor, a, pub, recheck, recovering)
+}
+func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application, pub *state.Publication, recheck func() error, recovering bool) (result error) {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	key := a.Prefix()
 	initial := a.Active == nil
 	h.starting.Store(key, true)
@@ -220,7 +226,11 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 		if attempt == 20 {
 			return ErrStart
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	log := h.logPath(*a)
 	if err = os.MkdirAll(filepath.Dir(log), 0700); err != nil {
@@ -337,11 +347,19 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 	a.Process.Port = portNumber
 	a.Process.Job = job
 	if err != nil {
-		cmd.Process.Kill()
+		_ = stopLaunched(cmd.Process.Pid, job)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 		return ErrStart
 	}
 	if err = h.db.StageProcess(actor, *a, "spawn"); err != nil {
-		cmd.Process.Kill()
+		_ = stopLaunched(cmd.Process.Pid, job)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 		return err
 	}
 	// A worker has no listening socket to signal startup. Reject fast exits
@@ -350,11 +368,26 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 		select {
 		case <-done:
 			return ErrStart
+		case <-ctx.Done():
+			stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if h.retireCtx(stopCtx, a.Process, a.Supervision) != nil {
+				failed = false
+			}
+			cancel()
+			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
 	deadline := time.Now().Add(time.Duration(a.Supervision.StartupSeconds()) * time.Second)
 	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if h.retireCtx(stopCtx, a.Process, a.Supervision) != nil {
+				failed = false
+			}
+			cancel()
+			return ctx.Err()
+		}
 		if available(*a) {
 			if recheck != nil {
 				err = recheck()
@@ -377,6 +410,13 @@ func (h *Host) launch(actor string, a *state.Application, pub *state.Publication
 		select {
 		case <-done:
 			return ErrStart
+		case <-ctx.Done():
+			stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if h.retireCtx(stopCtx, a.Process, a.Supervision) != nil {
+				failed = false
+			}
+			cancel()
+			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -392,6 +432,10 @@ func terminate(p state.Process) error {
 }
 
 func terminateWith(p state.Process, policy state.Supervision) error {
+	return terminateWithCtx(context.Background(), p, policy)
+}
+
+func terminateWithCtx(ctx context.Context, p state.Process, policy state.Supervision) error {
 	if p.PID <= 1 {
 		return ErrIdentity
 	}
@@ -411,17 +455,30 @@ func terminateWith(p state.Process, policy state.Supervision) error {
 	if gone() {
 		return nil
 	}
+	signaled := false
 	if !alive(p) {
-		return ErrIdentity
-	}
-	if err := stopGroup(p, false, policy.StopSignal); err != nil {
-		return err
+		exists, err := process.PidExists(int32(p.PID))
+		if err != nil || exists {
+			return ErrIdentity
+		}
+		if err := stopOrphanGroup(p, false); err != nil {
+			return err
+		}
+		signaled = true
+	} else {
+		if err := stopGroup(p, false, policy.StopSignal); err != nil {
+			return err
+		}
+		signaled = true
 	}
 	deadline := time.Now().Add(time.Duration(wait) * time.Second)
 	forced := false
 	for {
 		if gone() {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if !time.Now().Before(deadline) {
 			if forced {
@@ -431,15 +488,26 @@ func terminateWith(p state.Process, policy state.Supervision) error {
 				if gone() {
 					return nil
 				}
-				return ErrIdentity
-			}
-			if err := stopGroup(p, true, policy.StopSignal); err != nil {
-				return err
+				exists, err := process.PidExists(int32(p.PID))
+				if err != nil || exists {
+					return ErrIdentity
+				}
+				if err := stopOrphanGroup(p, signaled); err != nil {
+					return err
+				}
+			} else {
+				if err := stopGroup(p, true, policy.StopSignal); err != nil {
+					return err
+				}
 			}
 			forced = true
 			deadline = time.Now().Add(2 * time.Second)
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 

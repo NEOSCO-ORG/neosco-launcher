@@ -3,6 +3,7 @@ package hosting
 import (
 	"context"
 	"reflect"
+	"runtime"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -47,7 +48,7 @@ func exited(p state.Process) bool {
 		return false
 	}
 	exists, err := process.PidExists(int32(p.PID))
-	return err == nil && !exists && groupGone(p)
+	return err == nil && !exists && (runtime.GOOS == "windows" && p.Job == "" || groupGone(p))
 }
 
 func (h *Host) supervise(ctx context.Context, now time.Time) {
@@ -203,17 +204,22 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		return err
 	}
 	if !crashed {
-		if err := h.retire(a.Process, a.Supervision); err != nil {
+		if err := h.retireCtx(ctx, a.Process, a.Supervision); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
-
 	}
 	if !exited(a.Process) {
 		return ErrIdentity
 	}
 	delete(h.samples, a.Prefix())
 	a.Desired = *a.Active
-	if err := h.launch("supervisor", &a, nil, nil, true); err != nil {
+	if err := h.launchCtx(ctx, "supervisor", &a, nil, nil, true); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	return h.activate("supervisor", a, "start")

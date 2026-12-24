@@ -47,6 +47,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
     },
     onError: () => queries.invalidateQueries({ queryKey: ["shared"] }),
   });
+  const [openKey, setOpenKey] = useState(0);
   return (
     <>
       <button
@@ -54,6 +55,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
         onClick={() => {
           remove(false);
           save.reset();
+          setOpenKey((n) => n + 1);
           dialog.current?.showModal();
         }}
       >
@@ -62,9 +64,13 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
       <dialog
         ref={dialog}
         aria-label="Shared secret"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
+          key={openKey}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -75,6 +81,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />
@@ -200,7 +207,7 @@ export function SharedSecrets(props: Props) {
         <article key={item.name}>
           <div className="titlebar">
             <h2>{item.name}</h2>
-            <Editor key={item.revision} item={item} {...props} />
+            <Editor key={item.name} item={item} {...props} />
           </div>
           <p>Environments · {item.environments?.join(", ") || "None"}</p>
           <p>Consumers · {item.consumers.join(", ") || "None"}</p>

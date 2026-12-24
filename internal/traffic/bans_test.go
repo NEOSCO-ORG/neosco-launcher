@@ -105,3 +105,41 @@ func TestBanScopeExpiryAndRecovery(t *testing.T) {
 		t.Fatal("missing audit")
 	}
 }
+
+func TestReloadAndAdmissionConcurrentRace(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "one", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"waf":"block","banMinutes":2}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			if err := e.Reload(); err != nil {
+				t.Errorf("reload failed: %v", err)
+				return
+			}
+		}
+	}()
+	for range 40 {
+		r := httptest.NewRequest("GET", "/?q=%3Cscript%3E", nil)
+		r.RemoteAddr = "192.0.2.5:100"
+		w := httptest.NewRecorder()
+		_ = allowedRequest(e, w, r, "lab", "one", "")
+	}
+	<-done
+}

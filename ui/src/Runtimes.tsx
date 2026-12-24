@@ -112,6 +112,7 @@ export function RuntimeEditor({
   path: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [openKey, setOpenKey] = useState(0);
   const save = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -129,6 +130,7 @@ export function RuntimeEditor({
       <button
         onClick={() => {
           save.reset();
+          setOpenKey((n) => n + 1);
           ref.current?.showModal();
         }}
       >
@@ -137,9 +139,13 @@ export function RuntimeEditor({
       <dialog
         ref={ref}
         aria-label="Choose runtime"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => ref.current?.querySelector("form")?.reset()}
       >
         <form
+          key={`${openKey}:${path}`}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget));
@@ -150,6 +156,7 @@ export function RuntimeEditor({
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => ref.current?.close()}
             >
               <X size={16} />

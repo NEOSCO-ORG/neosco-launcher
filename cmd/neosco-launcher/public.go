@@ -18,8 +18,14 @@ import (
 
 // Automatic allocation can overlap a custom range, including on fallback.
 func listenOutside(plan state.PortPlan, addr string) (net.Listener, error) {
+	network := "tcp4"
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+			network = "tcp6"
+		}
+	}
 	for range 32 {
-		l, err := net.Listen("tcp4", addr)
+		l, err := net.Listen(network, addr)
 		if err != nil {
 			return nil, err
 		}

@@ -90,6 +90,11 @@ func TestEngineValidationAndDSN(t *testing.T) {
 	}
 }
 
+func readOnlySafe(text string) bool {
+	tokens, _ := statementTokens(text, "sqlserver")
+	return len(tokens) > 0 && safeTokens(tokens)
+}
+
 func TestReadOnlyStatementGuard(t *testing.T) {
 	for _, statement := range []string{
 		"SELECT 'delete from example' AS label -- update example",
@@ -100,6 +105,12 @@ func TestReadOnlyStatementGuard(t *testing.T) {
 	} {
 		if !readOnlySafe(statement) {
 			t.Fatal("safe read-only statement rejected", statement)
+		}
+	}
+	for _, engine := range []string{"mysql", "mariadb", "sqlite"} {
+		tokens, _ := statementTokens("SELECT `delete` FROM `update`", engine)
+		if len(tokens) == 0 || !safeTokens(tokens) {
+			t.Fatalf("%s rejected backtick-quoted identifier: %v", engine, tokens)
 		}
 	}
 	for _, statement := range []string{

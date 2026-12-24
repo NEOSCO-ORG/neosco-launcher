@@ -2,10 +2,12 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { NetworkList } from "./NetworkList";
 import { api, ApiError, queries, type Session } from "./api";
+import { useLauncherRoute } from "./navigation";
 import { Feedback } from "./shared";
 
 type Enrollment = { image: string; seed: string };
 export function Security({ session }: { session: Session }) {
+  const remote = !!useLauncherRoute().launcher;
   const [pending, setPending] = useState<Enrollment>();
   const [codes, setCodes] = useState<string[]>();
   const action = pending ? "confirm" : session.totp ? "disable" : "start";
@@ -30,6 +32,12 @@ export function Security({ session }: { session: Session }) {
   return (
     <>
       <h1>Two-step sign-in</h1>
+      {remote && (
+        <p className="hint">
+          Two-step sign-in settings apply to your local hub account. The admin
+          IP allowlist below applies to the selected remote launcher.
+        </p>
+      )}
       {codes ? (
         <section>
           <h2>Save your recovery codes</h2>
@@ -223,9 +231,11 @@ function AdminAccess({ session }: { session: Session }) {
                     field instanceof HTMLTextAreaElement &&
                     view.data?.currentAddress
                   ) {
-                    field.value =
-                      field.value.trim() + "\n" + view.data.currentAddress;
-                    field.setCustomValidity("");
+                    const existing = field.value.trim();
+                    field.value = existing
+                      ? existing + "\n" + view.data.currentAddress
+                      : view.data.currentAddress;
+                    field.dispatchEvent(new Event("input", { bubbles: true }));
                     field.focus();
                     save.reset();
                   }

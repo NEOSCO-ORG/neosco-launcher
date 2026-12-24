@@ -8,8 +8,17 @@ import (
 	"syscall"
 )
 
+const (
+	createNewProcessGroup = 0x00000200
+	createNoWindow        = 0x08000000
+)
+
 func detachProcess(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000200}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewProcessGroup | createNoWindow}
+}
+
+func hideWindow(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 }
 
 func SpawnHelper(executable, planPath, logPath string) error {

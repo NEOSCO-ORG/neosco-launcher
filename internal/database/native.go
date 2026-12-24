@@ -144,7 +144,7 @@ func (t Target) empty(ctx context.Context) error {
 
 func nativeEnv(work string) []string {
 	env := []string{"HOME=" + work, "USERPROFILE=" + work, "PATH=" + os.Getenv("PATH")}
-	for _, key := range []string{"SystemRoot", "WINDIR", "TEMP", "TMP", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+	for _, key := range []string{"SystemRoot", "SystemDrive", "WINDIR", "ProgramData", "APPDATA", "LOCALAPPDATA", "PATHEXT", "ComSpec", "TEMP", "TMP", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if v, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+v)
 		}
@@ -385,6 +385,7 @@ func (t Target) native(ctx context.Context, stage string, restore bool, raw stri
 		return state.ErrInvalid
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	configureNativeCmd(cmd)
 	cmd.Env, cmd.Stdin, cmd.Stdout = env, stdin, stdout
 	if err = cmd.Run(); err != nil {
 		if ctx.Err() != nil {

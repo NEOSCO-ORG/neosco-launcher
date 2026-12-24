@@ -117,6 +117,21 @@ pub struct Prepared {
     pub desktop_update_note: String,
 }
 
+fn format_cli_arg(value: &Path) -> String {
+    let text = value.to_string_lossy();
+    if cfg!(windows) {
+        if text.contains([' ', '\t', '"']) {
+            format!("\"{}\"", text.replace('"', "\\\""))
+        } else {
+            text.into_owned()
+        }
+    } else if text.contains([' ', '\t', '\'', '"', '\\', '$', '`', '&', ';', '(', ')']) {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    } else {
+        text.into_owned()
+    }
+}
+
 impl Prepared {
     fn base(paths: &EnginePaths, service_supported: bool) -> Self {
         let logs_dir = paths
@@ -126,8 +141,8 @@ impl Prepared {
             .unwrap_or_default();
         let command = format!(
             "{} service install --data-dir {}",
-            paths.engine_binary.display(),
-            paths.data_dir.display()
+            format_cli_arg(&paths.engine_binary),
+            format_cli_arg(&paths.data_dir)
         );
         Self {
             phase: DesktopPhase::Failed,
@@ -937,16 +952,33 @@ fn wait_service_ready(
 
 /// Stop the user-mode engine without stopping applications, install the single
 /// native host service, and wait for the service engine to re-adopt survivors.
+pub struct ServiceInstallError {
+    pub message: String,
+    pub recovery: Option<Box<PreparedOutcome>>,
+}
+
 pub fn install_service(
     host: &mut dyn Host,
     paths: &EnginePaths,
     discovery: Option<&Discovery>,
     expected_version: &str,
 ) -> Result<PreparedOutcome, String> {
+    install_service_with_recovery(host, paths, discovery, expected_version)
+        .map_err(|err| err.message)
+}
+
+pub fn install_service_with_recovery(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    discovery: Option<&Discovery>,
+    expected_version: &str,
+) -> Result<PreparedOutcome, ServiceInstallError> {
     if !host.system_service_supported() {
-        return Err(
-            "Native host service installation is not supported on this operating system.".into(),
-        );
+        return Err(ServiceInstallError {
+            message: "Native host service installation is not supported on this operating system."
+                .into(),
+            recovery: None,
+        });
     }
     if let Some(discovery) = discovery {
         if discovery
@@ -955,33 +987,48 @@ pub fn install_service(
             .map(|value| !value.is_empty())
             .unwrap_or(false)
         {
-            return Err("The launcher is already running as a host service.".into());
+            return Err(ServiceInstallError {
+                message: "The launcher is already running as a host service.".into(),
+                recovery: None,
+            });
         }
         if let Err(err) = host.stop_engine(discovery) {
             if host.readyz(discovery).is_ok() {
-                return Err(format!(
-                    "Could not stop the user-mode engine before service installation: {err}"
-                ));
+                return Err(ServiceInstallError {
+                    message: format!(
+                        "Could not stop the user-mode engine before service installation: {err}"
+                    ),
+                    recovery: None,
+                });
             }
         } else if let Err(err) =
             host.wait_unavailable(&paths.runtime_path, discovery, paths.timeouts.shutdown)
         {
-            return Err(format!(
-                "Could not stop the user-mode engine before service installation: {err}"
-            ));
+            return Err(ServiceInstallError {
+                message: format!(
+                    "Could not stop the user-mode engine before service installation: {err}"
+                ),
+                recovery: None,
+            });
         }
     }
     if let Err(err) = host.install_service(&paths.engine_binary, &paths.data_dir) {
-        let _ = prepare_engine(host, paths);
-        return Err(format!("Could not install the host service: {err}"));
+        let recovery = prepare_engine(host, paths);
+        return Err(ServiceInstallError {
+            message: format!("Could not install the host service: {err}"),
+            recovery: Some(Box::new(recovery)),
+        });
     }
     match wait_service_ready(host, paths, expected_version) {
         Ok(outcome) => Ok(outcome),
         Err(err) => {
-            let _ = prepare_engine(host, paths);
-            Err(format!(
-                "The host service was installed but did not become ready: {err}"
-            ))
+            let recovery = prepare_engine(host, paths);
+            Err(ServiceInstallError {
+                message: format!(
+                    "The host service was installed but did not become ready: {err}"
+                ),
+                recovery: Some(Box::new(recovery)),
+            })
         }
     }
 }

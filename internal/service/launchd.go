@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var (
@@ -216,6 +217,28 @@ func Start() error {
 	return launchdRun("kickstart", "system/"+LaunchdLabel)
 }
 
+func launchdNotRunning(out []byte) bool {
+	detail := strings.ToLower(string(out))
+	return strings.Contains(detail, "not loaded") ||
+		strings.Contains(detail, "no such process") ||
+		strings.Contains(detail, "could not find") ||
+		strings.Contains(detail, "not running")
+}
+
+func waitLaunchdStopped(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		out, err := launchdExec("launchctl", "print", "system/"+LaunchdLabel)
+		if err != nil || !strings.Contains(string(out), "state = running") {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
 func Stop() error {
 	if err := launchdRequireRoot(); err != nil {
 		return err
@@ -225,7 +248,31 @@ func Stop() error {
 	} else if err != nil {
 		return err
 	}
-	return launchdRun("kill", "SIGTERM", "system/"+LaunchdLabel)
+	if out, err := launchdExec("launchctl", "kill", "SIGTERM", "system/"+LaunchdLabel); err != nil {
+		if launchdNotRunning(out) {
+			return nil
+		}
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("launchctl kill SIGTERM system/%s: %w: %s", LaunchdLabel, err, detail)
+		}
+		return fmt.Errorf("launchctl kill SIGTERM system/%s: %w", LaunchdLabel, err)
+	}
+	if waitLaunchdStopped(15 * time.Second) {
+		return nil
+	}
+	// Escalate only after the graceful window expires.
+	if out, err := launchdExec("launchctl", "kill", "SIGKILL", "system/"+LaunchdLabel); err != nil && !launchdNotRunning(out) {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("launchctl kill SIGKILL system/%s: %w: %s", LaunchdLabel, err, detail)
+		}
+		return fmt.Errorf("launchctl kill SIGKILL system/%s: %w", LaunchdLabel, err)
+	}
+	if !waitLaunchdStopped(5 * time.Second) {
+		return errors.New("timed out waiting for launchd service to stop")
+	}
+	return nil
 }
 
 func Restart() error {
@@ -237,7 +284,10 @@ func Restart() error {
 	} else if err != nil {
 		return err
 	}
-	return launchdRun("kickstart", "-k", "system/"+LaunchdLabel)
+	if err := Stop(); err != nil {
+		return launchdRun("kickstart", "-k", "system/"+LaunchdLabel)
+	}
+	return launchdRun("kickstart", "system/"+LaunchdLabel)
 }
 
 func PlatformManager() string { return "launchd" }

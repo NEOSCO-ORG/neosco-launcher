@@ -100,6 +100,7 @@ func ValidateURL(raw string) (*url.URL, error) {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
 		return nil, ErrURL
 	}
+	u.Host = strings.ToLower(u.Host)
 	return u, nil
 }
 

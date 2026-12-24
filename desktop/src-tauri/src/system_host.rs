@@ -445,7 +445,7 @@ impl Host for SystemHost {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0000_0200);
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         }
         let child = command
             .spawn()
@@ -465,8 +465,12 @@ impl Host for SystemHost {
         }
         if !output.status.success() {
             let lower = text.to_ascii_lowercase();
-            if cfg!(target_os = "macos")
-                && (lower.contains("user canceled") || lower.contains("(-128)"))
+            if (cfg!(target_os = "macos")
+                && (lower.contains("user canceled") || lower.contains("(-128)")))
+                || (cfg!(windows)
+                    && (lower.contains("canceled by the user")
+                        || lower.contains("cancelled by the user")
+                        || lower.contains("1223")))
             {
                 return Err("Administrator authorization was cancelled.".into());
             }
@@ -483,6 +487,11 @@ impl Host for SystemHost {
         tail_file(path, max_bytes)
     }
 }
+
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct CommandOutput {
     status: std::process::ExitStatus,
@@ -526,11 +535,8 @@ fn launchd_command(action: ServiceAction, pid: Option<u32>) -> Result<String, St
         (ServiceAction::Upgrade | ServiceAction::Restart, Some(1..)) => "restart",
         _ => return Err("The Mac service changed. Check again.".into()),
     };
-    let command = format!(
-        "set -- {verb} {}\n{}",
-        pid.unwrap_or_default(),
-        include_str!("launchd_control.sh")
-    );
+    let script = include_str!("launchd_control.sh").replace("\r\n", "\n");
+    let command = format!("set -- {verb} {}\n{script}", pid.unwrap_or_default());
     Ok(format!(
         "do shell script {} with administrator privileges",
         apple_script_string(&command).replace('\n', "\\n")
@@ -557,6 +563,31 @@ fn matches_launchd_job(json: &[u8], paths: &EnginePaths) -> Result<bool, String>
     Ok(true)
 }
 
+#[cfg(any(windows, test))]
+fn ps_quote(value: &str) -> Result<String, String> {
+    if value.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err("path contains control characters".into());
+    }
+    Ok(format!("'{}'", value.replace('\'', "''")))
+}
+
+#[cfg(any(windows, test))]
+fn windows_elevated_install_script(engine: &Path, data_dir: &Path) -> Result<String, String> {
+    let engine = engine
+        .to_str()
+        .ok_or_else(|| "engine path is not valid UTF-8".to_string())?;
+    let data_dir = data_dir
+        .to_str()
+        .ok_or_else(|| "data directory path is not valid UTF-8".to_string())?;
+    // Escape double quotes inside Windows command-line arguments.
+    let arg_data = format!("\"{}\"", data_dir.replace('"', "\\\""));
+    Ok(format!(
+        "$p = Start-Process -FilePath {} -ArgumentList @('service','install','--data-dir',{}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
+        ps_quote(engine)?,
+        ps_quote(&arg_data)?
+    ))
+}
+
 fn service_install_output(engine: &Path, data_dir: &Path) -> Result<CommandOutput, String> {
     #[cfg(target_os = "macos")]
     {
@@ -567,7 +598,23 @@ fn service_install_output(engine: &Path, data_dir: &Path) -> Result<CommandOutpu
             Duration::from_secs(180),
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let script = windows_elevated_install_script(engine, data_dir)?;
+        return run_command(
+            Path::new("powershell.exe"),
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script.as_str(),
+            ],
+            Duration::from_secs(180),
+        );
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let data = data_dir.to_string_lossy().to_string();
         run_command(
@@ -588,7 +635,13 @@ fn shell_quote(value: &str) -> Result<String, String> {
 
 #[cfg(any(target_os = "macos", test))]
 fn apple_script_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\r', "\\r")
+    )
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -610,36 +663,92 @@ fn macos_privileged_install_command(engine: &Path, data_dir: &Path) -> Result<St
     ))
 }
 
+fn drain_pipe(mut reader: impl std::io::Read) -> Vec<u8> {
+    const MAX_CAPTURE: usize = 1024 * 1024;
+    let mut output = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if output.len() < MAX_CAPTURE {
+                    let take = n.min(MAX_CAPTURE - output.len());
+                    output.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    output
+}
+
 fn run_command(program: &Path, args: &[&str], timeout: Duration) -> Result<CommandOutput, String> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .spawn()
         .map_err(|err| format!("cannot execute {}: {err}", program.display()))?;
+    // Drain stdout and stderr concurrently while polling child exit so large
+    // outputs cannot fill the OS pipe buffer and deadlock try_wait().
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|pipe| thread::spawn(move || drain_pipe(pipe)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|pipe| thread::spawn(move || drain_pipe(pipe)));
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err("command timed out".into());
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-            Err(err) => return Err(format!("cannot wait for command: {err}")),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                return Err(format!("cannot wait for command: {err}"));
+            }
         }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|err| format!("cannot read command output: {err}"))?;
+    };
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     Ok(CommandOutput {
-        status: output.status,
-        stdout: output.stdout,
-        stderr: output.stderr,
+        status,
+        stdout,
+        stderr,
     })
 }
 
@@ -764,57 +873,85 @@ mod tests {
                 .is_err()
         );
     }
-}
 
-#[cfg(test)]
-#[test]
-fn match_launchd_installation_before_controlling_it() {
-    let paths = EnginePaths::new("/data".into(), "/App/engine".into(), "8080".into());
-    assert!(
-        matches_launchd_job(br#"["/App/engine","serve","--data-dir","/data"]"#, &paths).unwrap()
-    );
-    assert!(
-        !matches_launchd_job(br#"["/App/engine","serve","--data-dir","/other"]"#, &paths).unwrap()
-    );
-    assert!(
-        matches_launchd_job(br#"["/elsewhere","serve","--data-dir","/data"]"#, &paths).is_err()
-    );
-    assert!(matches_launchd_job(b"invalid", &paths).is_err());
-}
-
-#[test]
-fn launchd_status_requires_a_known_registration_and_consistent_job_state() {
-    let job = |fields: &str| {
-        format!("system/com.neosco.launcher = {{\n\tpath = /Library/LaunchDaemons/com.neosco.launcher.plist\n{fields}\n\t\tstate = active\n}}")
-    };
-    assert_eq!(
-        parse_launchd_status(job("\tstate = running\n\tpid = 1234").as_bytes()).unwrap(),
-        Some(1234)
-    );
-    assert_eq!(
-        parse_launchd_status(job("\tstate = not running").as_bytes()).unwrap(),
-        None
-    );
-    for fields in [
-        "",
-        "\tstate = running",
-        "\tstate = running\n\tpid = 0",
-        "\tstate = waiting\n\tpid = 4",
-        "\tstate = spawning",
-    ] {
-        assert!(parse_launchd_status(job(fields).as_bytes()).is_err());
+    #[test]
+    fn windows_elevated_install_quotes_spaces_and_rejects_control_chars() {
+        let script = windows_elevated_install_script(
+            Path::new(r"C:\Users\Alex\AppData\Local\Programs\Neosco Launcher\neosco-launcher.exe"),
+            Path::new(r"C:\Users\Alex\AppData\Roaming\neosco-launcher\v1"),
+        )
+        .unwrap();
+        assert!(script.contains("-Verb RunAs"));
+        assert!(script.contains("-WindowStyle Hidden"));
+        assert!(script.contains("Neosco Launcher"));
+        assert!(
+            windows_elevated_install_script(Path::new("a\nb"), Path::new("C:\\data")).is_err()
+        );
     }
-    assert!(parse_launchd_status(b"\tstate = not running").is_err());
-}
 
-#[test]
-fn administrator_command_only_targets_the_reviewed_job_and_process() {
-    assert!(launchd_command(ServiceAction::Start, Some(123)).is_err());
-    assert!(launchd_command(ServiceAction::Restart, None).is_err());
-    assert!(launchd_command(ServiceAction::Stop, Some(0)).is_err());
-    let command = launchd_command(ServiceAction::Upgrade, Some(123)).unwrap();
-    assert!(command.contains("set -- restart 123"));
-    assert!(command.contains("system/com.neosco.launcher"));
-    assert!(command.contains("kill SIGTERM"));
-    assert!(!command.contains("kickstart -k"));
+    #[test]
+    fn match_launchd_installation_before_controlling_it() {
+        let paths = EnginePaths::new("/data".into(), "/App/engine".into(), "8080".into());
+        assert!(
+            matches_launchd_job(br#"["/App/engine","serve","--data-dir","/data"]"#, &paths)
+                .unwrap()
+        );
+        assert!(
+            !matches_launchd_job(br#"["/App/engine","serve","--data-dir","/other"]"#, &paths)
+                .unwrap()
+        );
+        assert!(
+            matches_launchd_job(br#"["/elsewhere","serve","--data-dir","/data"]"#, &paths).is_err()
+        );
+        assert!(matches_launchd_job(b"invalid", &paths).is_err());
+    }
+
+    #[test]
+    fn launchd_status_requires_a_known_registration_and_consistent_job_state() {
+        let job = |fields: &str| {
+            format!("system/com.neosco.launcher = {{\n\tpath = /Library/LaunchDaemons/com.neosco.launcher.plist\n{fields}\n\t\tstate = active\n}}")
+        };
+        assert_eq!(
+            parse_launchd_status(job("\tstate = running\n\tpid = 1234").as_bytes()).unwrap(),
+            Some(1234)
+        );
+        assert_eq!(
+            parse_launchd_status(job("\tstate = not running").as_bytes()).unwrap(),
+            None
+        );
+        for fields in [
+            "",
+            "\tstate = running",
+            "\tstate = running\n\tpid = 0",
+            "\tstate = waiting\n\tpid = 4",
+            "\tstate = spawning",
+        ] {
+            assert!(parse_launchd_status(job(fields).as_bytes()).is_err());
+        }
+        assert!(parse_launchd_status(b"\tstate = not running").is_err());
+    }
+
+    #[test]
+    fn administrator_command_only_targets_the_reviewed_job_and_process() {
+        assert!(launchd_command(ServiceAction::Start, Some(123)).is_err());
+        assert!(launchd_command(ServiceAction::Restart, None).is_err());
+        assert!(launchd_command(ServiceAction::Stop, Some(0)).is_err());
+        let command = launchd_command(ServiceAction::Upgrade, Some(123)).unwrap();
+        assert!(command.contains("set -- restart 123"));
+        assert!(command.contains("system/com.neosco.launcher"));
+        assert!(command.contains("kill SIGTERM"));
+        assert!(!command.contains("kickstart -k"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_drains_large_stdout_and_stderr_without_deadlock() {
+        // Emit >128 KiB on both stdout and stderr to exceed OS pipe buffers.
+        let script = "i=0; line='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; while [ $i -lt 2500 ]; do printf '%s\\n' \"$line\"; printf '%s\\n' \"$line\" >&2; i=$((i+1)); done";
+        let output = run_command(Path::new("/bin/sh"), &["-c", script], Duration::from_secs(10))
+            .expect("run_command should drain both pipes without deadlocking");
+        assert!(output.status.success());
+        assert!(output.stdout.len() >= 128 * 1024);
+        assert!(output.stderr.len() >= 128 * 1024);
+    }
 }

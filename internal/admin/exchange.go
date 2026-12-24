@@ -26,20 +26,26 @@ func (s *Server) WithLocalToken(token string) *Server {
 }
 
 func (s *Server) loginLink(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now()
+	s.mu.Lock()
 	limiter := s.attempts[":local"]
 	if limiter == nil {
 		limiter = new(attempts)
 		s.attempts[":local"] = limiter
 	}
-	if limiter.blocked(w, now) {
+	blockedCopy := *limiter
+	blocked := now.Before(blockedCopy.blockedUntil)
+	localToken := s.localToken
+	s.mu.Unlock()
+	if blocked {
+		blockedCopy.blocked(w, now)
 		return
 	}
 	provided := r.Header.Get("X-Neosco-Local-Token")
-	if s.localToken == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(s.localToken)) != 1 {
+	if localToken == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(localToken)) != 1 {
+		s.mu.Lock()
 		limiter.reject(now)
+		s.mu.Unlock()
 		s.db.RecordOutcome("anonymous", "login-link.rejected", "launcher", state.OutcomeFailure)
 		fail(w, 401, "credential", "Use the local launcher credential.")
 		return
@@ -57,20 +63,24 @@ func (s *Server) loginLink(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "setup", "Complete launcher setup first.")
 		return
 	}
+	token := rand.Text() + rand.Text()
+	until := now.Add(loginLinkLifetime)
+	s.mu.Lock()
 	for id, link := range s.links {
 		if !now.Before(link.until) {
 			delete(s.links, id)
 		}
 	}
 	if len(s.links) >= 64 {
+		s.mu.Unlock()
 		fail(w, 429, "busy", "Too many pending sign-in links. Try again shortly.")
 		return
 	}
-	token := rand.Text() + rand.Text()
-	until := now.Add(loginLinkLifetime)
 	s.links[token] = loginLink{user: account.Username, until: until}
 	limiter.failures = 0
-	link := "http://" + s.addr + Base + "login?token=" + url.QueryEscape(token)
+	addr := s.addr
+	s.mu.Unlock()
+	link := "http://" + addr + Base + "login?token=" + url.QueryEscape(token)
 	respond(w, 200, map[string]any{"url": link, "expires": until.Unix()})
 }
 

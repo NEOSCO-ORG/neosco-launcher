@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/database"
@@ -74,7 +76,9 @@ func (s *Server) backups(w http.ResponseWriter, r *http.Request, v session) {
 		span := s.observe("database.backup", env, "")
 		item, err = t.Backup(ctx, req.Password)
 		if err == nil {
-			err = s.db.SaveSnapshot(v.user, env, key, item)
+			if err = s.db.SaveSnapshot(v.user, env, key, item); err != nil && item.ID != "" {
+				_ = os.RemoveAll(filepath.Join(filepath.Dir(t.Path), "backups", item.ID))
+			}
 		}
 		span.End(0, err != nil)
 		s.reportBackup(env, key, false, err != nil)

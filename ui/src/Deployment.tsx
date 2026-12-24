@@ -402,6 +402,9 @@ export function Deployment({
       <dialog
         ref={dialog}
         aria-label={action}
+        onCancel={(e) => {
+          if (deploy.isPending || inspect.isPending) e.preventDefault();
+        }}
         onClose={() => {
           toggle(false);
           dialog.current?.querySelector("form")?.reset();
@@ -418,6 +421,7 @@ export function Deployment({
             <button
               type="button"
               aria-label="Close"
+              disabled={deploy.isPending || inspect.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />
@@ -596,10 +600,18 @@ export function Deployment({
                         />
                       </label>
                       {compatibility ? (
-                        <p>
-                          Supported versions · {compatibility.minimumSchema} to{" "}
-                          {compatibility.maximumSchema}
-                        </p>
+                        compatibility.minimumSchema ||
+                        compatibility.maximumSchema ? (
+                          <p>
+                            Supported versions ·{" "}
+                            {compatibility.minimumSchema &&
+                            compatibility.maximumSchema
+                              ? `${compatibility.minimumSchema} to ${compatibility.maximumSchema}`
+                              : compatibility.minimumSchema
+                                ? `${compatibility.minimumSchema} or newer`
+                                : `up to ${compatibility.maximumSchema}`}
+                          </p>
+                        ) : null
                       ) : (
                         <p>Leave blank for standalone releases.</p>
                       )}
@@ -684,7 +696,9 @@ export function Deployment({
               : rollback
                 ? "Confirm rollback"
                 : processRelease
-                  ? "Deploy process to " + existing
+                  ? existing
+                    ? "Deploy process to " + existing
+                    : "Deploy process"
                   : target
                     ? "Replace site " + name(target)
                     : "Deploy site"}

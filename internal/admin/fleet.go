@@ -482,11 +482,23 @@ func (s *Server) fleetProxy(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 422, "settings", fleet.StatusErrorMessage(err))
 		return
 	}
+	if sp.CAPEM != "" {
+		defer client.HTTP.CloseIdleConnections()
+	}
+	proxyCtx, cancelProxy := context.WithCancel(r.Context())
+	defer cancelProxy()
+	go func() {
+		select {
+		case <-s.shutdown:
+			cancelProxy()
+		case <-proxyCtx.Done():
+		}
+	}()
 	var body io.Reader
 	if r.Method == "POST" {
 		body = r.Body
 	}
-	req, err := client.Request(r.Context(), r.Method, path, body)
+	req, err := client.Request(proxyCtx, r.Method, path, body)
 	if err != nil {
 		fail(w, 400, "path", "Choose a management API path to relay.")
 		return
@@ -509,6 +521,7 @@ func (s *Server) fleetProxy(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		_ = s.db.RecordOutcome(v.user, "fleet.proxy", key, state.OutcomeFailure)
 		fail(w, 502, "redirect", "Linked launcher redirects are disabled.")
 		return
@@ -806,24 +819,30 @@ func (s *Server) fleetChecks(ctx context.Context, actor string) []diagnostic {
 	if err != nil {
 		return []diagnostic{inventoryFailure("Linked launchers")}
 	}
-	var checks []diagnostic
-	for _, sp := range spokes {
-		name := "Linked launcher · " + sp.Name
-		_, credential, err := s.db.FleetSpoke(sp.Key)
-		if err != nil {
-			checks = append(checks, check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist."))
-			continue
-		}
-		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		status := s.fleetSpokeStatus(callCtx, actor, sp, credential)
-		cancel()
-		if status.Online && status.Status != nil {
-			ok := status.Status.Health == "ready"
-			detail := fmt.Sprintf("Online · version %s · %d applications · %d environments.", status.Status.Version, status.Status.Applications, status.Status.Environments)
-			checks = append(checks, check(name, ok, detail, "Inspect the linked launcher status and health before retrying."))
-		} else {
-			checks = append(checks, check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist."))
-		}
+	checks := make([]diagnostic, len(spokes))
+	var wg sync.WaitGroup
+	for i, sp := range spokes {
+		wg.Add(1)
+		go func(idx int, sp state.FleetSpoke) {
+			defer wg.Done()
+			name := "Linked launcher · " + sp.Name
+			_, credential, err := s.db.FleetSpoke(sp.Key)
+			if err != nil {
+				checks[idx] = check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist.")
+				return
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			status := s.fleetSpokeStatus(callCtx, actor, sp, credential)
+			cancel()
+			if status.Online && status.Status != nil {
+				ok := status.Status.Health == "ready"
+				detail := fmt.Sprintf("Online · version %s · %d applications · %d environments.", status.Status.Version, status.Status.Applications, status.Status.Environments)
+				checks[idx] = check(name, ok, detail, "Inspect the linked launcher status and health before retrying.")
+			} else {
+				checks[idx] = check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist.")
+			}
+		}(i, sp)
 	}
+	wg.Wait()
 	return checks
 }

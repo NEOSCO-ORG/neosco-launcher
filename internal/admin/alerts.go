@@ -94,7 +94,7 @@ func (s *Server) RunAlerts(ctx context.Context) {
 	go func() { defer close(polling); s.telegramReceiver.Run(ctx, s.db, s.transport) }()
 	defer func() { <-polling }()
 	done := make(chan struct{})
-	go func() { defer close(done); alerts.Run(ctx, s.db, nil) }()
+	go func() { defer close(done); alerts.Run(ctx, s.db, s.transport) }()
 	defer func() { <-done }()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -110,6 +110,9 @@ func (s *Server) RunAlerts(ctx context.Context) {
 func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 	if d, err := disk.Usage(s.db.DataDir()); err == nil {
 		s.db.Report(state.Incident{Reason: "Low disk space", Critical: true}, d.Free < 256<<20, now)
+	}
+	if s.host == nil {
+		return
 	}
 	if status := s.host.TLS.Status(); status != nil {
 		s.db.Report(state.Incident{Reason: "Certificate expiry or reload failure", Critical: true}, status.Expiring || status.ReloadFailed, now)

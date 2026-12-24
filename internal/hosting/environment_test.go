@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
@@ -145,5 +146,39 @@ func TestReloadPendingOnly(t *testing.T) {
 	}
 	if h.Paused("lab") || readApp(t, db, "lab", "changed").Active.Path != next.Path || readApp(t, db, "lab", "held").Active.Path != old.Path {
 		t.Fatal("unexpected bulk state")
+	}
+}
+
+func TestDeleteEnvironmentClearsPausedAndWindows(t *testing.T) {
+	dir := t.TempDir()
+	db, err := state.Open(filepath.Join(dir, "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "temp", "Temp"); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(db, filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.ControlEnvironment(t.Context(), "owner", "temp", "stop", true); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Paused("temp") {
+		t.Fatal("expected environment to be paused")
+	}
+	if err = h.Schedule("owner", "temp", []string{""}, time.Now().Add(time.Hour).Unix(), time.Now().Add(2*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.DeleteEnvironment("owner", "temp", true); err != nil {
+		t.Fatal(err)
+	}
+	if h.Paused("temp") {
+		t.Fatal("DeleteEnvironment left stale paused entry")
+	}
+	if remaining := len(h.Windows("temp")); remaining != 0 {
+		t.Fatalf("DeleteEnvironment left %d stale maintenance windows", remaining)
 	}
 }

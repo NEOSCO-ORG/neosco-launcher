@@ -205,8 +205,12 @@ func (e *Engine) loadCountries() {
 	e.countries.current.Store(table)
 }
 func (e *Engine) ReloadCountries(actor string) error {
-	e.edit.Lock()
-	defer e.edit.Unlock()
+	e.countryRefresh.Lock()
+	defer e.countryRefresh.Unlock()
+	return e.reloadCountriesLocked(actor)
+}
+
+func (e *Engine) reloadCountriesLocked(actor string) error {
 	if err := e.db.Record(actor, "traffic.country-reload", "launcher"); err != nil {
 		return err
 	}

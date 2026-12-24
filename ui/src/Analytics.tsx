@@ -41,7 +41,7 @@ function Timeline({ report }: { report: Report }) {
         className="traffic-bars"
       >
         {[0, 60, 119].map((y) => (
-          <line key={y} x1="0" x2="600" y1={y} y2={y} stroke="#dfe5ef" />
+          <line key={y} x1="0" x2="600" y1={y} y2={y} stroke="var(--line)" />
         ))}
         {report.minutes.map((row, i) => {
           const scale = 114 / high;

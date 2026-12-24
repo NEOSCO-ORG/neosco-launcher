@@ -62,7 +62,7 @@ func RelayPath(path string) (rest string, allowed, chain bool) {
 		return "", false, false
 	}
 	rest = strings.TrimPrefix(path, fleet.API)
-	if rest == "" || strings.Contains(rest, "..") || strings.ContainsAny(rest, "\\\x00\r\n") {
+	if rest == "" || strings.HasPrefix(rest, "/") || strings.Contains(rest, "//") || strings.Contains(rest, "..") || strings.ContainsAny(rest, "\\\x00\r\n") {
 		return rest, false, false
 	}
 	if rest == "fleet" || strings.HasPrefix(rest, "fleet/") {
@@ -95,6 +95,35 @@ func (s *Server) relayIdentity(link state.FleetLink, actor string) (state.Identi
 	return state.Identity{Username: username, Roles: roles}, nil
 }
 
+const maxRelayAttemptKeys = 512
+
+func (s *Server) relayLimiterLocked(host string, now time.Time) *attempts {
+	key := "relay:" + host
+	if limiter := s.attempts[key]; limiter != nil {
+		return limiter
+	}
+	relayCount := 0
+	for k, v := range s.attempts {
+		if !strings.HasPrefix(k, "relay:") {
+			continue
+		}
+		if v.failures == 0 && !now.Before(v.blockedUntil) {
+			delete(s.attempts, k)
+			continue
+		}
+		relayCount++
+	}
+	if relayCount >= maxRelayAttemptKeys {
+		key = "relay:overflow"
+		if limiter := s.attempts[key]; limiter != nil {
+			return limiter
+		}
+	}
+	limiter := new(attempts)
+	s.attempts[key] = limiter
+	return limiter
+}
+
 // RelayHandler is the dedicated authenticated relay surface for linked nodes.
 // It serves the regular management API as a relay identity and records every
 // action with both a recognizable actor and the originating hub address.
@@ -106,21 +135,14 @@ func (s *Server) RelayHandler() http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		host := remoteHost(r)
-		blocked := false
 		now := time.Now()
 		s.mu.Lock()
-		key := "relay:" + host
-		limiter := s.attempts[key]
-		if limiter == nil {
-			limiter = new(attempts)
-			s.attempts[key] = limiter
-		}
-		blocked = now.Before(limiter.blockedUntil)
+		limiter := s.relayLimiterLocked(host, now)
+		blockedCopy := *limiter
+		blocked := now.Before(blockedCopy.blockedUntil)
 		s.mu.Unlock()
 		if blocked {
-			s.mu.Lock()
-			limiter.blocked(w, now)
-			s.mu.Unlock()
+			blockedCopy.blocked(w, now)
 			return
 		}
 		token := r.Header.Get(fleet.HeaderKey)

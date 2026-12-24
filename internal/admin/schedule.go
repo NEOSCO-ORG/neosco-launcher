@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/database"
@@ -123,10 +125,14 @@ func (s *Server) runScheduledBackup(ctx context.Context, now time.Time, env, key
 		defer cancel()
 		target := database.Target{Profile: d, Path: s.db.DatabasePath(env, key), Password: password}
 		item, err := target.ScheduledBackup(job, p)
-		if err == nil && s.db.SaveSnapshot("scheduler", env, key, item) == nil {
-			outcome = "success"
-			if target.Prune(s.db, env, p.Keep) != nil {
-				outcome = "prune failed"
+		if err == nil {
+			if saveErr := s.db.SaveSnapshot("scheduler", env, key, item); saveErr == nil {
+				outcome = "success"
+				if target.Prune(s.db, env, p.Keep) != nil {
+					outcome = "prune failed"
+				}
+			} else if item.ID != "" {
+				_ = os.RemoveAll(filepath.Join(filepath.Dir(target.Path), "backups", item.ID))
 			}
 		}
 	}

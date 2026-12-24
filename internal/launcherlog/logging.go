@@ -90,12 +90,34 @@ func openRotating(path string, max int64, keep int) (*rotatingWriter, error) {
 func (w *rotatingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.file == nil {
+	if w.closed {
 		return 0, os.ErrClosed
+	}
+	if w.file == nil {
+		f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			return 0, err
+		}
+		if info, statErr := f.Stat(); statErr == nil {
+			w.size = info.Size()
+		}
+		w.file = f
 	}
 	if w.max > 0 && w.size > 0 && w.size+int64(len(p)) > w.max {
 		if err := w.rotate(); err != nil {
-			return 0, err
+			// Reopen the active log so subsequent writes continue even if a
+			// transient file lock (e.g., Windows reader/AV) prevented rotation.
+			if w.file == nil {
+				if f, openErr := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); openErr == nil {
+					w.file = f
+					if info, statErr := f.Stat(); statErr == nil {
+						w.size = info.Size()
+					}
+				}
+			}
+			if w.file == nil {
+				return 0, err
+			}
 		}
 	}
 	n, err := w.file.Write(p)
@@ -104,8 +126,12 @@ func (w *rotatingWriter) Write(p []byte) (int, error) {
 }
 
 func (w *rotatingWriter) rotate() error {
-	if err := w.file.Close(); err != nil {
-		return err
+	if w.file != nil {
+		err := w.file.Close()
+		w.file = nil
+		if err != nil {
+			return err
+		}
 	}
 	for i := w.keep; i >= 1; i-- {
 		from := w.path
@@ -136,11 +162,32 @@ func (w *rotatingWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	return errors.Join(w.file.Sync(), w.file.Close())
+	if w.file == nil {
+		return nil
+	}
+	f := w.file
+	w.file = nil
+	return errors.Join(f.Sync(), f.Close())
 }
 
-// Open writes structured JSON lines to stderr and a rotating file. The close
-// callback releases the log file without replacing the default logger.
+// resilientMultiWriter writes to primary first and mirrors best-effort to
+// secondary so an invalid stderr handle (e.g., Windows Session 0 service or
+// closed pipe) never suppresses launcher.log output.
+type resilientMultiWriter struct {
+	primary   io.Writer
+	secondary io.Writer
+}
+
+func (m resilientMultiWriter) Write(p []byte) (int, error) {
+	n, err := m.primary.Write(p)
+	if m.secondary != nil {
+		_, _ = m.secondary.Write(p)
+	}
+	return n, err
+}
+
+// Open writes structured JSON lines to a rotating file and best-effort stderr.
+// The close callback releases the log file without replacing the default logger.
 func Open(dir, level string) (func() error, error) {
 	if err := SetLevel(level); err != nil {
 		return nil, err
@@ -149,7 +196,7 @@ func Open(dir, level string) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	handler := slog.NewJSONHandler(io.MultiWriter(os.Stderr, writer), &slog.HandlerOptions{Level: levelVar})
+	handler := slog.NewJSONHandler(resilientMultiWriter{primary: writer, secondary: os.Stderr}, &slog.HandlerOptions{Level: levelVar})
 	slog.SetDefault(slog.New(handler))
 	return writer.Close, nil
 }

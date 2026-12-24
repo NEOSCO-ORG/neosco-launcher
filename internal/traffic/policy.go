@@ -350,13 +350,17 @@ func (e *Engine) Reload() error {
 	if err = e.Pages.load(e.db); err != nil {
 		return err
 	}
+	loaded, err := e.fetchBans(time.Now())
+	if err != nil {
+		return err
+	}
 	e.bans.write.Lock()
 	e.bans.mu.Lock()
-	e.bans.entries = map[banKey]state.Ban{}
+	e.bans.entries = loaded
 	e.bans.attempts = map[banKey]strikes{}
 	e.bans.mu.Unlock()
 	e.bans.write.Unlock()
-	return e.loadBans(time.Now())
+	return nil
 }
 
 func (e *Engine) lookup(env, app string) *policy {

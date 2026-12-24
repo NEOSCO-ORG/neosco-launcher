@@ -23,14 +23,26 @@ type bans struct {
 	attempts map[banKey]strikes
 }
 
-func (e *Engine) loadBans(now time.Time) error {
+func (e *Engine) fetchBans(now time.Time) (map[banKey]state.Ban, error) {
 	list, err := e.db.RecentBans(now.Add(-24 * time.Hour).Unix())
+	if err != nil {
+		return nil, err
+	}
+	entries := make(map[banKey]state.Ban, len(list))
+	for _, b := range list {
+		entries[banKey{b.Environment, b.App, b.Address}] = b
+	}
+	return entries, nil
+}
+
+func (e *Engine) loadBans(now time.Time) error {
+	entries, err := e.fetchBans(now)
 	if err != nil {
 		return err
 	}
-	for _, b := range list {
-		e.bans.entries[banKey{b.Environment, b.App, b.Address}] = b
-	}
+	e.bans.mu.Lock()
+	e.bans.entries = entries
+	e.bans.mu.Unlock()
 	return nil
 }
 

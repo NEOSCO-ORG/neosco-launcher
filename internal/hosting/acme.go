@@ -66,7 +66,7 @@ func AutomaticCertificate(dir, names, directory, email, accept string) (*Certifi
 			return nil, errACME
 		}
 	}
-	manager := &autocert.Manager{Prompt: autocert.AcceptTOS, Email: email, Cache: autocert.DirCache(path), HostPolicy: autocert.HostWhitelist(allow...), Client: &acme.Client{DirectoryURL: directory}}
+	manager := &autocert.Manager{Prompt: autocert.AcceptTOS, Email: email, Cache: autocert.DirCache(path), HostPolicy: autocert.HostWhitelist(allow...), Client: &acme.Client{DirectoryURL: directory, HTTPClient: &http.Client{Timeout: 30 * time.Second}}}
 	return &Certificate{automatic: &automatic{manager: manager, hosts: hosts, expiry: map[string]time.Time{}, failures: map[string]bool{}}}, nil
 }
 
