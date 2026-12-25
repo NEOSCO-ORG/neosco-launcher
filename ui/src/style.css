@@ -1331,9 +1331,11 @@ h2[id],
   display: none;
 }
 :is(input, select, textarea):user-invalid,
+:is(input, select, textarea)[aria-invalid="true"],
 input:not(:placeholder-shown):invalid:has(+ .field-tip) {
   border-color: light-dark(#bb2640, #ff9bad);
 }
+input[aria-invalid="true"] + .field-tip,
 input:user-invalid + .field-tip,
 input:not(:placeholder-shown):invalid + .field-tip {
   display: block;
@@ -1341,6 +1343,17 @@ input:not(:placeholder-shown):invalid + .field-tip {
   font-weight: 450;
   font-size: 12px;
   margin-top: 3px;
+}
+.field-group {
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+.field-group legend,
+.role-list legend {
+  font-size: 12px;
+  font-weight: 570;
+  margin-bottom: 4px;
 }
 .variable-editor {
   min-width: 0;
@@ -1406,6 +1419,7 @@ input:not(:placeholder-shown):invalid + .field-tip {
 }
 
 .role-list:not([hidden]) {
+  min-width: 0;
   display: grid;
   gap: 8px;
 }
