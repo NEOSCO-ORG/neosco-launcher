@@ -12,7 +12,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { api, refreshSession, type Session } from "./api";
-import { Brand, Local, Feedback } from "./shared";
+import { Brand, Local, Feedback, SkipLink } from "./shared";
 export const desktop = Boolean(
   (window as Window & { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__,
 );
@@ -58,11 +58,12 @@ export function SignIn({ session }: { session: Session }) {
   }
   return (
     <div className="welcome">
+      <SkipLink />
       <header>
         <Brand />
         <Local />
       </header>
-      <main className="welcome-content">
+      <main className="welcome-content" id="main-content" tabIndex={-1}>
         <section className="intro">
           <div className="eyebrow">
             <Monitor size={16} /> Local administration

@@ -44,7 +44,14 @@ import {
   type Session,
   type Overview,
 } from "./api";
-import { Brand, Local, Feedback, JumpTo, ErrorBoundary } from "./shared";
+import {
+  Brand,
+  Local,
+  Feedback,
+  JumpTo,
+  ErrorBoundary,
+  SkipLink,
+} from "./shared";
 import { Access, Audit } from "./Access";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { setLauncherEventsPaused, useLauncherEvents } from "./events";
@@ -539,6 +546,7 @@ export function Workspace({ session }: { session: Session }) {
     : [];
   return (
     <div className="workspace">
+      <SkipLink />
       <aside className="side">
         <Brand />
         <nav aria-label="Main menu">
@@ -686,7 +694,12 @@ export function Workspace({ session }: { session: Session }) {
             </button>
           </div>
         )}
-        <div className="panel" key={syncedLauncher || "local"}>
+        <div
+          className="panel"
+          id="main-content"
+          tabIndex={-1}
+          key={syncedLauncher || "local"}
+        >
           <ErrorBoundary
             resetKey={[
               syncedLauncher,
