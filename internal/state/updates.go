@@ -13,7 +13,7 @@ type UpdateConfig struct {
 
 func (s *Store) UpdateConfig() (UpdateConfig, error) {
 	var c UpdateConfig
-	err := s.db.QueryRow("SELECT update_url,update_interval_hours FROM settings WHERE id=1").Scan(&c.URL, &c.IntervalHours)
+	err := s.readDB.QueryRow("SELECT update_url,update_interval_hours FROM settings WHERE id=1").Scan(&c.URL, &c.IntervalHours)
 	return c, err
 }
 

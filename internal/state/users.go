@@ -45,12 +45,12 @@ func (s *Store) Lookup(username string) (Account, Identity, error) {
 	var a Account
 	var u Identity
 	u.Roles = map[string]string{}
-	err := s.db.QueryRow("SELECT username,salt,hash,global_admin,disabled,revision,last_step IS NOT NULL FROM users WHERE username=?", username).Scan(&a.Username, &a.Salt, &a.Hash, &u.Global, &u.Disabled, &u.Revision, &u.TOTP)
+	err := s.readDB.QueryRow("SELECT username,salt,hash,global_admin,disabled,revision,last_step IS NOT NULL FROM users WHERE username=?", username).Scan(&a.Username, &a.Salt, &a.Hash, &u.Global, &u.Disabled, &u.Revision, &u.TOTP)
 	if err != nil {
 		return a, u, err
 	}
 	u.Username = a.Username
-	rows, err := s.db.Query("SELECT environment,role FROM roles WHERE username=?", username)
+	rows, err := s.readDB.Query("SELECT environment,role FROM roles WHERE username=?", username)
 	if err != nil {
 		return a, u, err
 	}
@@ -66,7 +66,7 @@ func (s *Store) Lookup(username string) (Account, Identity, error) {
 }
 
 func (s *Store) Users() ([]Identity, error) {
-	rows, err := s.db.Query("SELECT username FROM users ORDER BY username")
+	rows, err := s.readDB.Query("SELECT username FROM users ORDER BY username")
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +217,7 @@ func (s *Store) RecordRelay(actor, source, action, target, outcome string) error
 	return err
 }
 func (s *Store) Audit() ([]Event, error) {
-	rows, err := s.db.Query("SELECT occurred_at,actor,action,target,outcome,source FROM audit ORDER BY id DESC LIMIT 200")
+	rows, err := s.readDB.Query("SELECT occurred_at,actor,action,target,outcome,source FROM audit ORDER BY id DESC LIMIT 200")
 	if err != nil {
 		return nil, err
 	}

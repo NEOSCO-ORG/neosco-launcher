@@ -3,7 +3,7 @@ package state
 import "database/sql"
 
 func (s *Store) Policies() (map[string]string, error) {
-	rows, err := s.db.Query("SELECT scope,settings FROM traffic_policy")
+	rows, err := s.readDB.Query("SELECT scope,settings FROM traffic_policy")
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ type Ban struct {
 }
 
 func (s *Store) RecentBans(since int64) ([]Ban, error) {
-	rows, err := s.db.Query("SELECT id,environment,app,address,expires,level FROM temporary_bans WHERE expires>?", since)
+	rows, err := s.readDB.Query("SELECT id,environment,app,address,expires,level FROM temporary_bans WHERE expires>?", since)
 	if err != nil {
 		return nil, err
 	}

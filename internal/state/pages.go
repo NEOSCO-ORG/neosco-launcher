@@ -16,7 +16,7 @@ type Page struct {
 }
 
 func (s *Store) Pages() (map[PageKey]Page, error) {
-	rows, err := s.db.Query("SELECT scope,status,template,intercept FROM error_pages")
+	rows, err := s.readDB.Query("SELECT scope,status,template,intercept FROM error_pages")
 	if err != nil {
 		return nil, err
 	}

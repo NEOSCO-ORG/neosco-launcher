@@ -7,7 +7,7 @@ var telemetryRef = ref{"telemetry", "launcher", "otlp"}
 func (s *Store) Telemetry() ([]byte, error) {
 	s.vault.RLock()
 	defer s.vault.RUnlock()
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return nil, err
 	}

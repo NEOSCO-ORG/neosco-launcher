@@ -77,7 +77,7 @@ func normalizeAllowlist(entries []string) (string, error) {
 
 func (s *Store) AdminAllowlist() ([]string, error) {
 	var raw string
-	if err := s.db.QueryRow("SELECT admin_allow FROM settings WHERE id=1").Scan(&raw); err != nil {
+	if err := s.readDB.QueryRow("SELECT admin_allow FROM settings WHERE id=1").Scan(&raw); err != nil {
 		return nil, err
 	}
 	entries := strings.Fields(raw)

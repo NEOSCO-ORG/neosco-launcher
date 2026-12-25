@@ -7,7 +7,7 @@ import (
 	"runtime"
 )
 
-// Bound the integrity check on the shared connection. Return only a verdict,
+// Bound the integrity check on the read-only pool. Return only a verdict,
 // since SQLite diagnostic text may include internal names and values.
 func (s *Store) CheckStorage(ctx context.Context) bool {
 	for _, name := range []string{"", "state.db"} {
@@ -25,5 +25,5 @@ func (s *Store) CheckStorage(ctx context.Context) bool {
 		return false
 	}
 	var result string
-	return s.db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result) == nil && result == "ok"
+	return s.readDB.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result) == nil && result == "ok"
 }

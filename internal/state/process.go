@@ -8,7 +8,7 @@ import (
 
 func (s *Store) Pending(env, app string) (Process, error) {
 	var p Process
-	err := s.db.QueryRow("SELECT port,pid,started,executable,job FROM process_cleanup WHERE environment=? AND app=?", env, app).Scan(&p.Port, &p.PID, &p.Started, &p.Executable, &p.Job)
+	err := s.readDB.QueryRow("SELECT port,pid,started,executable,job FROM process_cleanup WHERE environment=? AND app=?", env, app).Scan(&p.Port, &p.PID, &p.Started, &p.Executable, &p.Job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Process{}, nil
 	}
@@ -74,10 +74,10 @@ func (s *Store) SwitchProcess(actor string, a Application, old Process, pub *Pub
 
 func (s *Store) FreePorts(env string) ([]int, error) {
 	var base int
-	if err := s.db.QueryRow("SELECT port FROM environments WHERE key=?", env).Scan(&base); err != nil {
+	if err := s.readDB.QueryRow("SELECT port FROM environments WHERE key=?", env).Scan(&base); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query("SELECT port FROM applications WHERE environment=? AND port IS NOT NULL UNION SELECT active_port FROM applications WHERE environment=? UNION SELECT port FROM process_cleanup WHERE environment=?", env, env, env)
+	rows, err := s.readDB.Query("SELECT port FROM applications WHERE environment=? AND port IS NOT NULL UNION SELECT active_port FROM applications WHERE environment=? UNION SELECT port FROM process_cleanup WHERE environment=?", env, env, env)
 	if err != nil {
 		return nil, err
 	}

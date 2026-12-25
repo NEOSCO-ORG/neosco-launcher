@@ -16,7 +16,7 @@ type Route struct {
 }
 
 func (s *Store) Routes() ([]Route, error) {
-	rows, err := s.db.Query("SELECT environment,app,alias,domain,canonical_mode,fallback,dedicated_port FROM routing ORDER BY environment,app")
+	rows, err := s.readDB.Query("SELECT environment,app,alias,domain,canonical_mode,fallback,dedicated_port FROM routing ORDER BY environment,app")
 	if err != nil {
 		return nil, err
 	}

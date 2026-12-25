@@ -28,7 +28,7 @@ func (s *Store) SetScrapeToken(actor, token string) error {
 
 func (s *Store) ScrapeEnabled() (bool, error) {
 	var enabled bool
-	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM scrape_access)").Scan(&enabled)
+	err := s.readDB.QueryRow("SELECT EXISTS(SELECT 1 FROM scrape_access)").Scan(&enabled)
 	return enabled, err
 }
 func (s *Store) AllowScrape(token string) bool {
@@ -37,5 +37,5 @@ func (s *Store) AllowScrape(token string) bool {
 	}
 	digest := sha256.Sum256([]byte(token))
 	var saved []byte
-	return s.db.QueryRow("SELECT digest FROM scrape_access WHERE id=1").Scan(&saved) == nil && subtle.ConstantTimeCompare(saved, digest[:]) == 1
+	return s.readDB.QueryRow("SELECT digest FROM scrape_access WHERE id=1").Scan(&saved) == nil && subtle.ConstantTimeCompare(saved, digest[:]) == 1
 }

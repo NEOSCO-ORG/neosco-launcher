@@ -139,7 +139,7 @@ func (s *Store) DeleteApplication(actor, env, key string) ([]Deployment, error) 
 }
 
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.db.Query("SELECT environment,key,display_name,COALESCE(port,0),last_log_slot,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'') FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.readDB.Query("SELECT environment,key,display_name,COALESCE(port,0),last_log_slot,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'') FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +362,7 @@ type AppLabel struct {
 }
 
 func (s *Store) AppDirectory(user Identity) (map[string][]AppLabel, error) {
-	rows, err := s.db.Query("SELECT environment,key,display_name FROM applications ORDER BY environment,key")
+	rows, err := s.readDB.Query("SELECT environment,key,display_name FROM applications ORDER BY environment,key")
 	if err != nil {
 		return nil, err
 	}

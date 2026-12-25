@@ -21,7 +21,7 @@ type TelegramStatus struct {
 
 func (s *Store) TelegramStatus(u Identity) (TelegramStatus, error) {
 	var result TelegramStatus
-	err := s.db.QueryRow(`SELECT r.target,r.handle,r.status,EXISTS(SELECT 1 FROM telegram_links WHERE username=? AND sender IS NOT NULL AND revision=?)
+	err := s.readDB.QueryRow(`SELECT r.target,r.handle,r.status,EXISTS(SELECT 1 FROM telegram_links WHERE username=? AND sender IS NOT NULL AND revision=?)
  FROM telegram_receiver r JOIN alert_targets t ON t.name=r.target
  WHERE ? OR EXISTS(SELECT 1 FROM roles WHERE username=? AND role IN ('admin','operator') AND (t.environment IS NULL OR environment=t.environment))`, u.Username, u.Revision, u.Global, u.Username).Scan(&result.Target, &result.Handle, &result.Status, &result.Paired)
 	if err == sql.ErrNoRows {
@@ -102,7 +102,7 @@ func (s *Store) Receiver() (Receiver, error) {
 	defer s.vault.RUnlock()
 	var r Receiver
 	var target string
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return r, err
 	}

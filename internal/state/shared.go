@@ -17,7 +17,7 @@ type Shared struct {
 
 // A scoped read returns only delegated names and the local application keys.
 func (s *Store) SharedSecrets(env string) ([]Shared, error) {
-	rows, err := s.db.Query(`SELECT s.name,s.revision,v.file_delivery,coalesce(d.environment,''),coalesce(g.app,'')
+	rows, err := s.readDB.Query(`SELECT s.name,s.revision,v.file_delivery,coalesce(d.environment,''),coalesce(g.app,'')
  FROM shared_secrets s JOIN secrets v ON v.scope='shared' AND v.owner='global' AND v.field=s.name LEFT JOIN delegations d USING(name)
  LEFT JOIN secret_grants g USING(name,environment)
  WHERE ?='' OR d.environment=? ORDER BY s.name,d.environment,g.app`, env, env)

@@ -73,7 +73,7 @@ func requirements(tx *sql.Tx, env string, missing bool) ([]Placeholder, error) {
 	return list, rows.Err()
 }
 func (s *Store) Missing(env string) ([]Placeholder, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return nil, err
 	}

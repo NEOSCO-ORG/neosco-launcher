@@ -35,7 +35,7 @@ type StatusUpdate struct {
 func (s *Store) Status() (StatusView, error) {
 	var out StatusView
 	var enabled int
-	if err := s.db.QueryRow("SELECT status_enabled,status_title FROM settings WHERE id=1").Scan(&enabled, &out.Title); err != nil {
+	if err := s.readDB.QueryRow("SELECT status_enabled,status_title FROM settings WHERE id=1").Scan(&enabled, &out.Title); err != nil {
 		return out, err
 	}
 	out.Enabled = enabled != 0
@@ -49,7 +49,7 @@ func (s *Store) Status() (StatusView, error) {
 		index[e.Key] = len(out.Environments)
 		out.Environments = append(out.Environments, StatusEnvironment{Key: e.Key, Name: e.Name, Visible: e.StatusVisible, Apps: []StatusApplication{}})
 	}
-	rows, err := s.db.Query("SELECT environment,key,display_name,public_label,status_visible,json_extract(desired,'$.kind') FROM applications ORDER BY environment,key")
+	rows, err := s.readDB.Query("SELECT environment,key,display_name,public_label,status_visible,json_extract(desired,'$.kind') FROM applications ORDER BY environment,key")
 	if err != nil {
 		return out, err
 	}

@@ -6,9 +6,12 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 
 	"github.com/gofrs/flock"
 	_ "modernc.org/sqlite"
@@ -22,10 +25,13 @@ const (
 )
 
 type Store struct {
-	ports PortPlan
-	vault vault
-	db    *sql.DB
-	lock  *flock.Flock
+	ports     PortPlan
+	vault     vault
+	db        *sql.DB
+	readDB    *sql.DB
+	pruneMu   sync.Mutex
+	onArchive func()
+	lock      *flock.Flock
 }
 
 func Open(dir, seedPort string) (*Store, error) {
@@ -76,6 +82,21 @@ func Open(dir, seedPort string) (*Store, error) {
 	if err = store.initialize(fresh, seedPort); err != nil {
 		return nil, fmt.Errorf("initialize state: %w", err)
 	}
+	readDSN, err := readOnlyDSN(path)
+	if err != nil {
+		return nil, fmt.Errorf("build read-only dsn: %w", err)
+	}
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		return nil, fmt.Errorf("open read-only state: %w", err)
+	}
+	readConns := min(max(4, runtime.NumCPU()), 8)
+	readDB.SetMaxOpenConns(readConns)
+	readDB.SetMaxIdleConns(readConns)
+	store.readDB = readDB
+	if err = readDB.Ping(); err != nil {
+		return nil, fmt.Errorf("ping read-only state: %w", err)
+	}
 	if err = store.loadVault(dir); err != nil {
 		return nil, err
 	}
@@ -83,12 +104,31 @@ func Open(dir, seedPort string) (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) Close() error {
-	var err error
-	if s.db != nil {
-		err = s.db.Close()
+func readOnlyDSN(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
 	}
-	return errors.Join(err, s.lock.Unlock())
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return (&url.URL{
+		Scheme:   "file",
+		Path:     slash,
+		RawQuery: "_busy_timeout=5000&_query_only=on",
+	}).String(), nil
+}
+
+func (s *Store) Close() error {
+	var readErr, writeErr error
+	if s.readDB != nil {
+		readErr = s.readDB.Close()
+	}
+	if s.db != nil {
+		writeErr = s.db.Close()
+	}
+	return errors.Join(readErr, writeErr, s.lock.Unlock())
 }
 
 func (s *Store) initialize(fresh bool, seed string) error {
@@ -206,7 +246,7 @@ CREATE TABLE audit(
 
 func (s *Store) Port() (int, error) {
 	var port int
-	err := s.db.QueryRow("SELECT admin_port FROM settings WHERE id=1").Scan(&port)
+	err := s.readDB.QueryRow("SELECT admin_port FROM settings WHERE id=1").Scan(&port)
 	return port, err
 }
 
@@ -217,7 +257,7 @@ type Account struct {
 
 func (s *Store) Admin() (*Account, error) {
 	a := new(Account)
-	err := s.db.QueryRow("SELECT username,salt,hash FROM users WHERE global_admin=1 AND disabled=0 LIMIT 1").Scan(&a.Username, &a.Salt, &a.Hash)
+	err := s.readDB.QueryRow("SELECT username,salt,hash FROM users WHERE global_admin=1 AND disabled=0 LIMIT 1").Scan(&a.Username, &a.Salt, &a.Hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -256,7 +296,7 @@ type Environment struct {
 }
 
 func (s *Store) Environments() ([]Environment, error) {
-	rows, err := s.db.Query("SELECT key,name,group_label,port,stable_only,paused,status_visible FROM environments ORDER BY name COLLATE NOCASE,key")
+	rows, err := s.readDB.Query("SELECT key,name,group_label,port,stable_only,paused,status_visible FROM environments ORDER BY name COLLATE NOCASE,key")
 	if err != nil {
 		return nil, err
 	}

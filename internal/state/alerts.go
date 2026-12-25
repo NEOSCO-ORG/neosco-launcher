@@ -29,7 +29,7 @@ type Incident struct {
 }
 
 func (s *Store) AlertTargets() ([]AlertTarget, error) {
-	rows, err := s.db.Query("SELECT name,kind,COALESCE(environment,''),critical,status,updated FROM alert_targets ORDER BY name")
+	rows, err := s.readDB.Query("SELECT name,kind,COALESCE(environment,''),critical,status,updated FROM alert_targets ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func (s *Store) Remind(now time.Time) error {
 	return tx.Commit()
 }
 func (s *Store) Incidents(u Identity) ([]Incident, error) {
-	rows, err := s.db.Query(`SELECT id,environment,app,reason,critical,opened,resolved,acknowledged,muted FROM incidents
+	rows, err := s.readDB.Query(`SELECT id,environment,app,reason,critical,opened,resolved,acknowledged,muted FROM incidents
  WHERE ? OR environment IN (SELECT environment FROM roles WHERE username=? AND role IN ('admin','operator'))
  ORDER BY resolved=0 DESC,id DESC LIMIT 200`, u.Global, u.Username)
 	if err != nil {
