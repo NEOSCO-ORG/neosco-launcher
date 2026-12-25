@@ -495,12 +495,12 @@ func TestFleetStreamingProxy(t *testing.T) {
 	// Existing session cookie has the old name; current() uses the new cookie name.
 	// Log in again using the known password by creating a new setup account is impossible;
 	// use direct session injection for the streaming request.
-	hub.mu.Lock()
+	hub.sessionsMu.RLock()
 	var sessionID string
 	for id := range hub.sessions {
 		sessionID = id
 	}
-	hub.mu.Unlock()
+	hub.sessionsMu.RUnlock()
 	if sessionID == "" {
 		t.Fatal("missing session")
 	}

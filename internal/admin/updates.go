@@ -158,30 +158,37 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 		return
 	}
 	// Keep ownership of the single on-disk plan through helper handoff.
-	s.mu.Lock()
-	if s.updateDispatched {
+	s.stateMu.Lock()
+	dispatchedPreviously := s.updateDispatched
+	s.stateMu.Unlock()
+	canResetDispatched := false
+	if dispatchedPreviously {
 		// A helper can fail before shutdown. Its deferred plan cleanup must
 		// finish before a retry can safely reuse the same paths.
 		status, err := update.LoadStatus(update.StatusPath(s.db.DataDir()))
 		_, planErr := os.Stat(update.PlanPath(s.db.DataDir()))
 		if err == nil && status.State == "failed" && errors.Is(planErr, os.ErrNotExist) {
-			s.updateDispatched = false
-			s.applyingUpdate = false
+			canResetDispatched = true
 		}
 	}
+	s.stateMu.Lock()
+	if s.updateDispatched && canResetDispatched {
+		s.updateDispatched = false
+		s.applyingUpdate = false
+	}
 	if s.applyingUpdate {
-		s.mu.Unlock()
+		s.stateMu.Unlock()
 		fail(w, 409, "busy", "An update is already in progress.")
 		return
 	}
 	s.applyingUpdate = true
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	dispatched := false
 	defer func() {
 		if !dispatched {
-			s.mu.Lock()
+			s.stateMu.Lock()
 			s.applyingUpdate = false
-			s.mu.Unlock()
+			s.stateMu.Unlock()
 		}
 	}()
 	target := req.Version
@@ -335,9 +342,9 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request, v session) 
 		fail(w, 500, "helper", "Could not start the update helper. The running launcher was not changed.")
 		return
 	}
-	s.mu.Lock()
+	s.stateMu.Lock()
 	s.updateDispatched = true
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	dispatched = true
 	_ = s.db.RecordOutcome(v.user, "update.apply", manifest.Version, state.OutcomeSuccess)
 	respond(w, 202, map[string]any{"status": "restarting", "version": manifest.Version, "sha256": artifact.SHA256})
@@ -348,10 +355,10 @@ func (s *Server) updateShutdownHandler(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	s.mu.Lock()
+	s.stateMu.Lock()
 	token := s.localToken
 	shutdown := s.updateShutdown
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	if !same(r.Header.Get("X-Neosco-Local-Token"), token) {
 		fail(w, 401, "credential", "Use the local launcher credential.")
 		return

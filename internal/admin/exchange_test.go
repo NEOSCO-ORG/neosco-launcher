@@ -95,11 +95,11 @@ func TestOneTimeLoginExchange(t *testing.T) {
 	}
 	parsed, _ = url.Parse(link.URL)
 	token := parsed.Query().Get("token")
-	s.mu.Lock()
+	s.stateMu.Lock()
 	entry := s.links[token]
 	entry.until = time.Now().Add(-time.Second)
 	s.links[token] = entry
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	if expired := get(link.URL); expired.Code != 401 {
 		t.Fatal("expired login link accepted", expired.Code)
 	}

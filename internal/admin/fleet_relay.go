@@ -136,11 +136,11 @@ func (s *Server) RelayHandler() http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		host := remoteHost(r)
 		now := time.Now()
-		s.mu.Lock()
+		s.attemptsMu.Lock()
 		limiter := s.relayLimiterLocked(host, now)
 		blockedCopy := *limiter
 		blocked := now.Before(blockedCopy.blockedUntil)
-		s.mu.Unlock()
+		s.attemptsMu.Unlock()
 		if blocked {
 			blockedCopy.blocked(w, now)
 			return
@@ -148,16 +148,16 @@ func (s *Server) RelayHandler() http.Handler {
 		token := r.Header.Get(fleet.HeaderKey)
 		link, err := s.db.AuthenticateFleetLink(token)
 		if err != nil {
-			s.mu.Lock()
+			s.attemptsMu.Lock()
 			limiter.reject(now)
-			s.mu.Unlock()
+			s.attemptsMu.Unlock()
 			_ = s.db.RecordRelay("relay:unknown@"+host, host, "fleet.relay-rejected", r.Method+" "+r.URL.Path, state.OutcomeFailure)
 			fail(w, 401, "credential", "Use an explicit linked-launcher credential.")
 			return
 		}
-		s.mu.Lock()
+		s.attemptsMu.Lock()
 		limiter.failures = 0
-		s.mu.Unlock()
+		s.attemptsMu.Unlock()
 		addr, parseErr := netip.ParseAddr(host)
 		if parseErr != nil || !s.db.FleetLinkAllows(link, addr) {
 			_ = s.db.RecordRelay("relay:unknown@"+host, host, "fleet.relay-denied", r.Method+" "+r.URL.Path, state.OutcomeFailure)

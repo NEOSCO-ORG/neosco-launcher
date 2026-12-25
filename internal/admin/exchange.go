@@ -19,15 +19,15 @@ const loginLinkLifetime = 60 * time.Second
 
 // WithLocalToken installs the owner-only credential from runtime discovery.
 func (s *Server) WithLocalToken(token string) *Server {
-	s.mu.Lock()
+	s.stateMu.Lock()
 	s.localToken = token
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	return s
 }
 
 func (s *Server) loginLink(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	s.mu.Lock()
+	s.attemptsMu.Lock()
 	limiter := s.attempts[":local"]
 	if limiter == nil {
 		limiter = new(attempts)
@@ -35,17 +35,19 @@ func (s *Server) loginLink(w http.ResponseWriter, r *http.Request) {
 	}
 	blockedCopy := *limiter
 	blocked := now.Before(blockedCopy.blockedUntil)
-	localToken := s.localToken
-	s.mu.Unlock()
+	s.attemptsMu.Unlock()
 	if blocked {
 		blockedCopy.blocked(w, now)
 		return
 	}
+	s.stateMu.Lock()
+	localToken := s.localToken
+	s.stateMu.Unlock()
 	provided := r.Header.Get("X-Neosco-Local-Token")
 	if localToken == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(localToken)) != 1 {
-		s.mu.Lock()
+		s.attemptsMu.Lock()
 		limiter.reject(now)
-		s.mu.Unlock()
+		s.attemptsMu.Unlock()
 		s.db.RecordOutcome("anonymous", "login-link.rejected", "launcher", state.OutcomeFailure)
 		fail(w, 401, "credential", "Use the local launcher credential.")
 		return
@@ -65,21 +67,23 @@ func (s *Server) loginLink(w http.ResponseWriter, r *http.Request) {
 	}
 	token := rand.Text() + rand.Text()
 	until := now.Add(loginLinkLifetime)
-	s.mu.Lock()
+	s.stateMu.Lock()
 	for id, link := range s.links {
 		if !now.Before(link.until) {
 			delete(s.links, id)
 		}
 	}
 	if len(s.links) >= 64 {
-		s.mu.Unlock()
+		s.stateMu.Unlock()
 		fail(w, 429, "busy", "Too many pending sign-in links. Try again shortly.")
 		return
 	}
 	s.links[token] = loginLink{user: account.Username, until: until}
-	limiter.failures = 0
 	addr := s.addr
-	s.mu.Unlock()
+	s.stateMu.Unlock()
+	s.attemptsMu.Lock()
+	limiter.failures = 0
+	s.attemptsMu.Unlock()
 	link := "http://" + addr + Base + "login?token=" + url.QueryEscape(token)
 	respond(w, 200, map[string]any{"url": link, "expires": until.Unix()})
 }
@@ -92,12 +96,12 @@ func (s *Server) exchangeLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token := r.URL.Query().Get("token")
 	now := time.Now()
-	s.mu.Lock()
+	s.stateMu.Lock()
 	link, ok := s.links[token]
 	if token != "" {
 		delete(s.links, token)
 	}
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	if token == "" || !ok || !now.Before(link.until) {
 		fail(w, 401, "link", "This sign-in link is invalid or expired.")
 		return
@@ -108,7 +112,7 @@ func (s *Server) exchangeLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := rand.Text()
-	s.mu.Lock()
+	s.sessionsMu.Lock()
 	for sid, v := range s.sessions {
 		if !now.Before(v.until) {
 			delete(s.sessions, sid)
@@ -124,7 +128,7 @@ func (s *Server) exchangeLogin(w http.ResponseWriter, r *http.Request) {
 		delete(s.sessions, oldest)
 	}
 	s.sessions[id] = session{identity: identity, user: link.user, csrf: rand.Text(), until: now.Add(lifetime)}
-	s.mu.Unlock()
+	s.sessionsMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: id, Path: api, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
 	w.Header().Set("Location", Base)
 	w.WriteHeader(http.StatusSeeOther)

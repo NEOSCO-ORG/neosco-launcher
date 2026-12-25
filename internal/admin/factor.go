@@ -38,25 +38,32 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.sessionsMu.RLock()
 	live, ok := s.sessions[cookie.Value]
+	s.sessionsMu.RUnlock()
 	a, user, err := s.db.Lookup(v.user)
 	if !ok || err != nil || user.Disabled || user.Revision != live.identity.Revision {
 		denied(w)
 		return
 	}
 	now := time.Now()
+	s.attemptsMu.Lock()
 	limiter := s.attempts[v.user]
 	if limiter == nil {
 		limiter = new(attempts)
 		s.attempts[v.user] = limiter
 	}
-	if limiter.blocked(w, now) {
+	blockedCopy := *limiter
+	blocked := now.Before(blockedCopy.blockedUntil)
+	s.attemptsMu.Unlock()
+	if blocked {
+		blockedCopy.blocked(w, now)
 		return
 	}
 	reject := func() {
+		s.attemptsMu.Lock()
 		limiter.reject(now)
+		s.attemptsMu.Unlock()
 		s.db.RecordOutcome(v.user, "totp.rejected", v.user, state.OutcomeFailure)
 		if r.PathValue("action") == "start" {
 			fail(w, 400, "credentials", "Check your current password and try again.")
@@ -64,9 +71,15 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 		}
 		fail(w, 400, "credentials", "Check your password and use a fresh code.")
 	}
-	if r.PathValue("action") != "confirm" && subtle.ConstantTimeCompare(a.Hash, passwordHash(req.Password, a.Salt)) != 1 {
-		reject()
-		return
+	if r.PathValue("action") != "confirm" {
+		derived, hashErr := s.hashPassword(r.Context(), req.Password, a.Salt)
+		if hashErr != nil {
+			return
+		}
+		if subtle.ConstantTimeCompare(a.Hash, derived) != 1 {
+			reject()
+			return
+		}
 	}
 	var codes []string
 	switch r.PathValue("action") {
@@ -75,17 +88,23 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 			fail(w, 409, "enabled", "Two-step sign-in is already active.")
 			return
 		}
-		live.seed = make([]byte, 20)
-		rand.Read(live.seed)
-		live.expires = now.Add(5 * time.Minute)
-		seed := base32.StdEncoding.EncodeToString(live.seed)
+		seedBytes := make([]byte, 20)
+		rand.Read(seedBytes)
+		expires := now.Add(5 * time.Minute)
+		seed := base32.StdEncoding.EncodeToString(seedBytes)
 		uri := "otpauth://totp/Neosco%20Launcher:" + url.PathEscape(v.user) + "?secret=" + seed + "&issuer=Neosco%20Launcher"
 		image, e := qrcode.Encode(uri, qrcode.Medium, 240)
 		if e != nil {
 			fail(w, 500, "qr", "Could not create QR code.")
 			return
 		}
-		s.sessions[cookie.Value] = live
+		s.sessionsMu.Lock()
+		if cur, exists := s.sessions[cookie.Value]; exists {
+			cur.seed = seedBytes
+			cur.expires = expires
+			s.sessions[cookie.Value] = cur
+		}
+		s.sessionsMu.Unlock()
 		respond(w, 200, map[string]any{"seed": seed, "image": image})
 		return
 	case "confirm":
@@ -112,12 +131,16 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request, v session) {
 		fail(w, 500, "state", "Could not change sign-in settings.")
 		return
 	}
+	s.attemptsMu.Lock()
 	limiter.failures = 0
+	s.attemptsMu.Unlock()
 	live.seed = nil
 	live.expires = time.Time{}
 	live.identity.Revision++
 	live.identity.TOTP = !user.TOTP
+	s.sessionsMu.Lock()
 	s.sessions[cookie.Value] = live
+	s.sessionsMu.Unlock()
 	respond(w, 200, map[string]any{"codes": codes})
 }
 
