@@ -3,6 +3,7 @@ import { NetworkList } from "./NetworkList";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback, JumpTo, StatusRegion } from "./shared";
 
 type Spoke = {
@@ -270,6 +271,9 @@ function LinkEditor({ session }: { session: Session }) {
       <dialog
         ref={dialog}
         aria-label="New link credential"
+        onCancel={(e) => {
+          if (create.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -283,6 +287,7 @@ function LinkEditor({ session }: { session: Session }) {
             <button
               type="button"
               aria-label="Close"
+              disabled={create.isPending}
               onClick={() => dialog.current?.close()}
             >
               ×
@@ -561,7 +566,13 @@ function BulkUpdates({
               ))}
             </div>
           )}
-          <dialog ref={dialog} aria-label="Bulk launcher update">
+          <dialog
+            ref={dialog}
+            aria-label="Bulk launcher update"
+            onCancel={(e) => {
+              if (apply.isPending) e.preventDefault();
+            }}
+          >
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -573,6 +584,7 @@ function BulkUpdates({
                 <button
                   type="button"
                   aria-label="Close"
+                  disabled={apply.isPending}
                   onClick={() => dialog.current?.close()}
                 >
                   ×
@@ -627,6 +639,12 @@ export function Fleet({ session }: { session: Session }) {
     refetchInterval: 15000,
   });
   const [token, setToken] = useState<{ name: string; token: string }>();
+  const [confirming, setConfirming] = useState<
+    | { kind: "remove-spoke"; spoke: Spoke }
+    | { kind: "rotate-link"; link: Link }
+    | { kind: "revoke-link"; link: Link }
+    | null
+  >(null);
   const rotate = useMutation({
     mutationFn: (link: Link) =>
       api<LinkToken>("fleet/links/rotate", { id: link.id }, session.csrf),
@@ -753,12 +771,8 @@ export function Fleet({ session }: { session: Session }) {
                         type="button"
                         disabled={remove.isPending}
                         onClick={() => {
-                          if (
-                            window.confirm(
-                              "Remove linked launcher " + spoke.name + "?",
-                            )
-                          )
-                            remove.mutate(spoke.key);
+                          remove.reset();
+                          setConfirming({ kind: "remove-spoke", spoke });
                         }}
                       >
                         Remove
@@ -837,14 +851,8 @@ export function Fleet({ session }: { session: Session }) {
                     type="button"
                     disabled={rotate.isPending}
                     onClick={() => {
-                      if (
-                        window.confirm(
-                          "Rotate credential " +
-                            link.name +
-                            "? The previous token stops working immediately.",
-                        )
-                      )
-                        rotate.mutate(link);
+                      rotate.reset();
+                      setConfirming({ kind: "rotate-link", link });
                     }}
                   >
                     Rotate
@@ -853,14 +861,8 @@ export function Fleet({ session }: { session: Session }) {
                     type="button"
                     disabled={revoke.isPending}
                     onClick={() => {
-                      if (
-                        window.confirm(
-                          "Revoke credential " +
-                            link.name +
-                            "? The hub will lose access.",
-                        )
-                      )
-                        revoke.mutate(link.id);
+                      revoke.reset();
+                      setConfirming({ kind: "revoke-link", link });
                     }}
                   >
                     Revoke
@@ -871,6 +873,100 @@ export function Fleet({ session }: { session: Session }) {
           </div>
         )}
       </section>
+      <ConfirmDialog
+        open={Boolean(confirming)}
+        title={
+          confirming?.kind === "remove-spoke"
+            ? `Remove ${confirming.spoke.name}`
+            : confirming?.kind === "rotate-link"
+              ? `Rotate ${confirming.link.name}`
+              : confirming?.kind === "revoke-link"
+                ? `Revoke ${confirming.link.name}`
+                : ""
+        }
+        ariaLabel={
+          confirming?.kind === "remove-spoke"
+            ? "Remove linked launcher"
+            : confirming?.kind === "rotate-link"
+              ? "Rotate link credential"
+              : "Revoke link credential"
+        }
+        message={
+          confirming?.kind === "remove-spoke"
+            ? `Remove linked launcher ${confirming.spoke.name} (${confirming.spoke.url}) from this hub?`
+            : confirming?.kind === "rotate-link"
+              ? `Rotate inbound link credential ${confirming.link.name}? The previous token stops working immediately.`
+              : confirming?.kind === "revoke-link"
+                ? `Revoke inbound link credential ${confirming.link.name}? The hub will lose access immediately.`
+                : ""
+        }
+        hint={
+          confirming?.kind === "remove-spoke"
+            ? "The stored relay credential for this spoke will be deleted. The remote launcher itself is not affected."
+            : confirming?.kind === "rotate-link"
+              ? "A replacement credential will be shown once after rotation."
+              : "This action cannot be undone. Create a new credential if the hub needs access again."
+        }
+        confirmLabel={
+          confirming?.kind === "remove-spoke"
+            ? "Remove launcher"
+            : confirming?.kind === "rotate-link"
+              ? "Rotate credential"
+              : "Revoke credential"
+        }
+        pendingLabel={
+          confirming?.kind === "remove-spoke"
+            ? "Removing…"
+            : confirming?.kind === "rotate-link"
+              ? "Rotating…"
+              : "Revoking…"
+        }
+        danger
+        isPending={
+          confirming?.kind === "remove-spoke"
+            ? remove.isPending
+            : confirming?.kind === "rotate-link"
+              ? rotate.isPending
+              : confirming?.kind === "revoke-link"
+                ? revoke.isPending
+                : false
+        }
+        error={
+          confirming?.kind === "remove-spoke"
+            ? remove.error
+            : confirming?.kind === "rotate-link"
+              ? rotate.error
+              : confirming?.kind === "revoke-link"
+                ? revoke.error
+                : null
+        }
+        onConfirm={() => {
+          if (!confirming) return;
+          if (confirming.kind === "remove-spoke") {
+            remove.mutate(confirming.spoke.key, {
+              onSuccess: () => setConfirming(null),
+            });
+          } else if (confirming.kind === "rotate-link") {
+            rotate.mutate(confirming.link, {
+              onSuccess: () => setConfirming(null),
+            });
+          } else {
+            revoke.mutate(confirming.link.id, {
+              onSuccess: () => setConfirming(null),
+            });
+          }
+        }}
+        onClose={() => {
+          const current = confirming;
+          setConfirming(null);
+          if (current?.kind === "remove-spoke" && !remove.isPending)
+            remove.reset();
+          else if (current?.kind === "rotate-link" && !rotate.isPending)
+            rotate.reset();
+          else if (current?.kind === "revoke-link" && !revoke.isPending)
+            revoke.reset();
+        }}
+      />
       <BulkUpdates
         key={JSON.stringify(
           spokeList.map(({ key, url, updated }) => [key, url, updated]),

@@ -259,6 +259,9 @@ function DeleteDatabase({
       <dialog
         ref={dialog}
         aria-label="Delete database"
+        onCancel={(e) => {
+          if (remove.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -272,6 +275,7 @@ function DeleteDatabase({
             <button
               type="button"
               aria-label="Close"
+              disabled={remove.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={16} />

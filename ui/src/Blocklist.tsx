@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback } from "./shared";
 type Ban = {
   id: string;
@@ -16,6 +18,7 @@ export function Blocklist({ session }: { session: Session }) {
     queryFn: () => api<Ban[]>("traffic/bans"),
     refetchInterval: 10000,
   });
+  const [unbanning, setUnbanning] = useState<Ban | null>(null);
   const remove = useMutation({
     mutationFn: (id: string) => api("traffic/bans", { id }, session.csrf),
     onSettled: () => queries.invalidateQueries({ queryKey }),
@@ -39,26 +42,43 @@ export function Blocklist({ session }: { session: Session }) {
             {new Date(b.expires * 1000).toLocaleString()}
           </span>
           <button
+            type="button"
             disabled={remove.isPending}
             onClick={() => {
-              if (
-                window.confirm(
-                  "Unban " +
-                    b.address +
-                    " on " +
-                    b.environment +
-                    "/" +
-                    b.app +
-                    "?",
-                )
-              )
-                remove.mutate(b.id);
+              remove.reset();
+              setUnbanning(b);
             }}
           >
             Unban
           </button>
         </article>
       ))}
+      <ConfirmDialog
+        open={Boolean(unbanning)}
+        title={unbanning ? `Unban ${unbanning.address}` : ""}
+        ariaLabel="Unban address"
+        message={
+          unbanning
+            ? `Unban ${unbanning.address} on ${unbanning.environment}/${unbanning.app}?`
+            : ""
+        }
+        hint="Removing the temporary ban resets the escalation level. Address and path restrictions still apply."
+        confirmLabel="Unban address"
+        pendingLabel="Unbanning…"
+        danger
+        isPending={remove.isPending}
+        error={unbanning ? remove.error : null}
+        onConfirm={() => {
+          if (!unbanning) return;
+          remove.mutate(unbanning.id, {
+            onSuccess: () => setUnbanning(null),
+          });
+        }}
+        onClose={() => {
+          setUnbanning(null);
+          if (!remove.isPending) remove.reset();
+        }}
+      />
     </section>
   );
 }

@@ -74,7 +74,13 @@ export function Supervision({
       >
         Recovery settings
       </button>
-      <dialog ref={dialog} aria-label="Process recovery">
+      <dialog
+        ref={dialog}
+        aria-label="Process recovery"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -86,6 +92,7 @@ export function Supervision({
             <button
               type="button"
               aria-label="Close"
+              disabled={save.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />

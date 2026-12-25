@@ -524,6 +524,18 @@ dialog code,
 .digest {
   overflow-wrap: anywhere;
 }
+dialog .actions button:not(.primary) {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 9px;
+}
+.confirm-body {
+  display: grid;
+  gap: 11px;
+}
+.confirm-body .actions {
+  margin-block: 0;
+}
 .hint {
   font-size: 12px;
   margin: 0;

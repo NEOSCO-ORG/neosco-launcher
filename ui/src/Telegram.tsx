@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type Session } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback } from "./shared";
 
 type Status = {
@@ -26,6 +27,7 @@ export function Telegram({ session }: { session: Session }) {
     queryFn: () => api<{ name: string; kind: string }[]>("alerts"),
     enabled: session.global,
   });
+  const [confirming, setConfirming] = useState<Action | null>(null);
   const {
     mutate,
     data: result,
@@ -74,17 +76,16 @@ export function Telegram({ session }: { session: Session }) {
               className="actions"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (
-                  active &&
-                  !window.confirm(
-                    `Restart ${mode} and remove all Telegram pairings?`,
-                  )
-                )
-                  return;
-                mutate({
+                const next: Action = {
                   action: "enable",
                   target: String(new FormData(e.currentTarget).get("target")),
-                });
+                };
+                if (active) {
+                  reset();
+                  setConfirming(next);
+                  return;
+                }
+                mutate(next);
               }}
             >
               <label>
@@ -109,12 +110,8 @@ export function Telegram({ session }: { session: Session }) {
                   type="button"
                   disabled={isPending}
                   onClick={() => {
-                    if (
-                      window.confirm(
-                        `Stop ${mode} and remove all Telegram pairings?`,
-                      )
-                    )
-                      mutate({ action: "disable" });
+                    reset();
+                    setConfirming({ action: "disable" });
                   }}
                 >
                   Disable {mode}
@@ -122,6 +119,45 @@ export function Telegram({ session }: { session: Session }) {
               )}
             </form>
           )}
+          <ConfirmDialog
+            open={Boolean(confirming)}
+            title={
+              confirming?.action === "enable"
+                ? `Restart Telegram ${mode}`
+                : `Disable Telegram ${mode}`
+            }
+            message={
+              confirming?.action === "enable"
+                ? `Restart ${mode} with destination ${confirming.target} and remove all Telegram pairings?`
+                : `Stop ${mode} and remove all Telegram pairings?`
+            }
+            hint={
+              confirming?.action === "enable"
+                ? "Paired operators will need to pair their accounts again."
+                : "Operators will no longer be able to run bot commands until the receiver is re-enabled and accounts are paired again."
+            }
+            confirmLabel={
+              confirming?.action === "enable"
+                ? `Restart ${mode}`
+                : `Disable ${mode}`
+            }
+            pendingLabel={
+              confirming?.action === "enable" ? "Restarting…" : "Disabling…"
+            }
+            danger
+            isPending={isPending}
+            error={confirming ? failure : null}
+            onConfirm={() => {
+              if (!confirming) return;
+              mutate(confirming, {
+                onSuccess: () => setConfirming(null),
+              });
+            }}
+            onClose={() => {
+              setConfirming(null);
+              if (!isPending) reset();
+            }}
+          />
           {data?.status === "conflict" && (
             <p role="alert">
               Polling stopped. Disconnect other receivers and webhooks before

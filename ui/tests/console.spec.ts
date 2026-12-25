@@ -187,8 +187,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(fields).toHaveCount(2);
       for (const field of await fields.all())
         await expect(field).toHaveValue("");
-      page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Remove", exact: true }).click();
+      const removeNotify = page.getByRole("dialog", {
+        name: "Remove alert destination",
+      });
+      await expect(removeNotify).toBeVisible();
+      await removeNotify
+        .getByRole("button", { name: "Remove destination" })
+        .click();
       await expect(
         page.getByText("No destinations configured.", { exact: false }),
       ).toBeVisible();
@@ -209,8 +215,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await mail.getByLabel("Recipient address").fill("reader@example.test");
       await mail.getByRole("button", { name: "Save destination" }).click();
       await expect(page.getByText("mail · Email (SMTP)")).toBeVisible();
-      page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Remove", exact: true }).click();
+      const removeMail = page.getByRole("dialog", {
+        name: "Remove alert destination",
+      });
+      await expect(removeMail).toBeVisible();
+      await removeMail
+        .getByRole("button", { name: "Remove destination" })
+        .click();
       await expect(
         page.getByText("No destinations configured.", { exact: false }),
       ).toBeVisible();
@@ -1556,8 +1568,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByLabel("Collector token or credential (optional)"),
       ).toHaveValue("");
-      page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Disable export" }).click();
+      const disableExport = page.getByRole("dialog", {
+        name: "Disable export and erase settings",
+      });
+      await expect(disableExport).toBeVisible();
+      await disableExport
+        .getByRole("button", { name: "Disable and erase" })
+        .click();
       await expect(
         page.getByRole("button", { name: "Enable export" }),
       ).toBeVisible();
@@ -1572,8 +1590,14 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(await scrape.text()).toContain(
         "neosco_application_http_requests_total",
       );
-      page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Disable scraping" }).click();
+      const disableScraping = page.getByRole("dialog", {
+        name: "Disable Prometheus scraping",
+      });
+      await expect(disableScraping).toBeVisible();
+      await disableScraping
+        .getByRole("button", { name: "Disable scraping" })
+        .click();
       await expect(
         page.getByRole("button", { name: "Enable scraping" }),
       ).toBeVisible();
@@ -1732,8 +1756,14 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Fleet and linked launchers" }),
       ).toBeVisible();
-      page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Remove" }).click();
+      const removeSpoke = page.getByRole("dialog", {
+        name: "Remove linked launcher",
+      });
+      await expect(removeSpoke).toBeVisible();
+      await removeSpoke
+        .getByRole("button", { name: "Remove launcher" })
+        .click();
       await expect(
         page.getByText("No linked launchers configured."),
       ).toBeVisible();

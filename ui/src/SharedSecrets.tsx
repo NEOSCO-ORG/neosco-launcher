@@ -257,13 +257,21 @@ export function Grants({
       <dialog
         ref={dialog}
         aria-label="Shared grants"
+        onCancel={(e) => {
+          if (save.isPending) e.preventDefault();
+        }}
         onClose={() => toggle(false)}
       >
         <div className="titlebar">
           <h2>
             {env.key} / {app}
           </h2>
-          <button aria-label="Close" onClick={() => dialog.current?.close()}>
+          <button
+            type="button"
+            aria-label="Close"
+            disabled={save.isPending}
+            onClick={() => dialog.current?.close()}
+          >
             <X size={18} />
           </button>
         </div>
