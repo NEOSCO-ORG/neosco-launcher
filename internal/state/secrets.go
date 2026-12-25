@@ -102,6 +102,25 @@ func (s *Store) SecretNames(env, key string) ([]string, error) {
 	return names, rows.Err()
 }
 
+func (s *Store) EnvironmentSecretNames(env string) (map[string][]string, error) {
+	rows, err := s.db.Query(`SELECT a.key,s.field FROM applications a
+ JOIN secrets s ON s.scope='process' AND s.owner=a.environment||'/'||a.key
+ WHERE a.environment=? ORDER BY a.key,s.field`, env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := map[string][]string{}
+	for rows.Next() {
+		var app, field string
+		if err = rows.Scan(&app, &field); err != nil {
+			return nil, err
+		}
+		names[app] = append(names[app], field)
+	}
+	return names, rows.Err()
+}
+
 func (s *Store) ProcessSecrets(a Application) (map[string]string, error) {
 	if a.Desired.Kind != "process" {
 		return nil, ErrInvalid
@@ -188,6 +207,30 @@ func (s *Store) FileVariables(env, key string) ([]string, error) {
 			return nil, err
 		}
 		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
+func (s *Store) EnvironmentFileVariables(env string) (map[string][]string, error) {
+	rows, err := s.db.Query(`SELECT a.key AS app,s.field FROM applications a
+ JOIN secrets s ON s.scope='process' AND s.owner=a.environment||'/'||a.key
+ WHERE a.environment=? AND s.file_delivery=1
+ UNION
+ SELECT g.app AS app,s.field FROM secret_grants g
+ JOIN secrets s ON s.scope='shared' AND s.owner='global' AND s.field=g.name
+ WHERE g.environment=? AND s.file_delivery=1
+ ORDER BY app,field`, env, env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := map[string][]string{}
+	for rows.Next() {
+		var app, field string
+		if err = rows.Scan(&app, &field); err != nil {
+			return nil, err
+		}
+		names[app] = append(names[app], field)
 	}
 	return names, rows.Err()
 }
