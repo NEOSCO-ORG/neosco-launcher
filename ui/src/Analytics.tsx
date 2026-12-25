@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, LiveUpdateControl } from "./shared";
 
 type Counts = { allowed: number; detected: number; blocked: number };
 type Report = {
@@ -162,11 +162,12 @@ export function Analytics({
   environments: Environment[];
 }) {
   const [env, choose] = useState("");
-  const { data, error } = useQuery({
+  const [paused, setPaused] = useState(false);
+  const { data, error, dataUpdatedAt, isFetching, refetch } = useQuery({
     queryKey: ["analytics", session.username, env],
     queryFn: () =>
       api<Report>("traffic/analytics?environment=" + encodeURIComponent(env)),
-    refetchInterval: 5000,
+    refetchInterval: paused ? false : 5000,
   });
   const details =
     session.global ||
@@ -189,6 +190,13 @@ export function Analytics({
           </select>
         </label>
       </div>
+      <LiveUpdateControl
+        paused={paused}
+        onToggle={() => setPaused((p) => !p)}
+        onRefresh={() => refetch()}
+        refreshing={isFetching}
+        updatedAt={dataUpdatedAt}
+      />
       <p>
         Current minute and the previous 14 minutes, limited to the last 2,000
         requests across this launcher. Detected requests were allowed through.

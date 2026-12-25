@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { api, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo } from "./shared";
+import { Feedback, JumpTo, LiveUpdateControl } from "./shared";
 
 type AppMetrics = {
   environment: string;
@@ -30,10 +30,11 @@ type Snapshot = {
 
 export function Metrics({ session }: { session: Session }) {
   const remote = !!useLauncherRoute().launcher;
-  const { data, error, dataUpdatedAt, refetch } = useQuery({
+  const [paused, setPaused] = useState(false);
+  const { data, error, dataUpdatedAt, isFetching, refetch } = useQuery({
     queryKey: ["metrics", session.username],
     queryFn: () => api<Snapshot>("metrics"),
-    refetchInterval: 5000,
+    refetchInterval: paused ? false : 5000,
   });
   const token = useRef<HTMLInputElement>(null);
   const [confirming, setConfirming] = useState<
@@ -62,9 +63,18 @@ export function Metrics({ session }: { session: Session }) {
     <>
       <h1>Metrics</h1>
       <p>
-        Request totals reset on launcher restart. This view refreshes every five
-        seconds.
+        Request totals reset on launcher restart.{" "}
+        {paused
+          ? "Automatic refresh is paused."
+          : "This view refreshes every five seconds."}
       </p>
+      <LiveUpdateControl
+        paused={paused}
+        onToggle={() => setPaused((p) => !p)}
+        onRefresh={() => refetch()}
+        refreshing={isFetching}
+        updatedAt={dataUpdatedAt}
+      />
       {engine && (
         <JumpTo
           sections={{

@@ -1,4 +1,11 @@
-import { Component, useEffect, useId, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import logo from "./assets/logo.png";
 import { formatDocumentTitle } from "./navigation";
 
@@ -177,6 +184,94 @@ export function JumpTo({ sections }: { sections: Record<string, string> }) {
           {label}
         </button>
       ))}
+    </div>
+  );
+}
+
+type LiveUpdateControlProps = {
+  paused: boolean;
+  onToggle: () => void;
+  onRefresh: () => void | Promise<unknown>;
+  refreshing?: boolean;
+  pending?: number;
+  updatedAt?: number;
+};
+
+export function LiveUpdateControl({
+  paused,
+  onToggle,
+  onRefresh,
+  refreshing = false,
+  pending = 0,
+  updatedAt,
+}: LiveUpdateControlProps) {
+  const [announcement, setAnnouncement] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const formatTime = (timestamp: number) =>
+    new Date(timestamp).toLocaleTimeString();
+
+  const statusParts = [paused ? "Paused" : "Live"];
+  if (paused && pending > 0) {
+    statusParts.push(
+      `${pending} ${pending === 1 ? "new event" : "new events"}`,
+    );
+  }
+  if (updatedAt && updatedAt > 0) {
+    statusParts.push(`Updated ${formatTime(updatedAt)}`);
+  }
+
+  const handleToggle = () => {
+    const resuming = paused;
+    const flushed = pending;
+    onToggle();
+    if (resuming) {
+      setAnnouncement(
+        flushed > 0
+          ? `Updates resumed. ${flushed} buffered ${flushed === 1 ? "event" : "events"} shown.`
+          : "Updates resumed.",
+      );
+    } else {
+      setAnnouncement("Updates paused.");
+    }
+  };
+
+  const handleRefresh = () => {
+    const flushed = pending;
+    const announceRefreshed = () => {
+      if (!mounted.current) return;
+      setAnnouncement(
+        flushed > 0
+          ? `Refreshed. ${flushed} buffered ${flushed === 1 ? "event" : "events"} shown.`
+          : `Updates refreshed at ${formatTime(Date.now())}.`,
+      );
+    };
+    const result = onRefresh();
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      void (result as Promise<unknown>).then(announceRefreshed, () => {});
+    } else {
+      announceRefreshed();
+    }
+  };
+
+  return (
+    <div className="actions live-updates">
+      <button type="button" aria-pressed={paused} onClick={handleToggle}>
+        Pause updates
+      </button>
+      <button type="button" disabled={refreshing} onClick={handleRefresh}>
+        Refresh
+      </button>
+      <span className="live-status">{statusParts.join(" · ")}</span>
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
     </div>
   );
 }
