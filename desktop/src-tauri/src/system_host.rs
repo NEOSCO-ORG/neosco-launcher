@@ -884,9 +884,7 @@ mod tests {
         assert!(script.contains("-Verb RunAs"));
         assert!(script.contains("-WindowStyle Hidden"));
         assert!(script.contains("Neosco Launcher"));
-        assert!(
-            windows_elevated_install_script(Path::new("a\nb"), Path::new("C:\\data")).is_err()
-        );
+        assert!(windows_elevated_install_script(Path::new("a\nb"), Path::new("C:\\data")).is_err());
     }
 
     #[test]
@@ -948,8 +946,12 @@ mod tests {
     fn run_command_drains_large_stdout_and_stderr_without_deadlock() {
         // Emit >128 KiB on both stdout and stderr to exceed OS pipe buffers.
         let script = "i=0; line='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; while [ $i -lt 2500 ]; do printf '%s\\n' \"$line\"; printf '%s\\n' \"$line\" >&2; i=$((i+1)); done";
-        let output = run_command(Path::new("/bin/sh"), &["-c", script], Duration::from_secs(10))
-            .expect("run_command should drain both pipes without deadlocking");
+        let output = run_command(
+            Path::new("/bin/sh"),
+            &["-c", script],
+            Duration::from_secs(10),
+        )
+        .expect("run_command should drain both pipes without deadlocking");
         assert!(output.status.success());
         assert!(output.stdout.len() >= 128 * 1024);
         assert!(output.stderr.len() >= 128 * 1024);
