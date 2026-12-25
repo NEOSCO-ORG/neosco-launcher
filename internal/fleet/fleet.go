@@ -97,13 +97,13 @@ var defaultFleetTransport = func() *http.Transport {
 	return &http.Transport{DisableCompression: true, ResponseHeaderTimeout: 30 * time.Second}
 }()
 
-// NewHTTPClient disables redirects so relay credentials can never be
-// forwarded to another origin. A custom CA is added to the system roots.
-func NewHTTPClient(base http.RoundTripper, caPEM string) (*http.Client, error) {
-	var transport http.RoundTripper
+// NewTransport builds an http.RoundTripper for a linked launcher. When caPEM
+// is non-empty, it validates caPEM size and NUL bytes, clones the base
+// transport and system root pool once, and appends caPEM once.
+func NewTransport(base http.RoundTripper, caPEM string) (http.RoundTripper, error) {
 	if caPEM != "" {
-		if err := ValidateCA(caPEM); err != nil {
-			return nil, err
+		if len(caPEM) > 64<<10 || strings.ContainsRune(caPEM, 0) {
+			return nil, ErrCA
 		}
 		var tr *http.Transport
 		if base == nil {
@@ -133,17 +133,25 @@ func NewHTTPClient(base http.RoundTripper, caPEM string) (*http.Client, error) {
 		if tr.ResponseHeaderTimeout == 0 {
 			tr.ResponseHeaderTimeout = 30 * time.Second
 		}
-		transport = tr
-	} else if base != nil {
+		return tr, nil
+	}
+	if base != nil {
 		if typed, ok := base.(*http.Transport); ok && !typed.DisableCompression {
 			cloned := typed.Clone()
 			cloned.DisableCompression = true
-			transport = cloned
-		} else {
-			transport = base
+			return cloned, nil
 		}
-	} else {
-		transport = defaultFleetTransport
+		return base, nil
+	}
+	return defaultFleetTransport, nil
+}
+
+// NewHTTPClient disables redirects so relay credentials can never be
+// forwarded to another origin. A custom CA is added to the system roots.
+func NewHTTPClient(base http.RoundTripper, caPEM string) (*http.Client, error) {
+	transport, err := NewTransport(base, caPEM)
+	if err != nil {
+		return nil, err
 	}
 	return &http.Client{
 		Transport: transport,

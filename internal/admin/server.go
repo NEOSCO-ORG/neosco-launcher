@@ -49,6 +49,12 @@ type attempts struct {
 	blockedUntil time.Time
 }
 
+type fleetTransportEntry struct {
+	caHash    [32]byte
+	base      http.RoundTripper
+	transport http.RoundTripper
+}
+
 type Server struct {
 	telegramReceiver      alerts.Telegram
 	started               time.Time
@@ -58,6 +64,8 @@ type Server struct {
 	databaseJobs          sync.Map
 	operations            []string
 	transport             http.RoundTripper
+	fleetTransportsMu     sync.Mutex
+	fleetTransports       map[string]fleetTransportEntry
 	updateKey             ed25519.PublicKey
 	updateExe             string
 	updateShutdown        func()
@@ -102,10 +110,11 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		setupCode: code, onClaim: onClaim,
 		cookie:   "neosco_" + strings.ReplaceAll(addr, ":", "_"),
 		sessions: make(map[string]session), links: make(map[string]loginLink),
-		attempts: make(map[string]*attempts),
-		hashSem:  make(chan struct{}, 1),
-		routes:   http.NewServeMux(),
-		shutdown: make(chan struct{}),
+		attempts:        make(map[string]*attempts),
+		hashSem:         make(chan struct{}, 1),
+		fleetTransports: make(map[string]fleetTransportEntry),
+		routes:          http.NewServeMux(),
+		shutdown:        make(chan struct{}),
 	}
 	s.routes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, Base, http.StatusFound) })
 	serveIndex := func(w http.ResponseWriter, r *http.Request) {
@@ -208,6 +217,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 // connected browsers see a clean response end and shutdown stays bounded.
 func (s *Server) CloseEvents() {
 	s.shutdownOnce.Do(func() { close(s.shutdown) })
+	s.closeFleetTransports()
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
