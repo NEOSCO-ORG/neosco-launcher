@@ -565,6 +565,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Save schedule" }).click();
       await expect(page.getByText(/Every 12 h.*Encrypted/)).toBeVisible();
       await page.getByRole("button", { name: "Disable schedule" }).click();
+      await page
+        .getByRole("dialog", { name: "Disable backup schedule?" })
+        .getByRole("button", { name: "Disable schedule" })
+        .click();
       await expect(page.getByText("Schedule disabled")).toBeVisible();
       await page.getByText("Backup schedule", { exact: true }).click();
       await page.getByRole("button", { name: "Create backup" }).click();
@@ -697,6 +701,10 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       expect((await page.request.get(target)).status()).toBe(503);
       await page.getByRole("button", { name: "Cancel window" }).click();
+      await page
+        .getByRole("dialog", { name: "Cancel maintenance window?" })
+        .getByRole("button", { name: "Cancel window" })
+        .click();
       await expect(
         page.getByText("Entire environment · Active now"),
       ).toHaveCount(0);
@@ -883,6 +891,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "APP_SECRET" }).click();
       await expect(page.getByLabel("Secret value")).toHaveValue("");
       await page.getByRole("button", { name: "Revoke secret" }).click();
+      await page
+        .getByRole("dialog", { name: "Revoke secret APP_SECRET?" })
+        .getByRole("button", { name: "Revoke secret" })
+        .click();
       await expect(service.getByText("Pending reload")).toBeVisible();
       await expect(
         service.getByRole("button", { name: "Restart", exact: true }),
@@ -1006,6 +1018,10 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: /managed/ }) });
       await managed.getByRole("button", { name: "Stop", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: /Stop .* \/ managed\?/ })
+        .getByRole("button", { name: "Stop application" })
+        .click();
       await expect(managed.getByText("Stopped", { exact: true })).toBeVisible();
       expect((await page.request.get(deployed)).status()).toBe(503);
       await page
@@ -1300,6 +1316,10 @@ test("embedded console runs offline, protects setup and persists the environment
         "401",
       );
       await page.getByRole("button", { name: "Pause export" }).click();
+      await page
+        .getByRole("dialog", { name: "Pause OpenTelemetry export?" })
+        .getByRole("button", { name: "Pause export" })
+        .click();
       await expect(page.getByText(/Settings remain saved/)).toBeVisible();
       await page.getByRole("button", { name: "Resume export" }).click();
       await expect(
@@ -1887,6 +1907,10 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
       await service.getByRole("button", { name: "Stop", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: /Stop .* \/ service\?/ })
+        .getByRole("button", { name: "Stop application" })
+        .click();
       await expect(service.getByText("Stopped", { exact: true })).toBeVisible();
       expect((await page.request.get(continued!)).status()).toBe(404);
       await page.getByRole("button", { name: "All environments" }).click();

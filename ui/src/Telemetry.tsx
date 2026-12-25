@@ -1,8 +1,9 @@
 import { BaseURL } from "./FormFields";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
   enabled: boolean;
@@ -23,6 +24,7 @@ type Status = {
 
 export function Telemetry({ session }: { session: Session }) {
   const form = useRef<HTMLFormElement>(null);
+  const [confirmPause, setConfirmPause] = useState(false);
   const key = ["telemetry", session.username];
   const { data, error } = useQuery({
     queryKey: key,
@@ -84,7 +86,9 @@ export function Telemetry({ session }: { session: Session }) {
         seconds. Exports include environment and application keys across this
         launcher.
       </p>
-      <Feedback error={error ?? update.error ?? pause.error} />
+      <Feedback
+        error={error ?? update.error ?? (confirmPause ? null : pause.error)}
+      />
       {data && (
         <>
           {(data.enabled || data.paused) && (
@@ -121,10 +125,18 @@ export function Telemetry({ session }: { session: Session }) {
                   </button>
                 )}
                 <button
+                  type="button"
                   disabled={
                     pause.isPending || update.isPending || probe.isPending
                   }
-                  onClick={() => pause.mutate(data.paused ? "resume" : "pause")}
+                  onClick={() => {
+                    if (data.paused) {
+                      pause.mutate("resume");
+                    } else {
+                      pause.reset();
+                      setConfirmPause(true);
+                    }
+                  }}
                 >
                   {data.paused ? "Resume export" : "Pause export"}
                 </button>
@@ -308,6 +320,31 @@ export function Telemetry({ session }: { session: Session }) {
           </form>
         </>
       )}
+      <ConfirmActionDialog
+        open={confirmPause}
+        title="Pause OpenTelemetry export?"
+        impact={
+          <p>
+            Pausing cancels delivery
+            {data?.host ? ` to ${data.host}` : ""} and discards all pending
+            queued events. Your saved collector settings remain intact for
+            resuming later, and already running processes keep their startup
+            settings.
+          </p>
+        }
+        confirmLabel="Pause export"
+        isPending={pause.isPending}
+        error={pause.error}
+        onCancel={() => {
+          pause.reset();
+          setConfirmPause(false);
+        }}
+        onConfirm={() =>
+          pause.mutate("pause", {
+            onSuccess: () => setConfirmPause(false),
+          })
+        }
+      />
     </section>
   );
 }

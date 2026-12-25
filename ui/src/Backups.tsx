@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Snapshot = {
   scheduled: boolean;
@@ -287,6 +288,7 @@ function ScheduleForm({
   plan,
 }: Pick<Props, "session" | "path"> & { plan: Plan }) {
   const [encrypt, set] = useState(plan.encrypted);
+  const [confirmDisable, setConfirmDisable] = useState(false);
   const password = useRef<HTMLInputElement>(null);
   const change = useMutation({
     gcTime: 0,
@@ -316,84 +318,111 @@ function ScheduleForm({
     },
   });
   return (
-    <form
-      onInput={(e) => matchingPassphrases(e.currentTarget)}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!matchingPassphrases(e.currentTarget))
-          return void e.currentTarget.reportValidity();
-        change.mutate(new FormData(e.currentTarget));
-      }}
-    >
-      <label>
-        Interval in hours
-        <input
-          type="number"
-          name="hours"
-          min={1}
-          max={8760}
-          defaultValue={plan.hours || 24}
-          required
-        />
-      </label>
-      <label>
-        Scheduled copies to keep
-        <input
-          type="number"
-          name="keep"
-          min={1}
-          max={365}
-          defaultValue={plan.keep || 7}
-          required
-        />
-      </label>
-      <p className="hint">
-        Each successful run removes older scheduled copies beyond this limit.
-        Manual backups are always kept.
-      </p>
-      <label className="toggle">
-        <input
-          type="checkbox"
-          checked={encrypt}
-          onChange={(e) => set(e.target.checked)}
-        />
-        Encrypt scheduled backups
-      </label>
-      {encrypt && (
-        <>
-          <label>
-            Schedule passphrase
-            <input
-              ref={password}
-              name="password"
-              type="password"
-              minLength={16}
-              autoComplete="new-password"
-              required={!plan.encrypted}
-            />
-          </label>
-          <ConfirmPassphrase />
-          <p className="hint">
-            {plan.encrypted &&
-              "Leave both fields blank to keep the current key. "}
-            Use at least 16 characters. Keep the original passphrase for each
-            backup.
-          </p>
-        </>
-      )}
-      <Feedback error={change.error} />
-      <button className="primary" disabled={change.isPending}>
-        Save schedule
-      </button>
-      {plan.hours > 0 && (
-        <button
-          type="button"
-          disabled={change.isPending}
-          onClick={() => change.mutate(null)}
-        >
-          Disable schedule
+    <>
+      <form
+        onInput={(e) => matchingPassphrases(e.currentTarget)}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!matchingPassphrases(e.currentTarget))
+            return void e.currentTarget.reportValidity();
+          change.mutate(new FormData(e.currentTarget));
+        }}
+      >
+        <label>
+          Interval in hours
+          <input
+            type="number"
+            name="hours"
+            min={1}
+            max={8760}
+            defaultValue={plan.hours || 24}
+            required
+          />
+        </label>
+        <label>
+          Scheduled copies to keep
+          <input
+            type="number"
+            name="keep"
+            min={1}
+            max={365}
+            defaultValue={plan.keep || 7}
+            required
+          />
+        </label>
+        <p className="hint">
+          Each successful run removes older scheduled copies beyond this limit.
+          Manual backups are always kept.
+        </p>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={encrypt}
+            onChange={(e) => set(e.target.checked)}
+          />
+          Encrypt scheduled backups
+        </label>
+        {encrypt && (
+          <>
+            <label>
+              Schedule passphrase
+              <input
+                ref={password}
+                name="password"
+                type="password"
+                minLength={16}
+                autoComplete="new-password"
+                required={!plan.encrypted}
+              />
+            </label>
+            <ConfirmPassphrase />
+            <p className="hint">
+              {plan.encrypted &&
+                "Leave both fields blank to keep the current key. "}
+              Use at least 16 characters. Keep the original passphrase for each
+              backup.
+            </p>
+          </>
+        )}
+        <Feedback error={confirmDisable ? null : change.error} />
+        <button className="primary" disabled={change.isPending}>
+          Save schedule
         </button>
-      )}
-    </form>
+        {plan.hours > 0 && (
+          <button
+            type="button"
+            disabled={change.isPending}
+            onClick={() => {
+              change.reset();
+              setConfirmDisable(true);
+            }}
+          >
+            Disable schedule
+          </button>
+        )}
+      </form>
+      <ConfirmActionDialog
+        open={confirmDisable}
+        title="Disable backup schedule?"
+        impact={
+          <p>
+            Automatic backups (currently every {plan.hours} hours) will stop
+            running. Existing scheduled and manual backups stay intact.
+          </p>
+        }
+        confirmLabel="Disable schedule"
+        isPending={change.isPending}
+        error={change.error}
+        onCancel={() => {
+          change.reset();
+          setConfirmDisable(false);
+        }}
+        onConfirm={() =>
+          change.mutate(null, {
+            onSuccess: () => setConfirmDisable(false),
+          })
+        }
+      />
+    </>
   );
 }

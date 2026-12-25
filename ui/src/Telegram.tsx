@@ -1,7 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type Session } from "./api";
 import { Feedback } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
   status: string;
@@ -26,6 +27,9 @@ export function Telegram({ session }: { session: Session }) {
     queryFn: () => api<{ name: string; kind: string }[]>("alerts"),
     enabled: session.global,
   });
+  const [confirmUnlink, setConfirmUnlink] = useState<
+    "unlink" | "cancel" | null
+  >(null);
   const {
     mutate,
     data: result,
@@ -40,6 +44,17 @@ export function Telegram({ session }: { session: Session }) {
       await refetch();
     },
   });
+  const unlink = useMutation({
+    gcTime: 0,
+    mutationFn: () =>
+      api<{ code: string }>("telegram", { action: "unlink" }, session.csrf),
+    onSuccess: async () => {
+      reset();
+      await refetch();
+      setConfirmUnlink(null);
+    },
+  });
+  const busy = isPending || unlink.isPending;
   const code = result?.code;
   useEffect(() => {
     if (!code) return;
@@ -100,14 +115,14 @@ export function Telegram({ session }: { session: Session }) {
                   ))}
                 </select>
               </label>
-              <button disabled={isPending || !data}>
+              <button disabled={busy || !data}>
                 {active ? "Restart " : "Enable "}
                 {mode}
               </button>
               {active && (
                 <button
                   type="button"
-                  disabled={isPending}
+                  disabled={busy}
                   onClick={() => {
                     if (
                       window.confirm(
@@ -154,7 +169,7 @@ export function Telegram({ session }: { session: Session }) {
               </p>
             ) : (
               <button
-                disabled={isPending}
+                disabled={busy}
                 onClick={() => mutate({ action: "code" })}
               >
                 Create pairing code
@@ -163,14 +178,43 @@ export function Telegram({ session }: { session: Session }) {
           )}
           {(data.paired || code) && (
             <button
-              disabled={isPending}
-              onClick={() => mutate({ action: "unlink" })}
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                unlink.reset();
+                setConfirmUnlink(data.paired ? "unlink" : "cancel");
+              }}
             >
               {data.paired ? "Unlink my account" : "Cancel pairing"}
             </button>
           )}
         </>
       )}
+      <ConfirmActionDialog
+        open={!!confirmUnlink}
+        title={
+          confirmUnlink === "unlink"
+            ? "Unlink Telegram account?"
+            : "Cancel Telegram pairing?"
+        }
+        impact={
+          <p>
+            {confirmUnlink === "unlink"
+              ? `Unlinking revokes your paired Telegram chat${data?.handle ? ` with @${data.handle}` : ""} and stops Telegram incident commands until you pair again.`
+              : `Cancelling invalidates the pending pairing code${data?.handle ? ` for @${data.handle}` : ""}. You will need to create a new code to pair your account.`}
+          </p>
+        }
+        confirmLabel={
+          confirmUnlink === "unlink" ? "Unlink account" : "Cancel pairing"
+        }
+        isPending={unlink.isPending}
+        error={unlink.error}
+        onCancel={() => {
+          unlink.reset();
+          setConfirmUnlink(null);
+        }}
+        onConfirm={() => unlink.mutate()}
+      />
     </section>
   );
 }

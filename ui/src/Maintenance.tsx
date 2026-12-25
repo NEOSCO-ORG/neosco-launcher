@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { Feedback } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 export type WindowEntry = {
   id: string;
   app: string;
@@ -62,6 +63,7 @@ export function Maintenance({
   const ref = useRef<HTMLDialogElement>(null);
   const override = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState("");
+  const [cancelTarget, setCancelTarget] = useState<WindowEntry | null>(null);
   const reviewed = windows.find((w) => w.id === review);
   const [immediate, setImmediate] = useState(false);
   const [entire, choose] = useState(true);
@@ -116,6 +118,7 @@ export function Maintenance({
     onSuccess: async () => {
       ref.current?.close();
       override.current?.close();
+      setCancelTarget(null);
       await queries.invalidateQueries({ queryKey: ["apps", environment] });
     },
   });
@@ -276,9 +279,11 @@ export function Maintenance({
           </button>
         </form>
       </dialog>
-      {submit.variables && !(submit.variables instanceof FormData) && (
-        <Feedback error={submit.error} />
-      )}
+      {!cancelTarget &&
+        submit.variables &&
+        !(submit.variables instanceof FormData) && (
+          <Feedback error={submit.error} />
+        )}
       <dialog
         ref={override}
         aria-label="Review readiness override"
@@ -344,8 +349,12 @@ export function Maintenance({
           <div className="actions">
             {operator && (
               <button
+                type="button"
                 disabled={submit.isPending}
-                onClick={() => submit.mutate({ action: "cancel", id: w.id })}
+                onClick={() => {
+                  submit.reset();
+                  setCancelTarget(w);
+                }}
               >
                 Cancel window
               </button>
@@ -365,6 +374,41 @@ export function Maintenance({
           </div>
         </section>
       ))}
+      <ConfirmActionDialog
+        open={!!cancelTarget}
+        title="Cancel maintenance window?"
+        impact={
+          cancelTarget && (
+            <>
+              <p>
+                <strong>
+                  {cancelTarget.app || "Entire environment"} · {environment}
+                </strong>
+              </p>
+              <p>
+                {new Date(cancelTarget.starts * 1000).toLocaleString()} –{" "}
+                {new Date(cancelTarget.ends * 1000).toLocaleString()}
+              </p>
+              <p>
+                {cancelTarget.starts <= now
+                  ? "Cancelling this active window immediately ends scheduled downtime for healthy applications unless another hold still applies."
+                  : "Cancelling removes this scheduled downtime window before it starts."}
+              </p>
+            </>
+          )
+        }
+        confirmLabel="Cancel window"
+        isPending={submit.isPending}
+        error={submit.error}
+        onCancel={() => {
+          submit.reset();
+          setCancelTarget(null);
+        }}
+        onConfirm={() => {
+          if (cancelTarget)
+            submit.mutate({ action: "cancel", id: cancelTarget.id });
+        }}
+      />
     </>
   );
 }
