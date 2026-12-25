@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiURL, queries } from "./api";
+import { LiveUpdateControl } from "./shared";
 type Entry = {
   id: number;
   at: number;
@@ -20,11 +21,46 @@ type Batch = {
   events: Entry[];
   counts: Record<string, number>;
 };
+type Buffer = {
+  reset: boolean;
+  events: Entry[];
+  counts: Record<string, number> | null;
+};
+const emptyBuffer = (): Buffer => ({ reset: false, events: [], counts: null });
+
 export function LiveTraffic() {
   const [rows, update] = useState<Entry[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [status, change] = useState("Connecting");
   const [filter, select] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [pending, setPending] = useState(0);
+  const pausedRef = useRef(false);
+  const bufferRef = useRef<Buffer>(emptyBuffer());
+
+  const flush = () => {
+    const buffered = bufferRef.current;
+    bufferRef.current = emptyBuffer();
+    setPending(0);
+    if (buffered.counts !== null) {
+      setCounts(buffered.counts);
+    }
+    if (buffered.reset || buffered.events.length > 0) {
+      update((previous) =>
+        [...(buffered.reset ? [] : previous), ...buffered.events].slice(-2000),
+      );
+    }
+  };
+
+  const togglePause = () => {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setPaused(next);
+    if (!next) {
+      flush();
+    }
+  };
+
   useEffect(() => {
     const stream = new EventSource(apiURL("traffic/events"));
     stream.onopen = () => change("Connected");
@@ -35,6 +71,8 @@ export function LiveTraffic() {
           : "Reconnecting",
       );
       if (stream.readyState === EventSource.CLOSED) {
+        bufferRef.current = emptyBuffer();
+        setPending(0);
         update([]);
         setCounts({});
         void queries.invalidateQueries({ queryKey: ["session"] });
@@ -47,8 +85,25 @@ export function LiveTraffic() {
       } catch {
         return;
       }
-      setCounts(batch.counts ?? {});
       const incoming = Array.isArray(batch.events) ? batch.events : [];
+      if (pausedRef.current) {
+        if (batch.reset) {
+          bufferRef.current = {
+            reset: true,
+            events: incoming.slice(-2000),
+            counts: batch.counts ?? {},
+          };
+        } else {
+          bufferRef.current = {
+            reset: bufferRef.current.reset,
+            events: [...bufferRef.current.events, ...incoming].slice(-2000),
+            counts: batch.counts ?? bufferRef.current.counts,
+          };
+        }
+        setPending(bufferRef.current.events.length);
+        return;
+      }
+      setCounts(batch.counts ?? {});
       update((previous) =>
         [...(batch.reset ? [] : previous), ...incoming].slice(-2000),
       );
@@ -65,6 +120,12 @@ export function LiveTraffic() {
         <h2>Live traffic</h2>
         <span role="status">{status}</span>
       </div>
+      <LiveUpdateControl
+        paused={paused}
+        onToggle={togglePause}
+        onRefresh={flush}
+        pending={pending}
+      />
       <p>
         Admission decisions from the last 2,000 requests on this launcher.
         Viewers see totals only. Client references rotate daily.
