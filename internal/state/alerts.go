@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -247,6 +248,61 @@ func (s *Store) NextDelivery(now time.Time) (Delivery, error) {
 	}
 	d.Secret, err = s.vault.get(tx, ref{"alert", "launcher", d.Name})
 	return d, err
+}
+
+// NextDeliveries returns up to limit due head-of-queue deliveries for targets
+// not listed in exclude, ordered by delivery ID.
+func (s *Store) NextDeliveries(now time.Time, exclude []string, limit int) ([]Delivery, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	s.vault.RLock()
+	defer s.vault.RUnlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	query := `SELECT d.id,t.name,t.kind,d.event,COALESCE(i.id,0),COALESCE(i.environment,''),COALESCE(i.app,''),COALESCE(i.reason,''),COALESCE(i.critical,0)
+ FROM deliveries d JOIN alert_targets t ON t.name=d.target LEFT JOIN incidents i ON i.id=d.incident
+ WHERE d.due<=? AND NOT EXISTS(SELECT 1 FROM deliveries p WHERE p.target=d.target AND p.id<d.id)`
+	args := make([]any, 0, 2+len(exclude))
+	args = append(args, now.Unix())
+	if len(exclude) > 0 {
+		query += " AND d.target NOT IN (" + strings.Repeat("?,", len(exclude)-1) + "?)"
+		for _, target := range exclude {
+			args = append(args, target)
+		}
+	}
+	query += " ORDER BY d.id LIMIT ?"
+	args = append(args, limit)
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var list []Delivery
+	for rows.Next() {
+		var d Delivery
+		if err = rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Event, &d.Incident, &d.Environment, &d.App, &d.Reason, &d.Critical); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		list = append(list, d)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].Secret, err = s.vault.get(tx, ref{"alert", "launcher", list[i].Name})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
 }
 func (s *Store) FinishDelivery(d Delivery, ok bool, now time.Time) error {
 	tx, err := s.db.Begin()
