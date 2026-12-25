@@ -1,5 +1,50 @@
-import { Component, type ReactNode } from "react";
+import { Component, useEffect, type ReactNode } from "react";
 import logo from "./assets/logo.png";
+import { formatDocumentTitle } from "./navigation";
+
+const errorBoundaryTitle = formatDocumentTitle("Something went wrong");
+
+export function useDocumentTitle(title?: string | null) {
+  useEffect(() => {
+    if (title && typeof document !== "undefined" && document.title !== title) {
+      document.title = title;
+    }
+  }, [title]);
+}
+
+function ErrorBoundaryFallback({ onRetry }: { onRetry: () => void }) {
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const previous = document.title;
+    return () => {
+      if (
+        document.title === errorBoundaryTitle &&
+        previous &&
+        previous !== errorBoundaryTitle
+      ) {
+        document.title = previous;
+      }
+    };
+  }, []);
+  useDocumentTitle(errorBoundaryTitle);
+  return (
+    <section className="panel" role="alert">
+      <h1>Something went wrong</h1>
+      <p>
+        This view encountered an unexpected error. Reload or try a different
+        section.
+      </p>
+      <div className="actions">
+        <button type="button" className="primary" onClick={onRetry}>
+          Try again
+        </button>
+        <button type="button" onClick={() => location.reload()}>
+          Reload page
+        </button>
+      </div>
+    </section>
+  );
+}
 
 type BoundaryProps = {
   children: ReactNode;
@@ -25,25 +70,7 @@ export class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   render() {
     if (this.state.error) {
       return (
-        <section className="panel" role="alert">
-          <h1>Something went wrong</h1>
-          <p>
-            This view encountered an unexpected error. Reload or try a different
-            section.
-          </p>
-          <div className="actions">
-            <button
-              type="button"
-              className="primary"
-              onClick={() => this.setState({ error: null })}
-            >
-              Try again
-            </button>
-            <button type="button" onClick={() => location.reload()}>
-              Reload page
-            </button>
-          </div>
-        </section>
+        <ErrorBoundaryFallback onRetry={() => this.setState({ error: null })} />
       );
     }
     return this.props.children;

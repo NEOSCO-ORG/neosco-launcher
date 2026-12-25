@@ -44,9 +44,20 @@ import {
   type Session,
   type Overview,
 } from "./api";
-import { Brand, Local, Feedback, JumpTo, ErrorBoundary } from "./shared";
+import {
+  Brand,
+  Local,
+  Feedback,
+  JumpTo,
+  ErrorBoundary,
+  useDocumentTitle,
+} from "./shared";
 import { Access, Audit } from "./Access";
-import { navigateRoute, useLauncherRoute } from "./navigation";
+import {
+  navigateRoute,
+  resolveRouteTitle,
+  useLauncherRoute,
+} from "./navigation";
 import { setLauncherEventsPaused, useLauncherEvents } from "./events";
 import { useLauncherRum } from "./rum";
 function NewEnvironment({
@@ -525,6 +536,15 @@ export function Workspace({ session }: { session: Session }) {
       !(route.scopeEnv
         ? session.roles[route.scopeEnv] === "admin"
         : Object.values(session.roles).includes("admin")));
+  useDocumentTitle(
+    resolveRouteTitle(route, {
+      environmentName: current?.name,
+      launcherName: linked?.name,
+      unavailable: Boolean(route.unavailable || (data && unavailable)),
+      switchingLauncher: !launcherReady,
+      connectionError: Boolean(launcherReady && error),
+    }),
+  );
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
   }, [tab, selected, route.view, route.application, launcherKey]);

@@ -419,3 +419,73 @@ test("offline user engines do not claim a running owner or suggest installing a 
   ).toBeVisible();
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
 });
+
+test("desktop shell modes update document.title with a single head title element", async ({
+  page,
+}) => {
+  let prepareResult: () => unknown = () => stopped;
+  let stateResult: () => unknown = () => ready;
+  await desktop(page, (command) => {
+    if (command === "desktop_prepare") return prepareResult();
+    if (command === "desktop_state") return stateResult();
+    return ready;
+  });
+
+  let releasePrepare!: () => void;
+  const heldPrepare = new Promise<void>((done) => {
+    releasePrepare = done;
+  });
+  prepareResult = () =>
+    heldPrepare.then(() => ({
+      ...ready,
+      setupRequired: true,
+      setupCode: "setup-123",
+    }));
+  await page.goto("https://desktop.test/index.html");
+  await expect(page).toHaveTitle("Starting - Neosco Launcher Desktop");
+  expect(await page.locator("head title").count()).toBe(1);
+  releasePrepare();
+  await expect(
+    page.getByRole("heading", { name: "First-run setup" }),
+  ).toBeVisible();
+  await expect(page).toHaveTitle("First-run setup - Neosco Launcher Desktop");
+  expect(await page.locator("head title").count()).toBe(1);
+
+  prepareResult = () => stopped;
+  await page.goto("https://desktop.test/index.html");
+  await expect(page).toHaveTitle(
+    "Mac service stopped - Neosco Launcher Desktop",
+  );
+
+  prepareResult = () => mismatch;
+  await page.goto("https://desktop.test/index.html");
+  await expect(page).toHaveTitle(
+    "Upgrade the Mac service - Neosco Launcher Desktop",
+  );
+
+  prepareResult = () => ({ ...ready, adminAccessBlocked: true });
+  await page.goto("https://desktop.test/index.html");
+  await expect(page).toHaveTitle(
+    "Restore local access - Neosco Launcher Desktop",
+  );
+
+  prepareResult = () => {
+    throw new Error("Engine IPC failed");
+  };
+  await page.goto("https://desktop.test/index.html");
+  await expect(page.getByRole("alert")).toContainText("Engine IPC failed");
+  await expect(page).toHaveTitle("Error - Neosco Launcher Desktop");
+
+  stateResult = () => ready;
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await expect(page).toHaveTitle(
+    "Desktop status and service - Neosco Launcher Desktop",
+  );
+  expect(await page.locator("head title").count()).toBe(1);
+
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await expect(page).toHaveTitle(
+    "Quit Neosco Launcher - Neosco Launcher Desktop",
+  );
+  expect(await page.locator("head title").count()).toBe(1);
+});

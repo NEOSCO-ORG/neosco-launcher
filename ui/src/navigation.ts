@@ -20,6 +20,14 @@ const pathSections = Object.fromEntries(
   Object.entries(sectionPaths).map(([section, path]) => [path, section]),
 );
 const secopsTabs = ["rules", "pages", "analytics", "live", "bans"];
+const secopsTabLabels: Record<string, string> = {
+  rules: "Security rules",
+  pages: "Error pages",
+  analytics: "Analytics",
+  live: "Live traffic",
+  bans: "Blocklist",
+};
+const appTitle = "Neosco Launcher";
 const keyPattern = /^[a-z][a-z0-9-]{0,39}$/;
 
 export type LauncherRoute = {
@@ -35,6 +43,76 @@ export type LauncherRoute = {
   scopeApp: string;
   launcher: string;
 };
+
+export type RouteTitleOptions = {
+  environmentName?: string;
+  launcherName?: string;
+  unavailable?: boolean;
+  switchingLauncher?: boolean;
+  connectionError?: boolean;
+};
+
+export function formatDocumentTitle(
+  ...parts: Array<string | undefined | false | null>
+): string {
+  const segments = parts
+    .map((part) => (typeof part === "string" ? part.trim() : ""))
+    .filter(Boolean);
+  return [...segments, appTitle].join(" - ");
+}
+
+export function resolveRouteTitle(
+  route: LauncherRoute,
+  options: RouteTitleOptions = {},
+): string {
+  const launcherLabel = options.launcherName?.trim() || route.launcher || "";
+
+  if (options.switchingLauncher) {
+    return formatDocumentTitle("Switching launcher", launcherLabel);
+  }
+
+  if (options.connectionError) {
+    const target =
+      options.launcherName?.trim() ||
+      (route.launcher ? "Remote launcher" : "Local launcher");
+    return formatDocumentTitle(`${target} unavailable`);
+  }
+
+  if (options.unavailable || route.unavailable) {
+    if (route.invalidScope && route.invalidLauncher) {
+      return formatDocumentTitle("Link is invalid");
+    }
+    if (route.invalidScope) {
+      return formatDocumentTitle("Policy link is invalid", launcherLabel);
+    }
+    if (route.invalidLauncher) {
+      return formatDocumentTitle("Launcher link is invalid");
+    }
+    return formatDocumentTitle("Destination unavailable", launcherLabel);
+  }
+
+  if (route.section === "Environments" && route.environment) {
+    const envLabel = options.environmentName?.trim() || route.environment;
+    if (route.application) {
+      return formatDocumentTitle(route.application, envLabel, launcherLabel);
+    }
+    if (route.view === "databases") {
+      return formatDocumentTitle("Databases", envLabel, launcherLabel);
+    }
+    if (route.view === "sources") {
+      return formatDocumentTitle("Release sources", envLabel, launcherLabel);
+    }
+    return formatDocumentTitle("Applications", envLabel, launcherLabel);
+  }
+
+  if (route.section === "SecOps") {
+    const subLabel = route.sub ? secopsTabLabels[route.sub] : "";
+    return formatDocumentTitle(subLabel, "SecOps", launcherLabel);
+  }
+
+  const section = sectionPaths[route.section] ? route.section : "Environments";
+  return formatDocumentTitle(section, launcherLabel);
+}
 
 const emptyRoute: LauncherRoute = {
   section: "Environments",

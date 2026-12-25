@@ -2,6 +2,14 @@ const invoke = (command, args = {}) =>
   window.__TAURI__.core.invoke(command, args);
 const mode = new URLSearchParams(location.search).get("mode") || "main";
 const app = document.querySelector("#app");
+const desktopTitle = "Neosco Launcher Desktop";
+
+function setDesktopTitle(section) {
+  const next = section ? `${section} - ${desktopTitle}` : desktopTitle;
+  if (document.title !== next) {
+    document.title = next;
+  }
+}
 const escapeHtml = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -34,6 +42,7 @@ function errorText(error) {
 }
 
 function renderError(message) {
+  setDesktopTitle("Error");
   app.innerHTML = `<section class="card">
     <div class="brand-title">${brandLogo(32)}<h1>Neosco Launcher Desktop</h1></div>
     <div class="banner error" role="alert">${escapeHtml(message)}</div>
@@ -69,6 +78,7 @@ async function openLogs(feedbackEl) {
 }
 
 function renderSetup(state) {
+  setDesktopTitle("First-run setup");
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>First-run setup</h1></div><span class="spacer"></span>${phaseBadge("ready")}</div>
     <p>The bundled engine is running, but no administrator account exists yet.
@@ -387,6 +397,7 @@ function renderMainNotice(state) {
     : pkg
       ? "Package-managed engine update required"
       : "Launcher could not start";
+  setDesktopTitle(title);
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.adminAccessBlocked ? "blocked" : state.phase)}</div>
     <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
@@ -442,6 +453,7 @@ function renderMainNotice(state) {
 }
 
 async function prepareMain() {
+  setDesktopTitle("Starting");
   app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
     const state = await invoke("desktop_prepare");
@@ -468,6 +480,7 @@ let lastState = null;
 let statusRefreshing = false;
 
 function renderStatus(state) {
+  setDesktopTitle("Desktop status and service");
   const engine = state;
   const phase = engine.adminAccessBlocked ? "blocked" : engine.phase === "failed" ? "unavailable" : engine.phase;
   const userOffline = !engine.serviceMode && !engine.engineUrl;
@@ -678,6 +691,7 @@ function startStatus() {
 let lastQuitProblem = "";
 
 async function renderQuit(problem = "") {
+  setDesktopTitle("Quit Neosco Launcher");
   let state;
   try {
     state = await invoke("desktop_state", { refreshService: true });
@@ -765,14 +779,18 @@ async function renderQuit(problem = "") {
 }
 
 if (mode === "main") {
+  setDesktopTitle("Starting");
   prepareMain();
 } else if (mode === "status") {
+  setDesktopTitle("Desktop status and service");
   startStatus();
 } else if (mode === "quit") {
+  setDesktopTitle("Quit Neosco Launcher");
   renderQuit();
   window.addEventListener("focus", () => {
     if (!quitPending && !recoveryPending) renderQuit(lastQuitProblem);
   });
 } else {
+  setDesktopTitle("Starting");
   prepareMain();
 }
