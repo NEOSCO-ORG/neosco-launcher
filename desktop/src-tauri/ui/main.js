@@ -384,7 +384,7 @@ function openRecoveryDialog() {
           dialog.querySelector("[data-recovery-close]").disabled = false;
           bodyEl.innerHTML = `<p role="status" aria-live="polite" id="recovery-summary">${escapeHtml(summary)}</p>
             <p>Open the console to continue. Its settings will reload from the updated allowlist.</p>
-            <div id="recovery-feedback" role="status" aria-live="polite"></div>
+            <div id="recovery-feedback"></div>
             <div class="actions">
               <button type="button" id="recovery-success-close">Close</button>
               <button type="button" class="primary" id="recovery-open-console">Open console</button>
@@ -582,7 +582,7 @@ function mountStatus() {
       <p id="service-blocked-note" hidden>Restore local access before installing a service.</p>
       <p id="service-offline-note" hidden>Connect to the engine before installing a service.</p>
       <div id="service-install-panel" hidden>
-        <p>Currently running under your account. Installing a service briefly interrupts the console while applications stay running. The service starts at boot.</p>
+        <p id="service-install-desc"></p>
         <details id="service-install-details"><summary>Manual installation command</summary><code id="service-install-command"></code></details>
         <div class="actions">
           <button type="button" class="primary" id="install-service">Install as service</button>
@@ -819,6 +819,12 @@ function patchStatus(state) {
   setVisible(document.querySelector("#service-blocked-note"), showServiceBlocked, fallbackFocus);
   setVisible(document.querySelector("#service-offline-note"), showServiceOffline, fallbackFocus);
   setVisible(document.querySelector("#service-install-panel"), showServiceInstall, fallbackFocus);
+  setText(
+    document.querySelector("#service-install-desc"),
+    showServiceInstall
+      ? "Currently running under your account. Installing a service briefly interrupts the console while applications stay running. The service starts at boot."
+      : "",
+  );
   setText(document.querySelector("#service-install-command"), engine.serviceInstallCommand || "");
   const installBtn = document.querySelector("#install-service");
   if (!installPending) {
@@ -930,12 +936,12 @@ function mountQuit() {
       <div class="quit-choice" id="quit-choice-engine" hidden>
         <strong>Stop everything</strong>
         <p>This desktop reconnected to an existing local engine. Stop its applications and close both listeners.</p>
-        <button type="button" class="danger" id="quit-engine">Stop everything and quit</button>
+        <button type="button" class="danger" id="quit-engine"></button>
       </div>
       <div class="quit-choice" id="quit-choice-service" hidden>
         <strong>Stop everything</strong>
         <p>Stop applications and the Mac service. Both ports close. The service stays installed and can start again at boot.</p>
-        <button type="button" class="danger" id="quit-service">Stop everything and quit</button>
+        <button type="button" class="danger" id="quit-service"></button>
       </div>
     </div>
     <div id="quit-offline-panel" hidden>
@@ -1019,10 +1025,14 @@ function patchQuit(state, problem) {
   );
   setText(
     document.querySelector("#quit-stop"),
-    stopOwned ? "Stop everything and quit" : "Stop applications and quit",
+    !running ? "" : stopOwned ? "Stop everything and quit" : "Stop applications and quit",
   );
-  setVisible(document.querySelector("#quit-choice-engine"), reconnected, cancelBtn);
-  setVisible(document.querySelector("#quit-choice-service"), canStopService, cancelBtn);
+  const showEngine = running && reconnected;
+  const showService = running && canStopService;
+  setVisible(document.querySelector("#quit-choice-engine"), showEngine, cancelBtn);
+  setText(document.querySelector("#quit-engine"), showEngine ? "Stop everything and quit" : "");
+  setVisible(document.querySelector("#quit-choice-service"), showService, cancelBtn);
+  setText(document.querySelector("#quit-service"), showService ? "Stop everything and quit" : "");
 
   setText(document.querySelector("#quit-offline-banner"), offline);
   setDisabled(document.querySelector("#quit-leave-offline"), Boolean(state.busy || quitPending), cancelBtn);
