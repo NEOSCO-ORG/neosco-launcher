@@ -153,3 +153,51 @@ func TestCatalogDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveSourceBlocksRestrictedDestinations(t *testing.T) {
+	s, code := newServer(t)
+	owner, ownerCSRF := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, ownerCSRF, 201)
+	pass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"envadmin","password":%q,"create":true,"roles":{"lab":"admin"}}`, pass), owner, ownerCSRF, 204)
+	cookie, csrf := signIn(t, s, "envadmin", pass, "")
+
+	var hits atomic.Int32
+	internal := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(401)
+	}))
+	defer internal.Close()
+	// Keep s.transport nil to exercise the production safe default transport.
+	localhostURL := strings.Replace(internal.URL, "127.0.0.1", "localhost", 1)
+	base := "environments/lab/sources"
+	for _, target := range []string{
+		internal.URL,
+		localhostURL,
+		"https://169.254.169.254",
+		"https://10.0.0.1",
+		"https://192.168.1.1",
+		"https://[::1]:8443",
+		"https://[::ffff:127.0.0.1]:8443",
+	} {
+		body := fmt.Sprintf(`{"name":"blocked","url":%q,"token":%q}`, target, rand.Text())
+		res := request(t, s, base, body, cookie, csrf, 400).Body.String()
+		if !strings.Contains(res, `"code":"url"`) {
+			t.Fatalf("target %q returned unexpected body: %s", target, res)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("internal loopback server received %d requests, want 0", hits.Load())
+	}
+	if list := request(t, s, base, "", cookie, csrf, 200).Body.String(); strings.Contains(list, "blocked") {
+		t.Fatalf("blocked source was persisted: %s", list)
+	}
+	// Pre-existing saved loopback sources are also refused on browse with default transport.
+	if err := s.db.SetSource("owner", "lab", "legacy", localhostURL, rand.Text()); err != nil {
+		t.Fatal(err)
+	}
+	res := request(t, s, base+"/legacy", "", cookie, csrf, 400).Body.String()
+	if !strings.Contains(res, `"code":"url"`) || hits.Load() != 0 {
+		t.Fatalf("browse did not block restricted source: body=%s hits=%d", res, hits.Load())
+	}
+}

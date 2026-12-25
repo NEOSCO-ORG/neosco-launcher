@@ -116,7 +116,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request, v session) {
 }
 func sourceError(w http.ResponseWriter, err error) {
 	switch err {
-	case releases.ErrURL:
+	case releases.ErrURL, releases.ErrBlockedHost:
 		fail(w, 400, "url", err.Error())
 	case releases.ErrAuth:
 		fail(w, 422, "authentication", err.Error())

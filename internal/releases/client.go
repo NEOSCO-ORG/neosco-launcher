@@ -9,13 +9,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/mod/semver"
@@ -23,6 +26,7 @@ import (
 
 var (
 	ErrURL            = errors.New("use an HTTPS base URL without credentials, query or fragment")
+	ErrBlockedHost    = errors.New("release source host resolves to a restricted network address")
 	ErrConnect        = errors.New("release source is unreachable")
 	ErrAuth           = errors.New("release source rejected the credential")
 	ErrAccess         = errors.New("repository or channel unavailable to this credential")
@@ -42,10 +46,150 @@ type Client struct {
 	http        *http.Client
 }
 
+var (
+	restrictedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+	}
+	defaultSafeTransport = sync.OnceValue(func() *http.Transport {
+		return newSafeTransport(net.DefaultResolver, nil)
+	})
+)
+
+type netIPResolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+func allowedReleasePrefixes() []netip.Prefix {
+	raw := strings.TrimSpace(os.Getenv("NEOSCO_RELEASE_ALLOWED_HOSTS"))
+	if raw == "" {
+		return nil
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			addr := prefix.Addr().Unmap().WithZone("")
+			bits := prefix.Bits()
+			if prefix.Addr().Is4In6() {
+				bits -= 96
+			}
+			if bits >= 0 && bits <= addr.BitLen() {
+				prefixes = append(prefixes, netip.PrefixFrom(addr, bits).Masked())
+			}
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap().WithZone("")
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
+}
+
+func isRestrictedAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	addr = addr.Unmap().WithZone("")
+	for _, prefix := range allowedReleasePrefixes() {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() || !addr.IsGlobalUnicast() {
+		return true
+	}
+	for _, prefix := range restrictedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupNetwork(network string) string {
+	switch network {
+	case "tcp4":
+		return "ip4"
+	case "tcp6":
+		return "ip6"
+	default:
+		return "ip"
+	}
+}
+
+func safeDialContext(resolver netIPResolver, dial func(ctx context.Context, network, address string) (net.Conn, error)) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, ErrBlockedHost
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if isRestrictedAddr(addr) {
+				return nil, ErrBlockedHost
+			}
+			return dial(ctx, network, net.JoinHostPort(addr.Unmap().WithZone("").String(), port))
+		}
+		addrs, err := resolver.LookupNetIP(ctx, lookupNetwork(network), host)
+		if err != nil {
+			return nil, err
+		}
+		if len(addrs) == 0 {
+			return nil, ErrConnect
+		}
+		for _, addr := range addrs {
+			if isRestrictedAddr(addr) {
+				return nil, ErrBlockedHost
+			}
+		}
+		var lastErr error
+		for _, addr := range addrs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			conn, err := dial(ctx, network, net.JoinHostPort(addr.Unmap().WithZone("").String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+}
+
+func newSafeTransport(resolver netIPResolver, dial func(ctx context.Context, network, address string) (net.Conn, error)) *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	if dial == nil {
+		if tr.DialContext != nil {
+			dial = tr.DialContext
+		} else {
+			dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		}
+	}
+	tr.DialContext = safeDialContext(resolver, dial)
+	return tr
+}
+
 func New(base, token string, transport http.RoundTripper) (*Client, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.ContainsAny(base, "#\\\r\n") {
 		return nil, ErrURL
+	}
+	if transport == nil {
+		if addr, err := netip.ParseAddr(u.Hostname()); err == nil && isRestrictedAddr(addr) {
+			return nil, ErrBlockedHost
+		}
+		transport = defaultSafeTransport()
 	}
 	return &Client{base: strings.TrimRight(u.String(), "/"), token: token, http: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
@@ -99,6 +243,9 @@ func (c *Client) fetch(ctx context.Context, path string, body []byte, target any
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if errors.Is(err, ErrBlockedHost) {
+			return "", ErrBlockedHost
+		}
 		return "", ErrConnect
 	}
 	defer res.Body.Close()
