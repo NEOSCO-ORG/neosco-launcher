@@ -65,6 +65,7 @@ pre {
 }
 code {
   overflow-wrap: anywhere;
+  color: #142039;
   background: #eef3fb;
   border: 1px solid #dbe4f1;
   border-radius: 7px;
@@ -80,6 +81,12 @@ pre {
   border-radius: 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+pre code {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 0;
 }
 .card {
   background: #fff;
