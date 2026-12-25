@@ -2823,3 +2823,127 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("defers workspace and section chunks until needed and recovers from stale chunks", async ({
+  page,
+}) => {
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-chunks-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
+    NEOSCO_ADMIN_PORT: "20006",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
+  };
+  const engine = spawn(binary, ["serve"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(engine, "close");
+  const jsRequests: string[] = [];
+  page.on("request", (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (
+      pathname.startsWith("/neosco-launcher/assets/") &&
+      pathname.endsWith(".js")
+    ) {
+      jsRequests.push(pathname.split("/").at(-1)!);
+    }
+  });
+  try {
+    const url = await Promise.race([
+      once(engine.stdout, "data").then(([data]) =>
+        String(data).trim().split(" ").at(-1)!,
+      ),
+      closed.then(() => {
+        throw Error("Temporary launcher stopped");
+      }),
+    ]);
+    await page.goto(url);
+    await expect(
+      page.getByRole("heading", { name: "Set up your launcher" }),
+    ).toBeVisible();
+
+    // Unauthenticated entry loads only entry + vendor (no Workspace or admin sections).
+    expect(jsRequests.some((f) => f.startsWith("index-"))).toBe(true);
+    expect(jsRequests.some((f) => f.startsWith("vendor-"))).toBe(true);
+    for (const deferred of [
+      "Workspace-",
+      "Applications-",
+      "Traffic-",
+      "Metrics-",
+      "Alerts-",
+      "Fleet-",
+      "Security-",
+      "Access-",
+      "Status-",
+      "SharedSecrets-",
+      "Transfer-",
+      "Diagnostics-",
+      "HostService-",
+      "Updates-",
+      "Runtimes-",
+    ]) {
+      expect(
+        jsRequests.some((f) => f.startsWith(deferred)),
+        `unexpected eager load of ${deferred}`,
+      ).toBe(false);
+    }
+
+    // Sign in and verify Workspace loads on demand, while unvisited sections stay deferred.
+    await page
+      .getByLabel("Setup code")
+      .fill(
+        execFileSync(binary, ["setup-code"], { env, encoding: "utf8" }).trim(),
+      );
+    await page.getByLabel("Username").fill("admin");
+    await page.getByLabel("Password", { exact: true }).fill(randomUUID());
+    await page.getByRole("button", { name: "Create administrator" }).click();
+    await expect(page.getByText("No environments yet")).toBeVisible();
+    expect(jsRequests.some((f) => f.startsWith("Workspace-"))).toBe(true);
+    expect(jsRequests.some((f) => f.startsWith("Metrics-"))).toBe(false);
+
+    // Navigate to Metrics and verify its chunk loads on demand.
+    await page.getByRole("button", { name: "Metrics", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Metrics" })).toBeVisible();
+    expect(jsRequests.some((f) => f.startsWith("Metrics-"))).toBe(true);
+
+    // Simulate a stale chunk 404 after a launcher upgrade: first failure triggers reload
+    // while staying on the Fleet route, second failure within the guard window falls back
+    // cleanly to ErrorBoundary instead of looping.
+    let failCount = 0;
+    await page.route("**/neosco-launcher/assets/Fleet-*.js", (route) => {
+      failCount++;
+      return route.fulfill({ status: 404, body: "Not found" });
+    });
+    const reloaded = page.waitForEvent("load");
+    await page.getByRole("button", { name: "Fleet", exact: true }).click();
+    await reloaded;
+    await expect(
+      page.getByRole("heading", { name: "Something went wrong" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Reload page" }),
+    ).toBeVisible();
+    expect(failCount).toBe(2);
+
+    // Recover by navigating to another section after the chunk is available again.
+    await page.unroute("**/neosco-launcher/assets/Fleet-*.js");
+    await page
+      .getByRole("button", { name: "Environments", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Environments", exact: true }),
+    ).toBeVisible();
+
+    await page.goto("about:blank");
+  } finally {
+    if (!engine.killed) engine.kill("SIGTERM");
+    await closed;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

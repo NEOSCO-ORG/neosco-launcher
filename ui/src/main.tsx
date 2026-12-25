@@ -1,13 +1,32 @@
+import { lazy, Suspense } from "react";
 import { SessionDrafts } from "./drafts";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queries, api, ApiError, type Session } from "./api";
 import { SignIn } from "./SignIn";
-import { Workspace } from "./Workspace";
 import { ErrorBoundary, Feedback, useDocumentTitle } from "./shared";
 import { formatDocumentTitle } from "./navigation";
 import "./style.css";
 import { applyTheme } from "./WorkspaceTools";
+
+const Workspace = lazy(() =>
+  import("./Workspace").then((m) => ({ default: m.Workspace })),
+);
+
+const preloadReloadKey = "neosco.preloadReloadAt";
+window.addEventListener("vite:preloadError", (event) => {
+  try {
+    const last = Number(sessionStorage.getItem(preloadReloadKey) || "0");
+    if (Date.now() - last < 10_000) return;
+    sessionStorage.setItem(preloadReloadKey, String(Date.now()));
+  } catch {
+    // Allow ErrorBoundary fallback when storage is unavailable.
+    return;
+  }
+  event.preventDefault();
+  location.reload();
+});
+
 applyTheme();
 function App() {
   const { data, error } = useQuery({
@@ -46,7 +65,15 @@ function App() {
     );
   return data.username ? (
     <SessionDrafts key={data.csrf}>
-      <Workspace session={data} />
+      <Suspense
+        fallback={
+          <main role="status" className="panel">
+            Loading workspace…
+          </main>
+        }
+      >
+        <Workspace session={data} />
+      </Suspense>
     </SessionDrafts>
   ) : (
     <SignIn session={data} />
