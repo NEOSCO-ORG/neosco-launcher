@@ -14,7 +14,7 @@ import { Transfer } from "./Transfer";
 import { SharedSecrets } from "./SharedSecrets";
 import { Applications } from "./Applications";
 import { Security } from "./Security";
-import { useEffect, useState, useRef, useLayoutEffect } from "react";
+import { useEffect, useState, useRef, useLayoutEffect, useMemo } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -288,28 +288,17 @@ function DeleteEnvironment({
 }
 function MoveBlock({
   env,
-  environments,
-  firstPort,
-  lastPort,
+  blocks,
   blockSize,
   csrf,
 }: {
   env: Overview["environments"][number];
-  environments: Overview["environments"];
-  firstPort: number;
-  lastPort: number;
+  blocks: number[];
   blockSize: number;
   csrf: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const blocks: number[] = [];
-  for (
-    let port = firstPort + blockSize;
-    port + blockSize - 1 <= lastPort;
-    port += blockSize
-  ) {
-    if (!environments.some((item) => item.port === port)) blocks.push(port);
-  }
+  const [open, setOpen] = useState(false);
   const move = useMutation({
     mutationFn: (port: number) =>
       api("environments/" + env.key + "/block", { port }, csrf),
@@ -324,6 +313,7 @@ function MoveBlock({
         disabled={blocks.length === 0}
         onClick={() => {
           move.reset();
+          setOpen(true);
           dialog.current?.showModal();
         }}
       >
@@ -335,49 +325,51 @@ function MoveBlock({
         onCancel={(e) => {
           if (move.isPending) e.preventDefault();
         }}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
+        onClose={() => setOpen(false)}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const data = new FormData(e.currentTarget);
-            move.mutate(Number(data.get("port")));
-          }}
-        >
-          <div className="titlebar">
-            <h2>Move {env.name}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={move.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
+        {open && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              move.mutate(Number(data.get("port")));
+            }}
+          >
+            <div className="titlebar">
+              <h2>Move {env.name}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={move.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p>
+              Current block: {env.port}–{env.port + blockSize - 1}.
+            </p>
+            <p className="hint">
+              The environment must have no running applications or pending
+              process operations. Moving changes the reserved block only; public
+              aliases and application settings stay the same.
+            </p>
+            <label>
+              New port block
+              <select name="port" required>
+                {blocks.map((port) => (
+                  <option key={port} value={port}>
+                    {port}–{port + blockSize - 1}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Feedback error={move.error} />
+            <button className="primary" disabled={move.isPending}>
+              {move.isPending ? "Moving…" : "Move environment"}
             </button>
-          </div>
-          <p>
-            Current block: {env.port}–{env.port + blockSize - 1}.
-          </p>
-          <p className="hint">
-            The environment must have no running applications or pending process
-            operations. Moving changes the reserved block only; public aliases
-            and application settings stay the same.
-          </p>
-          <label>
-            New port block
-            <select name="port" required>
-              {blocks.map((port) => (
-                <option key={port} value={port}>
-                  {port}–{port + blockSize - 1}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Feedback error={move.error} />
-          <button className="primary" disabled={move.isPending}>
-            {move.isPending ? "Moving…" : "Move environment"}
-          </button>
-        </form>
+          </form>
+        )}
       </dialog>
     </>
   );
@@ -498,6 +490,31 @@ export function Workspace({ session }: { session: Session }) {
     };
   }, [launcherKey, syncedLauncher]);
   const current = data?.environments.find((e) => e.key === selected);
+  const availableBlocks = useMemo(() => {
+    const environments = data?.environments;
+    const firstPort = data?.firstPort;
+    const lastPort = data?.lastPort;
+    const blockSize = data?.blockSize;
+    if (
+      !environments ||
+      firstPort === undefined ||
+      lastPort === undefined ||
+      !blockSize ||
+      blockSize <= 0
+    ) {
+      return [];
+    }
+    const occupied = new Set(environments.map((item) => item.port));
+    const blocks: number[] = [];
+    for (
+      let port = firstPort + blockSize;
+      port + blockSize - 1 <= lastPort;
+      port += blockSize
+    ) {
+      if (!occupied.has(port)) blocks.push(port);
+    }
+    return blocks;
+  }, [data?.environments, data?.firstPort, data?.lastPort, data?.blockSize]);
   const role = session.roles[selected];
   const admin = session.global || role === "admin";
   const invalidScope = route.invalidScope === true;
@@ -960,9 +977,7 @@ export function Workspace({ session }: { session: Session }) {
                                   <>
                                     <MoveBlock
                                       env={e}
-                                      environments={data.environments}
-                                      firstPort={data.firstPort}
-                                      lastPort={data.lastPort}
+                                      blocks={availableBlocks}
                                       blockSize={data.blockSize}
                                       csrf={session.csrf}
                                     />

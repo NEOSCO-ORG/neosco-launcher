@@ -2030,11 +2030,17 @@ test("embedded console runs offline, protects setup and persists the environment
       const importedRow = page
         .locator(".env")
         .filter({ has: page.getByRole("heading", { name: "Imported" }) });
+      const moveBlockOptions = page.locator(
+        'dialog[aria-label="Move port block"] option',
+      );
+      await expect(moveBlockOptions).toHaveCount(0);
       await importedRow.getByRole("button", { name: "Move block" }).click();
       const moveBlock = page.getByRole("dialog", { name: "Move port block" });
+      await expect(moveBlock.locator('option[value="20064"]')).toHaveCount(1);
       await moveBlock.getByLabel("New port block").selectOption("20064");
       await moveBlock.getByRole("button", { name: "Move environment" }).click();
       await expect(importedRow.getByText("Ports 20064–20079")).toBeVisible();
+      await expect(moveBlockOptions).toHaveCount(0);
       await importedRow
         .getByRole("button", { name: "Delete environment" })
         .click();
