@@ -22,6 +22,9 @@
   --line: light-dark(#dfe5ef, #394963);
   --muted: light-dark(#56647a, #bbc8dd);
   --blue: light-dark(#2456d8, #9bbaff);
+  --chart-allowed: light-dark(#087755, #65dfb1);
+  --chart-detected: light-dark(#ba6300, #ffd198);
+  --chart-blocked: light-dark(#bc324d, #ffadb9);
   line-height: 1.45;
 }
 button {

@@ -1163,15 +1163,84 @@ test("embedded console runs offline, protects setup and persists the environment
       await page
         .getByRole("combobox", { name: "Analytics scope" })
         .selectOption("integration-lab");
-      await expect(
-        page.getByRole("img", { name: "Admission decisions per minute" }),
-      ).toBeVisible();
+      const chart = page.getByRole("img", {
+        name: "Admission decisions per minute",
+      });
+      await expect(chart).toBeVisible();
       await expect(
         page.getByText("script-element", { exact: true }),
       ).toBeVisible();
       await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
         0,
       );
+      const verifyChartContrast = async (
+        theme: "dark" | "light",
+        expectedBg: string,
+        expectedFills: [string, string, string],
+      ) => {
+        await page.getByLabel("Theme", { exact: true }).selectOption(theme);
+        await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+        const site = page.locator("section.site", { has: chart });
+        const result = await site.evaluate((section) => {
+          const parseRgb = (value: string) => {
+            const match = value.match(/\d+/g);
+            if (!match || match.length < 3) {
+              throw new Error(`Unexpected color: ${value}`);
+            }
+            return match.slice(0, 3).map(Number);
+          };
+          const luminance = ([r, g, b]: number[]) => {
+            const toLinear = (c: number) => {
+              const s = c / 255;
+              return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+            };
+            return (
+              0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+            );
+          };
+          const contrast = (a: string, b: string) => {
+            const l1 = luminance(parseRgb(a));
+            const l2 = luminance(parseRgb(b));
+            return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+          };
+          const bg = getComputedStyle(section).backgroundColor;
+          const legendFills = Array.from(
+            section.querySelectorAll(".traffic-totals circle"),
+            (el) => getComputedStyle(el).fill,
+          );
+          const barFills = Array.from(
+            section.querySelectorAll(".traffic-bars g:first-of-type rect"),
+            (el) => getComputedStyle(el).fill,
+          );
+          return {
+            bg,
+            legendFills,
+            barFills,
+            legendContrasts: legendFills.map((fill) => contrast(fill, bg)),
+            barContrasts: barFills.map((fill) => contrast(fill, bg)),
+          };
+        });
+        expect(result.bg).toBe(expectedBg);
+        expect(result.legendFills).toEqual(expectedFills);
+        expect(result.barFills).toEqual(expectedFills);
+        for (const ratio of [
+          ...result.legendContrasts,
+          ...result.barContrasts,
+        ]) {
+          expect(ratio).toBeGreaterThanOrEqual(3);
+        }
+      };
+      await verifyChartContrast("dark", "rgb(23, 34, 55)", [
+        "rgb(101, 223, 177)",
+        "rgb(255, 209, 152)",
+        "rgb(255, 173, 185)",
+      ]);
+      await verifyChartContrast("light", "rgb(255, 255, 255)", [
+        "rgb(8, 119, 85)",
+        "rgb(186, 99, 0)",
+        "rgb(188, 50, 77)",
+      ]);
+      await page.getByLabel("Theme", { exact: true }).selectOption("system");
       await page.getByRole("button", { name: "Blocklist" }).click();
       await expect(page.getByText("No active bans.")).toBeVisible();
       await page.getByRole("button", { name: "Users" }).click();
