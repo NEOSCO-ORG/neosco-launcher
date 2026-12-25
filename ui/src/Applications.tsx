@@ -20,6 +20,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
 import { Feedback } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
@@ -577,7 +578,9 @@ function Editor({ session, env, app }: Props & { app?: App }) {
 
 function Secrets({ env, app, session }: Props & { app: App }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [name, setName] = useState("");
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
   const exists = app.secrets?.includes(name);
   const save = useMutation({
     gcTime: 0,
@@ -593,6 +596,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
         session.csrf,
       ),
     onSuccess: async () => {
+      setConfirmRevoke(false);
       dialog.current?.close();
       await refresh(env);
     },
@@ -615,11 +619,13 @@ function Secrets({ env, app, session }: Props & { app: App }) {
           if (save.isPending) e.preventDefault();
         }}
         onClose={() => {
+          setConfirmRevoke(false);
           dialog.current?.querySelector("form")?.reset();
           if (!save.isPending) save.reset();
         }}
       >
         <form
+          ref={form}
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate(new FormData(e.currentTarget, e.nativeEvent.submitter));
@@ -683,17 +689,54 @@ function Secrets({ env, app, session }: Props & { app: App }) {
             />
             Pass a protected file path in this variable
           </label>
-          <Feedback error={save.error} />
+          <Feedback error={confirmRevoke ? null : save.error} />
           <button className="primary" disabled={save.isPending}>
             {exists ? "Replace secret" : "Assign secret"}
           </button>
           {exists && (
-            <button name="operation" value="clear" disabled={save.isPending}>
+            <button
+              type="button"
+              disabled={save.isPending}
+              onClick={() => {
+                save.reset();
+                setConfirmRevoke(true);
+              }}
+            >
               Revoke secret
             </button>
           )}
         </form>
       </dialog>
+      <ConfirmActionDialog
+        open={confirmRevoke}
+        title={`Revoke secret ${name}?`}
+        impact={
+          <p>
+            Remove <code>{name}</code> from{" "}
+            <strong>
+              {env.key}/{app.key}
+            </strong>
+            .{" "}
+            {app.running
+              ? "The running process keeps its current value until you reload or restart it."
+              : "This variable will no longer be provided at the next start."}
+          </p>
+        }
+        confirmLabel="Revoke secret"
+        isPending={save.isPending}
+        error={save.error}
+        onCancel={() => {
+          save.reset();
+          setConfirmRevoke(false);
+        }}
+        onConfirm={() => {
+          const data = form.current
+            ? new FormData(form.current)
+            : new FormData();
+          data.set("operation", "clear");
+          save.mutate(data);
+        }}
+      />
     </>
   );
 }
@@ -1108,6 +1151,7 @@ function Item({
   paused: boolean;
 }) {
   const pause = useRef<HTMLDialogElement>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
   const remote = !!useLauncherRoute().launcher;
   const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
   const publicURL = appAddress(app, address, secure, automatic);
@@ -1307,7 +1351,16 @@ function Item({
                   Pause public traffic now
                 </button>
               )}
-              {change("stop", "Stop")}
+              <button
+                type="button"
+                disabled={actions.isPending}
+                onClick={() => {
+                  actions.reset();
+                  setConfirmStop(true);
+                }}
+              >
+                Stop
+              </button>
             </>
           ) : app.version && app.installedUnchanged ? (
             change("start", app.kind === "static" ? "Start site" : "Start")
@@ -1384,7 +1437,32 @@ function Item({
           </div>
         </dialog>
       )}
-      <Feedback error={actions.error} />
+      <ConfirmActionDialog
+        open={confirmStop}
+        title={`Stop ${env.name} / ${app.key}?`}
+        impact={
+          <p>
+            {app.kind === "static"
+              ? `Stopping ${app.key} will take ${publicURL || app.prefix} offline and visitors will receive a 503 response until you start it again.`
+              : app.probe === "process"
+                ? `Stopping ${app.key} will terminate the running background worker process until you start it again.`
+                : `Stopping ${app.key} will terminate the running process and interrupt traffic to ${publicURL || app.prefix} until you start it again.`}
+          </p>
+        }
+        confirmLabel="Stop application"
+        isPending={actions.isPending}
+        error={actions.error}
+        onCancel={() => {
+          actions.reset();
+          setConfirmStop(false);
+        }}
+        onConfirm={() =>
+          actions.mutate("stop", {
+            onSuccess: () => setConfirmStop(false),
+          })
+        }
+      />
+      <Feedback error={confirmStop ? null : actions.error} />
       {(session.global || session.roles[env.key] === "admin") && (
         <div className="app-settings">
           {session.global && (

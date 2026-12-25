@@ -5,6 +5,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import { Feedback } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Shared = {
   name: string;
@@ -228,6 +229,7 @@ export function Grants({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const base = "environments/" + env.key;
   const { data, error, isFetching } = useQuery({
     queryKey: ["shared", "env", env.key, session.username],
@@ -260,7 +262,10 @@ export function Grants({
         onCancel={(e) => {
           if (save.isPending) e.preventDefault();
         }}
-        onClose={() => toggle(false)}
+        onClose={() => {
+          setRevokeTarget(null);
+          toggle(false);
+        }}
       >
         <div className="titlebar">
           <h2>
@@ -279,7 +284,7 @@ export function Grants({
           Grant only the variables this process needs. Changes apply on reload
           or restart.
         </p>
-        <Feedback error={save.error ?? error} />
+        <Feedback error={(revokeTarget ? null : save.error) ?? error} />
         {data?.length === 0 && (
           <>
             <p>No shared secrets delegated to this environment.</p>
@@ -313,8 +318,16 @@ export function Grants({
                   {item.file ? " · file path" : ""}
                 </code>
                 <button
+                  type="button"
                   disabled={isFetching || save.isPending}
-                  onClick={() => save.mutate({ name: item.name, clear })}
+                  onClick={() => {
+                    if (clear) {
+                      save.reset();
+                      setRevokeTarget(item.name);
+                    } else {
+                      save.mutate({ name: item.name, clear: false });
+                    }
+                  }}
                 >
                   {clear ? "Revoke" : "Grant"} {item.name}
                 </button>
@@ -322,6 +335,35 @@ export function Grants({
             );
           })}
       </dialog>
+      <ConfirmActionDialog
+        open={!!revokeTarget}
+        title={`Revoke ${revokeTarget ?? ""}?`}
+        impact={
+          <p>
+            Remove shared secret <code>{revokeTarget}</code> from{" "}
+            <strong>
+              {env.key}/{app}
+            </strong>
+            . Running processes keep their current value until reloaded or
+            restarted.
+          </p>
+        }
+        confirmLabel={revokeTarget ? `Revoke ${revokeTarget}` : "Revoke"}
+        isPending={save.isPending}
+        error={save.error}
+        onCancel={() => {
+          save.reset();
+          setRevokeTarget(null);
+        }}
+        onConfirm={() => {
+          if (revokeTarget) {
+            save.mutate(
+              { name: revokeTarget, clear: true },
+              { onSuccess: () => setRevokeTarget(null) },
+            );
+          }
+        }}
+      />
     </>
   );
 }
