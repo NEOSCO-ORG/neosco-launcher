@@ -463,3 +463,113 @@ test("inline code uses explicit high-contrast foreground color and pre code inhe
     paddingTop: "0px",
   });
 });
+
+test("status view scopes live announcements and preserves focus, log scroll, and details state across polls", async ({
+  page,
+}) => {
+  const initialLogs = Array.from(
+    { length: 40 },
+    (_, i) =>
+      `2026-12-25T10:00:${String(i).padStart(2, "0")}Z engine line ${i}`,
+  ).join("\n");
+  let current: Record<string, unknown> = {
+    ...ready,
+    serviceMode: false,
+    serviceManager: null,
+    serviceActions: [],
+    serviceSupported: true,
+    serviceInstallAllowed: true,
+    serviceInstallCommand: "neosco-launcher service install",
+    logTail: initialLogs,
+  };
+  await desktop(page, () => current);
+  await page.goto("https://desktop.test/index.html?mode=status");
+
+  await expect(page.locator("#app")).not.toHaveAttribute("aria-live");
+  const announcer = page.locator("#status-announcer");
+  await expect(announcer).toHaveAttribute("role", "status");
+  await expect(announcer).toHaveAttribute("aria-live", "polite");
+  await expect(announcer).toHaveAttribute("aria-atomic", "true");
+  await expect(announcer).toHaveClass(/sr-only/);
+  await expect(announcer).toHaveText("");
+
+  await page.locator("details summary").click();
+  await expect(page.locator("details")).toHaveAttribute("open", "");
+
+  const openConsole = page.getByRole("button", { name: "Open console" });
+  await openConsole.focus();
+
+  const logPre = page.locator('pre[aria-label="Recent engine log"]');
+  await logPre.evaluate((el) => {
+    el.scrollTop = 48;
+  });
+  await page.evaluate(() => {
+    const win = window as unknown as {
+      __focusedRef?: Element | null;
+    };
+    win.__focusedRef = document.activeElement;
+  });
+
+  current = {
+    ...current,
+    logTail: `${initialLogs}\n2026-12-25T10:01:00Z engine line 40`,
+  };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+  await expect(logPre).toContainText("engine line 40");
+  await expect(announcer).toHaveText("");
+  await expect(page.locator("details")).toHaveAttribute("open", "");
+  const preserved = await page.evaluate(() => {
+    const win = window as unknown as {
+      __focusedRef?: Element | null;
+    };
+    const pre = document.querySelector('pre[aria-label="Recent engine log"]');
+    return {
+      sameNode: document.activeElement === win.__focusedRef,
+      activeId: document.activeElement?.id ?? "",
+      scrollTop: pre?.scrollTop ?? 0,
+    };
+  });
+  expect(preserved).toEqual({
+    sameNode: true,
+    activeId: "open-console",
+    scrollTop: 48,
+  });
+
+  current = {
+    ...current,
+    lastDownload: {
+      suggestedName: "backup.zip",
+      path: "/tmp/backup.zip",
+      success: true,
+    },
+  };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(announcer).toContainText("Download saved: backup.zip.");
+
+  current = {
+    ...stopped,
+    actionError: "Service stopped unexpectedly.",
+  };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(openConsole).toHaveCount(0);
+  await expect(announcer).toContainText("Engine status: Service offline.");
+  await expect(announcer).toContainText("Service stopped unexpectedly.");
+  await expect(page.getByRole("alert")).toContainText(
+    "Service stopped unexpectedly.",
+  );
+
+  const fallbackFocus = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return {
+      tag: active?.tagName ?? "",
+      id: active?.id ?? "",
+      inEngineCard: Boolean(active?.closest("#engine-status-card")),
+    };
+  });
+  expect(fallbackFocus).toEqual({
+    tag: "BUTTON",
+    id: "recheck",
+    inEngineCard: true,
+  });
+});

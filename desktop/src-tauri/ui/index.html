@@ -8,13 +8,14 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div id="app" role="main" aria-live="polite">
+    <div id="app" role="main">
       <section class="card loading">
         <img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56" />
         <h1>Neosco Launcher</h1>
         <p>Starting the desktop shell…</p>
       </section>
     </div>
+    <div id="status-announcer" role="status" aria-live="polite" aria-atomic="true" class="sr-only"></div>
     <script src="main.js"></script>
   </body>
 </html>
