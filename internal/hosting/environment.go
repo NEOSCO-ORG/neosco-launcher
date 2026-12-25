@@ -32,17 +32,21 @@ func (h *Host) setPaused(actor, env string, paused bool) error {
 // Environment changes are explicit. Close admission before the first stop
 // and reopen only after all selected applications have had a chance to start.
 func (h *Host) ControlEnvironment(ctx context.Context, actor, env, action string, confirmed bool) ([]EnvironmentResult, error) {
-	if !h.mu.TryLock() {
+	if env == "" {
+		return nil, ErrAction
+	}
+	unlock, ok := h.locks.tryLockEnv(env)
+	if !ok {
 		return nil, ErrBusy
 	}
-	defer h.mu.Unlock()
-	if action == "reload" && env != "" {
+	defer unlock()
+	if action == "reload" {
 		if h.Address == "" || h.Paused(env) {
 			return nil, ErrAction
 		}
 		return h.reloadPending(ctx, actor, env)
 	}
-	if env == "" || (action != "start" && action != "stop" && action != "restart") {
+	if action != "start" && action != "stop" && action != "restart" {
 		return nil, ErrAction
 	}
 	if action != "start" && !confirmed {
@@ -61,21 +65,30 @@ func (h *Host) ControlEnvironment(ctx context.Context, actor, env, action string
 		return nil, err
 	}
 	results := make([]EnvironmentResult, len(apps))
+	stopIdx := make([]int, 0, len(apps))
 	for i, a := range apps {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		results[i] = EnvironmentResult{App: a.Key, Status: "kept stopped"}
 		if a.Active != nil {
 			results[i].Status = "running"
 			if action != "start" || a.Stopping {
-				if err = h.changeLocked(actor, env, a.Key, "stop"); err != nil {
-					results[i].Status = "stop failed"
-				} else {
-					results[i].Status = "stopped"
-				}
+				stopIdx = append(stopIdx, i)
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	runBounded(ctx, len(stopIdx), func(k int) {
+		i := stopIdx[k]
+		a := apps[i]
+		if err := h.changeLocked(actor, env, a.Key, "stop"); err != nil {
+			results[i].Status = "stop failed"
+		} else {
+			results[i].Status = "stopped"
+		}
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if action == "stop" {
 		return results, nil
@@ -84,14 +97,17 @@ func (h *Host) ControlEnvironment(ctx context.Context, actor, env, action string
 	if err != nil {
 		return nil, err
 	}
+	startIdx := make([]int, 0, len(apps))
 	for i, a := range apps {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		if a.Active != nil || a.Resume == nil {
 			continue
 		}
-		if err = h.resumeApp(actor, a); err != nil {
+		startIdx = append(startIdx, i)
+	}
+	runBounded(ctx, len(startIdx), func(k int) {
+		i := startIdx[k]
+		a := apps[i]
+		if err := h.resumeApp(actor, a); err != nil {
 			results[i].Status = "start failed"
 			if errors.Is(err, state.ErrStale) {
 				results[i].Status = "review credentials"
@@ -99,6 +115,9 @@ func (h *Host) ControlEnvironment(ctx context.Context, actor, env, action string
 		} else {
 			results[i].Status = "started"
 		}
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if err = h.setPaused(actor, env, false); err != nil {
 		return nil, err
@@ -133,8 +152,21 @@ func (h *Host) resumeApp(actor string, a state.Application) error {
 		if err := h.ready(a.Desired); err != nil {
 			return err
 		}
-		a.Active = &a.Desired
-		if err := h.db.Transition(actor, a, "start"); err != nil {
+		h.apiLinkMu.Lock()
+		var err error
+		if a.Desired.Release != nil {
+			var apps []state.Application
+			apps, err = h.db.Applications(a.Environment)
+			if err == nil {
+				err = checkAPILinks(a, apps)
+			}
+		}
+		if err == nil {
+			a.Active = &a.Desired
+			err = h.db.Transition(actor, a, "start")
+		}
+		h.apiLinkMu.Unlock()
+		if err != nil {
 			return err
 		}
 	}

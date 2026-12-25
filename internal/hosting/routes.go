@@ -54,10 +54,19 @@ var dnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var alias = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
 func (h *Host) UpdateRoute(actor string, r state.Route) error {
-	if !h.mu.TryLock() {
+	var (
+		unlock func()
+		ok     bool
+	)
+	if r.App == "" {
+		unlock, ok = h.locks.tryLockEnv(r.Environment)
+	} else {
+		unlock, ok = h.locks.tryLockApp(r.Environment, r.App)
+	}
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	r.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Domain), "."))
 	if r.Canonical == "" {
 		r.Canonical = "off"

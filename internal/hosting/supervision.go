@@ -18,14 +18,17 @@ type healthSample struct {
 }
 
 func (h *Host) SetSupervision(actor, env, key string, p state.Supervision) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	if err := h.db.SetSupervision(actor, env, key, p); err != nil {
 		return err
 	}
+	h.samplesMu.Lock()
 	delete(h.samples, "/"+env+"/"+key+"/")
+	h.samplesMu.Unlock()
 	h.failures.Delete("/" + env + "/" + key + "/")
 	return nil
 }
@@ -71,10 +74,9 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 		scheduled, _ := h.Scheduled(a.Environment, a.Key)
 		if h.Paused(a.Environment) || scheduled || a.Maintenance {
 			h.failures.Delete(a.Prefix())
-			if h.mu.TryLock() {
-				delete(h.samples, a.Prefix())
-				h.mu.Unlock()
-			}
+			h.samplesMu.Lock()
+			delete(h.samples, a.Prefix())
+			h.samplesMu.Unlock()
 			continue
 		}
 		eligible = append(eligible, a)
@@ -99,21 +101,24 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 			continue
 		}
 		if a.SecretRevision != a.AppliedRevision || !reflect.DeepEqual(a.Desired, *a.Active) {
-			if h.mu.TryLock() {
-				delete(h.samples, a.Prefix())
-				h.mu.Unlock()
-			}
+			h.samplesMu.Lock()
+			delete(h.samples, a.Prefix())
+			h.samplesMu.Unlock()
 			continue
 		}
 		var rss uint64
 		if p.MemoryMiB > 0 {
 			rss = ResidentBytes(a.Process)
 		}
-		if ctx.Err() != nil || !h.mu.TryLock() {
+		if ctx.Err() != nil {
+			continue
+		}
+		unlock, ok := h.locks.tryLockApp(a.Environment, a.Key)
+		if !ok {
 			continue
 		}
 		err := h.evaluate(ctx, a, healthy, count, rss, now)
-		h.mu.Unlock()
+		unlock()
 		if err != nil {
 			h.db.RecordOutcome("supervisor", "process.recovery-failed", a.Environment+"/"+a.Key, state.OutcomeFailure)
 		}
@@ -136,14 +141,19 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 	if !found || h.Paused(a.Environment) || scheduled || ctx.Err() != nil {
 		return nil
 	}
-	if p, held := h.manualAtBoot[a.Prefix()]; held && p == a.Process && a.Supervision.StartupMode() == "manual" {
+	h.routesMu.RLock()
+	bootProc, held := h.manualAtBoot[a.Prefix()]
+	h.routesMu.RUnlock()
+	if held && bootProc == a.Process && a.Supervision.StartupMode() == "manual" {
 		return nil
 	}
 	pending, err := h.db.Pending(a.Environment, a.Key)
 	if err != nil || pending.Port != 0 {
 		return err
 	}
+	h.samplesMu.Lock()
 	sample := h.samples[a.Prefix()]
+	h.samplesMu.Unlock()
 	if sample.process != a.Process {
 		sample = healthSample{process: a.Process}
 	}
@@ -161,7 +171,9 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		} else if sample.healthySince.IsZero() {
 			sample.healthySince = now
 		}
+		h.samplesMu.Lock()
 		h.samples[a.Prefix()] = sample
+		h.samplesMu.Unlock()
 		if !sample.healthySince.IsZero() && (r.Attempts != 0 || r.Blocked) && now.Sub(sample.healthySince) >= 5*time.Minute {
 			*r = state.Recovery{}
 			return h.db.SaveRecovery(a, "stable")
@@ -173,7 +185,9 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 		return nil
 	}
 	sample.healthySince = time.Time{}
+	h.samplesMu.Lock()
 	h.samples[a.Prefix()] = sample
+	h.samplesMu.Unlock()
 	if r.Blocked {
 		return nil
 	}
@@ -230,7 +244,9 @@ func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, 
 	if !exited(a.Process) {
 		return ErrIdentity
 	}
+	h.samplesMu.Lock()
 	delete(h.samples, a.Prefix())
+	h.samplesMu.Unlock()
 	a.Desired = *a.Active
 	if err := h.launchCtx(ctx, "supervisor", &a, nil, nil, true); err != nil {
 		if ctx.Err() != nil {

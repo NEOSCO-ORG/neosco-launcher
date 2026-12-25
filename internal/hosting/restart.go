@@ -9,10 +9,11 @@ import (
 // Restart never applies pending grants or settings and never consults a
 // release source. A new version still requires deployment approval.
 func (h *Host) Restart(actor, env, key string, downtime bool) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	apps, err := h.db.Applications(env)
 	if err != nil {
 		return err

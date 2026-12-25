@@ -213,22 +213,40 @@ func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application
 		return err
 	}
 	portNumber := a.Port
+	var reservedPort int
+	releasePort := func() {
+		if reservedPort != 0 {
+			h.portsMu.Lock()
+			delete(h.reservedPorts, reservedPort)
+			h.portsMu.Unlock()
+			reservedPort = 0
+		}
+	}
+	defer releasePort()
 	if recovering {
 		portNumber = old.Port
 	} else if old.Port == a.Port {
+		h.portsMu.Lock()
 		ports, err := h.db.FreePorts(a.Environment)
 		if err != nil {
+			h.portsMu.Unlock()
 			return err
 		}
 		portNumber = 0
 		for _, port := range ports {
+			if h.reservedPorts[port] {
+				continue
+			}
 			test, err := net.Listen("tcp4", target(port))
 			if err == nil {
 				test.Close()
 				portNumber = port
+				h.reservedPorts[port] = true
+				reservedPort = port
 				break
 			}
 		}
+		h.portsMu.Unlock()
 		if portNumber == 0 {
 			return state.ErrNoPorts
 		}
@@ -391,6 +409,7 @@ func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application
 		}
 		return err
 	}
+	releasePort()
 	// A worker has no listening socket to signal startup. Reject fast exits
 	// before replacing an existing worker or marking this one active.
 	if a.Active.Probe == "process" {
@@ -425,7 +444,16 @@ func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application
 				}
 			}
 			if err == nil {
-				err = h.db.SwitchProcess(actor, *a, old, pub, recovering)
+				h.apiLinkMu.Lock()
+				var apps []state.Application
+				apps, err = h.db.Applications(a.Environment)
+				if err == nil {
+					err = checkAPILinks(*a, apps)
+				}
+				if err == nil {
+					err = h.db.SwitchProcess(actor, *a, old, pub, recovering)
+				}
+				h.apiLinkMu.Unlock()
 			}
 			if err != nil {
 				if h.retire(a.Process, a.Supervision) != nil {
@@ -577,10 +605,11 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application
 }
 
 func (h *Host) SetSecret(actor, env, app, name, value string, clear bool, file *bool) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, app)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	return h.db.SaveSecret(actor, env, app, name, value, clear, file)
 }
 
@@ -599,25 +628,23 @@ func (h *Host) reconcile(a state.Application) error {
 }
 
 func (h *Host) SaveShared(actor string, c state.SharedChange) error {
-	if !h.mu.TryLock() {
-		return ErrBusy
-	}
-	defer h.mu.Unlock()
 	return h.db.SaveShared(actor, c)
 }
 func (h *Host) GrantShared(actor, env, app, name string, clear bool) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, app)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	return h.db.GrantShared(actor, env, app, name, clear)
 }
 
 func (h *Host) SetExecutable(actor, env, key, path string) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	if err := checkProcess(state.Config{Kind: "process", Path: path, Health: "/"}); err != nil {
 		return err
 	}
@@ -625,9 +652,10 @@ func (h *Host) SetExecutable(actor, env, key, path string) error {
 }
 
 func (h *Host) SetLogging(actor, env, key string, p state.LogPolicy) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	return h.db.SetLogging(actor, env, key, p)
 }

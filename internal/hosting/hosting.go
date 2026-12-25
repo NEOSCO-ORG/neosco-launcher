@@ -25,37 +25,43 @@ import (
 )
 
 type Host struct {
-	manualAtBoot map[string]state.Process
-	failures     sync.Map
-	starting     sync.Map
-	failedStarts sync.Map
-	paused       map[string]bool
-	samples      map[string]healthSample
-	Telemetry    telemetry.Exporter
-	metrics      counters
-	windows      []state.Window
-	Traffic      *traffic.Engine
-	dedicatedMu  sync.Mutex
-	dedicated    map[int]*http.Server
-	closed       bool
-	routingMu    sync.Mutex
-	mapping      routing
-	TLS          *Certificate
-	db           *state.Store
-	Address      string
-	mu           sync.Mutex
-	captureImage string
-	routesMu     sync.RWMutex
-	routes       map[string]state.Application
-	requests     map[string]*sync.WaitGroup
-	liveness     livenessTracker
+	manualAtBoot  map[string]state.Process
+	failures      sync.Map
+	starting      sync.Map
+	failedStarts  sync.Map
+	paused        map[string]bool
+	samplesMu     sync.Mutex
+	samples       map[string]healthSample
+	Telemetry     telemetry.Exporter
+	metrics       counters
+	windowsMu     sync.Mutex
+	windows       []state.Window
+	Traffic       *traffic.Engine
+	dedicatedMu   sync.Mutex
+	dedicated     map[int]*http.Server
+	closed        bool
+	routingMu     sync.Mutex
+	mapping       routing
+	TLS           *Certificate
+	db            *state.Store
+	Address       string
+	locks         lifecycleLocks
+	apiLinkMu     sync.Mutex
+	portsMu       sync.Mutex
+	reservedPorts map[int]bool
+	captureMu     sync.Mutex
+	captureImage  string
+	routesMu      sync.RWMutex
+	routes        map[string]state.Application
+	requests      map[string]*sync.WaitGroup
+	liveness      livenessTracker
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
 var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
-	h := &Host{manualAtBoot: make(map[string]state.Process), samples: map[string]healthSample{}, dedicated: map[int]*http.Server{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
+	h := &Host{manualAtBoot: make(map[string]state.Process), samples: map[string]healthSample{}, dedicated: map[int]*http.Server{}, reservedPorts: map[int]bool{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
 	policy, err := traffic.New(db)
 	if err != nil {
 		return nil, err
@@ -96,10 +102,11 @@ func New(db *state.Store, addr string) (*Host, error) {
 	return h, h.RefreshRoutes()
 }
 func (h *Host) Configure(actor, env, key string, c state.Config, create bool) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	if c.Release != nil || c.Package != "" || c.ReleaseParallel || c.APIVersion != "" || c.APIApp != "" {
 		return ErrConfiguration
 	}
@@ -128,10 +135,11 @@ func (h *Host) Configure(actor, env, key string, c state.Config, create bool) er
 }
 
 func (h *Host) Change(actor, env, key, action string) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	if action == "keep-stopped" {
 		return h.db.KeepStopped(actor, env, key)
 	}

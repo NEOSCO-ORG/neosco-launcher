@@ -343,7 +343,7 @@ func TestWindowProbesDoNotBlockHostMutex(t *testing.T) {
 	}
 
 	now := time.Now()
-	// 1. Verify finishDue does not hold h.mu while probing.
+	// 1. Verify finishDue does not hold h.windowsMu while probing.
 	if err := h.Schedule("owner", "lab", []string{"slow"}, now.Add(-time.Minute).Unix(), now.Add(time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
@@ -356,11 +356,11 @@ func TestWindowProbesDoNotBlockHostMutex(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("finishDue did not start health probe")
 	}
-	if !h.mu.TryLock() {
+	if !h.windowsMu.TryLock() {
 		close(releaseProbe)
-		t.Fatal("finishDue held h.mu during health probe")
+		t.Fatal("finishDue held h.windowsMu during health probe")
 	}
-	h.mu.Unlock()
+	h.windowsMu.Unlock()
 	close(releaseProbe)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -369,7 +369,7 @@ func TestWindowProbesDoNotBlockHostMutex(t *testing.T) {
 		t.Fatalf("expected due window to finish, got %+v", h.Windows("lab"))
 	}
 
-	// 2. Verify CancelWindow does not hold h.mu while probing.
+	// 2. Verify CancelWindow does not hold h.windowsMu while probing.
 	releaseProbe = make(chan struct{})
 	if err := h.Schedule("owner", "lab", []string{"slow"}, now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
@@ -383,11 +383,11 @@ func TestWindowProbesDoNotBlockHostMutex(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("CancelWindow did not start health probe")
 	}
-	if !h.mu.TryLock() {
+	if !h.windowsMu.TryLock() {
 		close(releaseProbe)
-		t.Fatal("CancelWindow held h.mu during health probe")
+		t.Fatal("CancelWindow held h.windowsMu during health probe")
 	}
-	h.mu.Unlock()
+	h.windowsMu.Unlock()
 	close(releaseProbe)
 	if err := <-done; err != nil {
 		t.Fatal(err)
