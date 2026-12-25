@@ -182,7 +182,11 @@ fn response_complete(raw: &[u8], method: &str) -> bool {
     if status == 100 {
         return false;
     }
-    if method.eq_ignore_ascii_case("HEAD") || (100..200).contains(&status) || status == 204 || status == 304 {
+    if method.eq_ignore_ascii_case("HEAD")
+        || (100..200).contains(&status)
+        || status == 204
+        || status == 304
+    {
         return true;
     }
     let body = &raw[split + 4..];
