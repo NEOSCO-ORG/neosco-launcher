@@ -51,11 +51,12 @@ export function Updates({ session }: { session: Session }) {
     notes?: string;
   } | null>(null);
   const key = ["updates", session.username];
-  const { data, error, refetch } = useQuery({
+  const updates = useQuery({
     queryKey: key,
     queryFn: () => api<View>("updates"),
     refetchInterval: 10000,
   });
+  const { data, error, refetch } = updates;
   const save = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -151,211 +152,220 @@ export function Updates({ session }: { session: Session }) {
       >
         {(data) => (
           <>
-          {!data.keyConfigured && (
-            <div className="release">
-              <a target="_blank" rel="noreferrer" href={releases + "/latest"}>
-                Get the complete desktop package
-              </a>
-              <p>
-                Update signing key is not configured. Signed checks require a
-                build with a pinned public key or a trusted
-                NEOSCO_UPDATE_PUBLIC_KEY. Restart the launcher after setting it.
-              </p>
-            </div>
-          )}
-          {data.desktopManaged && (
-            <p className="hint">
-              This engine is part of the desktop app. Install the complete
-              desktop package to update both together.
-              {data.serviceManager &&
-                " Stop the host service before replacing the app and start it again before reopening."}
-            </p>
-          )}
-          {data.packageManaged && (
-            <p className="hint">
-              Update through the package manager that installed this launcher.
-            </p>
-          )}
-          {data.serviceManager &&
-            !data.packageManaged &&
-            !data.desktopManaged && (
-              <p className="hint">
-                Service ownership: {data.serviceManager}. Confirmed updates
-                restart through the service manager.
-              </p>
-            )}
-          <form
-            key={[data.url, data.intervalHours].join("-")}
-            onChange={() => save.reset()}
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate(new FormData(e.currentTarget));
-            }}
-          >
-            <input type="hidden" name="url" value={data.url} />
-            <label>
-              Check interval hours
-              <input
-                type="number"
-                name="intervalHours"
-                min={0}
-                max={720}
-                required
-                defaultValue={data.intervalHours}
-              />
-            </label>
-            <p className="hint">
-              Set the interval to zero to disable scheduled checks. Scheduled
-              checks never install an update.
-            </p>
-            <div className="actions">
-              <button
-                disabled={save.isPending || check.isPending || apply.isPending}
-              >
-                Save update settings
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !data.keyConfigured ||
-                  check.isPending ||
-                  save.isPending ||
-                  apply.isPending
-                }
-                onClick={() => check.mutate(data.check)}
-              >
-                {check.isPending ? "Checking…" : "Check for updates"}
-              </button>
-            </div>
-            {save.isSuccess && (
-              <small role="status">Update settings saved</small>
-            )}
-          </form>
-          {!data.keyConfigured ? null : !check.isPending && failure ? (
-            <Feedback error={failure} />
-          ) : (
-            !check.isPending &&
-            data.check && (
+            {!data.keyConfigured && (
               <div className="release">
-                {data.check.error ? (
-                  <span role="alert">Check failed: {data.check.error}</span>
-                ) : (
-                  <>
-                    <strong>
-                      {data.check.available
-                        ? `Version ${data.check.version} available`
-                        : "Launcher is up to date"}
-                    </strong>
-                    <span>
-                      Checked{" "}
-                      {new Date(data.check.checkedAt * 1000).toLocaleString()}
-                      {data.check.nextCheck
-                        ? " · Next " +
-                          new Date(data.check.nextCheck * 1000).toLocaleString()
-                        : ""}
-                    </span>
-                    {data.check.version && (
-                      <code>
-                        {data.check.version}
-                        {data.check.commit ? " · " + data.check.commit : ""}
-                      </code>
-                    )}
-                    {portable && data.check.sha256 && (
-                      <code>SHA-256 {data.check.sha256}</code>
-                    )}
-                    {data.check.notes && <p>{data.check.notes}</p>}
-                  </>
-                )}
-                {candidate && data.desktopManaged && github && (
-                  <a
-                    href={
-                      releases +
-                      "/tag/v" +
-                      encodeURIComponent(candidate.version)
-                    }
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Get desktop installer for {candidate.version} ↗
-                  </a>
-                )}
-                {portable && candidate && (
-                  <button
-                    className="primary"
-                    disabled={apply.isPending}
-                    onClick={() => {
-                      apply.reset();
-                      setSelected(candidate);
-                      dialog.current?.showModal();
-                    }}
-                  >
-                    Apply update
-                  </button>
-                )}
-              </div>
-            )
-          )}
-          {data.status && (
-            <div className="release">
-              <strong>Update status · {statusLabels[data.status.state]}</strong>
-              {data.status.message && <span>{data.status.message}</span>}
-              <span>
-                Current {data.status.currentVersion}
-                {data.status.targetVersion
-                  ? " · Target " + data.status.targetVersion
-                  : ""}
-                {data.status.previousVersion
-                  ? " · Previous " + data.status.previousVersion
-                  : ""}
-              </span>
-              <small>
-                {new Date(data.status.updatedAt * 1000).toLocaleString()}
-              </small>
-            </div>
-          )}
-          <ConfirmDialog
-            dialogRef={dialog}
-            ariaLabel="Apply launcher update"
-            title={selected ? `Apply ${selected.version}` : "Apply update"}
-            pending={apply.isPending}
-            error={apply.error}
-            submitLabel="Confirm update"
-            pendingLabel="Preparing…"
-            submitAriaLabel="Confirm update"
-            formKey={
-              selected ? `${selected.version}:${selected.sha256}` : undefined
-            }
-            empty={!selected}
-            onClose={() => {
-              if (!apply.isPending) setSelected(null);
-            }}
-            onSubmit={(form) => {
-              if (!selected) return;
-              apply.mutate({
-                version: selected.version,
-                sha256: selected.sha256,
-                confirm: new FormData(form).has("confirm"),
-              });
-            }}
-          >
-            {selected && (
-              <>
+                <a target="_blank" rel="noreferrer" href={releases + "/latest"}>
+                  Get the complete desktop package
+                </a>
                 <p>
-                  The signed metadata and artifact will be verified, the staged
-                  launcher will run a self-check, and the running engine will
-                  restart. If the new launcher is not ready within the watchdog
-                  window, the previous binary is restored automatically. Running
-                  applications are left running for adoption.
+                  Update signing key is not configured. Signed checks require a
+                  build with a pinned public key or a trusted
+                  NEOSCO_UPDATE_PUBLIC_KEY. Restart the launcher after setting
+                  it.
                 </p>
-                <code>SHA-256 {selected.sha256}</code>
-                {selected.notes && <p>{selected.notes}</p>}
-                <label className="toggle">
-                  <input type="checkbox" name="confirm" required />I understand
-                  that the launcher will restart to install this update
-                </label>
-              </>
+              </div>
             )}
-          </ConfirmDialog>
+            {data.desktopManaged && (
+              <p className="hint">
+                This engine is part of the desktop app. Install the complete
+                desktop package to update both together.
+                {data.serviceManager &&
+                  " Stop the host service before replacing the app and start it again before reopening."}
+              </p>
+            )}
+            {data.packageManaged && (
+              <p className="hint">
+                Update through the package manager that installed this launcher.
+              </p>
+            )}
+            {data.serviceManager &&
+              !data.packageManaged &&
+              !data.desktopManaged && (
+                <p className="hint">
+                  Service ownership: {data.serviceManager}. Confirmed updates
+                  restart through the service manager.
+                </p>
+              )}
+            <form
+              key={[data.url, data.intervalHours].join("-")}
+              onChange={() => save.reset()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(new FormData(e.currentTarget));
+              }}
+            >
+              <input type="hidden" name="url" value={data.url} />
+              <label>
+                Check interval hours
+                <input
+                  type="number"
+                  name="intervalHours"
+                  min={0}
+                  max={720}
+                  required
+                  defaultValue={data.intervalHours}
+                />
+              </label>
+              <p className="hint">
+                Set the interval to zero to disable scheduled checks. Scheduled
+                checks never install an update.
+              </p>
+              <div className="actions">
+                <button
+                  disabled={
+                    save.isPending || check.isPending || apply.isPending
+                  }
+                >
+                  Save update settings
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !data.keyConfigured ||
+                    check.isPending ||
+                    save.isPending ||
+                    apply.isPending
+                  }
+                  onClick={() => check.mutate(data.check)}
+                >
+                  {check.isPending ? "Checking…" : "Check for updates"}
+                </button>
+              </div>
+              {save.isSuccess && (
+                <small role="status">Update settings saved</small>
+              )}
+            </form>
+            {!data.keyConfigured ? null : !check.isPending && failure ? (
+              <Feedback error={failure} />
+            ) : (
+              !check.isPending &&
+              data.check && (
+                <div className="release">
+                  {data.check.error ? (
+                    <span role="alert">Check failed: {data.check.error}</span>
+                  ) : (
+                    <>
+                      <strong>
+                        {data.check.available
+                          ? `Version ${data.check.version} available`
+                          : "Launcher is up to date"}
+                      </strong>
+                      <span>
+                        Checked{" "}
+                        {new Date(data.check.checkedAt * 1000).toLocaleString()}
+                        {data.check.nextCheck
+                          ? " · Next " +
+                            new Date(
+                              data.check.nextCheck * 1000,
+                            ).toLocaleString()
+                          : ""}
+                      </span>
+                      {data.check.version && (
+                        <code>
+                          {data.check.version}
+                          {data.check.commit ? " · " + data.check.commit : ""}
+                        </code>
+                      )}
+                      {portable && data.check.sha256 && (
+                        <code>SHA-256 {data.check.sha256}</code>
+                      )}
+                      {data.check.notes && <p>{data.check.notes}</p>}
+                    </>
+                  )}
+                  {candidate && data.desktopManaged && github && (
+                    <a
+                      href={
+                        releases +
+                        "/tag/v" +
+                        encodeURIComponent(candidate.version)
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Get desktop installer for {candidate.version} ↗
+                    </a>
+                  )}
+                  {portable && candidate && (
+                    <button
+                      className="primary"
+                      disabled={apply.isPending}
+                      onClick={() => {
+                        apply.reset();
+                        setSelected(candidate);
+                        dialog.current?.showModal();
+                      }}
+                    >
+                      Apply update
+                    </button>
+                  )}
+                </div>
+              )
+            )}
+            {data.status && (
+              <div className="release">
+                <strong>
+                  Update status · {statusLabels[data.status.state]}
+                </strong>
+                {data.status.message && <span>{data.status.message}</span>}
+                <span>
+                  Current {data.status.currentVersion}
+                  {data.status.targetVersion
+                    ? " · Target " + data.status.targetVersion
+                    : ""}
+                  {data.status.previousVersion
+                    ? " · Previous " + data.status.previousVersion
+                    : ""}
+                </span>
+                <small>
+                  {new Date(data.status.updatedAt * 1000).toLocaleString()}
+                </small>
+              </div>
+            )}
+            <ConfirmDialog
+              dialogRef={dialog}
+              ariaLabel="Apply launcher update"
+              title={selected ? `Apply ${selected.version}` : "Apply update"}
+              pending={apply.isPending}
+              error={apply.error}
+              submitLabel="Confirm update"
+              pendingLabel="Preparing…"
+              submitAriaLabel="Confirm update"
+              formKey={
+                selected ? `${selected.version}:${selected.sha256}` : undefined
+              }
+              empty={!selected}
+              onClose={() => {
+                if (!apply.isPending) setSelected(null);
+              }}
+              onSubmit={(form) => {
+                if (!selected) return;
+                apply.mutate({
+                  version: selected.version,
+                  sha256: selected.sha256,
+                  confirm: new FormData(form).has("confirm"),
+                });
+              }}
+            >
+              {selected && (
+                <>
+                  <p>
+                    The signed metadata and artifact will be verified, the
+                    staged launcher will run a self-check, and the running
+                    engine will restart. If the new launcher is not ready within
+                    the watchdog window, the previous binary is restored
+                    automatically. Running applications are left running for
+                    adoption.
+                  </p>
+                  <code>SHA-256 {selected.sha256}</code>
+                  {selected.notes && <p>{selected.notes}</p>}
+                  <label className="toggle">
+                    <input type="checkbox" name="confirm" required />I
+                    understand that the launcher will restart to install this
+                    update
+                  </label>
+                </>
+              )}
+            </ConfirmDialog>
           </>
         )}
       </QueryState>

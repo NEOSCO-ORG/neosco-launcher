@@ -81,7 +81,7 @@ code {
   border: 1px solid var(--border-code);
   border-radius: 7px;
   padding: 2px 5px;
-  color: var(--text-code);
+  color: var(--text-primary);
 }
 pre {
   margin: 10px 0 0;

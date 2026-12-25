@@ -2,6 +2,14 @@ const invoke = (command, args = {}) =>
   window.__TAURI__.core.invoke(command, args);
 const mode = new URLSearchParams(location.search).get("mode") || "main";
 const app = document.querySelector("#app");
+const desktopTitle = "Neosco Launcher Desktop";
+
+function setDesktopTitle(section) {
+  const next = section ? `${section} - ${desktopTitle}` : desktopTitle;
+  if (document.title !== next) {
+    document.title = next;
+  }
+}
 
 function normalizeTheme(value) {
   return value === "light" || value === "dark" ? value : "system";
@@ -137,6 +145,7 @@ function renderLoading(title, message) {
 }
 
 function renderError(message) {
+  setDesktopTitle("Error");
   clearStatusView();
   app.innerHTML = `<section class="card">
     <div class="brand-title">${brandLogo(32)}<h1>Neosco Launcher Desktop</h1></div>
@@ -173,6 +182,7 @@ async function openLogs(feedbackEl) {
 }
 
 function renderSetup(state) {
+  setDesktopTitle("First-run setup");
   clearStatusView();
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>First-run setup</h1></div><span class="spacer"></span>${phaseBadge("ready")}</div>
@@ -1209,6 +1219,7 @@ function mountQuit() {
     button.textContent = "Checking…";
     const feedback = document.querySelector("#quit-feedback");
     if (feedback) {
+      feedback.dataset.alertMessage = "";
       feedback.innerHTML = '<p role="status" aria-busy="true">Checking engine status…</p>';
     }
     await renderQuit(lastQuitProblem);

@@ -1853,4 +1853,46 @@ and `ControlEnvironment` now execute per-application starts and stops using a
 bounded worker pool (`maxBulkConcurrency = 8`) while preserving deterministic
 result ordering and environment pause/unpause admission invariants.
 
+## Stitch PR integration (#1–#34) and CI stabilization
 
+Merged all 34 Stitch pull requests (`#1`–`#34`) onto `main` with `--no-ff`
+merge commits while preserving the earlier deadlock, Windows/macOS lifecycle,
+and UI hardening fixes. The `archive` and `stitch/pr-assets` branches were kept
+untouched.
+
+- **Backend, hosting, admin and SSE**: Oracle identifier quoting and read-only
+  transactions (`#6`), WAF body inspection hardening (`#7`), release-source SSRF
+  safe dialer (`#19`), concurrent release client reads (`#24`), split SQLite
+  read/write pools with detached audit archival (`#21`), concurrent alert
+  dispatch (`#22`), environment batch reads routed through `readDB` (`#20`),
+  process exit tracking and liveness caching (`#15`), bounded parallel health
+  probes (`#27`), hierarchical hosting locks with unlocked I/O (`#33`), split
+  `Server.mu` with isolated Argon2id concurrency (`#18`), pooled custom-CA fleet
+  transports (`#26`), and SSE rollover cursor sync (`#32`).
+- **Desktop shell and shared design tokens**: High-contrast inline code (`#1`),
+  scoped live region and DOM patching (`#2`), focus management and centered
+  desktop windows (`#12`), WCAG AA control border and placeholder tokens (`#9`),
+  pointer target sizing (`#23`), unified `:focus-visible` outline (`#13`),
+  theme-aware analytics chart fills (`#11`), shared CSS tokens and desktop
+  theme sync (`#28`), centralized document titles (`#5`), and desktop loading
+  and offline status states (`#34`).
+- **Console UI and accessibility**: CSP-safe fleet dialogs (`#3`), memoized port
+  blocks and lazy `MoveBlock` options (`#4`), skip-to-main link (`#8`), aligned
+  accessible names and `aria-describedby` (`#14`), guided input validation
+  (`#17`), `StatusRegion` and log `aria-controls` (`#10`), `ConfirmDialog` and
+  `ConfirmActionDialog` replacing native browser dialogs (`#16`, `#29`, with
+  `oxlint -D no-alert`), `LiveUpdateControl` (`#25`), `LauncherContext` and
+  target-aware dialogs (`#30`, with overview `version` in `internal/admin`),
+  `React.lazy` route/section chunk splitting with `check-bundle.mjs` budgets
+  (`#31`), and persistent SSE connection banner with shared `QueryState` (`#34`).
+- **Integration and CI fixes**: Formatted desktop Rust sources with `cargo fmt`,
+  switched `.github/workflows/acceptance.yml` from `macos-latest` to
+  `macos-26-intel` to match other workflows, stabilized log-flush polling in
+  `TestLogsRegression` and `TestProcessRestart`, reset SSE failure count on
+  planned rollovers, preserved `setDesktopTitle` and `#quit-recheck` alert
+  clearing in `desktop/src-tauri/ui/main.js`, aligned `HostService` and `Fleet`
+  error/role/severity rendering, tightened `--border-control-hover` and desktop
+  inline code contrast tokens, wrapped inner `Telegram` alert destinations in
+  `QueryState`, and bubbled synthetic `visibilitychange` in `console.spec.ts`.
+
+Verified on Linux x86_64: public-source and secret checks, `python3 -B -m unittest discover -s packaging` (2/2), `gofmt`, `go mod verify`, cross-OS `go vet` (Linux, Windows, Darwin `amd64`/`arm64`), Go `-race` tests across merged packages (`internal/database`, `internal/traffic`, `internal/releases`, `internal/alerts`, `internal/hosting`, `internal/admin`, `internal/fleet`, `internal/state`, `cmd/...`), `npm --prefix ui run check`, `lint` (0 warnings/errors across 59 files), `build` (entry 20.28 kB, all 15 lazy chunks), Playwright (`35/35` passing), and Rust `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (47/47 passing).

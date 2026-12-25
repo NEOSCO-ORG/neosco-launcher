@@ -168,8 +168,10 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
     expect(styles.sideBorder).toBe(expectedLine);
     expect(styles.resultsBorder).toBe(expectedLine);
 
-    // Focus and invalid border states remain distinct and unmodified.
-    expect(styles.inputFocused.borderColor).toBe("rgb(67, 116, 232)");
+    // Focus border uses unified --focus token; invalid border remains distinct.
+    expect(styles.inputFocused.borderColor).toBe(
+      theme === "light" ? "rgb(36, 86, 216)" : "rgb(155, 186, 255)",
+    );
     expect(styles.inputInvalid.borderColor).toBe(
       theme === "light" ? "rgb(187, 38, 64)" : "rgb(255, 155, 173)",
     );
@@ -179,6 +181,10 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
 test("desktop shell control borders and placeholders meet WCAG AA contrast", async ({
   page,
 }) => {
+  const tokens = await readFile(
+    resolve("../desktop/src-tauri/ui/tokens.css"),
+    "utf8",
+  );
   const css = await readFile(
     resolve("../desktop/src-tauri/ui/style.css"),
     "utf8",
@@ -186,7 +192,7 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast", asy
 
   await page.setContent(`<!doctype html>
 <html>
-  <head><style>${css}</style></head>
+  <head><style>${tokens}\n${css}</style></head>
   <body>
     <div id="app">
       <div class="card">
@@ -248,7 +254,7 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast", asy
       beforeHover.input.backgroundColor,
     ),
   ).toBeGreaterThanOrEqual(4.5);
-  expect(beforeHover.card.borderColor).toBe("rgb(220, 228, 240)");
+  expect(beforeHover.card.borderColor).toBe("rgb(223, 229, 239)");
 
   await page.locator("#default-btn").hover();
   const hoveredButton = await page.evaluate(() => {
@@ -258,7 +264,7 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast", asy
       backgroundColor: computed.backgroundColor,
     };
   });
-  expect(hoveredButton.backgroundColor).toBe("rgb(237, 243, 255)");
+  expect(hoveredButton.backgroundColor).toBe("rgb(234, 240, 250)");
   expect(
     contrastRatio(hoveredButton.borderColor, hoveredButton.backgroundColor),
   ).toBeGreaterThanOrEqual(3);

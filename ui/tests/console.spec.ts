@@ -2020,7 +2020,9 @@ test("embedded console runs offline, protects setup and persists the environment
           res.url().endsWith("/api/v1/updates"),
         );
         await page.evaluate(() =>
-          document.dispatchEvent(new Event("visibilitychange")),
+          document.dispatchEvent(
+            new Event("visibilitychange", { bubbles: true }),
+          ),
         );
         await response;
       };

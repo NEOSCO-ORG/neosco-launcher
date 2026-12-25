@@ -123,7 +123,6 @@ export function HostService({ session }: { session: Session }) {
               error={stop.error}
               submitLabel="Stop all applications"
               pendingLabel="Stopping…"
-              submitAriaLabel="Confirm stop all"
               onSubmit={(form) => {
                 if (!new FormData(form).has("confirm")) return;
                 stop.mutate();

@@ -668,8 +668,10 @@ export function Fleet({ session }: { session: Session }) {
   });
   const spokeList = spokes.data ?? [];
   const linkList = links.data ?? [];
-  const role =
-    spokeList.length && linkList.length
+  const roleReady = spokes.data !== undefined && links.data !== undefined;
+  const role = !roleReady
+    ? ""
+    : spokeList.length && linkList.length
       ? "Hub and spoke"
       : spokeList.length
         ? "Hub"
@@ -703,14 +705,7 @@ export function Fleet({ session }: { session: Session }) {
         audited on the spoke with the hub address.
       </p>
       <Feedback
-        error={
-          spokes.error ??
-          links.error ??
-          overview.error ??
-          remove.error ??
-          rotate.error ??
-          revoke.error
-        }
+        error={overview.error ?? remove.error ?? rotate.error ?? revoke.error}
       />
       <JumpTo
         sections={{
@@ -758,63 +753,74 @@ export function Fleet({ session }: { session: Session }) {
           empty={<p>No linked launchers configured.</p>}
         >
           {(items) => (
-          <div className="rows">
-            {items.map((spoke) => {
-              const status = statusByKey.get(spoke.key);
-              return (
-                <div className="release" key={spoke.key}>
-                  <div className="titlebar">
-                    <strong>
-                      {spoke.name} · <code>{spoke.key}</code>
-                    </strong>
-                    <div className="flex flex-wrap gap-2">
-                      <SpokeEditor
-                        session={session}
-                        editing={spoke}
-                        onSaved={async () => {
-                          await Promise.all([
-                            queries.invalidateQueries({
-                              queryKey: ["fleet-spokes"],
-                            }),
-                            queries.invalidateQueries({
-                              queryKey: ["fleet-overview"],
-                            }),
-                          ]);
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={remove.isPending}
-                        onClick={() => {
-                          remove.reset();
-                          setConfirming({ kind: "remove-spoke", spoke });
-                        }}
-                      >
-                        Remove
-                      </button>
+            <div className="rows">
+              {items.map((spoke) => {
+                const status = statusByKey.get(spoke.key);
+                const severity = status
+                  ? status.online && status.status
+                    ? status.status.health === "unavailable"
+                      ? "error"
+                      : status.status.unhealthy > 0 ||
+                          status.status.incidents > 0 ||
+                          status.status.health !== "ready"
+                        ? "warning"
+                        : "healthy"
+                    : "error"
+                  : "";
+                return (
+                  <div className="release" key={spoke.key}>
+                    <div className="titlebar">
+                      <strong>
+                        {spoke.name} · <code>{spoke.key}</code>
+                      </strong>
+                      <div className="flex flex-wrap gap-2">
+                        <SpokeEditor
+                          session={session}
+                          editing={spoke}
+                          onSaved={async () => {
+                            await Promise.all([
+                              queries.invalidateQueries({
+                                queryKey: ["fleet-spokes"],
+                              }),
+                              queries.invalidateQueries({
+                                queryKey: ["fleet-overview"],
+                              }),
+                            ]);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={remove.isPending}
+                          onClick={() => {
+                            remove.reset();
+                            setConfirming({ kind: "remove-spoke", spoke });
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
+                    <code>{spoke.url}</code>
+                    <span className={severity}>
+                      {status
+                        ? status.online && status.status
+                          ? `Online · version ${status.status.version} · ${status.status.health} · ${status.status.applications} apps (${status.status.running} running, ${status.status.unhealthy} unhealthy) · ${status.status.environments} environments · ${status.status.incidents} open incidents`
+                          : `Offline · ${status.error ?? "no response"}`
+                        : "Status not checked yet"}
+                    </span>
+                    <small>
+                      {spoke.allowHttp
+                        ? "Explicit plain-HTTP exception · "
+                        : "HTTPS · "}
+                      {spoke.hasCredential
+                        ? "credential stored encrypted"
+                        : "credential missing"}
+                      {spoke.caPem ? " · custom CA" : ""}
+                    </small>
                   </div>
-                  <code>{spoke.url}</code>
-                  <span>
-                    {status
-                      ? status.online && status.status
-                        ? `Online · version ${status.status.version} · ${status.status.health} · ${status.status.applications} apps (${status.status.running} running, ${status.status.unhealthy} unhealthy) · ${status.status.environments} environments · ${status.status.incidents} open incidents`
-                        : `Offline · ${status.error ?? "no response"}`
-                      : "Status not checked yet"}
-                  </span>
-                  <small>
-                    {spoke.allowHttp
-                      ? "Explicit plain-HTTP exception · "
-                      : "HTTPS · "}
-                    {spoke.hasCredential
-                      ? "credential stored encrypted"
-                      : "credential missing"}
-                    {spoke.caPem ? " · custom CA" : ""}
-                  </small>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
           )}
         </QueryState>
       </section>
@@ -852,48 +858,48 @@ export function Fleet({ session }: { session: Session }) {
           empty={<p>No inbound link credentials.</p>}
         >
           {(items) => (
-          <div className="rows">
-            {items.map((link) => (
-              <div className="release" key={link.id}>
-                <strong>
-                  {link.name} · {link.role}
-                </strong>
-                <span>
-                  {link.ipAllow.length
-                    ? "Allowed hubs: " + link.ipAllow.join(", ")
-                    : "Allowed hubs: any address with this credential"}
-                </span>
-                <small>
-                  {link.lastUsed
-                    ? "Last used " +
-                      new Date(link.lastUsed * 1000).toLocaleString()
-                    : "Not used yet"}
-                </small>
-                <div className="actions">
-                  <button
-                    type="button"
-                    disabled={rotate.isPending}
-                    onClick={() => {
-                      rotate.reset();
-                      setConfirming({ kind: "rotate-link", link });
-                    }}
-                  >
-                    Rotate
-                  </button>
-                  <button
-                    type="button"
-                    disabled={revoke.isPending}
-                    onClick={() => {
-                      revoke.reset();
-                      setConfirming({ kind: "revoke-link", link });
-                    }}
-                  >
-                    Revoke
-                  </button>
+            <div className="rows">
+              {items.map((link) => (
+                <div className="release" key={link.id}>
+                  <strong>
+                    {link.name} · {link.role}
+                  </strong>
+                  <span>
+                    {link.ipAllow.length
+                      ? "Allowed hubs: " + link.ipAllow.join(", ")
+                      : "Allowed hubs: any address with this credential"}
+                  </span>
+                  <small>
+                    {link.lastUsed
+                      ? "Last used " +
+                        new Date(link.lastUsed * 1000).toLocaleString()
+                      : "Not used yet"}
+                  </small>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={rotate.isPending}
+                      onClick={() => {
+                        rotate.reset();
+                        setConfirming({ kind: "rotate-link", link });
+                      }}
+                    >
+                      Rotate
+                    </button>
+                    <button
+                      type="button"
+                      disabled={revoke.isPending}
+                      onClick={() => {
+                        revoke.reset();
+                        setConfirming({ kind: "revoke-link", link });
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
           )}
         </QueryState>
       </section>

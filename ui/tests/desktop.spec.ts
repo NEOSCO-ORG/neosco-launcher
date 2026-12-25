@@ -465,7 +465,7 @@ test("inline code uses explicit high-contrast foreground color and pre code inhe
     };
   });
   expect(preCodeStyle).toEqual({
-    color: "rgb(237, 243, 255)",
+    color: "rgb(235, 242, 255)",
     backgroundColor: "rgba(0, 0, 0, 0)",
     borderTopWidth: "0px",
     paddingTop: "0px",
@@ -778,10 +778,9 @@ test("status and quit windows show loading states while desktop_state is pending
   });
 
   await page.goto("https://desktop.test/index.html?mode=status");
-  await expect(page.getByRole("status")).toContainText(
-    "Checking engine status",
-  );
-  await expect(page.getByRole("status")).toHaveAttribute("aria-busy", "true");
+  const statusLoading = page.locator('[role="status"][aria-busy="true"]');
+  await expect(statusLoading).toContainText("Checking engine status");
+  await expect(statusLoading).toHaveAttribute("aria-busy", "true");
   releaseStatus();
   await expect(page.getByText("The engine is unavailable.")).toBeVisible();
   await expect(
@@ -793,10 +792,8 @@ test("status and quit windows show loading states while desktop_state is pending
     releaseStatus = r;
   });
   await page.goto("https://desktop.test/index.html?mode=quit");
-  await expect(page.getByRole("status")).toContainText(
-    "Checking engine status",
-  );
-  await expect(page.getByRole("status")).toHaveAttribute("aria-busy", "true");
+  await expect(statusLoading).toContainText("Checking engine status");
+  await expect(statusLoading).toHaveAttribute("aria-busy", "true");
   releaseStatus();
   await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
 
@@ -806,9 +803,7 @@ test("status and quit windows show loading states while desktop_state is pending
   modeState = ready;
   await page.getByRole("button", { name: "Check again" }).click();
   await expect(page.getByRole("button", { name: "Checking…" })).toBeDisabled();
-  await expect(page.getByRole("status")).toContainText(
-    "Checking engine status",
-  );
+  await expect(statusLoading).toContainText("Checking engine status");
   releaseStatus();
   await expect(
     page.getByRole("button", { name: "Stop everything and quit" }),

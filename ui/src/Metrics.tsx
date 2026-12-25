@@ -151,153 +151,160 @@ export function Metrics({ session }: { session: Session }) {
                         {data.apps.map((a) => (
                           <tr key={a.environment + "/" + a.app}>
                             <th scope="row">
+                              <button
+                                type="button"
+                                className="app-link"
+                                onClick={() =>
+                                  navigateRoute({
+                                    section: "Environments",
+                                    environment: a.environment,
+                                    application: a.app,
+                                    view: "",
+                                  })
+                                }
+                              >
+                                {a.environment}/{a.app}
+                              </button>
+                            </th>
+                            <td data-label="State">
+                              {a.maintenance
+                                ? "Maintenance"
+                                : !a.active
+                                  ? "Stopped"
+                                  : a.processAlive === false
+                                    ? "Process missing"
+                                    : "Active"}
+                            </td>
+                            <td data-label="In flight">{a.inFlight}</td>
+                            <td data-label="Requests">{a.requests}</td>
+                            <td data-label="4xx">{a.clientErrors}</td>
+                            <td data-label="5xx">{a.serverErrors}</td>
+                            <td data-label="Mean time">
+                              {a.requests
+                                ? ((a.seconds * 1000) / a.requests).toFixed(1) +
+                                  " ms"
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="hint">
+                  Mean time covers completed requests, including streamed
+                  responses. Active reports the route state. Check application
+                  readiness in Environments.
+                </p>
+              </section>
+              {engine && (
+                <section className="site">
+                  <div className="titlebar">
+                    <h2 id="scrape" tabIndex={-1}>
+                      Prometheus
+                    </h2>
+                    <strong>{engine.scrape ? "Enabled" : "Disabled"}</strong>
+                  </div>
+                  <p>
+                    A bearer token grants read access to metrics across all
+                    environments. Use a dedicated random token of 32 to 128
+                    letters, digits, hyphens or underscores.
+                  </p>
+                  <code>
+                    {remote
+                      ? "/neosco-launcher/metrics (on the remote launcher host)"
+                      : window.location.origin + "/neosco-launcher/metrics"}
+                  </code>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const next = {
+                        action: "enable" as const,
+                        token: token.current?.value ?? "",
+                      };
+                      if (!engine.scrape) {
+                        change.mutate(next);
+                        return;
+                      }
+                      change.reset();
+                      setConfirming(next);
+                    }}
+                  >
+                    <label>
+                      New scrape token
+                      <input
+                        ref={token}
+                        type="password"
+                        autoComplete="new-password"
+                        required
+                        minLength={32}
+                        maxLength={128}
+                        pattern="[a-zA-Z0-9_\-]{32,128}"
+                      />
+                    </label>
+                    <div className="actions">
+                      <button disabled={change.isPending}>
+                        {engine.scrape ? "Rotate token" : "Enable scraping"}
+                      </button>
+                      {engine.scrape && (
                         <button
                           type="button"
                           disabled={change.isPending}
                           onClick={() => {
-                            if (window.confirm("Revoke the scrape token?"))
-                              change.mutate("disable");
+                            change.reset();
+                            setConfirming({ action: "disable" });
                           }}
                         >
                           Disable scraping
                         </button>
-                      </th>
-                      <td data-label="State">
-                        {a.maintenance
-                          ? "Maintenance"
-                          : !a.active
-                            ? "Stopped"
-                            : a.processAlive === false
-                              ? "Process missing"
-                              : "Active"}
-                      </td>
-                      <td data-label="In flight">{a.inFlight}</td>
-                      <td data-label="Requests">{a.requests}</td>
-                      <td data-label="4xx">{a.clientErrors}</td>
-                      <td data-label="5xx">{a.serverErrors}</td>
-                      <td data-label="Mean time">
-                        {a.requests
-                          ? ((a.seconds * 1000) / a.requests).toFixed(1) + " ms"
-                          : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <p className="hint">
-            Mean time covers completed requests, including streamed responses.
-            Active reports the route state. Check application readiness in
-            Environments.
-          </p>
-        </section>
-      {engine && (
-        <section className="site">
-          <div className="titlebar">
-            <h2 id="scrape" tabIndex={-1}>
-              Prometheus
-            </h2>
-            <strong>{engine.scrape ? "Enabled" : "Disabled"}</strong>
-          </div>
-          <p>
-            A bearer token grants read access to metrics across all
-            environments. Use a dedicated random token of 32 to 128 letters,
-            digits, hyphens or underscores.
-          </p>
-          <code>
-            {remote
-              ? "/neosco-launcher/metrics (on the remote launcher host)"
-              : window.location.origin + "/neosco-launcher/metrics"}
-          </code>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const next = {
-                action: "enable" as const,
-                token: token.current?.value ?? "",
-              };
-              if (!engine.scrape) {
-                change.mutate(next);
-                return;
-              }
-              change.reset();
-              setConfirming(next);
-            }}
-          >
-            <label>
-              New scrape token
-              <input
-                ref={token}
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={32}
-                maxLength={128}
-                pattern="[a-zA-Z0-9_\-]{32,128}"
-              />
-            </label>
-            <div className="actions">
-              <button disabled={change.isPending}>
-                {engine.scrape ? "Rotate token" : "Enable scraping"}
-              </button>
-              {engine.scrape && (
-                <button
-                  type="button"
-                  disabled={change.isPending}
-                  onClick={() => {
-                    change.reset();
-                    setConfirming({ action: "disable" });
-                  }}
-                >
-                  Disable scraping
-                </button>
+                      )}
+                    </div>
+                    <Feedback error={change.error} />
+                  </form>
+                  <ConfirmDialog
+                    open={Boolean(confirming)}
+                    title={
+                      confirming?.action === "enable"
+                        ? "Rotate scrape token"
+                        : "Disable Prometheus scraping"
+                    }
+                    message={
+                      confirming?.action === "enable"
+                        ? "Replace the current Prometheus scrape token and revoke it immediately?"
+                        : "Revoke the current scrape token and disable Prometheus scraping?"
+                    }
+                    hint={
+                      confirming?.action === "enable"
+                        ? "Scrapers using the previous bearer token will receive authentication errors until updated."
+                        : "The /neosco-launcher/metrics endpoint will reject scrape requests until a new token is configured."
+                    }
+                    confirmLabel={
+                      confirming?.action === "enable"
+                        ? "Rotate token"
+                        : "Disable scraping"
+                    }
+                    pendingLabel={
+                      confirming?.action === "enable"
+                        ? "Rotating…"
+                        : "Disabling…"
+                    }
+                    danger
+                    isPending={change.isPending}
+                    error={confirming ? change.error : null}
+                    onConfirm={() => {
+                      if (!confirming) return;
+                      change.mutate(confirming, {
+                        onSuccess: () => setConfirming(null),
+                      });
+                    }}
+                    onClose={() => {
+                      setConfirming(null);
+                      if (!change.isPending) change.reset();
+                    }}
+                  />
+                </section>
               )}
-            </div>
-            <Feedback error={change.error} />
-          </form>
-          <ConfirmDialog
-            open={Boolean(confirming)}
-            title={
-              confirming?.action === "enable"
-                ? "Rotate scrape token"
-                : "Disable Prometheus scraping"
-            }
-            message={
-              confirming?.action === "enable"
-                ? "Replace the current Prometheus scrape token and revoke it immediately?"
-                : "Revoke the current scrape token and disable Prometheus scraping?"
-            }
-            hint={
-              confirming?.action === "enable"
-                ? "Scrapers using the previous bearer token will receive authentication errors until updated."
-                : "The /neosco-launcher/metrics endpoint will reject scrape requests until a new token is configured."
-            }
-            confirmLabel={
-              confirming?.action === "enable"
-                ? "Rotate token"
-                : "Disable scraping"
-            }
-            pendingLabel={
-              confirming?.action === "enable" ? "Rotating…" : "Disabling…"
-            }
-            danger
-            isPending={change.isPending}
-            error={confirming ? change.error : null}
-            onConfirm={() => {
-              if (!confirming) return;
-              change.mutate(confirming, {
-                onSuccess: () => setConfirming(null),
-              });
-            }}
-            onClose={() => {
-              setConfirming(null);
-              if (!change.isPending) change.reset();
-            }}
-          />
-        </section>
-      )}
-      {engine && <Telemetry session={session} />}
+              {engine && <Telemetry session={session} />}
             </>
           );
         }}

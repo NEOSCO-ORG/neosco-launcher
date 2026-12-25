@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Session, type Environment } from "./api";
-import { Feedback, LiveUpdateControl, QueryState } from "./shared";
+import { LiveUpdateControl, QueryState } from "./shared";
 
 type Counts = { allowed: number; detected: number; blocked: number };
 type Report = {

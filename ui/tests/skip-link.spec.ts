@@ -116,7 +116,7 @@ test("skip-to-main link works on sign-in and authenticated workspace views", asy
     ).toBeVisible();
     await page.reload();
     await expect(
-      page.getByRole("navigation", { name: "Main menu" }),
+      page.getByRole("heading", { name: "Environments", exact: true }),
     ).toBeVisible();
     await expectSkipLinkFlow(page);
 
@@ -127,13 +127,13 @@ test("skip-to-main link works on sign-in and authenticated workspace views", asy
       .click();
     await expect(page).toHaveURL(/\/secops/);
     await page.reload();
-    await expect(page.locator("#main-content")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "SecOps" })).toBeVisible();
     await expectSkipLinkFlow(page);
 
     // 4. Authenticated workspace: compact mobile viewport
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
-    await expect(page.locator("#main-content")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "SecOps" })).toBeVisible();
     await expectSkipLinkFlow(page);
 
     await page.goto("about:blank");

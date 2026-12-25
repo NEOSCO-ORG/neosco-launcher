@@ -444,13 +444,13 @@ export function Sources({
                 </div>
                 <div id={panelId} hidden={!expanded}>
                   {expanded && (
-                <Browser
-                  path={path}
-                  name={src.name}
-                  session={session}
-                  env={env}
-                />
-              )}
+                    <Browser
+                      path={path}
+                      name={src.name}
+                      session={session}
+                      env={env}
+                    />
+                  )}
                 </div>
               </section>
             );

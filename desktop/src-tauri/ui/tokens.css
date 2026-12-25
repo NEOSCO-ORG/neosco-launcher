@@ -21,7 +21,7 @@
   /* Borders */
   --line: light-dark(#dfe5ef, #394963);
   --border-control: light-dark(#717e96, #6f84a8);
-  --border-control-hover: light-dark(#aebfe0, #6680ab);
+  --border-control-hover: light-dark(#6c7f9e, #7d96bf);
   --border-focus: light-dark(#4374e8, #6b97ff);
   --border-active: light-dark(#9db8ff, #567cc8);
   --border-code: light-dark(#dbe4f1, #344768);
