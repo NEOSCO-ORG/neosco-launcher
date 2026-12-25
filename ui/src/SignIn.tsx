@@ -12,7 +12,8 @@ import {
   Terminal,
 } from "lucide-react";
 import { api, refreshSession, type Session } from "./api";
-import { Brand, Local, Feedback } from "./shared";
+import { Brand, Local, Feedback, useDocumentTitle } from "./shared";
+import { formatDocumentTitle } from "./navigation";
 export const desktop = Boolean(
   (window as Window & { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__,
 );
@@ -47,6 +48,9 @@ function SetupCommand() {
 }
 export function SignIn({ session }: { session: Session }) {
   const setup = session.setupRequired;
+  useDocumentTitle(
+    formatDocumentTitle(setup ? "Set up your launcher" : "Sign in"),
+  );
   const [show, setShow] = useState(false);
   const auth = useMutation({
     mutationFn: (body: object) => api(setup ? "setup" : "login", body),

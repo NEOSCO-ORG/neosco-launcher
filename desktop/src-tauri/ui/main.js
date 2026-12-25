@@ -521,6 +521,7 @@ function renderMainNotice(state) {
     : pkg
       ? "Package-managed engine update required"
       : "Launcher could not start";
+  setDesktopTitle(title);
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.adminAccessBlocked ? "blocked" : state.phase)}</div>
     <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
@@ -724,6 +725,7 @@ function announceStatusChanges(prevState, nextState) {
 }
 
 function mountStatusView() {
+  if (typeof setDesktopTitle === "function") setDesktopTitle("Desktop status and service");
   app.innerHTML = `<div class="row">
       <div class="brand-title">${brandLogo(32)}<div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell <span data-field="desktop-version"></span></p></div></div>
       <span class="spacer"></span>
@@ -1127,6 +1129,7 @@ let lastQuitProblem = "";
 let lastQuitState = null;
 
 function mountQuit() {
+  if (typeof setDesktopTitle === "function") setDesktopTitle("Quit Neosco Launcher");
   clearStatusView();
   app.innerHTML = `<section class="card" id="quit-view">
     <div class="brand-title">${brandLogo(32)}<h1>Quit Neosco Launcher?</h1></div>
@@ -1275,10 +1278,13 @@ async function renderQuit(problem = "") {
 }
 
 if (mode === "main") {
+  setDesktopTitle("Starting");
   prepareMain();
 } else if (mode === "status") {
+  setDesktopTitle("Desktop status and service");
   startStatus();
 } else if (mode === "quit") {
+  setDesktopTitle("Quit Neosco Launcher");
   renderQuit();
   window.addEventListener("focus", () => {
     if (!quitPending && !recoveryPending) renderQuit(lastQuitProblem);
@@ -1296,5 +1302,6 @@ if (mode === "main") {
     });
   });
 } else {
+  setDesktopTitle("Starting");
   prepareMain();
 }

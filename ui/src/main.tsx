@@ -4,7 +4,8 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queries, api, ApiError, type Session } from "./api";
 import { SignIn } from "./SignIn";
 import { Workspace } from "./Workspace";
-import { ErrorBoundary, Feedback } from "./shared";
+import { ErrorBoundary, Feedback, useDocumentTitle } from "./shared";
+import { formatDocumentTitle } from "./navigation";
 import "./style.css";
 import { applyTheme } from "./WorkspaceTools";
 applyTheme();
@@ -13,6 +14,13 @@ function App() {
     queryKey: ["session"],
     queryFn: ({ signal }) => api<Session>("session", undefined, "", signal),
   });
+  useDocumentTitle(
+    error
+      ? formatDocumentTitle("Connection error")
+      : !data
+        ? formatDocumentTitle("Connecting")
+        : null,
+  );
   if (error)
     return (
       <main className="panel">
