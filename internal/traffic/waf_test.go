@@ -1,8 +1,12 @@
 package traffic
 
 import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
@@ -12,29 +16,89 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
+func gzipBytes(t *testing.T, s string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := io.WriteString(zw, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+func zlibBytes(t *testing.T, s string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zlib.NewWriter(&buf)
+	if _, err := io.WriteString(zw, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
 func TestInspectionAndReplay(t *testing.T) {
+	gzipMarker := gzipBytes(t, `{"name":"fixture-marker"}`)
+	gzipBenign := gzipBytes(t, `{"name":"benign"}`)
+	deflateMarker := zlibBytes(t, `{"name":"fixture-marker"}`)
+	gzipBomb := gzipBytes(t, strings.Repeat("a", inspectionLimit*4)+"fixture-marker")
+
 	for _, tc := range []struct {
 		mode, media, body, route string
+		headers                  http.Header
 		want                     string
+		wantStatus               int
 	}{
-		{"detect", "application/json", `{"name":"fixture-marker","secret":"private-value"}`, "submit", "detected"},
-		{"block", "text/plain", "fixture-marker", "submit", "blocked"},
-		{"block", "application/x-www-form-urlencoded", "label=fixture%2Dmarker", "submit", "blocked"},
-		{"block", "application/octet-stream", "fixture-marker", "submit", "allowed"},
-		{"block", "multipart/form-data; boundary=example", "fixture-marker", "submit", "allowed"},
-		{"block", "text/plain", "fixture-marker", "skip", "allowed"},
-		{"off", "text/plain", "fixture-marker", "submit", "allowed"},
-		{"detect", "text/plain", strings.Repeat("a", inspectionLimit) + "fixture-marker", "submit", "allowed"},
+		{"detect", "application/json", `{"name":"fixture-marker","secret":"private-value"}`, "submit", nil, "detected", 200},
+		{"block", "text/plain", "fixture-marker", "submit", nil, "blocked", 403},
+		{"block", "application/x-www-form-urlencoded", "label=fixture%2Dmarker", "submit", nil, "blocked", 403},
+		{"block", "application/octet-stream", "fixture-marker", "submit", nil, "allowed", 200},
+		{"block", "multipart/form-data; boundary=example", "fixture-marker", "submit", nil, "allowed", 200},
+		{"block", "text/plain", "fixture-marker", "skip", nil, "allowed", 200},
+		{"off", "text/plain", "fixture-marker", "submit", nil, "allowed", 200},
+		{"detect", "text/plain", strings.Repeat("a", inspectionLimit) + "fixture-marker", "submit", nil, "allowed", 200},
+		// Spoofed Upgrade headers must not bypass WAF inspection.
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Upgrade": {"test-marker"}}, "blocked", 403},
+		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Upgrade": {"test-marker"}}, "detected", 200},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}, "blocked", 403},
+		// Content-Encoding: identity (including mixed case and multiple headers) must be inspected normally.
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Content-Encoding": {"identity"}}, "blocked", 403},
+		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Content-Encoding": {"IDENTITY"}}, "detected", 200},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Content-Encoding": {"identity", " IDENTITY "}}, "blocked", 403},
+		// Supported compressed encodings are decompressed within inspectionLimit and replayed intact.
+		{"block", "application/json", gzipMarker, "submit", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 403},
+		{"detect", "application/json", gzipMarker, "submit", http.Header{"Content-Encoding": {"identity, GZIP"}}, "detected", 200},
+		{"block", "application/json", gzipBenign, "submit", http.Header{"Content-Encoding": {"gzip"}}, "allowed", 200},
+		{"block", "application/json", deflateMarker, "submit", http.Header{"Content-Encoding": {"deflate"}}, "blocked", 403},
+		{"detect", "text/plain", gzipBomb, "submit", http.Header{"Content-Encoding": {"gzip"}}, "allowed", 200},
+		// Unsupported, stacked, or corrupt Content-Encoding values fail closed in block mode and flag in detect mode.
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Content-Encoding": {"br"}}, "blocked", 415},
+		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Content-Encoding": {"x-custom"}}, "detected", 200},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 415},
+		{"block", "application/json", gzipMarker, "submit", http.Header{"Content-Encoding": {"gzip, gzip"}}, "blocked", 415},
 	} {
 		e := &Engine{layers: map[string]string{"*": `{"waf":"` + tc.mode + `","rules":["sample:5:fixture-marker"],"exclude":["/skip"]}`}, cache: map[string]*policy{}}
 		r := httptest.NewRequest("POST", "/"+tc.route+"?key=private-value", strings.NewReader(tc.body))
 		r.Header.Set("Content-Type", tc.media)
+		for k, vals := range tc.headers {
+			for _, v := range vals {
+				r.Header.Add(k, v)
+			}
+		}
 		r.Header.Set("Cookie", "private-cookie")
 		r.Header.Set("Authorization", "private-auth")
 		w := httptest.NewRecorder()
 		allowed := allowedRequest(e, w, r, "lab", "site", tc.route)
 		if allowed != (tc.want != "blocked") {
-			t.Fatal("unexpected decision", tc.mode, tc.media)
+			t.Fatal("unexpected decision", tc.mode, tc.media, tc.headers)
+		}
+		if w.Code != tc.wantStatus {
+			t.Fatalf("unexpected status for mode=%s media=%s headers=%v: got %d want %d", tc.mode, tc.media, tc.headers, w.Code, tc.wantStatus)
 		}
 		raw, err := io.ReadAll(r.Body)
 		if err != nil || string(raw) != tc.body {
@@ -48,6 +112,20 @@ func TestInspectionAndReplay(t *testing.T) {
 		if strings.Contains(string(data), "private-") || strings.Contains(string(data), "fixture-marker") {
 			t.Fatal("sensitive data in event")
 		}
+	}
+}
+
+func TestWebSocketUpgradeAllowed(t *testing.T) {
+	e := &Engine{layers: map[string]string{"*": `{"waf":"block","rules":["sample:5:fixture-marker"]}`}, cache: map[string]*policy{}}
+	r := httptest.NewRequest("GET", "/ws", nil)
+	r.Header.Set("Connection", "keep-alive, Upgrade")
+	r.Header.Set("Upgrade", "websocket")
+	w := httptest.NewRecorder()
+	if !allowedRequest(e, w, r, "lab", "site", "ws") {
+		t.Fatalf("legitimate WebSocket upgrade rejected with status %d", w.Code)
+	}
+	if w.Code != 200 {
+		t.Fatalf("unexpected status %d", w.Code)
 	}
 }
 func TestEventIsolationAndCursors(t *testing.T) {

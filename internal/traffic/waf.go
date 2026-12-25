@@ -2,6 +2,9 @@ package traffic
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -13,6 +16,8 @@ import (
 )
 
 const inspectionLimit = 128 << 10
+
+var errUnsupportedEncoding = errors.New("unsupported content encoding")
 
 type rule struct {
 	id      string
@@ -74,13 +79,92 @@ type replay struct {
 type readFailure struct{ err error }
 
 func (f readFailure) Read([]byte) (int, error) { return 0, f.err }
-func bodyPrefix(r *http.Request) string {
-	if r.Body == nil || r.Body == http.NoBody || r.Header.Get("Content-Encoding") != "" || r.Header.Get("Upgrade") != "" {
-		return ""
+
+func headerHasToken(values []string, target string) bool {
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isProtocolUpgrade(r *http.Request) bool {
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		return false
+	}
+	if !headerHasToken(r.Header.Values("Connection"), "upgrade") {
+		return false
+	}
+	for _, value := range r.Header.Values("Upgrade") {
+		for _, part := range strings.Split(value, ",") {
+			if strings.TrimSpace(part) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func contentEncodings(h http.Header) []string {
+	var encodings []string
+	for _, value := range h.Values("Content-Encoding") {
+		for _, part := range strings.Split(value, ",") {
+			token := strings.ToLower(strings.TrimSpace(part))
+			if token == "" || token == "identity" {
+				continue
+			}
+			encodings = append(encodings, token)
+		}
+	}
+	return encodings
+}
+
+func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
+	var (
+		zr  io.ReadCloser
+		err error
+	)
+	switch encoding {
+	case "gzip", "x-gzip":
+		zr, err = gzip.NewReader(bytes.NewReader(raw))
+	case "deflate":
+		zr, err = zlib.NewReader(bytes.NewReader(raw))
+	default:
+		return nil, errUnsupportedEncoding
+	}
+	if err != nil {
+		return nil, errUnsupportedEncoding
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(io.LimitReader(zr, inspectionLimit))
+	if err != nil {
+		if len(raw) == inspectionLimit && len(out) > 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+			return out, nil
+		}
+		return nil, errUnsupportedEncoding
+	}
+	return out, nil
+}
+
+func bodyPrefix(r *http.Request) (string, error) {
+	if r.Body == nil || r.Body == http.NoBody || isProtocolUpgrade(r) {
+		return "", nil
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !(strings.HasPrefix(media, "text/") || media == "application/json" || strings.HasSuffix(media, "+json") || media == "application/x-www-form-urlencoded") {
-		return ""
+		return "", nil
+	}
+	encodings := contentEncodings(r.Header)
+	if len(encodings) > 0 {
+		if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+			return "", nil
+		}
+		if len(encodings) > 1 || (encodings[0] != "gzip" && encodings[0] != "x-gzip" && encodings[0] != "deflate") {
+			return "", errUnsupportedEncoding
+		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, inspectionLimit))
 	original := r.Body
@@ -89,12 +173,22 @@ func bodyPrefix(r *http.Request) string {
 		reader = readFailure{err}
 	}
 	r.Body = replay{io.MultiReader(bytes.NewReader(raw), reader), original}
-	if media == "application/x-www-form-urlencoded" {
-		if decoded, err := url.QueryUnescape(string(raw)); err == nil {
-			return decoded
+	inspected := raw
+	if len(encodings) == 1 {
+		if len(raw) == 0 {
+			return "", nil
+		}
+		inspected, err = decompressPrefix(encodings[0], raw)
+		if err != nil {
+			return "", err
 		}
 	}
-	return string(raw)
+	if media == "application/x-www-form-urlencoded" {
+		if decoded, err := url.QueryUnescape(string(inspected)); err == nil {
+			return decoded, nil
+		}
+	}
+	return string(inspected), nil
 }
 
 func (p *policy) inspect(path, query, body string) ([]Match, int) {
