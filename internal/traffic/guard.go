@@ -134,6 +134,8 @@ func refusalCode(w http.ResponseWriter, p *policy, decision string) int {
 		return 413
 	case "length required":
 		return 411
+	case "unsupported content encoding":
+		return 415
 	case "method restriction":
 		w.Header().Set("Allow", strings.Join(p.Methods, ", "))
 		return 405

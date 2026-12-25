@@ -86,18 +86,31 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				continue
 			}
 			query, body := "", ""
+			var bodyErr error
 			if v.req != nil {
-				query, body = v.req.URL.RawQuery, bodyPrefix(v.req)
+				query = v.req.URL.RawQuery
+				body, bodyErr = bodyPrefix(v.req)
 			}
 			event.Matches, event.Score = p.inspect(v.path, query, body)
+			if bodyErr != nil {
+				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
+				event.Score += p.Threshold
+			}
 			if event.Score > 0 {
 				event.Threshold = p.Threshold
 				event.Stage, event.Source, event.Reason = stage, p.source("waf"), "WAF match"
+				if bodyErr != nil && len(event.Matches) == 1 {
+					event.Reason = "unsupported content encoding"
+				}
 				if event.Score >= p.Threshold && p.WAF == "block" {
-					field, reason = "waf", "WAF block"
-					if v.req != nil {
-						if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
-							reason = outcome
+					if bodyErr != nil && event.Score == p.Threshold {
+						field, reason = "waf", "unsupported content encoding"
+					} else {
+						field, reason = "waf", "WAF block"
+						if v.req != nil {
+							if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
+								reason = outcome
+							}
 						}
 					}
 				}
