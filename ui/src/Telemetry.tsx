@@ -1,7 +1,8 @@
 import { BaseURL } from "./FormFields";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { api, queries, type Session } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback } from "./shared";
 
 type Status = {
@@ -23,6 +24,9 @@ type Status = {
 
 export function Telemetry({ session }: { session: Session }) {
   const form = useRef<HTMLFormElement>(null);
+  const [confirming, setConfirming] = useState<
+    { kind: "replace"; formData: FormData } | { kind: "disable" } | null
+  >(null);
   const key = ["telemetry", session.username];
   const { data, error } = useQuery({
     queryKey: key,
@@ -175,14 +179,13 @@ export function Telemetry({ session }: { session: Session }) {
             ref={form}
             onSubmit={(e) => {
               e.preventDefault();
-              if (
-                (data.enabled || data.paused) &&
-                !window.confirm(
-                  "Replace the collector settings and discard pending events?",
-                )
-              )
+              const formData = new FormData(e.currentTarget);
+              if (data.enabled || data.paused) {
+                update.reset();
+                setConfirming({ kind: "replace", formData });
                 return;
-              update.mutate(new FormData(e.currentTarget));
+              }
+              update.mutate(formData);
             }}
           >
             <label>
@@ -293,12 +296,8 @@ export function Telemetry({ session }: { session: Session }) {
                     update.isPending || pause.isPending || probe.isPending
                   }
                   onClick={() => {
-                    if (
-                      window.confirm(
-                        "Disable export and erase the saved collector settings?",
-                      )
-                    )
-                      update.mutate(null);
+                    update.reset();
+                    setConfirming({ kind: "disable" });
                   }}
                 >
                   Disable export and erase settings
@@ -306,6 +305,48 @@ export function Telemetry({ session }: { session: Session }) {
               )}
             </div>
           </form>
+          <ConfirmDialog
+            open={Boolean(confirming)}
+            title={
+              confirming?.kind === "replace"
+                ? "Replace collector settings"
+                : "Disable export and erase settings"
+            }
+            message={
+              confirming?.kind === "replace"
+                ? "Replace the saved OpenTelemetry collector settings and discard pending events?"
+                : "Disable OpenTelemetry export and erase the saved collector settings?"
+            }
+            hint={
+              confirming?.kind === "replace"
+                ? "Already running processes keep their startup settings until restarted."
+                : "Pending events will be discarded and the saved endpoint and credentials will be removed."
+            }
+            confirmLabel={
+              confirming?.kind === "replace"
+                ? data.paused
+                  ? "Replace and enable"
+                  : "Replace collector"
+                : "Disable and erase"
+            }
+            pendingLabel={
+              confirming?.kind === "replace" ? "Saving…" : "Disabling…"
+            }
+            danger
+            isPending={update.isPending}
+            error={confirming ? update.error : null}
+            onConfirm={() => {
+              if (!confirming) return;
+              update.mutate(
+                confirming.kind === "replace" ? confirming.formData : null,
+                { onSuccess: () => setConfirming(null) },
+              );
+            }}
+            onClose={() => {
+              setConfirming(null);
+              if (!update.isPending) update.reset();
+            }}
+          />
         </>
       )}
     </section>

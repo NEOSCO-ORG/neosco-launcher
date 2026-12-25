@@ -114,6 +114,9 @@ export function Transfer({
       <dialog
         ref={dialog}
         aria-label="Clone or transfer"
+        onCancel={(e) => {
+          if (transfer.isPending) e.preventDefault();
+        }}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
         <form
@@ -127,6 +130,7 @@ export function Transfer({
             <button
               type="button"
               aria-label="Close"
+              disabled={transfer.isPending}
               onClick={() => dialog.current?.close()}
             >
               <X size={18} />

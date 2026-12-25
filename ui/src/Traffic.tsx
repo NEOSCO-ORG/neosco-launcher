@@ -14,6 +14,7 @@ import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback, JumpTo } from "./shared";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 
@@ -419,378 +420,397 @@ function Editor({
       stage({ settings, sample, view });
     },
   });
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   return (
-    <form
-      className="site"
-      ref={formRef}
-      onChange={(e) => {
-        if (e.target.id !== "ack-country-block") changed();
-      }}
-      onSubmit={(e) => {
-        e.preventDefault();
-        edit.mutate(new FormData(e.currentTarget));
-      }}
-    >
-      <h2>Security rules</h2>
-      {dirty && (
-        <div className="actions">
-          <strong>
-            Unsaved rules · {scope.app || scope.environment || "Global"}
-          </strong>
-          <button
-            type="button"
-            disabled={edit.isPending}
-            onClick={() => {
-              if (window.confirm("Discard unsaved rules in this scope?"))
-                reloadPolicy();
-            }}
-          >
-            Discard draft
-          </button>
-        </div>
-      )}
-      <p>
-        Check a setting to change it here. Uncheck it to use the parent setting.
-        Preview the result before applying it.
-      </p>
-      <JumpTo
-        sections={{
-          ...Object.fromEntries(
-            groups.map(({ title, keys }) => ["rules-" + keys[0], title]),
-          ),
-          sample: "Try a request",
+    <>
+      <form
+        className="site"
+        ref={formRef}
+        onChange={(e) => {
+          if (e.target.id !== "ack-country-block") changed();
         }}
-      />
-      <div className="release">
-        <strong>Local country data</strong>
-        <span>
-          {current.country.networks
-            ? current.country.networks.toLocaleString() +
-              (current.country.networks === 1
-                ? " network loaded."
-                : " networks loaded.") +
-              (current.country.updatedAt
-                ? " Updated " +
-                  new Date(current.country.updatedAt * 1000).toLocaleString() +
-                  "."
-                : "")
-            : "No networks loaded. Country checks are skipped until data is downloaded."}
-        </span>
-        {current.country.failed && (
-          <p role="alert">
-            {current.country.error || "Could not update country data."}{" "}
-            {current.country.networks
-              ? "The previous data remains active."
-              : "Country checks are skipped until the next successful download."}
-          </p>
-        )}
-        <small>
-          Powered by{" "}
-          <a href="https://www.ipdeny.com" target="_blank" rel="noreferrer">
-            IPDeny.com
-          </a>{" "}
-          IP database. Data downloads automatically and refreshes daily; no
-          client address leaves the launcher.
-        </small>
-        {session.global && (
-          <div>
+        onSubmit={(e) => {
+          e.preventDefault();
+          edit.mutate(new FormData(e.currentTarget));
+        }}
+      >
+        <h2>Security rules</h2>
+        {dirty && (
+          <div className="actions">
+            <strong>
+              Unsaved rules · {scope.app || scope.environment || "Global"}
+            </strong>
             <button
               type="button"
-              disabled={reload.isPending || edit.isPending}
-              onClick={() => reload.mutate()}
+              disabled={edit.isPending}
+              onClick={() => setConfirmDiscard(true)}
             >
-              {reload.isPending
-                ? "Refreshing country data…"
-                : "Refresh country data"}
+              Discard draft
             </button>
           </div>
         )}
-        <Feedback error={reload.error} />
-      </div>
-      {current.invalid && <p role="alert">{current.warning}</p>}
-      {stale && (
-        <div role="alert" className="error">
-          These rules changed while you were editing. Reload the current rules
-          to discard this draft and review the changes.
-          <button type="button" onClick={reloadPolicy}>
-            Reload rules
-          </button>
+        <p>
+          Check a setting to change it here. Uncheck it to use the parent
+          setting. Preview the result before applying it.
+        </p>
+        <JumpTo
+          sections={{
+            ...Object.fromEntries(
+              groups.map(({ title, keys }) => ["rules-" + keys[0], title]),
+            ),
+            sample: "Try a request",
+          }}
+        />
+        <div className="release">
+          <strong>Local country data</strong>
+          <span>
+            {current.country.networks
+              ? current.country.networks.toLocaleString() +
+                (current.country.networks === 1
+                  ? " network loaded."
+                  : " networks loaded.") +
+                (current.country.updatedAt
+                  ? " Updated " +
+                    new Date(
+                      current.country.updatedAt * 1000,
+                    ).toLocaleString() +
+                    "."
+                  : "")
+              : "No networks loaded. Country checks are skipped until data is downloaded."}
+          </span>
+          {current.country.failed && (
+            <p role="alert">
+              {current.country.error || "Could not update country data."}{" "}
+              {current.country.networks
+                ? "The previous data remains active."
+                : "Country checks are skipped until the next successful download."}
+            </p>
+          )}
+          <small>
+            Powered by{" "}
+            <a href="https://www.ipdeny.com" target="_blank" rel="noreferrer">
+              IPDeny.com
+            </a>{" "}
+            IP database. Data downloads automatically and refreshes daily; no
+            client address leaves the launcher.
+          </small>
+          {session.global && (
+            <div>
+              <button
+                type="button"
+                disabled={reload.isPending || edit.isPending}
+                onClick={() => reload.mutate()}
+              >
+                {reload.isPending
+                  ? "Refreshing country data…"
+                  : "Refresh country data"}
+              </button>
+            </div>
+          )}
+          <Feedback error={reload.error} />
         </div>
-      )}
-      <MethodOptions />
-      <div key={resetId} className="policy-groups">
-        {groups.map((group) => (
-          <fieldset
-            id={"rules-" + group.keys[0]}
-            tabIndex={-1}
-            key={group.title}
-            disabled={edit.isPending || stale}
-            className="policy-fields"
-          >
-            <legend>{group.title}</legend>
-            {group.keys
-              .filter(
-                (key) =>
-                  !scope.environment ||
-                  !["trusted", "requireProxy", "alwaysAllow"].includes(key),
-              )
-              .map((key) => {
-                const [title, hint] = fields[key];
-                const value = restored?.settings[key] ?? current.effective[key];
-                return (
-                  <div className="release" key={key}>
-                    <label className="toggle">
-                      <input
-                        type="checkbox"
-                        checked={!!enabled[key]}
-                        onChange={(e) =>
-                          set({ ...enabled, [key]: e.target.checked })
-                        }
-                      />
-                      {title}
-                    </label>
-                    <span>
-                      Inherited · {settingText(key, current.inherited[key])}
-                    </span>
-                    {key in current.settings && (
-                      <strong>
-                        Active · {settingText(key, current.effective[key])}
-                      </strong>
-                    )}
-                    {(key === "allowCountries" || key === "denyCountries") &&
-                      liveConflict.length > 0 && (
-                        <strong role="alert">
-                          Also on the other list. Blocked —{" "}
-                          {countryList(liveConflict)}
+        {current.invalid && <p role="alert">{current.warning}</p>}
+        {stale && (
+          <div role="alert" className="error">
+            These rules changed while you were editing. Reload the current rules
+            to discard this draft and review the changes.
+            <button type="button" onClick={reloadPolicy}>
+              Reload rules
+            </button>
+          </div>
+        )}
+        <MethodOptions />
+        <div key={resetId} className="policy-groups">
+          {groups.map((group) => (
+            <fieldset
+              id={"rules-" + group.keys[0]}
+              tabIndex={-1}
+              key={group.title}
+              disabled={edit.isPending || stale}
+              className="policy-fields"
+            >
+              <legend>{group.title}</legend>
+              {group.keys
+                .filter(
+                  (key) =>
+                    !scope.environment ||
+                    !["trusted", "requireProxy", "alwaysAllow"].includes(key),
+                )
+                .map((key) => {
+                  const [title, hint] = fields[key];
+                  const value =
+                    restored?.settings[key] ?? current.effective[key];
+                  return (
+                    <div className="release" key={key}>
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          checked={!!enabled[key]}
+                          onChange={(e) =>
+                            set({ ...enabled, [key]: e.target.checked })
+                          }
+                        />
+                        {title}
+                      </label>
+                      <span>
+                        Inherited · {settingText(key, current.inherited[key])}
+                      </span>
+                      {key in current.settings && (
+                        <strong>
+                          Active · {settingText(key, current.effective[key])}
                         </strong>
                       )}
-                    {enabled[key] && (
-                      <>
-                        {key === "stages" && Array.isArray(value) ? (
-                          <StageOrder initial={value} onChange={changed} />
-                        ) : (key === "allowCountries" ||
-                            key === "denyCountries") &&
-                          Array.isArray(value) &&
-                          current.countryOptions ? (
-                          <Countries
-                            title={title}
-                            name={key}
-                            initial={value}
-                            options={current.countryOptions}
-                            changed={changed}
-                          />
-                        ) : key === "methods" && Array.isArray(value) ? (
-                          <MethodChoices
-                            title={title}
-                            name={key}
-                            initial={value}
-                            changed={changed}
-                          />
-                        ) : (key === "paths" ||
-                            key === "allowedPaths" ||
-                            key === "pathLimits" ||
-                            key === "rules") &&
-                          Array.isArray(value) ? (
-                          <PolicyRows
-                            name={key}
-                            initial={value}
-                            changed={changed}
-                          />
-                        ) : Array.isArray(value) &&
-                          [
-                            "trusted",
-                            "allow",
-                            "deny",
-                            "alwaysAllow",
-                            "maintenanceBypass",
-                          ].includes(key) ? (
-                          <NetworkList
-                            name={key}
-                            aria-label={title + " override"}
-                            rows={3}
-                            defaultValue={value.join("\n")}
-                          />
-                        ) : Array.isArray(value) ? (
-                          <textarea
-                            name={key}
-                            aria-label={title + " override"}
-                            rows={2}
-                            defaultValue={value.join("\n")}
-                          />
-                        ) : typeof current.effective[key] === "string" ? (
-                          <select
-                            name={key}
-                            aria-label={title + " override"}
-                            defaultValue={String(value)}
-                          >
-                            <option value="detect">Detect</option>
-                            <option value="block">Block</option>
-                            <option value="off">Off</option>
-                          </select>
-                        ) : typeof current.effective[key] === "boolean" ? (
-                          <label className="toggle">
-                            <input
-                              name={key}
-                              type="checkbox"
-                              defaultChecked={Boolean(value)}
-                            />
-                            Enabled
-                          </label>
-                        ) : (
-                          <input
-                            aria-label={title + " override"}
-                            name={key}
-                            type="number"
-                            defaultValue={Number(value)}
-                            min={limits[key]?.[0]}
-                            max={limits[key]?.[1]}
-                            required
-                          />
+                      {(key === "allowCountries" || key === "denyCountries") &&
+                        liveConflict.length > 0 && (
+                          <strong role="alert">
+                            Also on the other list. Blocked —{" "}
+                            {countryList(liveConflict)}
+                          </strong>
                         )}
-                        <p className="hint">{hint}</p>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-          </fieldset>
-        ))}
-      </div>
-      <h2 id="sample" tabIndex={-1}>
-        Try a request
-      </h2>
-      <p>
-        Check admission at this scope without contacting an app or consuming
-        rate limits. Child overrides can change the result.
-      </p>
-      <fieldset
-        key={"sample-" + resetId}
-        className="policy-fields"
-        disabled={edit.isPending || stale}
-      >
-        <label>
-          Peer IP
-          <input
-            name="address"
-            defaultValue={restored?.sample.address ?? "192.0.2.10"}
-            required
-          />
-        </label>
-        <label>
-          Forwarded addresses
-          <input
-            name="forwarded"
-            defaultValue={restored?.sample.forwarded}
-            placeholder="Optional"
-          />
-        </label>
-        <label>
-          Request method
-          <input
-            name="method"
-            list="request-methods"
-            defaultValue={restored?.sample.method ?? "GET"}
-            pattern="[A-Z]{1,20}"
-            required
-          />
-        </label>
-        <label>
-          Application path
-          <input
-            name="path"
-            defaultValue={restored?.sample.path ?? "/"}
-            pattern="/.*"
-            required
-          />
-        </label>
-      </fieldset>
-      <button type="submit" disabled={edit.isPending || stale}>
-        Preview rules
-      </button>
-      <Feedback error={edit.error} />
-      {saved && <p role="status">Policy saved</p>}
-      {draft && !stale && (
-        <section className="release">
-          <strong role="status">Sample decision · {draft.view.decision}</strong>
-          {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
-          {draft.view.matchedLimit && (
-            <span>Path limit · {draft.view.matchedLimit}</span>
-          )}
-          {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
-          {conflicts.length > 0 && (
-            <p role="alert">
-              These countries appear on both lists and will be blocked when
-              country checks run — {countryList(conflicts)}.
-            </p>
-          )}
-          <strong>Changes at this scope</strong>
-          {(Object.keys(fields) as Key[])
-            .filter(
-              (key) =>
-                JSON.stringify(draft.settings[key]) !==
-                JSON.stringify(current.settings[key]),
-            )
-            .map((key) => (
-              <p key={key}>
-                {fields[key][0]} · {settingText(key, current.effective[key])} →{" "}
-                {settingText(key, draft.view.effective[key])}
-                {draft.settings[key] === undefined && " (inherited)"}
+                      {enabled[key] && (
+                        <>
+                          {key === "stages" && Array.isArray(value) ? (
+                            <StageOrder initial={value} onChange={changed} />
+                          ) : (key === "allowCountries" ||
+                              key === "denyCountries") &&
+                            Array.isArray(value) &&
+                            current.countryOptions ? (
+                            <Countries
+                              title={title}
+                              name={key}
+                              initial={value}
+                              options={current.countryOptions}
+                              changed={changed}
+                            />
+                          ) : key === "methods" && Array.isArray(value) ? (
+                            <MethodChoices
+                              title={title}
+                              name={key}
+                              initial={value}
+                              changed={changed}
+                            />
+                          ) : (key === "paths" ||
+                              key === "allowedPaths" ||
+                              key === "pathLimits" ||
+                              key === "rules") &&
+                            Array.isArray(value) ? (
+                            <PolicyRows
+                              name={key}
+                              initial={value}
+                              changed={changed}
+                            />
+                          ) : Array.isArray(value) &&
+                            [
+                              "trusted",
+                              "allow",
+                              "deny",
+                              "alwaysAllow",
+                              "maintenanceBypass",
+                            ].includes(key) ? (
+                            <NetworkList
+                              name={key}
+                              aria-label={title + " override"}
+                              rows={3}
+                              defaultValue={value.join("\n")}
+                            />
+                          ) : Array.isArray(value) ? (
+                            <textarea
+                              name={key}
+                              aria-label={title + " override"}
+                              rows={2}
+                              defaultValue={value.join("\n")}
+                            />
+                          ) : typeof current.effective[key] === "string" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect</option>
+                              <option value="block">Block</option>
+                              <option value="off">Off</option>
+                            </select>
+                          ) : typeof current.effective[key] === "boolean" ? (
+                            <label className="toggle">
+                              <input
+                                name={key}
+                                type="checkbox"
+                                defaultChecked={Boolean(value)}
+                              />
+                              Enabled
+                            </label>
+                          ) : (
+                            <input
+                              aria-label={title + " override"}
+                              name={key}
+                              type="number"
+                              defaultValue={Number(value)}
+                              min={limits[key]?.[0]}
+                              max={limits[key]?.[1]}
+                              required
+                            />
+                          )}
+                          <p className="hint">{hint}</p>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+            </fieldset>
+          ))}
+        </div>
+        <h2 id="sample" tabIndex={-1}>
+          Try a request
+        </h2>
+        <p>
+          Check admission at this scope without contacting an app or consuming
+          rate limits. Child overrides can change the result.
+        </p>
+        <fieldset
+          key={"sample-" + resetId}
+          className="policy-fields"
+          disabled={edit.isPending || stale}
+        >
+          <label>
+            Peer IP
+            <input
+              name="address"
+              defaultValue={restored?.sample.address ?? "192.0.2.10"}
+              required
+            />
+          </label>
+          <label>
+            Forwarded addresses
+            <input
+              name="forwarded"
+              defaultValue={restored?.sample.forwarded}
+              placeholder="Optional"
+            />
+          </label>
+          <label>
+            Request method
+            <input
+              name="method"
+              list="request-methods"
+              defaultValue={restored?.sample.method ?? "GET"}
+              pattern="[A-Z]{1,20}"
+              required
+            />
+          </label>
+          <label>
+            Application path
+            <input
+              name="path"
+              defaultValue={restored?.sample.path ?? "/"}
+              pattern="/.*"
+              required
+            />
+          </label>
+        </fieldset>
+        <button type="submit" disabled={edit.isPending || stale}>
+          Preview rules
+        </button>
+        <Feedback error={edit.error} />
+        {saved && <p role="status">Policy saved</p>}
+        {draft && !stale && (
+          <section className="release">
+            <strong role="status">
+              Sample decision · {draft.view.decision}
+            </strong>
+            {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
+            {draft.view.matchedLimit && (
+              <span>Path limit · {draft.view.matchedLimit}</span>
+            )}
+            {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
+            {conflicts.length > 0 && (
+              <p role="alert">
+                These countries appear on both lists and will be blocked when
+                country checks run — {countryList(conflicts)}.
               </p>
-            ))}
-          <strong>Routes in scope</strong>
-          {draft.view.routes.filter((r) => r.app).length === 0 && (
-            <span>No applications yet</span>
-          )}
-          {draft.view.routes
-            .filter((r) => r.app)
-            .map((r) => (
-              <span key={r.environment + "/" + r.app}>
-                {r.environment}/{r.app} · {r.alias} {r.domain}{" "}
-                {r.port ? " · port " + r.port : ""}
-              </span>
-            ))}
-          <details>
-            <summary>Proposed effective settings</summary>
-            {Object.entries(draft.view.effective).map(([k, v]) => (
-              <p key={k}>
-                {fields[k as Key][0]} · {settingText(k as Key, v)}
+            )}
+            <strong>Changes at this scope</strong>
+            {(Object.keys(fields) as Key[])
+              .filter(
+                (key) =>
+                  JSON.stringify(draft.settings[key]) !==
+                  JSON.stringify(current.settings[key]),
+              )
+              .map((key) => (
+                <p key={key}>
+                  {fields[key][0]} · {settingText(key, current.effective[key])}{" "}
+                  → {settingText(key, draft.view.effective[key])}
+                  {draft.settings[key] === undefined && " (inherited)"}
+                </p>
+              ))}
+            <strong>Routes in scope</strong>
+            {draft.view.routes.filter((r) => r.app).length === 0 && (
+              <span>No applications yet</span>
+            )}
+            {draft.view.routes
+              .filter((r) => r.app)
+              .map((r) => (
+                <span key={r.environment + "/" + r.app}>
+                  {r.environment}/{r.app} · {r.alias} {r.domain}{" "}
+                  {r.port ? " · port " + r.port : ""}
+                </span>
+              ))}
+            <details>
+              <summary>Proposed effective settings</summary>
+              {Object.entries(draft.view.effective).map(([k, v]) => (
+                <p key={k}>
+                  {fields[k as Key][0]} · {settingText(k as Key, v)}
+                </p>
+              ))}
+            </details>
+            <strong>
+              Applies to{" "}
+              {scope.app
+                ? scope.environment + "/" + scope.app
+                : scope.environment || "all environments"}
+            </strong>
+            {conflicts.length > 0 && (
+              <p role="alert">
+                Denied countries take priority. Blocked —{" "}
+                {countryList(conflicts)}
               </p>
-            ))}
-          </details>
-          <strong>
-            Applies to{" "}
-            {scope.app
-              ? scope.environment + "/" + scope.app
-              : scope.environment || "all environments"}
-          </strong>
-          {conflicts.length > 0 && (
-            <p role="alert">
-              Denied countries take priority. Blocked — {countryList(conflicts)}
-            </p>
-          )}
-          {blocksAll && (
-            <label className="toggle">
-              <input
-                id="ack-country-block"
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => confirmBlock(e.target.checked)}
-              />
-              I understand that every allowed country will be blocked when
-              country checks run.
-            </label>
-          )}
-          <button
-            type="button"
-            className="primary"
-            disabled={edit.isPending || (blocksAll && !confirmed)}
-            onClick={() => edit.mutate(null)}
-          >
-            Apply policy
-          </button>
-        </section>
-      )}
-    </form>
+            )}
+            {blocksAll && (
+              <label className="toggle">
+                <input
+                  id="ack-country-block"
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={(e) => confirmBlock(e.target.checked)}
+                />
+                I understand that every allowed country will be blocked when
+                country checks run.
+              </label>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={edit.isPending || (blocksAll && !confirmed)}
+              onClick={() => edit.mutate(null)}
+            >
+              Apply policy
+            </button>
+          </section>
+        )}
+      </form>
+      <ConfirmDialog
+        open={confirmDiscard}
+        title="Discard unsaved rules"
+        message={`Discard unsaved security rule changes for ${scope.app || scope.environment || "Global"}?`}
+        hint="The form will reload the currently active rules for this scope."
+        confirmLabel="Discard draft"
+        danger
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          reloadPolicy();
+        }}
+        onClose={() => setConfirmDiscard(false)}
+      />
+    </>
   );
 }
 export function Traffic({ session, environments }: Props) {

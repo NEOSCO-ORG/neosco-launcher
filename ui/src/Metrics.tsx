@@ -1,8 +1,9 @@
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { Telemetry } from "./Telemetry";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { api, type Session } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback, JumpTo } from "./shared";
 
 type AppMetrics = {
@@ -35,14 +36,19 @@ export function Metrics({ session }: { session: Session }) {
     refetchInterval: 5000,
   });
   const token = useRef<HTMLInputElement>(null);
+  const [confirming, setConfirming] = useState<
+    { action: "enable"; token: string } | { action: "disable" } | null
+  >(null);
   const change = useMutation({
     gcTime: 0,
-    mutationFn: (action: "enable" | "disable") =>
+    mutationFn: (
+      input: { action: "enable"; token: string } | { action: "disable" },
+    ) =>
       api(
         "metrics",
         {
-          action,
-          token: action === "enable" ? token.current?.value : undefined,
+          action: input.action,
+          token: input.action === "enable" ? input.token : undefined,
         },
         session.csrf,
       ),
@@ -187,13 +193,16 @@ export function Metrics({ session }: { session: Session }) {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (
-                !engine.scrape ||
-                window.confirm(
-                  "Replace the current token and revoke it immediately?",
-                )
-              )
-                change.mutate("enable");
+              const next = {
+                action: "enable" as const,
+                token: token.current?.value ?? "",
+              };
+              if (!engine.scrape) {
+                change.mutate(next);
+                return;
+              }
+              change.reset();
+              setConfirming(next);
             }}
           >
             <label>
@@ -217,8 +226,8 @@ export function Metrics({ session }: { session: Session }) {
                   type="button"
                   disabled={change.isPending}
                   onClick={() => {
-                    if (window.confirm("Revoke the scrape token?"))
-                      change.mutate("disable");
+                    change.reset();
+                    setConfirming({ action: "disable" });
                   }}
                 >
                   Disable scraping
@@ -227,6 +236,45 @@ export function Metrics({ session }: { session: Session }) {
             </div>
             <Feedback error={change.error} />
           </form>
+          <ConfirmDialog
+            open={Boolean(confirming)}
+            title={
+              confirming?.action === "enable"
+                ? "Rotate scrape token"
+                : "Disable Prometheus scraping"
+            }
+            message={
+              confirming?.action === "enable"
+                ? "Replace the current Prometheus scrape token and revoke it immediately?"
+                : "Revoke the current scrape token and disable Prometheus scraping?"
+            }
+            hint={
+              confirming?.action === "enable"
+                ? "Scrapers using the previous bearer token will receive authentication errors until updated."
+                : "The /neosco-launcher/metrics endpoint will reject scrape requests until a new token is configured."
+            }
+            confirmLabel={
+              confirming?.action === "enable"
+                ? "Rotate token"
+                : "Disable scraping"
+            }
+            pendingLabel={
+              confirming?.action === "enable" ? "Rotating…" : "Disabling…"
+            }
+            danger
+            isPending={change.isPending}
+            error={confirming ? change.error : null}
+            onConfirm={() => {
+              if (!confirming) return;
+              change.mutate(confirming, {
+                onSuccess: () => setConfirming(null),
+              });
+            }}
+            onClose={() => {
+              setConfirming(null);
+              if (!change.isPending) change.reset();
+            }}
+          />
         </section>
       )}
       {engine && <Telemetry session={session} />}

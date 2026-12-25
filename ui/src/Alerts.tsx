@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback } from "./shared";
 
 type Destination = {
@@ -239,6 +240,7 @@ function Destinations(props: Props) {
     queryFn: () => api<Destination[]>("alerts"),
     refetchInterval: 5000,
   });
+  const [removing, setRemoving] = useState<Destination | null>(null);
   const action = useMutation({
     mutationFn: (input: { name: string; action: string }) =>
       api("alerts", input, session.csrf),
@@ -283,14 +285,11 @@ function Destinations(props: Props) {
             </button>
             <Editor {...props} item={d} />
             <button
+              type="button"
               disabled={action.isPending}
               onClick={() => {
-                if (
-                  window.confirm(
-                    "Remove " + d.name + " and cancel queued messages?",
-                  )
-                )
-                  action.mutate({ name: d.name, action: "remove" });
+                action.reset();
+                setRemoving(d);
               }}
             >
               Remove
@@ -298,6 +297,33 @@ function Destinations(props: Props) {
           </div>
         </div>
       ))}
+      <ConfirmDialog
+        open={Boolean(removing)}
+        title={removing ? "Remove " + removing.name : ""}
+        ariaLabel="Remove alert destination"
+        message={
+          removing
+            ? `Remove alert destination ${removing.name} (${names[removing.kind]}) and cancel any queued messages?`
+            : ""
+        }
+        hint="Incidents will remain local unless another destination matches."
+        confirmLabel="Remove destination"
+        pendingLabel="Removing…"
+        danger
+        isPending={action.isPending}
+        error={removing ? action.error : null}
+        onConfirm={() => {
+          if (!removing) return;
+          action.mutate(
+            { name: removing.name, action: "remove" },
+            { onSuccess: () => setRemoving(null) },
+          );
+        }}
+        onClose={() => {
+          setRemoving(null);
+          if (!action.isPending) action.reset();
+        }}
+      />
     </section>
   );
 }
