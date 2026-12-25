@@ -78,6 +78,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 		}
 		// Probe outside the lifecycle lock. Re-read under lock before acting.
 		healthy := available(a)
+		h.liveness.observeAvailable(a.Process, healthy)
 		count := h.recordProbe(a, healthy)
 		if !p.Crash && !p.Unhealthy && p.MemoryMiB == 0 {
 			continue

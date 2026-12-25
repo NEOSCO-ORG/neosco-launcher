@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -26,8 +27,16 @@ var ErrIdentity = errors.New("cannot verify process identity")
 var transport = &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
 var probe = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 500 * time.Millisecond, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
+var identifyHook atomic.Pointer[func(int) (state.Process, error)]
+
 func target(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 func identify(pid int) (state.Process, error) {
+	if hook := identifyHook.Load(); hook != nil {
+		return (*hook)(pid)
+	}
+	return identifyOS(pid)
+}
+func identifyOS(pid int) (state.Process, error) {
 	p, err := process.NewProcess(int32(pid))
 	if err != nil {
 		return state.Process{}, err
@@ -323,8 +332,12 @@ func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application
 		return err
 	}
 	failed := true
+	var tracked state.Process
 	defer func() {
 		if failed {
+			if tracked.PID > 0 {
+				h.liveness.forgetSpawned(tracked)
+			}
 			a.Active = nil
 			a.Process = state.Process{}
 			h.db.ClearPending(actor, *a, "failed")
@@ -334,10 +347,13 @@ func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application
 	if err != nil {
 		return ErrStart
 	}
+	live := new(atomic.Bool)
+	live.Store(true)
 	done := make(chan struct{})
 	launched = true
 	go func() {
 		cmd.Wait()
+		live.Store(false)
 		if dir != "" {
 			os.RemoveAll(dir)
 		}
@@ -354,6 +370,8 @@ func (h *Host) launchCtx(ctx context.Context, actor string, a *state.Application
 		}
 		return ErrStart
 	}
+	tracked = a.Process
+	h.liveness.trackSpawned(tracked, live)
 	if err = h.db.StageProcess(actor, *a, "spawn"); err != nil {
 		_ = stopLaunched(cmd.Process.Pid, job)
 		select {
@@ -512,7 +530,7 @@ func terminateWithCtx(ctx context.Context, p state.Process, policy state.Supervi
 }
 
 func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string, modify func(*http.Response) error) {
-	if !alive(a.Process) {
+	if !h.liveness.alive(a.Process) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return
 	}
@@ -533,6 +551,11 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application
 		pr.SetXForwarded()
 		pr.Out.Header.Set("X-Forwarded-Prefix", strings.TrimSuffix(prefix, "/"))
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		h.liveness.invalidateAdopted(a.Process)
+		if !alive(a.Process) {
+			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
+			return
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 504, false)
 			return

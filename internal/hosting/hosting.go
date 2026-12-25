@@ -47,6 +47,7 @@ type Host struct {
 	routesMu     sync.RWMutex
 	routes       map[string]state.Application
 	requests     map[string]*sync.WaitGroup
+	liveness     livenessTracker
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
@@ -592,6 +593,7 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 		delete(h.manualAtBoot, prefix)
 	}
 	prior := h.requests[prefix]
+	prev, hadPrev := h.routes[prefix]
 	if a.Active == nil {
 		h.failures.Delete(prefix)
 		h.failedStarts.Delete(prefix)
@@ -608,6 +610,20 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 		}
 	}
 	h.routesMu.Unlock()
+	if action == "start" || action == "reload" || action == "stop" || action == "stopping" || action == "delete" {
+		if hadPrev && prev.Process.PID > 0 {
+			h.liveness.invalidateAdopted(prev.Process)
+			if a.Active == nil || prev.Process != a.Process {
+				h.liveness.forgetSpawned(prev.Process)
+			}
+		}
+		if a.Process.PID > 0 {
+			h.liveness.invalidateAdopted(a.Process)
+			if a.Active == nil {
+				h.liveness.forgetSpawned(a.Process)
+			}
+		}
+	}
 	if action == "reload" && a.Active.Kind == "process" {
 		if prior != nil {
 			seconds := a.Supervision.DrainSeconds
