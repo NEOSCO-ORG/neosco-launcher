@@ -2,6 +2,7 @@ package hosting
 
 import (
 	"bytes"
+	"context"
 	"html/template"
 	"net/http"
 
@@ -86,7 +87,7 @@ func publicStatusLabel(status string) string {
 	}
 }
 
-func (h *Host) publicApplicationState(a state.Application) string {
+func (h *Host) publicApplicationState(a state.Application, healthy bool) string {
 	scheduled, _ := h.Scheduled(a.Environment, a.Key)
 	if a.Maintenance || scheduled {
 		return "maintenance"
@@ -94,13 +95,13 @@ func (h *Host) publicApplicationState(a state.Application) string {
 	if h.Paused(a.Environment) || a.Stopping || a.Active == nil {
 		return "unavailable"
 	}
-	if h.Healthy(a) {
+	if healthy {
 		return "operational"
 	}
 	return "degraded"
 }
 
-func (h *Host) publicStatusView(view state.StatusView) (publicStatusPage, error) {
+func (h *Host) publicStatusView(ctx context.Context, view state.StatusView) (publicStatusPage, error) {
 	apps, err := h.db.Applications("")
 	if err != nil {
 		return publicStatusPage{}, err
@@ -109,12 +110,24 @@ func (h *Host) publicStatusView(view state.StatusView) (publicStatusPage, error)
 	for _, a := range apps {
 		byKey[a.Environment+"/"+a.Key] = a
 	}
-	page := publicStatusPage{Title: view.Title}
+
+	type visibleApp struct {
+		app      state.Application
+		label    string
+		resolved string
+	}
+	type visibleEnv struct {
+		name string
+		apps []visibleApp
+	}
+
+	var envs []visibleEnv
+	var candidates []state.Application
 	for _, env := range view.Environments {
 		if !env.Visible {
 			continue
 		}
-		item := publicEnvironmentView{Name: env.Name, Status: "operational"}
+		var list []visibleApp
 		for _, app := range env.Apps {
 			if !app.Visible {
 				continue
@@ -123,18 +136,45 @@ func (h *Host) publicStatusView(view state.StatusView) (publicStatusPage, error)
 			if !ok {
 				continue
 			}
-			status := h.publicApplicationState(a)
 			label := app.Label
 			if label == "" {
 				label = app.Key
 			}
-			item.Apps = append(item.Apps, publicApplicationView{Key: label, Status: status, Label: publicStatusLabel(status)})
+			scheduled, _ := h.Scheduled(a.Environment, a.Key)
+			var resolved string
+			switch {
+			case a.Maintenance || scheduled:
+				resolved = "maintenance"
+			case h.Paused(a.Environment) || a.Stopping || a.Active == nil:
+				resolved = "unavailable"
+			default:
+				candidates = append(candidates, a)
+			}
+			list = append(list, visibleApp{app: a, label: label, resolved: resolved})
+		}
+		if len(list) > 0 {
+			envs = append(envs, visibleEnv{name: env.Name, apps: list})
+		}
+	}
+
+	health := h.HealthyBatch(ctx, candidates)
+
+	page := publicStatusPage{Title: view.Title}
+	for _, env := range envs {
+		item := publicEnvironmentView{Name: env.name, Status: "operational"}
+		for _, entry := range env.apps {
+			status := entry.resolved
+			if status == "" {
+				if health[entry.app.Prefix()] {
+					status = "operational"
+				} else {
+					status = "degraded"
+				}
+			}
+			item.Apps = append(item.Apps, publicApplicationView{Key: entry.label, Status: status, Label: publicStatusLabel(status)})
 			if publicStatusRank[status] > publicStatusRank[item.Status] {
 				item.Status = status
 			}
-		}
-		if len(item.Apps) == 0 {
-			continue
 		}
 		item.Label = publicStatusLabel(item.Status)
 		page.Environments = append(page.Environments, item)
@@ -180,7 +220,7 @@ func (h *Host) servePublicStatus(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil || !view.Enabled {
 		return false
 	}
-	page, err := h.publicStatusView(view)
+	page, err := h.publicStatusView(r.Context(), view)
 	if err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)

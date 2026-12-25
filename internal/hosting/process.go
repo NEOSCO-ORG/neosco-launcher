@@ -52,14 +52,21 @@ func alive(p state.Process) bool {
 	return err == nil && p == got
 }
 func available(a state.Application) bool {
-	if a.Active == nil || !alive(a.Process) {
+	return availableCtx(context.Background(), a)
+}
+func availableCtx(ctx context.Context, a state.Application) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil || a.Active == nil || !alive(a.Process) {
 		return false
 	}
 	switch a.Active.Probe {
 	case "process":
 		return true
 	case "tcp":
-		conn, err := net.DialTimeout("tcp4", target(a.Process.Port), 500*time.Millisecond)
+		d := net.Dialer{Timeout: 500 * time.Millisecond}
+		conn, err := d.DialContext(ctx, "tcp4", target(a.Process.Port))
 		if err != nil {
 			return false
 		}
@@ -69,7 +76,11 @@ func available(a state.Application) bool {
 	default:
 		return false
 	}
-	r, err := probe.Get("http://" + target(a.Process.Port) + a.Active.Health)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+target(a.Process.Port)+a.Active.Health, nil)
+	if err != nil {
+		return false
+	}
+	r, err := probe.Do(req)
 	if err != nil {
 		return false
 	}

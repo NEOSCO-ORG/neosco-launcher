@@ -75,6 +75,13 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 	}
 	result := []map[string]any{}
 	environmentRoute := s.host.Route(env, "")
+	var active []state.Application
+	for _, a := range apps {
+		if a.Active != nil && !a.Stopping {
+			active = append(active, a)
+		}
+	}
+	health := s.host.HealthyBatch(r.Context(), active)
 	for _, a := range apps {
 		appRoute := s.host.Route(env, a.Key)
 		scheduled, waiting := s.host.Scheduled(env, a.Key)
@@ -82,7 +89,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		if a.Resume != nil || a.Active != nil && !a.Stopping {
 			desiredState = "running"
 		}
-		healthy := s.host.Healthy(a)
+		healthy := health[a.Prefix()]
 		row := map[string]any{"observedState": s.host.Observed(a, healthy), "desiredState": desiredState, "scheduled": scheduled, "waiting": waiting, "statusVisible": a.StatusVisible, "route": appRoute, "key": a.Key, "displayName": a.DisplayName, "kind": a.Desired.Kind, "running": a.Active != nil, "maintenance": a.Maintenance, "healthy": healthy, "pending": a.Active != nil && (a.AppliedRevision != a.SecretRevision || !reflect.DeepEqual(*a.Active, a.Desired)), "prefix": "/" + environmentRoute.Alias + "/" + appRoute.Alias + "/"}
 		if s.host.TLS.Allows(appRoute.Domain) {
 			row["tlsDomain"] = appRoute.Domain
