@@ -19,7 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
@@ -932,7 +932,7 @@ function Retention({ env, app, session }: Props & { app: App }) {
 }
 function Logs({ env, app, session }: Props & { app: App }) {
   const [open, toggle] = useState(false);
-  const { data, error } = useQuery({
+  const logs = useQuery({
     queryKey: ["logs", env.key, app.key],
     queryFn: () =>
       api<{ text: string }>(endpoint(env) + "/" + app.key + "/logs"),
@@ -948,8 +948,18 @@ function Logs({ env, app, session }: Props & { app: App }) {
       {open && (
         <>
           <p className="hint">Latest 64 KiB of standard output and errors</p>
-          <Feedback error={error} />
-          <pre className="output">{data?.text || "No output yet"}</pre>
+          <QueryState
+            isPending={logs.isPending}
+            isFetching={logs.isFetching}
+            error={logs.error}
+            data={logs.data}
+            refetch={logs.refetch}
+            loadingLabel="Loading logs…"
+            isEmpty={(d) => !d.text}
+            empty={<pre className="output">No output yet</pre>}
+          >
+            {(d) => <pre className="output">{d.text}</pre>}
+          </QueryState>
           {session.global && (
             <LogSettings env={env} app={app} session={session} />
           )}
@@ -1069,6 +1079,29 @@ function applicationStatus(app: App, paused: boolean) {
   }
 }
 
+function applicationSeverity(
+  app: App,
+  paused: boolean,
+): "healthy" | "warning" | "error" | "" {
+  if (app.stopping) return "warning";
+  if (paused) return app.running ? "error" : "warning";
+  if (app.waiting || app.scheduled || app.maintenance) return "warning";
+  switch (app.observedState) {
+    case "running":
+      return app.healthy ? "healthy" : "warning";
+    case "starting":
+    case "checking":
+      return "warning";
+    case "failed":
+    case "crash-loop":
+      return "error";
+    case "stopped":
+      return "";
+    default:
+      return "error";
+  }
+}
+
 function Item({
   focused = false,
   app,
@@ -1126,13 +1159,7 @@ function Item({
           )}{" "}
           {app.version && <small>· {app.version}</small>}
         </h2>
-        <strong
-          className={
-            app.healthy && !paused && !app.maintenance && !app.scheduled
-              ? "healthy"
-              : ""
-          }
-        >
+        <strong className={applicationSeverity(app, paused)}>
           {applicationStatus(app, paused)}
         </strong>
       </div>
@@ -1450,7 +1477,7 @@ export function Applications({
   view: string;
   viewChange: (view: string) => void;
 }) {
-  const { data, error, dataUpdatedAt, refetch, isFetching } = useQuery({
+  const appsQuery = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
       api<{
@@ -1470,6 +1497,8 @@ export function Applications({
       }>(endpoint(env)),
     refetchInterval: 10000,
   });
+  const { data, error, dataUpdatedAt, refetch, isFetching, isPending } =
+    appsQuery;
   const canBrowse = session.global || session.roles[env.key] === "admin";
   const canInspect = canBrowse || session.roles[env.key] === "operator";
   if (view === "databases" && canInspect)
@@ -1604,105 +1633,122 @@ export function Applications({
           )}
         </div>
       </div>
-      <p>
-        Applications {env.stableOnly ? "· Stable only" : ""} ·{" "}
-        {data?.address || "Application listener unavailable"}
-      </p>
-      {data && (
-        <p className="hint">
-          /{data.route.alias}/ {data.route.domain}{" "}
-          {data.route.default ? "· Default environment" : ""}
-        </p>
-      )}
-      {data && (data.apps.length > 0 || data.paused) && canInspect && (
-        <EnvironmentControls
-          session={session}
-          env={env}
-          paused={data.paused}
-          retry={data.apps.some((app) => app.resumeRequested && !app.running)}
-        />
-      )}
-      {data?.paused && (
-        <p role="status">
-          Environment stopped · Traffic, deployments and recovery paused
-        </p>
-      )}
-      {data?.tls && (
-        <p
-          role={data.tls.expiring || data.tls.reloadFailed ? "alert" : "status"}
-        >
-          {data.tls.automatic && "ACME · "}
-          {data.tls.expires && (
-            <>
-              Earliest observed certificate expiry ·{" "}
-              {new Date(data.tls.expires).toLocaleString()}.{" "}
-            </>
-          )}
-          {data.tls.pending > 0 && (
-            <>
-              Awaiting first TLS connection for {data.tls.pending}{" "}
-              hostnames.{" "}
-            </>
-          )}
-          {data.tls.reloadFailed
-            ? data.tls.automatic
-              ? "Certificate request failed. Check domain routing and the configured authority."
-              : "Reload failed. Check the certificate and key."
-            : data.tls.expiring
-              ? "Renew the certificate soon."
-              : ""}
-        </p>
-      )}
-      {data?.missing && data.missing.length > 0 && (
-        <section className="site">
-          <h2>Connection setup</h2>
-          <p>
-            Complete the missing connections below before starting these
-            applications.
-          </p>
-          {data.missing.map((item) => (
-            <p key={item.app + "/" + item.name}>
-              {item.app === "@database"
-                ? "Configure database"
-                : item.app
-                  ? item.app + " · assign secret"
-                  : "Connect release source"}{" "}
-              <code>{item.name}</code>
+      <QueryState
+        isPending={isPending}
+        isFetching={isFetching}
+        error={error}
+        data={data}
+        refetch={refetch}
+        loadingLabel="Loading applications…"
+      >
+        {(loaded) => (
+          <>
+            <p>
+              Applications {env.stableOnly ? "· Stable only" : ""} ·{" "}
+              {loaded.address || "Application listener unavailable"}
             </p>
-          ))}
-        </section>
-      )}
-      {data && (data.apps.length > 0 || data.windows.length > 0) && (
-        <Maintenance
-          environment={env.key}
-          session={session}
-          apps={data.apps}
-          windows={data.windows}
-        />
-      )}
-      {data?.apps.length === 0 && (
-        <div className="empty">
-          <h2>No applications yet</h2>
-          <p>
-            {session.global
-              ? "Add a local application to publish it under this environment."
-              : "Ask a global administrator to add an application."}
-          </p>
-          {session.global && <Editor env={env} session={session} />}
-        </div>
-      )}
-      {data?.apps.map((a) => (
-        <Item
-          key={a.key}
-          app={a}
-          env={env}
-          session={session}
-          address={data.address}
-          secure={!!data.tls}
-          automatic={!!data.tls?.automatic}
-          paused={data.paused}
-        />
-      ))}
+            <p className="hint">
+              /{loaded.route.alias}/ {loaded.route.domain}{" "}
+              {loaded.route.default ? "· Default environment" : ""}
+            </p>
+            {(loaded.apps.length > 0 || loaded.paused) && canInspect && (
+              <EnvironmentControls
+                session={session}
+                env={env}
+                paused={loaded.paused}
+                retry={loaded.apps.some(
+                  (app) => app.resumeRequested && !app.running,
+                )}
+              />
+            )}
+            {loaded.paused && (
+              <p role="status">
+                Environment stopped · Traffic, deployments and recovery paused
+              </p>
+            )}
+            {loaded.tls && (
+              <p
+                role={
+                  loaded.tls.expiring || loaded.tls.reloadFailed
+                    ? "alert"
+                    : "status"
+                }
+              >
+                {loaded.tls.automatic && "ACME · "}
+                {loaded.tls.expires && (
+                  <>
+                    Earliest observed certificate expiry ·{" "}
+                    {new Date(loaded.tls.expires).toLocaleString()}.{" "}
+                  </>
+                )}
+                {loaded.tls.pending > 0 && (
+                  <>
+                    Awaiting first TLS connection for {loaded.tls.pending}{" "}
+                    hostnames.{" "}
+                  </>
+                )}
+                {loaded.tls.reloadFailed
+                  ? loaded.tls.automatic
+                    ? "Certificate request failed. Check domain routing and the configured authority."
+                    : "Reload failed. Check the certificate and key."
+                  : loaded.tls.expiring
+                    ? "Renew the certificate soon."
+                    : ""}
+              </p>
+            )}
+            {loaded.missing && loaded.missing.length > 0 && (
+              <section className="site">
+                <h2>Connection setup</h2>
+                <p>
+                  Complete the missing connections below before starting these
+                  applications.
+                </p>
+                {loaded.missing.map((item) => (
+                  <p key={item.app + "/" + item.name}>
+                    {item.app === "@database"
+                      ? "Configure database"
+                      : item.app
+                        ? item.app + " · assign secret"
+                        : "Connect release source"}{" "}
+                    <code>{item.name}</code>
+                  </p>
+                ))}
+              </section>
+            )}
+            {(loaded.apps.length > 0 || loaded.windows.length > 0) && (
+              <Maintenance
+                environment={env.key}
+                session={session}
+                apps={loaded.apps}
+                windows={loaded.windows}
+              />
+            )}
+            {loaded.apps.length === 0 && (
+              <div className="empty">
+                <h2>No applications yet</h2>
+                <p>
+                  {session.global
+                    ? "Add a local application to publish it under this environment."
+                    : "Ask a global administrator to add an application."}
+                </p>
+                {session.global && <Editor env={env} session={session} />}
+              </div>
+            )}
+            {loaded.apps.map((a) => (
+              <Item
+                key={a.key}
+                app={a}
+                env={env}
+                session={session}
+                address={loaded.address}
+                secure={!!loaded.tls}
+                automatic={!!loaded.tls?.automatic}
+                paused={loaded.paused}
+              />
+            ))}
+          </>
+        )}
+      </QueryState>
     </>
   );
 }

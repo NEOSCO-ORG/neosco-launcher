@@ -419,3 +419,62 @@ test("offline user engines do not claim a running owner or suggest installing a 
   ).toBeVisible();
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
 });
+
+test("status and quit windows show loading states while desktop_state is pending and offline status never claims connected", async ({
+  page,
+}) => {
+  let releaseStatus!: () => void;
+  let statusGate = new Promise<void>((r) => {
+    releaseStatus = r;
+  });
+  let modeState: Record<string, unknown> = {
+    ...stopped,
+    phase: "unavailable",
+    notice: "",
+    error: "",
+  };
+  await desktop(page, async (command) => {
+    if (command === "desktop_state") {
+      await statusGate;
+      return modeState;
+    }
+    return null;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await expect(page.getByRole("status")).toContainText(
+    "Checking engine status",
+  );
+  await expect(page.getByRole("status")).toHaveAttribute("aria-busy", "true");
+  releaseStatus();
+  await expect(page.getByText("The engine is unavailable.")).toBeVisible();
+  await expect(
+    page.getByText(/The engine is connected through the loopback/),
+  ).toHaveCount(0);
+
+  // Quit window initial loading state and #quit-recheck loading state
+  statusGate = new Promise<void>((r) => {
+    releaseStatus = r;
+  });
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await expect(page.getByRole("status")).toContainText(
+    "Checking engine status",
+  );
+  await expect(page.getByRole("status")).toHaveAttribute("aria-busy", "true");
+  releaseStatus();
+  await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
+
+  statusGate = new Promise<void>((r) => {
+    releaseStatus = r;
+  });
+  modeState = ready;
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByRole("button", { name: "Checking…" })).toBeDisabled();
+  await expect(page.getByRole("status")).toContainText(
+    "Checking engine status",
+  );
+  releaseStatus();
+  await expect(
+    page.getByRole("button", { name: "Stop everything and quit" }),
+  ).toBeVisible();
+});

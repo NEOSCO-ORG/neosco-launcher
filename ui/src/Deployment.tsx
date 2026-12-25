@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 export type Approval = {
   required?: string[];
@@ -680,7 +680,19 @@ export function Deployment({
               selected files and leaves databases unchanged.
             </p>
           )}
-          <Feedback error={deploy.error ?? targets.error} />
+          {open && (
+            <QueryState
+              isPending={targets.isPending}
+              isFetching={targets.isFetching}
+              error={targets.error}
+              data={targets.data}
+              refetch={targets.refetch}
+              loadingLabel="Loading deployment targets…"
+            >
+              {() => null}
+            </QueryState>
+          )}
+          <Feedback error={deploy.error} />
           <button
             className="primary"
             disabled={

@@ -33,6 +33,13 @@ function errorText(error) {
   return typeof error === "string" ? error : error?.message || String(error);
 }
 
+function renderLoading(title, message) {
+  app.innerHTML = `<section class="card">
+    <div class="brand-title">${brandLogo(32)}<h1>${escapeHtml(title)}</h1></div>
+    <p role="status" aria-busy="true">${escapeHtml(message)}</p>
+  </section>`;
+}
+
 function renderError(message) {
   app.innerHTML = `<section class="card">
     <div class="brand-title">${brandLogo(32)}<h1>Neosco Launcher Desktop</h1></div>
@@ -500,6 +507,16 @@ function renderStatus(state) {
          }</p>
        </div>`
     : `<p class="note">No downloads from this desktop session yet.</p>`;
+  const connected =
+    Boolean(engine.engineUrl) &&
+    !engine.adminAccessBlocked &&
+    ["ready", "service-mismatch", "package-mismatch"].includes(phase);
+  const statusSummary =
+    state.notice ||
+    state.error ||
+    (connected
+      ? "The engine is connected through the loopback admin listener and local discovery credential."
+      : "The engine is unavailable.");
   app.innerHTML = `<div class="row">
       <div class="brand-title">${brandLogo(32)}<div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell ${escapeHtml(state.desktopVersion)}</p></div></div>
       <span class="spacer"></span>
@@ -507,7 +524,7 @@ function renderStatus(state) {
     </div>
     <section class="card">
       <h2>Engine status</h2>
-      <p>${escapeHtml(state.notice || state.error || "The engine is connected through the loopback admin listener and local discovery credential.")}</p>
+      <p>${escapeHtml(statusSummary)}</p>
       ${actionErrorPanel(state.actionError)}
       <div class="grid">
         <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(engine.expectedVersion || "Unknown")}</span></div>
@@ -669,6 +686,9 @@ async function refreshStatus(refreshService = false) {
 }
 
 function startStatus() {
+  if (!lastState) {
+    renderLoading("Neosco Launcher Desktop", "Checking engine status…");
+  }
   refreshStatus(true);
   window.addEventListener("focus", () => refreshStatus(true));
   statusTimer = setInterval(() => { if (!document.hidden) refreshStatus(true); }, 5000);
@@ -678,6 +698,9 @@ function startStatus() {
 let lastQuitProblem = "";
 
 async function renderQuit(problem = "") {
+  if (!document.querySelector("#quit-leave")) {
+    renderLoading("Quit Neosco Launcher?", "Checking engine status…");
+  }
   let state;
   try {
     state = await invoke("desktop_state", { refreshService: true });
@@ -741,7 +764,13 @@ async function renderQuit(problem = "") {
       await renderQuit(errorText(error));
     }
   };
-  document.querySelector("#quit-recheck")?.addEventListener("click", () => renderQuit(problem));
+  document.querySelector("#quit-recheck")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "Checking…";
+    feedback.innerHTML = '<p role="status" aria-busy="true">Checking engine status…</p>';
+    await renderQuit(problem);
+  });
   document.querySelector("#quit-engine")?.addEventListener("click", () => runQuit("stop-desktop"));
   document.querySelector("#quit-restore")?.addEventListener("click", openRecoveryDialog);
   document.querySelector("#manage-service")?.addEventListener("click", async () => {

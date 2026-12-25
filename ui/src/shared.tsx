@@ -76,6 +76,66 @@ export function Feedback({ error }: { error: Error | null }) {
   );
 }
 
+export function QueryState<T>({
+  isPending,
+  isFetching = false,
+  error,
+  data,
+  refetch,
+  loadingLabel = "Loading…",
+  empty,
+  isEmpty,
+  children,
+}: {
+  isPending: boolean;
+  isFetching?: boolean;
+  error: Error | null;
+  data: T | undefined;
+  refetch?: () => unknown;
+  loadingLabel?: string;
+  empty?: ReactNode;
+  isEmpty?: (data: T) => boolean;
+  children: (data: T) => ReactNode;
+}) {
+  if (isPending && data === undefined && !error) {
+    return (
+      <p className="query-status" role="status" aria-busy="true">
+        {loadingLabel}
+      </p>
+    );
+  }
+  const errorBanner = error ? (
+    <div className="error query-error" role="alert">
+      <p>{error.message}</p>
+      {refetch && (
+        <button
+          type="button"
+          disabled={isFetching}
+          onClick={() => void refetch()}
+        >
+          {isFetching ? "Retrying…" : "Retry"}
+        </button>
+      )}
+    </div>
+  ) : null;
+  if (data === undefined) {
+    return errorBanner;
+  }
+  const isDataEmpty =
+    empty !== undefined &&
+    (isEmpty ? isEmpty(data) : Array.isArray(data) && data.length === 0);
+  const content = isDataEmpty ? empty : children(data);
+  if (errorBanner) {
+    return (
+      <>
+        {errorBanner}
+        {content}
+      </>
+    );
+  }
+  return <>{content}</>;
+}
+
 // Keep long pages navigable without hiding sections or resetting a form.
 export function JumpTo({ sections }: { sections: Record<string, string> }) {
   return (

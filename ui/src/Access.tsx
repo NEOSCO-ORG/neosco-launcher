@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
   disabled: boolean;
@@ -165,7 +165,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
 }
 
 export function Access(props: Props) {
-  const { data, error } = useQuery({
+  const users = useQuery({
     queryKey: ["users"],
     queryFn: () => api<User[]>("users"),
   });
@@ -176,35 +176,44 @@ export function Access(props: Props) {
         <UserEditor {...props} />
       </div>
       <p>Assign access to individual environments or the whole launcher.</p>
-      <Feedback error={error} />
-      {data && (
-        <div className="rows">
-          {data.map((u) => (
-            <div className="env" key={u.username}>
-              <UserRound size={18} />
-              <div>
-                <h2 className="row-title">{u.username}</h2>
-                <small>
-                  {u.disabled
-                    ? "Disabled"
-                    : u.global
-                      ? "Global administrator"
-                      : Object.entries(u.roles)
-                          .map(([k, v]) => k + " · " + v)
-                          .join(", ") || "No access"}
-                </small>
+      <QueryState
+        isPending={users.isPending}
+        isFetching={users.isFetching}
+        error={users.error}
+        data={users.data}
+        refetch={users.refetch}
+        loadingLabel="Loading users…"
+        empty={<p>No users configured.</p>}
+      >
+        {(data) => (
+          <div className="rows">
+            {data.map((u) => (
+              <div className="env" key={u.username}>
+                <UserRound size={18} />
+                <div>
+                  <h2 className="row-title">{u.username}</h2>
+                  <small>
+                    {u.disabled
+                      ? "Disabled"
+                      : u.global
+                        ? "Global administrator"
+                        : Object.entries(u.roles)
+                            .map(([k, v]) => k + " · " + v)
+                            .join(", ") || "No access"}
+                  </small>
+                </div>
+                <div className="ml-auto">
+                  {u.username === props.session.username ? (
+                    "You"
+                  ) : (
+                    <UserEditor {...props} user={u} />
+                  )}
+                </div>
               </div>
-              <div className="ml-auto">
-                {u.username === props.session.username ? (
-                  "You"
-                ) : (
-                  <UserEditor {...props} user={u} />
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        )}
+      </QueryState>
     </>
   );
 }
@@ -317,7 +326,7 @@ function auditTitle(action: string) {
 export function Audit({ session }: { session: Session }) {
   const [text, filter] = useState("");
   const [failed, failures] = useState(false);
-  const { data, error } = useQuery({
+  const audit = useQuery({
     queryKey: ["audit"],
     queryFn: () => api<Event[]>("audit"),
     refetchInterval: 15000,
@@ -326,14 +335,6 @@ export function Audit({ session }: { session: Session }) {
     queryKey: ["audit-retention"],
     queryFn: () => api<AuditPolicy>("audit/retention"),
   });
-  const events = data?.filter(
-    (e) =>
-      (!failed || e.outcome !== "success") &&
-      [e.action, auditTitle(e.action), e.actor, e.target, e.outcome, e.source]
-        .join(" ")
-        .toLowerCase()
-        .includes(text.trim().toLowerCase()),
-  );
   return (
     <>
       <h1>Audit log</h1>
@@ -357,34 +358,66 @@ export function Audit({ session }: { session: Session }) {
           Failures only
         </label>
       </div>
-      <Feedback error={error ?? retention.error} />
-      {events?.length === 0 && <p>No matching activity.</p>}
-      {events && (
-        <div className="rows">
-          {events.map((e, i) => (
-            <div className="env" key={i}>
-              <div>
-                <strong>{auditTitle(e.action)}</strong>
-                <p>{e.target || "Launcher"}</p>
-                <small>{e.action}</small>
-              </div>
-              <div>
-                {e.actor} {e.source && <small>from {e.source}</small>}
-              </div>
-              <span className={e.outcome === "success" ? "" : "error"}>
-                {e.outcome}
-              </span>
-              <time>{e.time}</time>
+      <QueryState
+        isPending={audit.isPending}
+        isFetching={audit.isFetching}
+        error={audit.error}
+        data={audit.data}
+        refetch={audit.refetch}
+        loadingLabel="Loading audit log…"
+      >
+        {(data) => {
+          const events = data.filter(
+            (e) =>
+              (!failed || e.outcome !== "success") &&
+              [
+                e.action,
+                auditTitle(e.action),
+                e.actor,
+                e.target,
+                e.outcome,
+                e.source,
+              ]
+                .join(" ")
+                .toLowerCase()
+                .includes(text.trim().toLowerCase()),
+          );
+          if (events.length === 0) return <p>No matching activity.</p>;
+          return (
+            <div className="rows">
+              {events.map((e, i) => (
+                <div className="env" key={i}>
+                  <div>
+                    <strong>{auditTitle(e.action)}</strong>
+                    <p>{e.target || "Launcher"}</p>
+                    <small>{e.action}</small>
+                  </div>
+                  <div>
+                    {e.actor} {e.source && <small>from {e.source}</small>}
+                  </div>
+                  <span className={e.outcome === "success" ? "" : "error"}>
+                    {e.outcome}
+                  </span>
+                  <time>{e.time}</time>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      )}
-      {retention.data && (
-        <details>
-          <summary>Audit retention settings</summary>
-          <AuditRetention session={session} policy={retention.data} />
-        </details>
-      )}
+          );
+        }}
+      </QueryState>
+      <details>
+        <summary>Audit retention settings</summary>
+        <QueryState
+          isPending={retention.isPending}
+          isFetching={retention.isFetching}
+          error={retention.error}
+          data={retention.data}
+          refetch={retention.refetch}
+          loadingLabel="Loading audit retention…"
+        >
+          {(policy) => <AuditRetention session={session} policy={policy} />}
+        </QueryState>
+      </details>
     </>
   );
 }

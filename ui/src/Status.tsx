@@ -2,7 +2,7 @@ import { useLauncherRoute } from "./navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type StatusView = {
   address?: string;
@@ -246,7 +246,7 @@ function Publication({ data }: { data: StatusView }) {
   );
 }
 export function PublicStatus({ session }: { session: Session }) {
-  const { data, error } = useQuery({
+  const status = useQuery({
     queryKey: ["status"],
     queryFn: () => api<StatusView>("status"),
   });
@@ -257,13 +257,21 @@ export function PublicStatus({ session }: { session: Session }) {
         Anyone with the public link can see the environments and applications
         you choose here.
       </p>
-      <Feedback error={error} />
-      {data && (
-        <section className="site">
-          <Publication data={data} />
-          <StatusForm session={session} data={data} />
-        </section>
-      )}
+      <QueryState
+        isPending={status.isPending}
+        isFetching={status.isFetching}
+        error={status.error}
+        data={status.data}
+        refetch={status.refetch}
+        loadingLabel="Loading public status settings…"
+      >
+        {(data) => (
+          <section className="site">
+            <Publication data={data} />
+            <StatusForm session={session} data={data} />
+          </section>
+        )}
+      </QueryState>
     </>
   );
 }

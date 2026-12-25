@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type Snapshot = {
   scheduled: boolean;
@@ -195,7 +195,7 @@ function Action({
   );
 }
 export function Backups({ session, path, target, admin, network }: Props) {
-  const { data, error } = useQuery({
+  const backups = useQuery({
     queryKey: ["backups", path, session.username],
     refetchInterval: 60000,
     queryFn: () => api<Snapshot[]>(path + "/backups"),
@@ -212,30 +212,40 @@ export function Backups({ session, path, target, admin, network }: Props) {
         />
       </div>
       {admin && <Schedule session={session} path={path} />}
-      <Feedback error={error} />
-      {data?.length === 0 && <p>No backups yet.</p>}
-      {data?.map((item) => (
-        <div key={item.id} className="release">
-          <strong>
-            {new Date(item.created).toLocaleString()} ·{" "}
-            {item.encrypted ? "Encrypted" : "Unencrypted"}
-          </strong>
-          <span>
-            {item.scheduled ? "Scheduled" : "Manual"} · {item.actor} ·{" "}
-            {item.size.toLocaleString()} bytes
-          </span>
-          <code>SHA-256 {item.digest}</code>
-          {admin && (
-            <Action
-              network={network}
-              session={session}
-              path={path}
-              target={target}
-              entry={item}
-            />
-          )}
-        </div>
-      ))}
+      <QueryState
+        isPending={backups.isPending}
+        isFetching={backups.isFetching}
+        error={backups.error}
+        data={backups.data}
+        refetch={backups.refetch}
+        loadingLabel="Loading backups…"
+        empty={<p>No backups yet.</p>}
+      >
+        {(data) =>
+          data.map((item) => (
+            <div key={item.id} className="release">
+              <strong>
+                {new Date(item.created).toLocaleString()} ·{" "}
+                {item.encrypted ? "Encrypted" : "Unencrypted"}
+              </strong>
+              <span>
+                {item.scheduled ? "Scheduled" : "Manual"} · {item.actor} ·{" "}
+                {item.size.toLocaleString()} bytes
+              </span>
+              <code>SHA-256 {item.digest}</code>
+              {admin && (
+                <Action
+                  network={network}
+                  session={session}
+                  path={path}
+                  target={target}
+                  entry={item}
+                />
+              )}
+            </div>
+          ))
+        }
+      </QueryState>
     </section>
   );
 }
@@ -249,7 +259,7 @@ type Plan = {
   encrypted: boolean;
 };
 function Schedule({ session, path }: Pick<Props, "session" | "path">) {
-  const { data, error } = useQuery({
+  const schedule = useQuery({
     queryKey: ["schedule", path, session.username],
     queryFn: () => api<Plan>(path + "/schedule"),
     refetchInterval: 60000,
@@ -257,27 +267,40 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
   return (
     <details>
       <summary>Backup schedule</summary>
-      <Feedback error={error} />
-      {data && (
-        <>
-          <p role="status">
-            {data.hours
-              ? `Every ${data.hours} h · Next backup ${new Date(data.next * 1000).toLocaleString()} · ${data.encrypted ? "Encrypted" : "Unencrypted"} · Last run ${data.outcome || "pending"}`
-              : "Schedule disabled"}
-          </p>
-          {data.missing?.map((issue) => (
-            <p role="alert" key={issue}>
-              {issue}
+      <QueryState
+        isPending={schedule.isPending}
+        isFetching={schedule.isFetching}
+        error={schedule.error}
+        data={schedule.data}
+        refetch={schedule.refetch}
+        loadingLabel="Loading backup schedule…"
+      >
+        {(data) => (
+          <>
+            <p role="status">
+              {data.hours
+                ? `Every ${data.hours} h · Next backup ${new Date(data.next * 1000).toLocaleString()} · ${data.encrypted ? "Encrypted" : "Unencrypted"} · Last run ${data.outcome || "pending"}`
+                : "Schedule disabled"}
             </p>
-          ))}
-          <ScheduleForm
-            session={session}
-            path={path}
-            plan={data}
-            key={JSON.stringify([path, data.hours, data.keep, data.encrypted])}
-          />
-        </>
-      )}
+            {data.missing?.map((issue) => (
+              <p role="alert" key={issue}>
+                {issue}
+              </p>
+            ))}
+            <ScheduleForm
+              session={session}
+              path={path}
+              plan={data}
+              key={JSON.stringify([
+                path,
+                data.hours,
+                data.keep,
+                data.encrypted,
+              ])}
+            />
+          </>
+        )}
+      </QueryState>
     </details>
   );
 }

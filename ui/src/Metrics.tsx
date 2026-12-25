@@ -3,7 +3,7 @@ import { Telemetry } from "./Telemetry";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, type Session } from "./api";
-import { Feedback, JumpTo } from "./shared";
+import { Feedback, JumpTo, QueryState } from "./shared";
 
 type AppMetrics = {
   environment: string;
@@ -29,7 +29,7 @@ type Snapshot = {
 
 export function Metrics({ session }: { session: Session }) {
   const remote = !!useLauncherRoute().launcher;
-  const { data, error, dataUpdatedAt, refetch } = useQuery({
+  const metrics = useQuery({
     queryKey: ["metrics", session.username],
     queryFn: () => api<Snapshot>("metrics"),
     refetchInterval: 5000,
@@ -48,10 +48,9 @@ export function Metrics({ session }: { session: Session }) {
       ),
     onSuccess: async () => {
       if (token.current) token.current.value = "";
-      await refetch();
+      await metrics.refetch();
     },
   });
-  const engine = data?.launcher;
   return (
     <>
       <h1>Metrics</h1>
@@ -59,177 +58,196 @@ export function Metrics({ session }: { session: Session }) {
         Request totals reset on launcher restart. This view refreshes every five
         seconds.
       </p>
-      {engine && (
-        <JumpTo
-          sections={{
-            "traffic-totals": "Application traffic",
-            scrape: "Prometheus",
-            telemetry: "OpenTelemetry",
-          }}
-        />
-      )}
-      <Feedback error={error} />
-      {engine && (
-        <div className="metric-summary">
-          <div>
-            Uptime
-            <strong>
-              {Math.floor(engine.uptimeSeconds / 3600)}h{" "}
-              {Math.floor(engine.uptimeSeconds / 60) % 60}m
-            </strong>
-          </div>
-          <div>
-            Heap in use
-            <strong>{(engine.heapBytes / 1048576).toFixed(1)} MiB</strong>
-          </div>
-          <div>
-            Goroutines<strong>{engine.goroutines}</strong>
-          </div>
-        </div>
-      )}
-      {data && (
-        <section className="site">
-          <div className="titlebar">
-            <h2 id="traffic-totals" tabIndex={-1}>
-              Application traffic
-            </h2>
-            <span>Updated {new Date(dataUpdatedAt).toLocaleTimeString()}</span>
-          </div>
-          {data.apps.length === 0 ? (
-            <p>No applications in your environments.</p>
-          ) : (
-            <div
-              className="results summary-table"
-              tabIndex={0}
-              role="region"
-              aria-label="Application metrics"
-            >
-              <table>
-                <thead>
-                  <tr>
-                    <th>Application</th>
-                    <th>State</th>
-                    <th>In flight</th>
-                    <th>Requests</th>
-                    <th>4xx</th>
-                    <th>5xx</th>
-                    <th>Mean time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.apps.map((a) => (
-                    <tr key={a.environment + "/" + a.app}>
-                      <th scope="row">
+      <QueryState
+        isPending={metrics.isPending}
+        isFetching={metrics.isFetching}
+        error={metrics.error}
+        data={metrics.data}
+        refetch={metrics.refetch}
+        loadingLabel="Loading metrics…"
+      >
+        {(data) => {
+          const engine = data.launcher;
+          return (
+            <>
+              {engine && (
+                <JumpTo
+                  sections={{
+                    "traffic-totals": "Application traffic",
+                    scrape: "Prometheus",
+                    telemetry: "OpenTelemetry",
+                  }}
+                />
+              )}
+              {engine && (
+                <div className="metric-summary">
+                  <div>
+                    Uptime
+                    <strong>
+                      {Math.floor(engine.uptimeSeconds / 3600)}h{" "}
+                      {Math.floor(engine.uptimeSeconds / 60) % 60}m
+                    </strong>
+                  </div>
+                  <div>
+                    Heap in use
+                    <strong>
+                      {(engine.heapBytes / 1048576).toFixed(1)} MiB
+                    </strong>
+                  </div>
+                  <div>
+                    Goroutines<strong>{engine.goroutines}</strong>
+                  </div>
+                </div>
+              )}
+              <section className="site">
+                <div className="titlebar">
+                  <h2 id="traffic-totals" tabIndex={-1}>
+                    Application traffic
+                  </h2>
+                  <span>
+                    Updated{" "}
+                    {new Date(metrics.dataUpdatedAt).toLocaleTimeString()}
+                  </span>
+                </div>
+                {data.apps.length === 0 ? (
+                  <p>No applications in your environments.</p>
+                ) : (
+                  <div
+                    className="results summary-table"
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Application metrics"
+                  >
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Application</th>
+                          <th>State</th>
+                          <th>In flight</th>
+                          <th>Requests</th>
+                          <th>4xx</th>
+                          <th>5xx</th>
+                          <th>Mean time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.apps.map((a) => (
+                          <tr key={a.environment + "/" + a.app}>
+                            <th scope="row">
+                              <button
+                                type="button"
+                                className="app-link"
+                                onClick={() =>
+                                  navigateRoute({
+                                    section: "Environments",
+                                    environment: a.environment,
+                                    application: a.app,
+                                    view: "",
+                                  })
+                                }
+                              >
+                                {a.environment}/{a.app}
+                              </button>
+                            </th>
+                            <td data-label="State">
+                              {a.maintenance
+                                ? "Maintenance"
+                                : !a.active
+                                  ? "Stopped"
+                                  : a.processAlive === false
+                                    ? "Process missing"
+                                    : "Active"}
+                            </td>
+                            <td data-label="In flight">{a.inFlight}</td>
+                            <td data-label="Requests">{a.requests}</td>
+                            <td data-label="4xx">{a.clientErrors}</td>
+                            <td data-label="5xx">{a.serverErrors}</td>
+                            <td data-label="Mean time">
+                              {a.requests
+                                ? ((a.seconds * 1000) / a.requests).toFixed(1) +
+                                  " ms"
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="hint">
+                  Mean time covers completed requests, including streamed
+                  responses. Active reports the route state. Check application
+                  readiness in Environments.
+                </p>
+              </section>
+              {engine && (
+                <section className="site">
+                  <div className="titlebar">
+                    <h2 id="scrape" tabIndex={-1}>
+                      Prometheus
+                    </h2>
+                    <strong>{engine.scrape ? "Enabled" : "Disabled"}</strong>
+                  </div>
+                  <p>
+                    A bearer token grants read access to metrics across all
+                    environments. Use a dedicated random token of 32 to 128
+                    letters, digits, hyphens or underscores.
+                  </p>
+                  <code>
+                    {remote
+                      ? "/neosco-launcher/metrics (on the remote launcher host)"
+                      : window.location.origin + "/neosco-launcher/metrics"}
+                  </code>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (
+                        !engine.scrape ||
+                        window.confirm(
+                          "Replace the current token and revoke it immediately?",
+                        )
+                      )
+                        change.mutate("enable");
+                    }}
+                  >
+                    <label>
+                      New scrape token
+                      <input
+                        ref={token}
+                        type="password"
+                        autoComplete="new-password"
+                        required
+                        minLength={32}
+                        maxLength={128}
+                        pattern="[a-zA-Z0-9_\-]{32,128}"
+                      />
+                    </label>
+                    <div className="actions">
+                      <button disabled={change.isPending}>
+                        {engine.scrape ? "Rotate token" : "Enable scraping"}
+                      </button>
+                      {engine.scrape && (
                         <button
                           type="button"
-                          className="app-link"
-                          onClick={() =>
-                            navigateRoute({
-                              section: "Environments",
-                              environment: a.environment,
-                              application: a.app,
-                              view: "",
-                            })
-                          }
+                          disabled={change.isPending}
+                          onClick={() => {
+                            if (window.confirm("Revoke the scrape token?"))
+                              change.mutate("disable");
+                          }}
                         >
-                          {a.environment}/{a.app}
+                          Disable scraping
                         </button>
-                      </th>
-                      <td data-label="State">
-                        {a.maintenance
-                          ? "Maintenance"
-                          : !a.active
-                            ? "Stopped"
-                            : a.processAlive === false
-                              ? "Process missing"
-                              : "Active"}
-                      </td>
-                      <td data-label="In flight">{a.inFlight}</td>
-                      <td data-label="Requests">{a.requests}</td>
-                      <td data-label="4xx">{a.clientErrors}</td>
-                      <td data-label="5xx">{a.serverErrors}</td>
-                      <td data-label="Mean time">
-                        {a.requests
-                          ? ((a.seconds * 1000) / a.requests).toFixed(1) + " ms"
-                          : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <p className="hint">
-            Mean time covers completed requests, including streamed responses.
-            Active reports the route state. Check application readiness in
-            Environments.
-          </p>
-        </section>
-      )}
-      {engine && (
-        <section className="site">
-          <div className="titlebar">
-            <h2 id="scrape" tabIndex={-1}>
-              Prometheus
-            </h2>
-            <strong>{engine.scrape ? "Enabled" : "Disabled"}</strong>
-          </div>
-          <p>
-            A bearer token grants read access to metrics across all
-            environments. Use a dedicated random token of 32 to 128 letters,
-            digits, hyphens or underscores.
-          </p>
-          <code>
-            {remote
-              ? "/neosco-launcher/metrics (on the remote launcher host)"
-              : window.location.origin + "/neosco-launcher/metrics"}
-          </code>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (
-                !engine.scrape ||
-                window.confirm(
-                  "Replace the current token and revoke it immediately?",
-                )
-              )
-                change.mutate("enable");
-            }}
-          >
-            <label>
-              New scrape token
-              <input
-                ref={token}
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={32}
-                maxLength={128}
-                pattern="[a-zA-Z0-9_\-]{32,128}"
-              />
-            </label>
-            <div className="actions">
-              <button disabled={change.isPending}>
-                {engine.scrape ? "Rotate token" : "Enable scraping"}
-              </button>
-              {engine.scrape && (
-                <button
-                  type="button"
-                  disabled={change.isPending}
-                  onClick={() => {
-                    if (window.confirm("Revoke the scrape token?"))
-                      change.mutate("disable");
-                  }}
-                >
-                  Disable scraping
-                </button>
+                      )}
+                    </div>
+                    <Feedback error={change.error} />
+                  </form>
+                </section>
               )}
-            </div>
-            <Feedback error={change.error} />
-          </form>
-        </section>
-      )}
-      {engine && <Telemetry session={session} />}
+              {engine && <Telemetry session={session} />}
+            </>
+          );
+        }}
+      </QueryState>
     </>
   );
 }

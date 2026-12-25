@@ -1,5 +1,15 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiURL, queries } from "./api";
+
+export type LauncherEventStatus =
+  "connected" | "reconnecting" | "offline" | "unauthorized";
+
+export type LauncherEventState = {
+  status: LauncherEventStatus;
+  backoffMs: number;
+  lastConnectedAt: number | null;
+  reconnect: () => void;
+};
 
 let paused = false;
 
@@ -11,7 +21,17 @@ export function setLauncherEventsPaused(value: boolean) {
 // Read the SSE stream through fetch so cleanup can abort it without browser
 // auto-reconnect console errors, and reconnect for the active launcher with the
 // last event ID to replay changes missed during the short stream window.
-export function useLauncherEvents(launcherKey: string) {
+export function useLauncherEvents(launcherKey: string): LauncherEventState {
+  const [state, setState] = useState<Omit<LauncherEventState, "reconnect">>({
+    status: "connected",
+    backoffMs: 1500,
+    lastConnectedAt: null,
+  });
+  const reconnectRef = useRef<() => void>(() => {});
+  const reconnect = useCallback(() => {
+    reconnectRef.current();
+  }, []);
+
   useEffect(() => {
     paused = false;
     let stopped = false;
@@ -20,8 +40,18 @@ export function useLauncherEvents(launcherKey: string) {
     let lastEventId = "";
     let interrupted = false;
     let backoffMs = 1500;
+    let failures = 0;
     let waitingForVisible = false;
+    let manualReconnect = false;
+    let currentAttempt: AbortController | undefined;
     const controller = new AbortController();
+
+    setState({
+      status: "connected",
+      backoffMs: 1500,
+      lastConnectedAt: null,
+    });
+
     const refresh = () => {
       if (paused || refreshTimer !== undefined) return;
       refreshTimer = window.setTimeout(() => {
@@ -41,6 +71,29 @@ export function useLauncherEvents(launcherKey: string) {
         void connect();
       }, delayMs);
     };
+    const triggerReconnect = () => {
+      if (stopped) return;
+      waitingForVisible = false;
+      backoffMs = 1500;
+      failures = 0;
+      if (retry !== undefined) {
+        window.clearTimeout(retry);
+        retry = undefined;
+      }
+      setState((prev) =>
+        prev.status === "connected"
+          ? prev
+          : { ...prev, status: "reconnecting", backoffMs: 1500 },
+      );
+      if (currentAttempt) {
+        manualReconnect = true;
+        currentAttempt.abort();
+      } else {
+        void connect();
+      }
+    };
+    reconnectRef.current = triggerReconnect;
+
     const onVisibility = () => {
       if (
         document.visibilityState === "visible" &&
@@ -52,10 +105,21 @@ export function useLauncherEvents(launcherKey: string) {
         void connect();
       }
     };
+    const onOffline = () => {
+      if (stopped) return;
+      setState((prev) => ({ ...prev, status: "offline" }));
+    };
+    const onOnline = () => {
+      if (stopped) return;
+      triggerReconnect();
+    };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
     const connect = async () => {
       if (stopped) return;
       const attempt = new AbortController();
+      currentAttempt = attempt;
       const abort = () => attempt.abort();
       controller.signal.addEventListener("abort", abort, { once: true });
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -67,11 +131,22 @@ export function useLauncherEvents(launcherKey: string) {
         });
         if (response.status === 401) {
           unauthorized = true;
+          setState((prev) => ({
+            ...prev,
+            status: "unauthorized",
+            backoffMs: 5000,
+          }));
           void queries.invalidateQueries({ queryKey: ["session"] });
           return;
         }
         if (!response.ok || !response.body) throw new Error("event stream");
         backoffMs = 1500;
+        failures = 0;
+        setState({
+          status: "connected",
+          backoffMs: 1500,
+          lastConnectedAt: Date.now(),
+        });
         if (interrupted) {
           interrupted = false;
           refresh();
@@ -102,6 +177,7 @@ export function useLauncherEvents(launcherKey: string) {
         if (stopped) return;
       } finally {
         controller.signal.removeEventListener("abort", abort);
+        if (currentAttempt === attempt) currentAttempt = undefined;
         if (reader) {
           try {
             await reader.cancel();
@@ -117,6 +193,13 @@ export function useLauncherEvents(launcherKey: string) {
         attempt.abort();
       }
       if (!stopped) {
+        if (manualReconnect) {
+          manualReconnect = false;
+          backoffMs = 1500;
+          failures = 0;
+          void connect();
+          return;
+        }
         if (unauthorized) {
           scheduleReconnect(5000);
           return;
@@ -126,18 +209,34 @@ export function useLauncherEvents(launcherKey: string) {
           void queries.invalidateQueries({ queryKey: ["overview"] });
           void queries.invalidateQueries({ queryKey: ["apps"] });
         }
+        failures += 1;
         const delay = backoffMs;
         backoffMs = Math.min(backoffMs * 2, 30000);
+        const nextStatus: LauncherEventStatus =
+          (typeof navigator !== "undefined" && navigator.onLine === false) ||
+          failures >= 3
+            ? "offline"
+            : "reconnecting";
+        setState((prev) => ({
+          ...prev,
+          status: nextStatus,
+          backoffMs: delay,
+        }));
         scheduleReconnect(delay);
       }
     };
     void connect();
     return () => {
       stopped = true;
+      reconnectRef.current = () => {};
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
       controller.abort();
       if (retry !== undefined) window.clearTimeout(retry);
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     };
   }, [launcherKey]);
+
+  return { ...state, reconnect };
 }

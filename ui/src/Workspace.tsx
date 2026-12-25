@@ -391,7 +391,7 @@ export function Workspace({ session }: { session: Session }) {
     return launcherKey;
   });
   const launcherReady = syncedLauncher === launcherKey;
-  useLauncherEvents(syncedLauncher);
+  const events = useLauncherEvents(syncedLauncher);
   useLauncherRum(session);
   const spokes = useQuery({
     queryKey: ["fleet-spokes"],
@@ -686,6 +686,39 @@ export function Workspace({ session }: { session: Session }) {
             </button>
           </div>
         )}
+        {launcherReady && events.status !== "connected" && (
+          <div
+            className={
+              "connection-banner " +
+              (events.status === "reconnecting" ? "warning" : "error")
+            }
+            role={events.status === "reconnecting" ? "status" : "alert"}
+          >
+            <strong>
+              {events.status === "unauthorized"
+                ? "Session expired"
+                : events.status === "offline"
+                  ? "Offline"
+                  : "Reconnecting"}
+            </strong>
+            <span>
+              {linked ? linked.name : "Local launcher"} ·{" "}
+              {events.status === "unauthorized"
+                ? "Sign in again or retry to restore live updates."
+                : events.status === "offline"
+                  ? "Live updates are offline. Displayed data may be stale."
+                  : `Live event stream interrupted. Retrying in ${Math.round(events.backoffMs / 1000)}s.`}
+              {events.lastConnectedAt
+                ? " Last live update " +
+                  new Date(events.lastConnectedAt).toLocaleTimeString() +
+                  "."
+                : ""}
+            </span>
+            <button type="button" onClick={events.reconnect}>
+              Reconnect
+            </button>
+          </div>
+        )}
         <div className="panel" key={syncedLauncher || "local"}>
           <ErrorBoundary
             resetKey={[
@@ -698,7 +731,16 @@ export function Workspace({ session }: { session: Session }) {
             ].join(":")}
           >
             <Feedback error={logout.error} />
-            {!launcherReady && <p role="status">Switching launcher…</p>}
+            {!launcherReady && (
+              <p role="status" aria-busy="true">
+                Switching launcher…
+              </p>
+            )}
+            {launcherReady && !data && !error && (
+              <p role="status" aria-busy="true">
+                Loading workspace…
+              </p>
+            )}
             {launcherReady && error && (
               <section className="error" role="alert">
                 <h2>
