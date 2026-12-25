@@ -66,6 +66,7 @@ type Server struct {
 	updateServiceManager  string
 	updateWatchdogSeconds int
 	fleetReadyTimeout     time.Duration
+	eventWindow           time.Duration
 	serviceManager        string
 	serviceExe            string
 	serviceDataDir        string

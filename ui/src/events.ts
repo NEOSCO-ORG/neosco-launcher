@@ -60,6 +60,8 @@ export function useLauncherEvents(launcherKey: string) {
       controller.signal.addEventListener("abort", abort, { once: true });
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let unauthorized = false;
+      let rolledOver = false;
+      let streamEnded = false;
       try {
         const response = await fetch(apiURL("events"), {
           signal: attempt.signal,
@@ -81,21 +83,27 @@ export function useLauncherEvents(launcherKey: string) {
         let buffer = "";
         while (!stopped) {
           const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let boundary = buffer.indexOf("\n\n");
-          while (boundary >= 0) {
-            const block = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
-            boundary = buffer.indexOf("\n\n");
-            let id = "";
-            let data = "";
-            for (const line of block.split("\n")) {
-              if (line.startsWith("id:")) id = line.slice(3).trim();
-              else if (line.startsWith("data:")) data += line.slice(5).trim();
+          if (value) {
+            buffer += decoder.decode(value, { stream: true });
+            let boundary = buffer.indexOf("\n\n");
+            while (boundary >= 0) {
+              const block = buffer.slice(0, boundary);
+              buffer = buffer.slice(boundary + 2);
+              boundary = buffer.indexOf("\n\n");
+              let id = "";
+              let data = "";
+              for (const line of block.split("\n")) {
+                if (line.startsWith("id:")) id = line.slice(3).trim();
+                else if (line.startsWith("data:")) data += line.slice(5).trim();
+              }
+              if (id) lastEventId = id;
+              if (data.includes('"type":"change"')) refresh();
+              if (data.includes('"type":"rollover"')) rolledOver = true;
             }
-            if (id) lastEventId = id;
-            if (data.includes('"type":"change"')) refresh();
+          }
+          if (done) {
+            streamEnded = true;
+            break;
           }
         }
       } catch {
@@ -119,6 +127,11 @@ export function useLauncherEvents(launcherKey: string) {
       if (!stopped) {
         if (unauthorized) {
           scheduleReconnect(5000);
+          return;
+        }
+        if (rolledOver && streamEnded) {
+          backoffMs = 1500;
+          scheduleReconnect(0);
           return;
         }
         if (!interrupted && !paused) {
