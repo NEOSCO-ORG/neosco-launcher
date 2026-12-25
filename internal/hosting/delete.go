@@ -17,10 +17,11 @@ func (h *Host) DeleteApplication(actor, env, key string, confirm bool) error {
 	if !confirm {
 		return ErrConfirmation
 	}
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	return h.deleteApplicationLocked(actor, env, key)
 }
 
@@ -114,7 +115,9 @@ func (h *Host) deleteApplicationLocked(actor, env, key string) error {
 	h.failures.Delete(prefix)
 	h.failedStarts.Delete(prefix)
 	h.starting.Delete(prefix)
+	h.samplesMu.Lock()
 	delete(h.samples, prefix)
+	h.samplesMu.Unlock()
 	original.Active = nil
 	original.Maintenance = false
 	if err = h.activate(actor, original, "delete"); err != nil {
@@ -123,7 +126,10 @@ func (h *Host) deleteApplicationLocked(actor, env, key string) error {
 	if err = h.RefreshRoutes(); err != nil {
 		return err
 	}
-	if err = h.refreshWindows(); err != nil {
+	h.windowsMu.Lock()
+	err = h.refreshWindows()
+	h.windowsMu.Unlock()
+	if err != nil {
 		return err
 	}
 	configs := []state.Config{original.Desired}
@@ -157,10 +163,11 @@ func (h *Host) DeleteEnvironment(actor, env string, confirm bool) error {
 	if !confirm {
 		return ErrConfirmation
 	}
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockEnv(env)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	envs, err := h.db.Environments()
 	if err != nil {
 		return err
@@ -219,7 +226,10 @@ func (h *Host) DeleteEnvironment(actor, env string, confirm bool) error {
 			cleanupErr = err
 		}
 	}
-	if err = h.refreshWindows(); err != nil && cleanupErr == nil {
+	h.windowsMu.Lock()
+	err = h.refreshWindows()
+	h.windowsMu.Unlock()
+	if err != nil && cleanupErr == nil {
 		cleanupErr = err
 	}
 	if err = h.RefreshRoutes(); err != nil && cleanupErr == nil {

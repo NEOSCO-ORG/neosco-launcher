@@ -54,51 +54,17 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 	if (preview != nil || len(req.UseDefaults) > 0) && (!actor.Global || req.Rollback != 0 || req.Create) {
 		return ErrApproval
 	}
-	if !h.mu.TryLock() {
-		return ErrBusy
+	if preview == nil {
+		if h.locks.isBusy(env, req.App) {
+			return ErrBusy
+		}
+		endDeploy, ok := h.locks.tryStartDeploy(env, req.App)
+		if !ok {
+			return ErrBusy
+		}
+		defer endDeploy()
 	}
-	defer h.mu.Unlock()
 	role := actor.Role(env)
-	if h.Paused(env) || h.Address == "" || role != "operator" && role != "admin" || !actor.Global && req.Create {
-		return ErrAction
-	}
-	if err := h.db.CheckChannel(env, req.Channel); err != nil {
-		return err
-	}
-	apps, err := h.db.Applications(env)
-	if err != nil {
-		return err
-	}
-	var a state.Application
-	for _, item := range apps {
-		if item.Key == req.App {
-			a = item
-		}
-	}
-	if req.Create {
-		if a.Key != "" {
-			return state.ErrDuplicate
-		}
-		a = state.Application{Environment: env, Key: req.App, RetainArtifacts: 3, Desired: state.Config{Kind: "static", SPA: req.SPA, API: req.API}}
-		if err = validatePublic(a.Desired); err != nil {
-			return err
-		}
-	}
-	if a.RetainArtifacts < 1 {
-		a.RetainArtifacts = 3
-	}
-	if a.Key == "" || (a.Desired.Kind != "static" && a.Desired.Kind != "process") {
-		return state.ErrMissing
-	}
-	if a.Desired.Kind != "process" && (preview != nil || len(req.UseDefaults) > 0) {
-		return ErrApproval
-	}
-	if (req.APIApp != "" || req.API != "" || req.ExternalAPIVersion != "") && (!actor.Global || req.Rollback != 0 || a.Desired.Kind != "static") {
-		return ErrApproval
-	}
-	if a.Stopping {
-		return ErrAction
-	}
 	if len(req.Required) > 31 {
 		return ErrApproval
 	}
@@ -108,29 +74,76 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 			return ErrApproval
 		}
 	}
-	if a.Desired.Release != nil && !a.Desired.Release.SameBinding(req.Release) {
-		return ErrApproval
-	}
-	// Scoped operators may reuse an existing approval only. Validate it
-	// before consulting a source and never use a submitted launch definition.
-	history, err := h.db.History(env, a.Key)
-	if err != nil {
-		return err
-	}
-	if !actor.Global {
-		if !a.InstalledUnchanged(history) || req.API != "" || req.SPA {
-			return ErrApproval
+	prepareApp := func() (state.Application, []state.Application, []state.Deployment, error) {
+		if h.Paused(env) || h.Address == "" || role != "operator" && role != "admin" || !actor.Global && req.Create {
+			return state.Application{}, nil, nil, ErrAction
 		}
-		approved := false
-		for i, d := range history {
-			if (req.Rollback == d.ID || req.Rollback == 0 && i == 0) && d.Release != nil && d.Release.Equal(req.Release) {
-				approved = true
-				break
+		if err := h.db.CheckChannel(env, req.Channel); err != nil {
+			return state.Application{}, nil, nil, err
+		}
+		apps, err := h.db.Applications(env)
+		if err != nil {
+			return state.Application{}, nil, nil, err
+		}
+		var a state.Application
+		for _, item := range apps {
+			if item.Key == req.App {
+				a = item
 			}
 		}
-		if !approved {
-			return ErrApproval
+		if req.Create {
+			if a.Key != "" {
+				return state.Application{}, nil, nil, state.ErrDuplicate
+			}
+			a = state.Application{Environment: env, Key: req.App, RetainArtifacts: 3, Desired: state.Config{Kind: "static", SPA: req.SPA, API: req.API}}
+			if err = validatePublic(a.Desired); err != nil {
+				return state.Application{}, nil, nil, err
+			}
 		}
+		if a.RetainArtifacts < 1 {
+			a.RetainArtifacts = 3
+		}
+		if a.Key == "" || (a.Desired.Kind != "static" && a.Desired.Kind != "process") {
+			return state.Application{}, nil, nil, state.ErrMissing
+		}
+		if a.Desired.Kind != "process" && (preview != nil || len(req.UseDefaults) > 0) {
+			return state.Application{}, nil, nil, ErrApproval
+		}
+		if (req.APIApp != "" || req.API != "" || req.ExternalAPIVersion != "") && (!actor.Global || req.Rollback != 0 || a.Desired.Kind != "static") {
+			return state.Application{}, nil, nil, ErrApproval
+		}
+		if a.Stopping {
+			return state.Application{}, nil, nil, ErrAction
+		}
+		if a.Desired.Release != nil && !a.Desired.Release.SameBinding(req.Release) {
+			return state.Application{}, nil, nil, ErrApproval
+		}
+		// Scoped operators may reuse an existing approval only. Validate it
+		// before consulting a source and never use a submitted launch definition.
+		history, err := h.db.History(env, a.Key)
+		if err != nil {
+			return state.Application{}, nil, nil, err
+		}
+		if !actor.Global {
+			if !a.InstalledUnchanged(history) || req.API != "" || req.SPA {
+				return state.Application{}, nil, nil, ErrApproval
+			}
+			approved := false
+			for i, d := range history {
+				if (req.Rollback == d.ID || req.Rollback == 0 && i == 0) && d.Release != nil && d.Release.Equal(req.Release) {
+					approved = true
+					break
+				}
+			}
+			if !approved {
+				return state.Application{}, nil, nil, ErrApproval
+			}
+		}
+		return a, apps, history, nil
+	}
+	a, apps, history, err := prepareApp()
+	if err != nil {
+		return err
 	}
 	src, token, err := h.db.SourceCredential(env, req.Source)
 	if err != nil {
@@ -198,9 +211,12 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 		return err
 	}
 	action := "install"
-	if req.Rollback != 0 {
+	applyRollback := func(target *state.Application, entries []state.Deployment) error {
+		if req.Rollback == 0 {
+			return nil
+		}
 		var previous *state.Config
-		for _, d := range history {
+		for _, d := range entries {
 			if d.ID == req.Rollback && d.Release != nil && d.Release.Equal(req.Release) {
 				config := d.Config
 				previous = &config
@@ -209,8 +225,12 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 		if previous == nil {
 			return ErrApproval
 		}
-		a.Desired = *previous
+		target.Desired = *previous
 		action = "rollback"
+		return nil
+	}
+	if err = applyRollback(&a, history); err != nil {
+		return err
 	}
 	if a.Desired.Kind == "static" {
 		if err = h.bindAPI(&a, apps, req, artifact.Compatibility.API, actor.Global); err != nil {
@@ -242,9 +262,9 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 			os.RemoveAll(dir)
 		}
 	}()
-	a.Desired.Release = &req.Release
+	var defaults *ApplicationDefaults
 	if artifact.Kind == "process" {
-		defaults, err := readDefaults(dir, artifact.Compatibility)
+		defaults, err = readDefaults(dir, artifact.Compatibility)
 		if err != nil {
 			return err
 		}
@@ -252,6 +272,24 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 			*preview = defaults
 			return nil
 		}
+	}
+	unlock, ok := h.locks.tryLockApp(env, req.App)
+	if !ok {
+		return ErrBusy
+	}
+	defer unlock()
+	a, apps, history, err = prepareApp()
+	if err != nil {
+		return err
+	}
+	if artifact.Kind != a.Desired.Kind {
+		return ErrApproval
+	}
+	if err = applyRollback(&a, history); err != nil {
+		return err
+	}
+	a.Desired.Release = &req.Release
+	if artifact.Kind == "process" {
 		if err = applyDefaults(&a.Desired, defaults, req.UseDefaults); err != nil {
 			return err
 		}
@@ -278,6 +316,9 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 			return err
 		}
 	} else {
+		if err = h.bindAPI(&a, apps, req, artifact.Compatibility.API, actor.Global); err != nil {
+			return err
+		}
 		a.Desired.Path = filepath.Base(dir)
 		if err = h.ready(a.Desired); err != nil {
 			return err
@@ -304,9 +345,18 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 		}
 		switched = true
 	} else {
-		a.Active = &a.Desired
-		if err = h.db.Publish(actor, a, src, action, req.Create); err != nil {
-			return err
+		h.apiLinkMu.Lock()
+		freshApps, linkErr := h.db.Applications(env)
+		if linkErr == nil {
+			linkErr = checkAPILinks(a, freshApps)
+		}
+		if linkErr == nil {
+			a.Active = &a.Desired
+			linkErr = h.db.Publish(actor, a, src, action, req.Create)
+		}
+		h.apiLinkMu.Unlock()
+		if linkErr != nil {
+			return linkErr
 		}
 		switched = true
 		if req.Create {
@@ -358,10 +408,11 @@ func (h *Host) removeArtifact(c state.Config, protect map[string]bool) {
 // SetRetention applies a new installed-version limit and removes older
 // deployment records and their release directories immediately.
 func (h *Host) SetRetention(actor, env, key string, retain int) error {
-	if !h.mu.TryLock() {
+	unlock, ok := h.locks.tryLockApp(env, key)
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	removed, err := h.db.SetRetention(actor, env, key, retain)
 	if err != nil {
 		return err

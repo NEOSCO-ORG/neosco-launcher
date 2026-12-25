@@ -44,47 +44,73 @@ func (h *Host) Scheduled(env, key string) (bool, bool) {
 	return h.scheduled(env, key, time.Now().Unix())
 }
 func (h *Host) Schedule(actor, env string, apps []string, start, end int64) error {
-	if !h.mu.TryLock() {
+	var (
+		unlock func()
+		ok     bool
+	)
+	if len(apps) == 0 {
+		unlock, ok = h.locks.tryLockEnv(env)
+	} else {
+		unlock, ok = h.locks.tryLockApps(env, apps)
+	}
+	if !ok {
 		return ErrBusy
 	}
-	defer h.mu.Unlock()
+	defer unlock()
 	if end <= time.Now().Unix() {
 		return state.ErrInvalid
 	}
+	h.windowsMu.Lock()
+	defer h.windowsMu.Unlock()
 	if err := h.db.ScheduleWindows(actor, env, apps, start, end); err != nil {
 		return err
 	}
 	return h.refreshWindows()
 }
 func (h *Host) CancelWindow(actor, env, id string, override bool) error {
-	if !h.mu.TryLock() {
-		return ErrBusy
-	}
-	defer h.mu.Unlock()
+	var target state.Window
+	found := false
 	for _, w := range h.Windows(env) {
-		if w.ID != id {
-			continue
+		if w.ID == id {
+			target = w
+			found = true
+			break
 		}
-		action := "cancel"
-		if override {
-			action = "override"
-		} else if w.Starts <= time.Now().Unix() {
-			apps, err := h.db.Applications(env)
-			if err != nil {
-				return err
-			}
-			for _, app := range apps {
-				if (w.App == "" || app.Key == w.App) && !h.Healthy(app) {
-					return ErrAction
-				}
-			}
-		}
-		if err := h.db.EndWindow(actor, action, w, nil); err != nil {
+	}
+	if !found {
+		return state.ErrMissing
+	}
+	action := "cancel"
+	if override {
+		action = "override"
+	} else if target.Starts <= time.Now().Unix() {
+		apps, err := h.db.Applications(env)
+		if err != nil {
 			return err
 		}
-		return h.refreshWindows()
+		for _, app := range apps {
+			if (target.App == "" || app.Key == target.App) && !h.Healthy(app) {
+				return ErrAction
+			}
+		}
 	}
-	return state.ErrMissing
+	h.windowsMu.Lock()
+	defer h.windowsMu.Unlock()
+	exists := false
+	for _, w := range h.Windows(env) {
+		if w.ID == id {
+			target = w
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		return state.ErrMissing
+	}
+	if err := h.db.EndWindow(actor, action, target, nil); err != nil {
+		return err
+	}
+	return h.refreshWindows()
 }
 
 func (h *Host) RunWindows(ctx context.Context) {
@@ -102,10 +128,6 @@ func (h *Host) RunWindows(ctx context.Context) {
 	}
 }
 func (h *Host) finishDue(ctx context.Context, now time.Time) error {
-	if !h.mu.TryLock() {
-		return nil
-	}
-	defer h.mu.Unlock()
 	h.routesMu.RLock()
 	windows := h.windows
 	h.routesMu.RUnlock()
@@ -136,10 +158,24 @@ func (h *Host) finishDue(ctx context.Context, now time.Time) error {
 		if len(waiting) > 0 {
 			action = "waiting"
 		}
-		if err = h.db.EndWindow("scheduler", action, w, waiting); err != nil {
-			return err
+		h.windowsMu.Lock()
+		exists := false
+		for _, cur := range h.Windows(w.Environment) {
+			if cur.ID == w.ID {
+				exists = true
+				break
+			}
 		}
-		if err = h.refreshWindows(); err != nil {
+		if !exists {
+			h.windowsMu.Unlock()
+			continue
+		}
+		err = h.db.EndWindow("scheduler", action, w, waiting)
+		if err == nil {
+			err = h.refreshWindows()
+		}
+		h.windowsMu.Unlock()
+		if err != nil {
 			return err
 		}
 	}

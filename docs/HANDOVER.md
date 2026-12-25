@@ -1838,3 +1838,19 @@ passing), `gofmt`, `go vet ./...` across Linux, `GOOS=windows`,
 plus `cargo test` (44/44 passing). Physical Windows and macOS runtime behavior
 remains to be exercised on native hosts.
 
+## Hierarchical hosting locks and bounded parallel bulk operations
+
+Replaced the global `Host.mu` mutex in `internal/hosting` with a three-level
+hierarchical lock coordinator (`lifecycleLocks`: host-wide, environment-wide,
+and per-application) plus dedicated short-lived state locks (`apiLinkMu`,
+`portsMu` with an in-memory reserved port set until `StageProcess` persists the
+port, `samplesMu`, `windowsMu`, `captureMu`, and existing `routesMu` for
+`manualAtBoot`). `InspectDefaults`, `SaveShared`, remote catalog reads, package
+staging (`client.Stage`), and maintenance window health probes (`CancelWindow`,
+`finishDue`) run outside lifecycle locks, while conflicting mutations in the
+same scope still return `ErrBusy` (HTTP 409). `ReconcileStartup`, `StopAll`,
+and `ControlEnvironment` now execute per-application starts and stops using a
+bounded worker pool (`maxBulkConcurrency = 8`) while preserving deterministic
+result ordering and environment pause/unpause admission invariants.
+
+

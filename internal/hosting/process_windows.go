@@ -16,8 +16,10 @@ import (
 
 // Windows locks the image of a running process. Detached log readers
 // survive the launcher, so they must not hold the installed image open.
-// Launches are serialized by h.mu. Share one copy per engine instance.
+// Guarded by h.captureMu. Share one copy per engine instance.
 func (h *Host) captureExecutable() (string, error) {
+	h.captureMu.Lock()
+	defer h.captureMu.Unlock()
 	if h.captureImage != "" {
 		return h.captureImage, nil
 	}
