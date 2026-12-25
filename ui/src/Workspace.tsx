@@ -50,6 +50,7 @@ import {
   Feedback,
   JumpTo,
   ErrorBoundary,
+  SkipLink,
   useDocumentTitle,
 } from "./shared";
 import { Access, Audit } from "./Access";
@@ -576,6 +577,7 @@ export function Workspace({ session }: { session: Session }) {
     : [];
   return (
     <div className="workspace">
+      <SkipLink />
       <aside className="side">
         <Brand />
         <nav aria-label="Main menu">
@@ -723,7 +725,12 @@ export function Workspace({ session }: { session: Session }) {
             </button>
           </div>
         )}
-        <div className="panel" key={syncedLauncher || "local"}>
+        <div
+          className="panel"
+          id="main-content"
+          tabIndex={-1}
+          key={syncedLauncher || "local"}
+        >
           <ErrorBoundary
             resetKey={[
               syncedLauncher,

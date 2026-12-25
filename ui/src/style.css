@@ -48,6 +48,27 @@ button:disabled {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
+.skip-link {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 1000;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-weight: 600;
+  text-decoration: none;
+  color: light-dark(#ffffff, #0e1729);
+  background: light-dark(#2456d8, #9bbaff);
+  border: 1px solid light-dark(#1645b9, #dbeafe);
+  transform: translateY(calc(-100% - 32px));
+}
+.skip-link:focus {
+  transform: translateY(0);
+  box-shadow: 0 4px 14px light-dark(#0d1e4533, #00000080);
+}
+#main-content:focus:not(:focus-visible) {
+  outline: none;
+}
 h1,
 h2,
 h3,

@@ -103,6 +103,24 @@ export function Feedback({ error }: { error: Error | null }) {
   );
 }
 
+export function SkipLink({ targetId = "main-content" }: { targetId?: string }) {
+  return (
+    <a
+      className="skip-link"
+      href={`#${targetId}`}
+      onClick={(e) => {
+        const target = document.getElementById(targetId);
+        if (!target) return;
+        e.preventDefault();
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "start" });
+      }}
+    >
+      Skip to main content
+    </a>
+  );
+}
+
 // Keep long pages navigable without hiding sections or resetting a form.
 export function JumpTo({ sections }: { sections: Record<string, string> }) {
   return (
