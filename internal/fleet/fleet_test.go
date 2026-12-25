@@ -138,6 +138,45 @@ func TestNewHTTPClientCAErrors(t *testing.T) {
 	}
 }
 
+func TestNewTransportSinglePass(t *testing.T) {
+	certPEM, _ := testCertificate(t)
+	rt, err := NewTransport(nil, string(certPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := rt.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", rt)
+	}
+	if tr == defaultFleetTransport {
+		t.Fatal("custom-CA transport must not alias defaultFleetTransport")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.RootCAs == nil {
+		t.Fatalf("unexpected TLSClientConfig: %+v", tr.TLSClientConfig)
+	}
+	if !tr.DisableCompression || tr.ResponseHeaderTimeout != 30*time.Second {
+		t.Fatalf("unexpected transport settings: DisableCompression=%v ResponseHeaderTimeout=%v", tr.DisableCompression, tr.ResponseHeaderTimeout)
+	}
+	// Standard-CA spokes with nil base share defaultFleetTransport.
+	defRT, err := NewTransport(nil, "")
+	if err != nil || defRT != defaultFleetTransport {
+		t.Fatalf("expected defaultFleetTransport for empty CA, got %v %v", defRT, err)
+	}
+	// Validation errors: oversized, NUL byte, invalid PEM, non-*http.Transport base.
+	if _, err := NewTransport(nil, strings.Repeat("A", 65<<10)); !errors.Is(err, ErrCA) {
+		t.Fatalf("oversized CA: %v", err)
+	}
+	if _, err := NewTransport(nil, string(certPEM)+"\x00"); !errors.Is(err, ErrCA) {
+		t.Fatalf("NUL byte in CA: %v", err)
+	}
+	if _, err := NewTransport(nil, "not-a-cert"); !errors.Is(err, ErrCA) {
+		t.Fatalf("invalid PEM: %v", err)
+	}
+	if _, err := NewTransport(customTransport{}, string(certPEM)); !errors.Is(err, ErrCA) {
+		t.Fatalf("custom RoundTripper base: %v", err)
+	}
+}
+
 type customTransport struct{}
 
 func (customTransport) RoundTrip(*http.Request) (*http.Response, error) {

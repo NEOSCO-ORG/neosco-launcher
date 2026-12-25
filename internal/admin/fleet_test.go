@@ -1,16 +1,26 @@
 package admin
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/fleet"
@@ -566,4 +576,362 @@ func TestRelayBypassesPublicTrafficPolicy(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"health"`) {
 		t.Fatal("relay request was blocked by public policy", w.Code, w.Body.String())
 	}
+}
+
+func TestFleetCustomCAConnectionReuse(t *testing.T) {
+	var newConns atomic.Int32
+	relay := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(fleet.HeaderKey) != "spoke-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`))
+	}))
+	relay.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	relay.StartTLS()
+	defer relay.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.Certificate().Raw}))
+
+	hub, code := newServer(t)
+	defer hub.CloseEvents()
+	owner, csrf := signIn(t, hub, "owner", rand.Text(), code)
+	if w := configureSpoke(t, hub, owner, csrf, "reuse-spoke", "Reuse Spoke", relay.URL, "spoke-token", caPEM, false, true); w.Code != 204 {
+		t.Fatal("configure spoke", w.Code, w.Body.String())
+	}
+
+	sp, cred, err := hub.db.FleetSpoke("reuse-spoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 10 sequential requests via fleetClient and fleetProxy should reuse 1 TLS connection.
+	for i := 0; i < 5; i++ {
+		client, err := hub.fleetClient(sp, cred, "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Status(context.Background()); err != nil {
+			t.Fatalf("status %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		request(t, hub, "fleet/proxy/reuse-spoke/node-status", "", owner, csrf, 200)
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("expected 1 TLS connection across 10 custom-CA requests, got %d", got)
+	}
+}
+
+func newDistinctCATLSServer(t *testing.T, handler http.Handler, connState func(net.Conn, http.ConnState)) (*httptest.Server, string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca-" + rand.Text()},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(handler)
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{leafDER, caDER},
+			PrivateKey:  leafKey,
+		}},
+	}
+	if connState != nil {
+		srv.Config.ConnState = connState
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	return srv, caPEM
+}
+
+func TestFleetCustomCAIsolation(t *testing.T) {
+	newRelay := func(token string) (*httptest.Server, string) {
+		return newDistinctCATLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(fleet.HeaderKey) != token {
+				w.WriteHeader(401)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`))
+		}), nil)
+	}
+
+	relayA, caA := newRelay("token-a")
+	relayB, caB := newRelay("token-b")
+
+	hub, code := newServer(t)
+	defer hub.CloseEvents()
+	owner, csrf := signIn(t, hub, "owner", rand.Text(), code)
+	if w := configureSpoke(t, hub, owner, csrf, "spoke-a", "Spoke A", relayA.URL, "token-a", caA, false, true); w.Code != 204 {
+		t.Fatal("configure spoke-a", w.Code, w.Body.String())
+	}
+	if w := configureSpoke(t, hub, owner, csrf, "spoke-b", "Spoke B", relayB.URL, "token-b", caB, false, true); w.Code != 204 {
+		t.Fatal("configure spoke-b", w.Code, w.Body.String())
+	}
+
+	// Warm both spokes so both isolated transports are active in the pool.
+	request(t, hub, "fleet/proxy/spoke-a/node-status", "", owner, csrf, 200)
+	request(t, hub, "fleet/proxy/spoke-b/node-status", "", owner, csrf, 200)
+
+	hub.fleetTransportsMu.Lock()
+	entryA, okA := hub.fleetTransports["spoke-a"]
+	entryB, okB := hub.fleetTransports["spoke-b"]
+	hub.fleetTransportsMu.Unlock()
+	if !okA || !okB || entryA.transport == entryB.transport {
+		t.Fatalf("expected distinct cached transports for spoke-a and spoke-b")
+	}
+
+	// Spoke A (CA A) must reject Server B's certificate (signed only by CA B) while both remain active.
+	crossA, err := hub.fleetClient(state.FleetSpoke{Key: "spoke-a", URL: relayB.URL, CAPEM: caA}, "token-b", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crossA.Status(context.Background()); err == nil {
+		t.Fatal("spoke-a accepted server certificate signed only by CA B")
+	}
+
+	// Spoke B (CA B) must reject Server A's certificate (signed only by CA A).
+	crossB, err := hub.fleetClient(state.FleetSpoke{Key: "spoke-b", URL: relayA.URL, CAPEM: caB}, "token-a", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crossB.Status(context.Background()); err == nil {
+		t.Fatal("spoke-b accepted server certificate signed only by CA A")
+	}
+
+	// Both spokes continue working against their own servers.
+	request(t, hub, "fleet/proxy/spoke-a/node-status", "", owner, csrf, 200)
+	request(t, hub, "fleet/proxy/spoke-b/node-status", "", owner, csrf, 200)
+}
+
+func TestFleetTransportLifecycleEviction(t *testing.T) {
+	newTrackedRelay := func(token string) (*httptest.Server, string, chan struct{}) {
+		closedCh := make(chan struct{}, 16)
+		srv, caPEM := newDistinctCATLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(fleet.HeaderKey) != token {
+				w.WriteHeader(401)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`))
+		}), func(_ net.Conn, st http.ConnState) {
+			if st == http.StateClosed {
+				select {
+				case closedCh <- struct{}{}:
+				default:
+				}
+			}
+		})
+		return srv, caPEM, closedCh
+	}
+	waitClosed := func(label string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: expected idle connection to close", label)
+		}
+	}
+
+	relay1, ca1, closed1 := newTrackedRelay("token-1")
+	relay2, ca2, closed2 := newTrackedRelay("token-2")
+
+	hub, code := newServer(t)
+	defer hub.CloseEvents()
+	owner, csrf := signIn(t, hub, "owner", rand.Text(), code)
+
+	// 1. CA rotation via fleetConfigureSpoke evicts old transport and closes idle connections.
+	if w := configureSpoke(t, hub, owner, csrf, "spoke-life", "Spoke Life", relay1.URL, "token-1", ca1, false, true); w.Code != 204 {
+		t.Fatal("configure spoke-life", w.Code, w.Body.String())
+	}
+	request(t, hub, "fleet/proxy/spoke-life/node-status", "", owner, csrf, 200)
+	hub.fleetTransportsMu.Lock()
+	oldEntry, ok := hub.fleetTransports["spoke-life"]
+	hub.fleetTransportsMu.Unlock()
+	if !ok {
+		t.Fatal("expected spoke-life transport to be cached")
+	}
+
+	if w := configureSpoke(t, hub, owner, csrf, "spoke-life", "Spoke Life", relay2.URL, "token-2", ca2, false, false); w.Code != 204 {
+		t.Fatal("rotate spoke-life CA", w.Code, w.Body.String())
+	}
+	hub.fleetTransportsMu.Lock()
+	_, stillCached := hub.fleetTransports["spoke-life"]
+	hub.fleetTransportsMu.Unlock()
+	if stillCached {
+		t.Fatal("expected fleetConfigureSpoke to evict cached transport")
+	}
+	waitClosed("CA rotation", closed1)
+
+	// Next request enforces the new CA and caches a new transport.
+	request(t, hub, "fleet/proxy/spoke-life/node-status", "", owner, csrf, 200)
+	hub.fleetTransportsMu.Lock()
+	newEntry, ok := hub.fleetTransports["spoke-life"]
+	hub.fleetTransportsMu.Unlock()
+	if !ok || newEntry.transport == oldEntry.transport {
+		t.Fatal("expected new cached transport after CA rotation")
+	}
+
+	// 2. fleetRemoveSpoke evicts cached entry and closes idle connections.
+	request(t, hub, "fleet/spokes/remove", `{"key":"spoke-life"}`, owner, csrf, 204)
+	hub.fleetTransportsMu.Lock()
+	_, stillCached = hub.fleetTransports["spoke-life"]
+	hub.fleetTransportsMu.Unlock()
+	if stillCached {
+		t.Fatal("expected fleetRemoveSpoke to evict cached transport")
+	}
+	waitClosed("spoke removal", closed2)
+
+	// 3. Clearing sp.CAPEM and changing s.transport evict old entries and close idle connections.
+	sp := state.FleetSpoke{Key: "spoke-inval", URL: relay1.URL, CAPEM: ca1}
+	c, err := hub.fleetClient(sp, "token-1", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.fleetClient(state.FleetSpoke{Key: "spoke-inval", URL: relay1.URL, CAPEM: ""}, "token-1", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed("empty CAPEM eviction", closed1)
+
+	c, err = hub.fleetClient(sp, "token-1", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hub.transport = &http.Transport{}
+	c2, err := hub.fleetClient(sp, "token-1", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.HTTP.Transport == c.HTTP.Transport {
+		t.Fatal("expected new transport when s.transport changes")
+	}
+	waitClosed("base transport change", closed1)
+	if _, err := c2.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. CloseEvents evicts all cached transports and closes idle connections.
+	hub.CloseEvents()
+	hub.fleetTransportsMu.Lock()
+	remaining := len(hub.fleetTransports)
+	hub.fleetTransportsMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected all cached fleet transports cleared on CloseEvents, got %d", remaining)
+	}
+	waitClosed("CloseEvents shutdown", closed1)
+}
+
+func BenchmarkFleetCustomCA(b *testing.B) {
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(fleet.HeaderKey) != "bench-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`))
+	}))
+	defer relay.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.Certificate().Raw}))
+
+	db, err := state.Open(filepath.Join(b.TempDir(), "data"), "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	hub, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer hub.CloseEvents()
+	sp := state.FleetSpoke{Key: "bench-spoke", Name: "Bench Spoke", URL: relay.URL, CAPEM: caPEM}
+	if err := db.SetFleetSpoke("owner", sp, "bench-token", true); err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("FleetClient", func(b *testing.B) {
+		// Warm the spoke transport once before measuring steady-state requests.
+		c, err := hub.fleetClient(sp, "bench-token", "owner")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := c.Status(context.Background()); err != nil {
+			b.Fatal(err)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			client, err := hub.fleetClient(sp, "bench-token", "owner")
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := client.Status(context.Background()); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("FleetProxy", func(b *testing.B) {
+		sess := session{user: "owner", identity: state.Identity{Global: true}}
+		runProxy := func() {
+			r := httptest.NewRequest("GET", "http://"+host+api+"fleet/proxy/bench-spoke/node-status", nil)
+			r.SetPathValue("key", "bench-spoke")
+			r.SetPathValue("path", "node-status")
+			w := httptest.NewRecorder()
+			hub.fleetProxy(w, r, sess)
+			if w.Code != 200 {
+				b.Fatalf("proxy status %d: %s", w.Code, w.Body.String())
+			}
+		}
+		runProxy()
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			runProxy()
+		}
+	})
 }

@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,8 +68,87 @@ func (s *Server) registerFleet() {
 	s.handleAPI("GET "+api+"node-status", s.protect(s.nodeStatus))
 }
 
+func closeFleetTransport(rt http.RoundTripper) {
+	if tr, ok := rt.(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (s *Server) evictFleetTransport(key string) {
+	if key == "" {
+		return
+	}
+	s.fleetTransportsMu.Lock()
+	entry, ok := s.fleetTransports[key]
+	if ok {
+		delete(s.fleetTransports, key)
+	}
+	s.fleetTransportsMu.Unlock()
+	if ok {
+		closeFleetTransport(entry.transport)
+	}
+}
+
+func (s *Server) closeFleetTransports() {
+	s.fleetTransportsMu.Lock()
+	entries := s.fleetTransports
+	s.fleetTransports = nil
+	s.fleetTransportsMu.Unlock()
+	for _, entry := range entries {
+		closeFleetTransport(entry.transport)
+	}
+}
+
 func (s *Server) fleetClient(sp state.FleetSpoke, credential, actor string) (*fleet.Client, error) {
-	return fleet.NewClient(sp.URL, credential, actor, s.transport, sp.CAPEM)
+	base := s.transport
+	if sp.CAPEM == "" {
+		s.evictFleetTransport(sp.Key)
+		return fleet.NewClient(sp.URL, credential, actor, base, "")
+	}
+	if sp.Key == "" {
+		return fleet.NewClient(sp.URL, credential, actor, base, sp.CAPEM)
+	}
+	caHash := sha256.Sum256([]byte(sp.CAPEM))
+	s.fleetTransportsMu.Lock()
+	if entry, ok := s.fleetTransports[sp.Key]; ok && entry.caHash == caHash && entry.base == base {
+		s.fleetTransportsMu.Unlock()
+		return fleet.NewClient(sp.URL, credential, actor, entry.transport, "")
+	}
+	s.fleetTransportsMu.Unlock()
+
+	tr, err := fleet.NewTransport(base, sp.CAPEM)
+	if err != nil {
+		s.fleetTransportsMu.Lock()
+		var evicted http.RoundTripper
+		if entry, ok := s.fleetTransports[sp.Key]; ok && (entry.caHash != caHash || entry.base != base) {
+			delete(s.fleetTransports, sp.Key)
+			evicted = entry.transport
+		}
+		s.fleetTransportsMu.Unlock()
+		closeFleetTransport(evicted)
+		return nil, err
+	}
+
+	var evicted http.RoundTripper
+	s.fleetTransportsMu.Lock()
+	if existing, ok := s.fleetTransports[sp.Key]; ok && existing.caHash == caHash && existing.base == base {
+		s.fleetTransportsMu.Unlock()
+		closeFleetTransport(tr)
+		return fleet.NewClient(sp.URL, credential, actor, existing.transport, "")
+	} else if ok {
+		evicted = existing.transport
+	}
+	if s.fleetTransports == nil {
+		s.fleetTransports = make(map[string]fleetTransportEntry)
+	}
+	s.fleetTransports[sp.Key] = fleetTransportEntry{
+		caHash:    caHash,
+		base:      base,
+		transport: tr,
+	}
+	s.fleetTransportsMu.Unlock()
+	closeFleetTransport(evicted)
+	return fleet.NewClient(sp.URL, credential, actor, tr, "")
 }
 
 func fleetCallMessage(err error) string {
@@ -225,6 +305,7 @@ func (s *Server) fleetConfigureSpoke(w http.ResponseWriter, r *http.Request, v s
 		}
 		return
 	}
+	s.evictFleetTransport(sp.Key)
 	w.WriteHeader(204)
 }
 
@@ -243,6 +324,7 @@ func (s *Server) fleetRemoveSpoke(w http.ResponseWriter, r *http.Request, v sess
 		fail(w, 500, "state", "Cannot remove linked launcher settings.")
 		return
 	}
+	s.evictFleetTransport(req.Key)
 	w.WriteHeader(204)
 }
 
@@ -481,9 +563,6 @@ func (s *Server) fleetProxy(w http.ResponseWriter, r *http.Request, v session) {
 	if err != nil {
 		fail(w, 422, "settings", fleet.StatusErrorMessage(err))
 		return
-	}
-	if sp.CAPEM != "" {
-		defer client.HTTP.CloseIdleConnections()
 	}
 	proxyCtx, cancelProxy := context.WithCancel(r.Context())
 	defer cancelProxy()
