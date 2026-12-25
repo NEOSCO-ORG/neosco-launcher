@@ -625,9 +625,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await statement.fill("SELECT '=1+1' AS label UNION ALL SELECT 'another'");
       await page.getByLabel("Row limit").fill("1");
       await page.getByRole("button", { name: "Run query" }).click();
-      await expect(
-        page.getByText("limit reached", { exact: false }),
-      ).toBeVisible();
+      const selectStatus = page
+        .getByRole("status")
+        .filter({ hasText: "limit reached" });
+      await expect(selectStatus).toBeVisible();
+      await expect(selectStatus).toHaveAttribute("aria-live", "polite");
+      await expect(selectStatus).toHaveAttribute("aria-atomic", "true");
+      await expect(selectStatus).toContainText("1 rows · limit reached");
       const csv = page.waitForEvent("download");
       await page.getByRole("button", { name: "Export CSV" }).click();
       expect(await readFile(await (await csv).path(), "utf8")).toContain(
@@ -801,11 +805,23 @@ test("embedded console runs offline, protects setup and persists the environment
       await page
         .getByRole("button", { name: "All apps in Integration Lab" })
         .click();
+      const envControls = page.getByRole("region", {
+        name: "Environment controls",
+      });
+      const envStatus = envControls.locator(
+        '[role="status"][aria-live="polite"][aria-atomic="true"]',
+      );
+      await expect(envStatus).toHaveAttribute("aria-live", "polite");
+      await expect(envStatus).toHaveAttribute("aria-atomic", "true");
       await page
         .getByRole("button", { name: "Stop environment", exact: true })
         .click();
       await page.getByLabel("I accept the environment interruption").check();
       await page.getByRole("button", { name: "Confirm stop" }).click();
+      await expect(envStatus).toContainText("Stop finished for 1 application.");
+      await expect(
+        envStatus.getByRole("list", { name: "Application results" }),
+      ).toHaveCount(0);
       await expect(page.getByText("Awaiting environment start")).toBeVisible();
       await expect(
         page.getByText(/Desired running · Observed stopped/),
@@ -815,6 +831,9 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Start environment", exact: true })
         .click();
       await page.getByRole("button", { name: "Confirm start" }).click();
+      await expect(envStatus).toContainText(
+        "Start finished for 1 application.",
+      );
       await expect(page.getByText("Awaiting environment start")).toHaveCount(0);
       expect((await page.request.get(target)).status()).toBe(200);
       await page
@@ -945,7 +964,26 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(restarted).toMatch(/^\d+$/);
       expect(restarted).not.toBe(pid);
       pid = restarted;
-      await service.getByRole("button", { name: "View logs" }).click();
+      const viewLogs = service.getByRole("button", { name: "View logs" });
+      await expect(viewLogs).toHaveAttribute("aria-expanded", "false");
+      await expect(viewLogs).toHaveAttribute(
+        "aria-controls",
+        "logs-integration-lab-service",
+      );
+      await expect(
+        service.locator("#logs-integration-lab-service"),
+      ).toHaveAttribute("hidden", "");
+      await viewLogs.click();
+      await expect(
+        service.getByRole("button", { name: "Hide logs" }),
+      ).toHaveAttribute("aria-expanded", "true");
+      await expect(
+        service.locator("#logs-integration-lab-service"),
+      ).toBeVisible();
+      const logOutput = service.getByRole("log", { name: "service logs" });
+      await expect(logOutput).toBeVisible();
+      await expect(logOutput).toHaveAttribute("aria-live", "polite");
+      await expect(logOutput).toHaveAttribute("aria-atomic", "false");
       await service.getByText(/Log rotation · 50 MiB/).click();
       await service.getByLabel("Archives to keep").fill("3");
       await service.getByRole("button", { name: "Save log settings" }).click();
@@ -1009,8 +1047,32 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("textbox", { name: "Username" }).fill("reader");
       await page.getByLabel("Password", { exact: true }).fill(randomUUID());
       await page.getByRole("button", { name: "Test and save" }).click();
-      await page.getByRole("button", { name: "Browse releases" }).click();
+      const browseReleases = page.getByRole("button", {
+        name: "Browse releases",
+      });
+      await expect(browseReleases).toHaveAttribute("aria-expanded", "false");
+      await expect(browseReleases).toHaveAttribute(
+        "aria-controls",
+        "source-catalog-builds",
+      );
+      await expect(page.locator("#source-catalog-builds")).toHaveAttribute(
+        "hidden",
+        "",
+      );
+      await browseReleases.click();
+      await expect(
+        page.getByRole("button", { name: "Close catalogs" }),
+      ).toHaveAttribute("aria-expanded", "true");
+      const catalogPanel = page.locator("#source-catalog-builds");
+      await expect(catalogPanel).toBeVisible();
+      const catalogStatus = catalogPanel.locator(
+        '[role="status"][aria-live="polite"][aria-atomic="true"]',
+      );
+      await expect(catalogStatus).toHaveCount(1);
       await page.getByRole("button", { name: "stable", exact: true }).click();
+      await expect(catalogStatus).toHaveText(
+        /\/stable: \d+ artifacts? loaded\./,
+      );
       const deployed =
         origin.replace(new URL(origin).host, new URL(target).host) +
         "/integration-lab/package/";
@@ -1368,15 +1430,22 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.locator(".rows").getByText("success", { exact: true }).first(),
       ).toBeVisible();
+      const auditStatus = page.locator(
+        '[role="status"][aria-live="polite"][aria-atomic="true"].sr-only',
+      );
+      await expect(auditStatus).toHaveCount(1);
       await page.getByLabel("Search activity").fill("user created");
       await expect(
         page.getByText("User created", { exact: true }),
       ).toBeVisible();
+      await expect(auditStatus).toHaveText(/\d+ matching audit events?\./);
       await page.getByLabel("Failures only").check();
       await expect(page.getByText("user.create", { exact: true })).toHaveCount(
         0,
       );
+      await expect(auditStatus).toHaveText("No matching audit activity.");
       await page.getByLabel("Failures only").uncheck();
+      await expect(auditStatus).toHaveText(/\d+ matching audit events?\./);
       await page.getByLabel("Search activity").clear();
       await page.getByText("Audit retention settings").click();
       await expect(page.getByLabel("Retention days")).toHaveValue("90");
@@ -1388,7 +1457,7 @@ test("embedded console runs offline, protects setup and persists the environment
         )
         .check();
       await page.getByRole("button", { name: "Save audit retention" }).click();
-      await expect(page.getByRole("status")).toContainText(
+      await expect(page.locator("details").getByRole("status")).toContainText(
         "Retention policy saved",
       );
       await expect(page.getByText("30 days · archive")).toBeVisible();
@@ -1590,6 +1659,14 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await page.getByRole("button", { name: "Check update metadata" }).click();
       await expect(reviewBatch).toBeEnabled();
+      const fleetCheckStatus = page
+        .locator('[role="status"][aria-live="polite"][aria-atomic="true"]')
+        .filter({ hasText: "Checked 1 launcher" });
+      await expect(fleetCheckStatus).toBeVisible();
+      await expect(fleetCheckStatus).toContainText(
+        "Checked 1 launcher · 1 update available · 0 errors",
+      );
+      await expect(fleetCheckStatus.locator(".rows")).toHaveCount(0);
       const targetVersion = page.getByLabel("Target version");
       await expect(
         targetVersion.getByRole("option", { name: "1.2.4" }),

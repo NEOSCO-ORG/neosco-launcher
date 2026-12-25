@@ -3,7 +3,7 @@ import { NetworkList } from "./NetworkList";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { Feedback, JumpTo } from "./shared";
+import { Feedback, JumpTo, StatusRegion } from "./shared";
 
 type Spoke = {
   key: string;
@@ -512,6 +512,22 @@ function BulkUpdates({
             </p>
           )}
           <Feedback error={check.error ?? apply.error} />
+          <StatusRegion>
+            {check.data && (
+              <p>
+                {(() => {
+                  const checked = check.data.length;
+                  const available = check.data.filter(
+                    (row) => !row.result.error && row.result.available,
+                  ).length;
+                  const errors = check.data.filter((row) =>
+                    Boolean(row.result.error),
+                  ).length;
+                  return `Checked ${checked} ${checked === 1 ? "launcher" : "launchers"} · ${available} ${available === 1 ? "update" : "updates"} available · ${errors} ${errors === 1 ? "error" : "errors"}`;
+                })()}
+              </p>
+            )}
+          </StatusRegion>
           {check.data && (
             <div className="rows">
               {check.data.map((row) => (

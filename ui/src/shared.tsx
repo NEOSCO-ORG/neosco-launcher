@@ -130,6 +130,35 @@ export function SkipLink({ targetId = "main-content" }: { targetId?: string }) {
   );
 }
 
+export function StatusRegion({
+  children,
+  visuallyHidden = false,
+  className,
+}: {
+  children?: ReactNode;
+  visuallyHidden?: boolean;
+  className?: string;
+}) {
+  const empty =
+    children === undefined ||
+    children === null ||
+    children === false ||
+    children === "";
+  const classes = [visuallyHidden || empty ? "sr-only" : "", className]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className={classes || undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 // Keep long pages navigable without hiding sections or resetting a form.
 export function JumpTo({ sections }: { sections: Record<string, string> }) {
   return (

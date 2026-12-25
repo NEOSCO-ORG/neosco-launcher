@@ -1,9 +1,9 @@
 import { UsernameField } from "./FormFields";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, StatusRegion } from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
   disabled: boolean;
@@ -326,7 +326,17 @@ function auditTitle(action: string) {
 }
 export function Audit({ session }: { session: Session }) {
   const [text, filter] = useState("");
+  const [debouncedText, setDebouncedText] = useState("");
   const [failed, failures] = useState(false);
+  const [interacted, setInteracted] = useState(false);
+  useEffect(() => {
+    if (text === debouncedText) return;
+    const timer = setTimeout(() => {
+      setDebouncedText(text);
+      setInteracted(true);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [text, debouncedText]);
   const { data, error } = useQuery({
     queryKey: ["audit"],
     queryFn: () => api<Event[]>("audit"),
@@ -336,14 +346,23 @@ export function Audit({ session }: { session: Session }) {
     queryKey: ["audit-retention"],
     queryFn: () => api<AuditPolicy>("audit/retention"),
   });
-  const events = data?.filter(
-    (e) =>
-      (!failed || e.outcome !== "success") &&
-      [e.action, auditTitle(e.action), e.actor, e.target, e.outcome, e.source]
-        .join(" ")
-        .toLowerCase()
-        .includes(text.trim().toLowerCase()),
-  );
+  const matchEvents = (query: string) =>
+    data?.filter(
+      (e) =>
+        (!failed || e.outcome !== "success") &&
+        [e.action, auditTitle(e.action), e.actor, e.target, e.outcome, e.source]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.trim().toLowerCase()),
+    );
+  const events = matchEvents(text);
+  const announcedEvents = matchEvents(debouncedText);
+  const statusSummary =
+    interacted && announcedEvents
+      ? announcedEvents.length === 0
+        ? "No matching audit activity."
+        : `${announcedEvents.length} matching audit ${announcedEvents.length === 1 ? "event" : "events"}.`
+      : "";
   return (
     <>
       <h1>Audit log</h1>
@@ -362,11 +381,16 @@ export function Audit({ session }: { session: Session }) {
           <input
             type="checkbox"
             checked={failed}
-            onChange={(e) => failures(e.target.checked)}
+            onChange={(e) => {
+              failures(e.target.checked);
+              setDebouncedText(text);
+              setInteracted(true);
+            }}
           />
           Failures only
         </label>
       </div>
+      <StatusRegion visuallyHidden>{statusSummary}</StatusRegion>
       <Feedback error={error ?? retention.error} />
       {events?.length === 0 && <p>No matching activity.</p>}
       {events && (

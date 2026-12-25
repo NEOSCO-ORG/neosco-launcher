@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, StatusRegion } from "./shared";
 
 type Result = { app: string; status: string };
 type Action = "start" | "stop" | "restart" | "reload";
@@ -112,9 +112,15 @@ export function EnvironmentControls({
           </button>
         </form>
       </dialog>
-      {change.data?.length === 0 && action === "reload" && (
-        <p role="status">No pending changes on running applications.</p>
-      )}
+      <StatusRegion>
+        {change.data && (
+          <p>
+            {change.data.length === 0 && action === "reload"
+              ? "No pending changes on running applications."
+              : `${action.charAt(0).toUpperCase() + action.slice(1)} finished for ${change.data.length} ${change.data.length === 1 ? "application" : "applications"}.`}
+          </p>
+        )}
+      </StatusRegion>
       {change.data && (
         <ul aria-label="Application results">
           {change.data.map((r) => (
