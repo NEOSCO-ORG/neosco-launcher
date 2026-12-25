@@ -3,6 +3,7 @@ package hosting
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"html"
@@ -287,6 +288,8 @@ func (h *Host) ready(c state.Config) error {
 	return file.Close()
 }
 
+const maxHealthProbeWorkers = 8
+
 func (h *Host) Healthy(a state.Application) bool {
 	if a.Stopping {
 		return false
@@ -303,6 +306,149 @@ func (h *Host) Healthy(a state.Application) bool {
 		}
 	}
 	return a.Active != nil && h.Address != "" && h.ready(*a.Active) == nil
+}
+
+// HealthyBatch evaluates health for all supplied applications using bounded
+// concurrency, deduplicating probes for shared APIApp providers and respecting
+// context cancellation without mutating supervision failure counters.
+func (h *Host) HealthyBatch(ctx context.Context, apps []state.Application) map[string]bool {
+	results := make(map[string]bool, len(apps))
+	if len(apps) == 0 {
+		return results
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if h.Address == "" {
+		for _, a := range apps {
+			results[a.Prefix()] = false
+		}
+		return results
+	}
+
+	type probeKey struct {
+		prefix  string
+		process state.Process
+		probe   string
+		health  string
+	}
+	type probeTarget struct {
+		key probeKey
+		app state.Application
+	}
+	type appEval struct {
+		prefix    string
+		app       state.Application
+		needsKey  probeKey
+		checkFile bool
+	}
+
+	var providers map[string]state.Application
+	for _, a := range apps {
+		if !a.Stopping && a.Active != nil && a.Active.Kind != "process" && a.Active.APIApp != "" {
+			if providers == nil {
+				providers = make(map[string]state.Application)
+			}
+			providers["/"+a.Environment+"/"+a.Active.APIApp+"/"] = state.Application{}
+		}
+	}
+	if len(providers) > 0 {
+		h.routesMu.RLock()
+		for pk := range providers {
+			providers[pk] = h.routes[pk]
+		}
+		h.routesMu.RUnlock()
+	}
+
+	var evals []appEval
+	seenTargets := make(map[probeKey]struct{})
+	var targets []probeTarget
+	addTarget := func(t state.Application) probeKey {
+		k := probeKey{
+			prefix:  t.Prefix(),
+			process: t.Process,
+			probe:   t.Active.Probe,
+			health:  t.Active.Health,
+		}
+		if _, ok := seenTargets[k]; !ok {
+			seenTargets[k] = struct{}{}
+			targets = append(targets, probeTarget{key: k, app: t})
+		}
+		return k
+	}
+
+	for _, a := range apps {
+		prefix := a.Prefix()
+		if a.Stopping || a.Active == nil {
+			results[prefix] = false
+			continue
+		}
+		if a.Active.Kind == "process" {
+			evals = append(evals, appEval{
+				prefix:   prefix,
+				app:      a,
+				needsKey: addTarget(a),
+			})
+			continue
+		}
+		if a.Active.APIApp != "" {
+			provider := providers["/"+a.Environment+"/"+a.Active.APIApp+"/"]
+			if provider.Stopping || !compatibleAPI(provider.Active, a.Active.APIVersion) {
+				results[prefix] = false
+				continue
+			}
+			evals = append(evals, appEval{
+				prefix:    prefix,
+				app:       a,
+				needsKey:  addTarget(provider),
+				checkFile: true,
+			})
+			continue
+		}
+		results[prefix] = h.ready(*a.Active) == nil
+	}
+
+	if len(targets) > 0 {
+		probed := make(map[probeKey]bool, len(targets))
+		if len(targets) == 1 {
+			probed[targets[0].key] = availableCtx(ctx, targets[0].app)
+		} else {
+			workers := min(maxHealthProbeWorkers, len(targets))
+			jobs := make(chan int, len(targets))
+			for i := range targets {
+				jobs <- i
+			}
+			close(jobs)
+
+			outcomes := make([]bool, len(targets))
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						if ctx.Err() != nil {
+							return
+						}
+						outcomes[i] = availableCtx(ctx, targets[i].app)
+					}
+				}()
+			}
+			wg.Wait()
+			for i, t := range targets {
+				probed[t.key] = outcomes[i]
+			}
+		}
+		for _, ev := range evals {
+			ok := probed[ev.needsKey]
+			if ok && ev.checkFile {
+				ok = h.ready(*ev.app.Active) == nil
+			}
+			results[ev.prefix] = ok
+		}
+	}
+
+	return results
 }
 
 // Avoid serving the state directory or an ancestor containing it.

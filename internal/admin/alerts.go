@@ -120,6 +120,7 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 	bans, bursts := s.host.Traffic.SecuritySignals(now)
 	apps, err := s.db.Applications("")
 	if err == nil {
+		var probeApps []state.Application
 		for _, app := range apps {
 			if ctx.Err() != nil {
 				return
@@ -138,13 +139,25 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 			if s.host.Paused(app.Environment) || app.Stopping || app.Maintenance || scheduled || app.Active == nil {
 				continue
 			}
-			span := s.observe("application.health", app.Environment, app.Key)
-			unhealthy := !s.host.Healthy(app)
-			span.End(0, unhealthy)
-			if unhealthy && s.host.Observed(app, false) == "checking" {
-				continue
+			probeApps = append(probeApps, app)
+		}
+		if len(probeApps) > 0 && ctx.Err() == nil {
+			health := s.host.HealthyBatch(ctx, probeApps)
+			if ctx.Err() != nil {
+				return
 			}
-			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, unhealthy, now)
+			for _, app := range probeApps {
+				if ctx.Err() != nil {
+					return
+				}
+				span := s.observe("application.health", app.Environment, app.Key)
+				unhealthy := !health[app.Prefix()]
+				span.End(0, unhealthy)
+				if unhealthy && s.host.Observed(app, false) == "checking" {
+					continue
+				}
+				s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, unhealthy, now)
+			}
 		}
 	}
 	s.db.Remind(now)

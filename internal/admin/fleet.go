@@ -373,7 +373,7 @@ func (s *Server) fleetOverview(w http.ResponseWriter, r *http.Request, v session
 	respond(w, 200, results)
 }
 
-func (s *Server) nodeStatusData() (fleet.NodeStatus, error) {
+func (s *Server) nodeStatusData(ctx context.Context) (fleet.NodeStatus, error) {
 	envs, err := s.db.Environments()
 	if err != nil {
 		return fleet.NodeStatus{}, err
@@ -395,6 +395,7 @@ func (s *Server) nodeStatusData() (fleet.NodeStatus, error) {
 			status.PausedEnvironments++
 		}
 	}
+	var active []state.Application
 	for _, a := range apps {
 		if a.Maintenance {
 			status.Maintenance++
@@ -402,10 +403,20 @@ func (s *Server) nodeStatusData() (fleet.NodeStatus, error) {
 		if a.Active == nil || a.Stopping {
 			continue
 		}
-		if s.host == nil || s.host.Healthy(a) {
+		if s.host == nil {
 			status.Running++
 		} else {
-			status.Unhealthy++
+			active = append(active, a)
+		}
+	}
+	if len(active) > 0 {
+		health := s.host.HealthyBatch(ctx, active)
+		for _, a := range active {
+			if health[a.Prefix()] {
+				status.Running++
+			} else {
+				status.Unhealthy++
+			}
 		}
 	}
 	if incidents, err := s.db.Incidents(state.Identity{Global: true}); err == nil {
@@ -430,7 +441,7 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
-	status, err := s.nodeStatusData()
+	status, err := s.nodeStatusData(r.Context())
 	if err != nil {
 		fail(w, 500, "state", "Cannot read node status.")
 		return

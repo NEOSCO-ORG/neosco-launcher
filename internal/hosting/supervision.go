@@ -59,6 +59,7 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
+	var eligible []state.Application
 	for _, a := range apps {
 		if ctx.Err() != nil {
 			return
@@ -76,8 +77,22 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 			}
 			continue
 		}
-		// Probe outside the lifecycle lock. Re-read under lock before acting.
-		healthy := available(a)
+		eligible = append(eligible, a)
+	}
+	if len(eligible) == 0 {
+		return
+	}
+	// Probe outside the lifecycle lock. Re-read under lock before acting.
+	health := h.HealthyBatch(ctx, eligible)
+	if ctx.Err() != nil {
+		return
+	}
+	for _, a := range eligible {
+		if ctx.Err() != nil {
+			return
+		}
+		p := a.Supervision
+		healthy := health[a.Prefix()]
 		h.liveness.observeAvailable(a.Process, healthy)
 		count := h.recordProbe(a, healthy)
 		if !p.Crash && !p.Unhealthy && p.MemoryMiB == 0 {
