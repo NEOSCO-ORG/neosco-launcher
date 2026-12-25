@@ -419,3 +419,47 @@ test("offline user engines do not claim a running owner or suggest installing a 
   ).toBeVisible();
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
 });
+
+test("inline code uses explicit high-contrast foreground color and pre code inherits dark block styling", async ({
+  page,
+}) => {
+  await desktop(page, () => ({
+    ...ready,
+    setupRequired: true,
+    setupCode: "TEST-SETUP-CODE",
+    logTail: "engine log line",
+  }));
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const noteCode = page.locator(".note > code").first();
+  await expect(noteCode).toBeVisible();
+  await expect(noteCode).toHaveCSS("color", "rgb(20, 32, 57)");
+  await expect(noteCode).toHaveCSS("background-color", "rgb(238, 243, 251)");
+
+  await page.goto("https://desktop.test/index.html");
+  const tokenCode = page.locator("code.token");
+  await expect(tokenCode).toBeVisible();
+  await expect(tokenCode).toHaveCSS("color", "rgb(20, 32, 57)");
+  await expect(tokenCode).toHaveCSS("background-color", "rgb(238, 243, 251)");
+
+  const preCodeStyle = await page.evaluate(() => {
+    const pre = document.querySelector("pre");
+    if (!pre) throw new Error("missing pre element");
+    const code = document.createElement("code");
+    code.textContent = "nested log output";
+    pre.append(code);
+    const style = getComputedStyle(code);
+    return {
+      color: style.color,
+      backgroundColor: style.backgroundColor,
+      borderTopWidth: style.borderTopWidth,
+      paddingTop: style.paddingTop,
+    };
+  });
+  expect(preCodeStyle).toEqual({
+    color: "rgb(237, 243, 255)",
+    backgroundColor: "rgba(0, 0, 0, 0)",
+    borderTopWidth: "0px",
+    paddingTop: "0px",
+  });
+});
