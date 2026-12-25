@@ -54,8 +54,16 @@ func (s *Server) configureUser(w http.ResponseWriter, r *http.Request, v session
 		fail(w, 400, "user", "Choose a different account with a valid name and a password of at least 12 characters.")
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	var credentials *state.Account
+	if req.Password != "" {
+		salt := make([]byte, 16)
+		rand.Read(salt)
+		hash, hashErr := s.hashPassword(r.Context(), req.Password, salt)
+		if hashErr != nil {
+			return
+		}
+		credentials = &state.Account{Username: req.Username, Salt: salt, Hash: hash}
+	}
 	// Another administrator may have revoked this session while we waited.
 	if !v.relay {
 		_, actor, lookupErr := s.db.Lookup(v.user)
@@ -63,12 +71,6 @@ func (s *Server) configureUser(w http.ResponseWriter, r *http.Request, v session
 			denied(w)
 			return
 		}
-	}
-	var credentials *state.Account
-	if req.Password != "" {
-		salt := make([]byte, 16)
-		rand.Read(salt)
-		credentials = &state.Account{Username: req.Username, Salt: salt, Hash: passwordHash(req.Password, salt)}
 	}
 	err := s.db.ConfigureUser(v.user, req.Identity, credentials, req.Create)
 	switch {

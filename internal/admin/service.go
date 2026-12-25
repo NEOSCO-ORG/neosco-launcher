@@ -86,9 +86,9 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, v session) {
 }
 
 func (s *Server) localStopAll(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
+	s.stateMu.Lock()
 	token := s.localToken
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	if !same(r.Header.Get("X-Neosco-Local-Token"), token) {
 		fail(w, 401, "credential", "Use the local launcher credential.")
 		return

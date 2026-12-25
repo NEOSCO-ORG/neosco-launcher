@@ -9,9 +9,9 @@ import (
 )
 
 func (s *Server) localCredentialValid(r *http.Request) bool {
-	s.mu.Lock()
+	s.stateMu.Lock()
 	token := s.localToken
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	return token != "" && same(r.Header.Get("X-Neosco-Local-Token"), token)
 }
 

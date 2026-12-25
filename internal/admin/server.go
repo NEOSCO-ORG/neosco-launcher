@@ -75,7 +75,11 @@ type Server struct {
 	version               string
 	cookie                string
 	routes                *http.ServeMux
-	mu                    sync.Mutex
+	sessionsMu            sync.RWMutex
+	attemptsMu            sync.Mutex
+	stateMu               sync.Mutex
+	hashSem               chan struct{}
+	hashFn                func(password string, salt []byte) []byte
 	setupCode             string
 	localToken            string
 	sessions              map[string]session
@@ -99,6 +103,7 @@ func New(db *state.Store, addr, version, code string, onClaim func(), ui fs.FS) 
 		cookie:   "neosco_" + strings.ReplaceAll(addr, ":", "_"),
 		sessions: make(map[string]session), links: make(map[string]loginLink),
 		attempts: make(map[string]*attempts),
+		hashSem:  make(chan struct{}, 1),
 		routes:   http.NewServeMux(),
 		shutdown: make(chan struct{}),
 	}
@@ -303,16 +308,27 @@ func (s *Server) current(r *http.Request) session {
 	if err != nil {
 		return session{}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v := s.sessions[c.Value]
+	s.sessionsMu.RLock()
+	v, ok := s.sessions[c.Value]
+	s.sessionsMu.RUnlock()
+	if !ok {
+		return session{}
+	}
 	if !time.Now().Before(v.until) {
-		delete(s.sessions, c.Value)
+		s.sessionsMu.Lock()
+		if cur, exists := s.sessions[c.Value]; exists && !time.Now().Before(cur.until) {
+			delete(s.sessions, c.Value)
+		}
+		s.sessionsMu.Unlock()
 		return session{}
 	}
 	_, identity, err := s.db.Lookup(v.user)
 	if err != nil || identity.Disabled || identity.Revision != v.identity.Revision {
-		delete(s.sessions, c.Value)
+		s.sessionsMu.Lock()
+		if cur, exists := s.sessions[c.Value]; exists && cur.identity.Revision == v.identity.Revision {
+			delete(s.sessions, c.Value)
+		}
+		s.sessionsMu.Unlock()
 		return session{}
 	}
 	v.identity = identity
@@ -338,9 +354,9 @@ func same(a, b string) bool { return b != "" && subtle.ConstantTimeCompare([]byt
 
 func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	v := s.current(r)
-	s.mu.Lock()
+	s.stateMu.Lock()
 	setup := s.setupCode != ""
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 	respond(w, 200, map[string]any{"totp": v.identity.TOTP, "global": v.identity.Global, "roles": v.identity.Roles, "setupRequired": setup, "username": v.user, "csrf": v.csrf, "version": s.version})
 }
 
@@ -350,14 +366,29 @@ func passwordHash(password string, salt []byte) []byte {
 	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
 }
 
+func (s *Server) hashPassword(ctx context.Context, password string, salt []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.hashSem != nil {
+		select {
+		case s.hashSem <- struct{}{}:
+			defer func() { <-s.hashSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if s.hashFn != nil {
+		return s.hashFn(password, salt), nil
+	}
+	return passwordHash(password, salt), nil
+}
+
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Username, Password, SetupCode, Code string }
 	if !decode(w, r, &req) {
 		return
 	}
-	// Serialize password derivation to bound memory and make setup single-use.
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now()
 	var account state.Account
 	var identity state.Identity
@@ -372,16 +403,24 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		// A shared bucket for unknown usernames bounds the map.
 		bucket = account.Username
 	}
-	if s.attempts[bucket] == nil {
-		s.attempts[bucket] = new(attempts)
-	}
+	s.attemptsMu.Lock()
 	limiter := s.attempts[bucket]
-	if limiter.blocked(w, now) {
+	if limiter == nil {
+		limiter = new(attempts)
+		s.attempts[bucket] = limiter
+	}
+	blockedCopy := *limiter
+	blocked := now.Before(blockedCopy.blockedUntil)
+	s.attemptsMu.Unlock()
+	if blocked {
+		blockedCopy.blocked(w, now)
 		return
 	}
 	reject := func() {
 		s.db.RecordOutcome("anonymous", "login.rejected", "launcher", state.OutcomeFailure)
+		s.attemptsMu.Lock()
 		limiter.reject(now)
+		s.attemptsMu.Unlock()
 		if r.URL.Path == api+"setup" {
 			fail(w, 401, "setup_code", "The setup code could not be verified. Copy the current code from the launcher setup screen or run neosco-launcher setup-code.")
 			return
@@ -389,11 +428,14 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "credentials", "Check your credentials and try again.")
 	}
 	if r.URL.Path == api+"setup" {
-		if s.setupCode == "" {
+		s.stateMu.Lock()
+		setupCode := s.setupCode
+		s.stateMu.Unlock()
+		if setupCode == "" {
 			fail(w, 409, "configured", "Setup has already been completed.")
 			return
 		}
-		if !same(req.SetupCode, s.setupCode) {
+		if !same(req.SetupCode, setupCode) {
 			reject()
 			return
 		}
@@ -403,16 +445,40 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		}
 		salt := make([]byte, 16)
 		rand.Read(salt)
-		if err := s.db.Claim(state.Account{Username: req.Username, Salt: salt, Hash: passwordHash(req.Password, salt)}); err != nil {
+		hash, hashErr := s.hashPassword(r.Context(), req.Password, salt)
+		if hashErr != nil {
+			return
+		}
+		s.stateMu.Lock()
+		stillOpen := s.setupCode != ""
+		s.stateMu.Unlock()
+		if !stillOpen {
+			fail(w, 409, "configured", "Setup has already been completed.")
+			return
+		}
+		if err := s.db.Claim(state.Account{Username: req.Username, Salt: salt, Hash: hash}); err != nil {
+			if admin, adminErr := s.db.Admin(); (adminErr == nil && admin != nil) || strings.Contains(err.Error(), "setup already completed") {
+				s.stateMu.Lock()
+				s.setupCode = ""
+				s.stateMu.Unlock()
+				fail(w, 409, "configured", "Setup has already been completed.")
+				return
+			}
 			fail(w, 500, "setup", "Unable to save the account.")
 			return
 		}
+		s.stateMu.Lock()
 		s.setupCode = ""
+		s.stateMu.Unlock()
 		if onClaim := s.onClaim; onClaim != nil {
 			defer onClaim()
 		}
 	} else {
-		if subtle.ConstantTimeCompare(account.Hash, passwordHash(req.Password, account.Salt)) != 1 || identity.Disabled || err != nil {
+		derived, hashErr := s.hashPassword(r.Context(), req.Password, account.Salt)
+		if hashErr != nil {
+			return
+		}
+		if subtle.ConstantTimeCompare(account.Hash, derived) != 1 || identity.Disabled || err != nil {
 			reject()
 			return
 		}
@@ -426,23 +492,28 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "state", "Unable to open session.")
 		return
 	}
+	s.attemptsMu.Lock()
 	limiter.failures = 0
-	for id, v := range s.sessions {
+	s.attemptsMu.Unlock()
+	id := rand.Text()
+	csrf := rand.Text()
+	s.sessionsMu.Lock()
+	for sid, v := range s.sessions {
 		if !now.Before(v.until) {
-			delete(s.sessions, id)
+			delete(s.sessions, sid)
 		}
 	}
 	if len(s.sessions) >= 64 {
 		var oldest string
-		for id, v := range s.sessions {
+		for sid, v := range s.sessions {
 			if oldest == "" || v.until.Before(s.sessions[oldest].until) {
-				oldest = id
+				oldest = sid
 			}
 		}
 		delete(s.sessions, oldest)
 	}
-	id := rand.Text()
-	s.sessions[id] = session{identity: identity, user: req.Username, csrf: rand.Text(), until: now.Add(lifetime)}
+	s.sessions[id] = session{identity: identity, user: req.Username, csrf: csrf, until: now.Add(lifetime)}
+	s.sessionsMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: s.cookie, Value: id, Path: api, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -453,9 +524,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	if c, err := r.Cookie(s.cookie); err == nil && c != nil {
-		s.mu.Lock()
+		s.sessionsMu.Lock()
 		delete(s.sessions, c.Value)
-		s.mu.Unlock()
+		s.sessionsMu.Unlock()
 	}
 	s.db.Record(v.user, "logout", "launcher")
 	http.SetCookie(w, &http.Cookie{Name: s.cookie, Path: api, MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
