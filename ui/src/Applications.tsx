@@ -15,7 +15,7 @@ import {
   type Approval,
 } from "./Deployment";
 import { Sources } from "./Sources";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
@@ -235,6 +235,7 @@ function SiteDirectory({
   error?: string;
   clear: () => void;
 }) {
+  const errorId = useId();
   const local = !useLauncherRoute().launcher && desktop;
   const [path, setPath] = useState(initial ?? "");
   const [touched, touch] = useState(false);
@@ -242,6 +243,7 @@ function SiteDirectory({
   const pickTimer = useRef<number | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
   const invalid = !/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(path);
+  const showError = Boolean(error || (invalid && touched));
   useEffect(() => {
     return () => {
       if (pickTimer.current !== undefined)
@@ -284,11 +286,14 @@ function SiteDirectory({
           name="path"
           ref={input}
           value={path}
-          aria-invalid={!!error || (touched && invalid)}
+          aria-invalid={showError || undefined}
+          aria-describedby={showError ? errorId : undefined}
           onInvalid={(e) => {
             e.preventDefault();
             touch(true);
-            e.currentTarget.focus();
+            const field = e.currentTarget;
+            if (!field.form || field.form.querySelector(":invalid") === field)
+              field.focus();
           }}
           onChange={(e) => {
             setPath(e.target.value);
@@ -316,8 +321,8 @@ function SiteDirectory({
           Choose folder…
         </button>
       )}
-      {error || (invalid && touched) ? (
-        <p role="alert" className="error">
+      {showError ? (
+        <p id={errorId} role="alert" className="error">
           {error ||
             "Use the full folder path on the launcher host, such as /srv/site or C:\\Sites\\Public."}
         </p>

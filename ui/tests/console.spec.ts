@@ -680,7 +680,34 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Applications", exact: true })
         .click();
       await page.getByRole("button", { name: "New application" }).click();
+      const appDialog = page.locator("dialog[open]");
+      const appKeyInput = appDialog.getByLabel("Application key");
+      const appKeyAlert = appDialog.locator("input[name=key] + .field-tip");
+      await expect(appKeyAlert).toHaveAttribute("role", "alert");
+      await expect(appKeyAlert).toHaveText("");
+      await expect(appKeyInput).not.toHaveAttribute("aria-invalid");
+      await expect(appKeyInput).not.toHaveAttribute("aria-describedby");
+      await appDialog
+        .getByRole("button", { name: "Create application" })
+        .click();
+      await expect(appKeyInput).toBeFocused();
+      await expect(appKeyInput).toHaveAttribute("aria-invalid", "true");
+      const appKeyTipId = await appKeyAlert.getAttribute("id");
+      expect(appKeyTipId).toBeTruthy();
+      await expect(appKeyInput).toHaveAttribute(
+        "aria-describedby",
+        appKeyTipId!,
+      );
+      await expect(appKeyAlert).toBeVisible();
+      await expect(appKeyAlert).toContainText(/Start with a lowercase letter/);
+      await appDialog.locator("form").evaluate((el) => {
+        (el as HTMLFormElement).reset();
+      });
+      await expect(appKeyInput).not.toHaveAttribute("aria-invalid");
+      await expect(appKeyInput).not.toHaveAttribute("aria-describedby");
+      await expect(appKeyAlert).toHaveText("");
       await page.getByLabel("Application key").fill("Bad Name");
+      await expect(appKeyInput).toHaveAttribute("aria-invalid", "true");
       await expect(
         page
           .getByText(/Start with a lowercase letter/)
@@ -692,9 +719,24 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toHaveCount(1);
       await page.getByLabel("Public API URL").fill("");
       await page.getByLabel("Application key").fill("site");
+      await expect(appKeyInput).not.toHaveAttribute("aria-invalid");
+      await expect(appKeyInput).not.toHaveAttribute("aria-describedby");
+      await expect(appKeyAlert).toHaveText("");
       await page.getByLabel("Site directory").fill("relative");
+      const siteDirInput = appDialog.getByLabel("Site directory");
+      const siteDirError = appDialog.locator("p.error[role=alert]");
+      await expect(siteDirError).toBeVisible();
       await expect(page.getByText(/Use the full folder path/)).toBeVisible();
+      const siteDirErrorId = await siteDirError.getAttribute("id");
+      expect(siteDirErrorId).toBeTruthy();
+      await expect(siteDirInput).toHaveAttribute("aria-invalid", "true");
+      await expect(siteDirInput).toHaveAttribute(
+        "aria-describedby",
+        siteDirErrorId!,
+      );
       await page.getByLabel("Site directory").fill(site);
+      await expect(siteDirInput).not.toHaveAttribute("aria-invalid");
+      await expect(siteDirInput).not.toHaveAttribute("aria-describedby");
       await page.getByRole("button", { name: "Create application" }).click();
       await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
       await expect(page.getByText(/Version retention/)).toHaveCount(0);
@@ -708,6 +750,15 @@ test("embedded console runs offline, protects setup and persists the environment
         "local fixture",
       );
       await page.getByRole("button", { name: "Schedule downtime" }).click();
+      const scheduleDialog = page.getByRole("dialog", {
+        name: "Schedule downtime",
+      });
+      await expect(
+        scheduleDialog.getByRole("group", { name: "When to start" }),
+      ).toBeVisible();
+      await expect(
+        scheduleDialog.getByRole("group", { name: "Applications affected" }),
+      ).toBeVisible();
       const schedule = page.getByRole("button", { name: "Schedule window" });
       await page.getByLabel("Entire environment").uncheck();
       await expect(schedule).toBeDisabled();
@@ -1275,14 +1326,43 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();
       const form = page.getByRole("dialog");
+      const envRolesGroup = form.getByRole("group", {
+        name: "Environment roles",
+      });
+      await expect(envRolesGroup).toBeVisible();
+      const rolesHintId = await envRolesGroup.getAttribute("aria-describedby");
+      expect(rolesHintId).toBeTruthy();
+      await expect(form.locator(`[id="${rolesHintId}"]`)).toContainText(
+        "Viewers can check status",
+      );
       await form.getByLabel("Username").fill("reader");
       await form.getByLabel("Password").fill(password);
       await form.getByLabel("Integration Lab").selectOption("viewer");
-      await form.getByLabel("Global administrator").check();
-      await form.getByLabel("Global administrator").uncheck();
+      const globalCheckbox = form.getByLabel("Global administrator");
+      await globalCheckbox.check();
+      const globalHintId =
+        await globalCheckbox.getAttribute("aria-describedby");
+      expect(globalHintId).toBeTruthy();
+      await expect(form.locator(`[id="${globalHintId}"]`)).toContainText(
+        "Full control of this launcher and all environments.",
+      );
+      await globalCheckbox.uncheck();
       await expect(form.getByLabel("Integration Lab")).toHaveValue("viewer");
       await form.getByRole("button", { name: "Create user" }).click();
       await expect(page.getByText("integration-lab · viewer")).toBeVisible();
+      await page
+        .locator(".rows > div", { hasText: "reader" })
+        .getByRole("button", { name: "Manage" })
+        .click();
+      const manageDialog = page.getByRole("dialog", { name: "Manage user" });
+      const disableCheckbox = manageDialog.getByLabel("Disable this account");
+      const disableHintId =
+        await disableCheckbox.getAttribute("aria-describedby");
+      expect(disableHintId).toBeTruthy();
+      await expect(
+        manageDialog.locator(`[id="${disableHintId}"]`),
+      ).toContainText("Saving signs this user out of all sessions.");
+      await manageDialog.getByRole("button", { name: "Close" }).click();
       await page.getByRole("button", { name: "Audit log" }).click();
       await expect(page.getByText("user.create")).toBeVisible();
       await expect(

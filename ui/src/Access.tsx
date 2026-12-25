@@ -1,5 +1,5 @@
 import { UsernameField } from "./FormFields";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
@@ -13,6 +13,9 @@ type Props = { session: Session; environments: Environment[] };
 function UserEditor({ session, environments, user }: Props & { user?: User }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [global, setGlobal] = useState(false);
+  const globalHintId = useId();
+  const rolesHintId = useId();
+  const disableHintId = useId();
   const save = useMutation({
     mutationFn: (data: FormData) => {
       const roles: Record<string, string> = {};
@@ -107,23 +110,29 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
             <input
               type="checkbox"
               checked={global}
+              aria-describedby={global ? globalHintId : undefined}
               onChange={(e) => setGlobal(e.target.checked)}
             />
             Global administrator
           </label>
           {!global && (
-            <p className="hint">
+            <p className="hint" id={rolesHintId}>
               Viewers can check status. Operators can also start and stop
               applications. Admins can change environment settings and access
               rules.
             </p>
           )}
           {global && (
-            <p className="hint">
+            <p className="hint" id={globalHintId}>
               Full control of this launcher and all environments.
             </p>
           )}
-          <div className="role-list" hidden={global}>
+          <fieldset
+            className="role-list"
+            hidden={global}
+            aria-describedby={!global ? rolesHintId : undefined}
+          >
+            <legend>Environment roles</legend>
             {environments.map((e) => (
               <label key={e.key}>
                 {e.name}
@@ -138,7 +147,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
                 </select>
               </label>
             ))}
-          </div>
+          </fieldset>
           {user && (
             <>
               <label className="toggle">
@@ -146,10 +155,11 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
                   type="checkbox"
                   name="disabled"
                   defaultChecked={user.disabled}
+                  aria-describedby={disableHintId}
                 />
                 Disable this account
               </label>
-              <p className="hint">
+              <p className="hint" id={disableHintId}>
                 Saving signs this user out of all sessions.
               </p>
             </>

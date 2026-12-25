@@ -1,10 +1,48 @@
-import type { ComponentProps } from "react";
-import { useAccessibleDescription } from "./shared";
+import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
 
 type InputProps = ComponentProps<"input">;
 
-function GuidedInput({ title, ...props }: InputProps & { title: string }) {
-  const { controlProps, descriptionProps } = useAccessibleDescription();
+function GuidedInput({
+  title,
+  ref,
+  "aria-describedby": callerDescribedBy,
+  onInvalid,
+  onChange,
+  onBlur,
+  ...props
+}: InputProps & { title: string }) {
+  const id = useId();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [invalid, setInvalid] = useState(false);
+
+  useEffect(() => {
+    const form = inputRef.current?.form;
+    if (!form) return;
+    const handleReset = () => setInvalid(false);
+    form.addEventListener("reset", handleReset);
+    return () => form.removeEventListener("reset", handleReset);
+  }, []);
+
+  useEffect(() => {
+    const field = inputRef.current;
+    if (!field) return;
+    if (field.validity.valid) {
+      setInvalid(false);
+    } else if (field.value !== "") {
+      setInvalid(true);
+    }
+  }, [props.value, props.pattern]);
+
+  const describedBy =
+    [callerDescribedBy, invalid ? id : undefined].filter(Boolean).join(" ") ||
+    undefined;
+
+  const assignRef = (node: HTMLInputElement | null) => {
+    inputRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  };
+
   return (
     <>
       <input
@@ -13,16 +51,31 @@ function GuidedInput({ title, ...props }: InputProps & { title: string }) {
         autoCapitalize="off"
         autoCorrect="off"
         {...props}
-        {...controlProps}
+        ref={assignRef}
+        aria-invalid={invalid ? "true" : undefined}
+        aria-describedby={describedBy}
         onInvalid={(event) => {
           event.preventDefault();
+          setInvalid(true);
           const field = event.currentTarget;
           if (!field.form || field.form.querySelector(":invalid") === field)
             field.focus();
+          onInvalid?.(event);
+        }}
+        onChange={(event) => {
+          const field = event.currentTarget;
+          if (field.validity.valid) setInvalid(false);
+          else if (field.value !== "" || invalid) setInvalid(true);
+          onChange?.(event);
+        }}
+        onBlur={(event) => {
+          const field = event.currentTarget;
+          if (field.value !== "" || invalid) setInvalid(!field.validity.valid);
+          onBlur?.(event);
         }}
       />
-      <small className="field-tip" {...descriptionProps}>
-        {title}
+      <small className="field-tip" id={id} role="alert">
+        {invalid ? title : null}
       </small>
     </>
   );

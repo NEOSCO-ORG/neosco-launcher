@@ -163,24 +163,27 @@ export function Maintenance({
             </button>
           </div>
           <p>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
-          <label className="toggle">
-            <input
-              type="radio"
-              name="when"
-              checked={!immediate}
-              onChange={() => setImmediate(false)}
-            />
-            Schedule for later
-          </label>
-          <label className="toggle">
-            <input
-              type="radio"
-              name="when"
-              checked={immediate}
-              onChange={() => setImmediate(true)}
-            />
-            Start now
-          </label>
+          <fieldset className="field-group">
+            <legend>When to start</legend>
+            <label className="toggle">
+              <input
+                type="radio"
+                name="when"
+                checked={!immediate}
+                onChange={() => setImmediate(false)}
+              />
+              Schedule for later
+            </label>
+            <label className="toggle">
+              <input
+                type="radio"
+                name="when"
+                checked={immediate}
+                onChange={() => setImmediate(true)}
+              />
+              Start now
+            </label>
+          </fieldset>
           {!immediate && (
             <label>
               Window starts
@@ -214,35 +217,37 @@ export function Maintenance({
               will stop serving requests during this window.
             </p>
           ) : (
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={all}
-                onChange={(e) => choose(e.target.checked)}
-              />
-              Entire environment
-            </label>
-          )}
-          {!all &&
-            !onlyApp &&
-            apps.map((a) => (
-              <label className="toggle" key={a.key}>
+            <fieldset className="field-group">
+              <legend>Applications affected</legend>
+              <label className="toggle">
                 <input
                   type="checkbox"
-                  name="apps"
-                  value={a.key}
-                  checked={scope.includes(a.key)}
-                  onChange={(e) =>
-                    setSelected(
-                      e.target.checked
-                        ? [...scope, a.key]
-                        : scope.filter((v) => v !== a.key),
-                    )
-                  }
+                  checked={all}
+                  onChange={(e) => choose(e.target.checked)}
                 />
-                {a.key}
+                Entire environment
               </label>
-            ))}
+              {!all &&
+                apps.map((a) => (
+                  <label className="toggle" key={a.key}>
+                    <input
+                      type="checkbox"
+                      name="apps"
+                      value={a.key}
+                      checked={scope.includes(a.key)}
+                      onChange={(e) =>
+                        setSelected(
+                          e.target.checked
+                            ? [...scope, a.key]
+                            : scope.filter((v) => v !== a.key),
+                        )
+                      }
+                    />
+                    {a.key}
+                  </label>
+                ))}
+            </fieldset>
+          )}
           <p>
             Traffic reopens after the window ends and the application passes its
             readiness check. Independent holds remain in effect.
