@@ -392,7 +392,12 @@ impl Controller {
                 }
             }
             let previous_process_alive = inner.process.is_some();
-            (paths, inner.host.clone(), previous_owned, previous_process_alive)
+            (
+                paths,
+                inner.host.clone(),
+                previous_owned,
+                previous_process_alive,
+            )
         };
         let mut guard = BusyGuard::new(self);
         let outcome = prepare_engine(&mut host, &paths);
@@ -714,7 +719,8 @@ impl Controller {
             (paths, expected, discovery, host)
         };
         let mut guard = BusyGuard::new(self);
-        let result = install_service_with_recovery(&mut host, &paths, discovery.as_ref(), &expected);
+        let result =
+            install_service_with_recovery(&mut host, &paths, discovery.as_ref(), &expected);
         let mut inner = self
             .inner
             .lock()
@@ -877,7 +883,11 @@ impl Controller {
         // use distinct blob URLs and can finish in any order.
         let pending = &mut inner.pending_downloads;
         let index = event_path
-            .and_then(|path| pending.iter().position(|item| paths_equal(&item.path, path)))
+            .and_then(|path| {
+                pending
+                    .iter()
+                    .position(|item| paths_equal(&item.path, path))
+            })
             .or_else(|| pending.iter().position(|item| item.url == url))?;
         let item = pending.remove(index);
         let mut record = DownloadRecord {
@@ -1251,11 +1261,10 @@ async fn desktop_show_setup(
     controller: State<'_, Shared>,
 ) -> Result<(), String> {
     let shared = Arc::clone(controller.inner());
-    let setup_required = tauri::async_runtime::spawn_blocking(move || {
-        shared.state_view().engine.setup_required
-    })
-    .await
-    .map_err(|err| format!("Desktop state failed: {err}"))?;
+    let setup_required =
+        tauri::async_runtime::spawn_blocking(move || shared.state_view().engine.setup_required)
+            .await
+            .map_err(|err| format!("Desktop state failed: {err}"))?;
     if window.label() != "status" || !setup_required {
         return Err("Setup is no longer required.".into());
     }
@@ -1287,10 +1296,7 @@ async fn desktop_open_browser(controller: State<'_, Shared>) -> Result<(), Strin
 }
 
 #[tauri::command]
-async fn desktop_open_console(
-    app: AppHandle,
-    controller: State<'_, Shared>,
-) -> Result<(), String> {
+async fn desktop_open_console(app: AppHandle, controller: State<'_, Shared>) -> Result<(), String> {
     let shared = Arc::clone(controller.inner());
     let url = tauri::async_runtime::spawn_blocking(move || shared.enter_console_url())
         .await
@@ -1659,7 +1665,11 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("neosco-theme-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let paths = EnginePaths::new(dir.clone(), PathBuf::from("neosco-launcher"), "20000".into());
+        let paths = EnginePaths::new(
+            dir.clone(),
+            PathBuf::from("neosco-launcher"),
+            "20000".into(),
+        );
         let controller = Controller::new();
         controller.inner.lock().unwrap().paths = Some(paths.clone());
 
