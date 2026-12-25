@@ -578,11 +578,21 @@ dialog form {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 28px;
+  min-width: 24px;
+  padding-block: 4px;
+  cursor: pointer;
 }
 .toggle input {
   width: 16px;
   height: 16px;
+  flex-shrink: 0;
+  margin: 0;
   accent-color: var(--blue);
+}
+fieldset:where(:has(> .toggle)) {
+  display: grid;
+  gap: 4px;
 }
 select {
   padding: 6px 8px;
@@ -950,9 +960,12 @@ details summary {
 @media (pointer: coarse) {
   button,
   nav button,
-  input:not([type="checkbox"]),
+  input:not([type="checkbox"], [type="radio"]),
   select {
     min-height: 40px;
+  }
+  .toggle {
+    min-height: 44px;
   }
 }
 
@@ -1222,6 +1235,9 @@ details summary {
 .rule-row {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.method-choices {
+  gap: 8px;
+}
 .rule-row > * {
   min-width: 0;
 }
@@ -1395,7 +1411,7 @@ input:not(:placeholder-shown):invalid + .field-tip {
 .status-apps {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  gap: 6px;
+  gap: 8px;
   margin: 8px 0 8px 18px;
 }
 .status-apps label {

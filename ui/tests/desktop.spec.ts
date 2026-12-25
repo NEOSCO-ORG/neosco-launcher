@@ -419,3 +419,57 @@ test("offline user engines do not claim a running owner or suggest installing a 
   ).toBeVisible();
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
 });
+
+test("recovery dialog toggle meets minimum pointer target size on fine and coarse pointers", async ({
+  browser,
+}) => {
+  const mock = (command: string) => {
+    if (command === "desktop_admin_recovery_preview")
+      return {
+        current: ["192.0.2.1/32"],
+        proposed: ["192.0.2.1/32", "127.0.0.1/32", "::1/128"],
+        reset: ["127.0.0.1/32", "::1/128"],
+      };
+    return {
+      ...ready,
+      serviceMode: false,
+      serviceActions: [],
+      adminAccessBlocked: true,
+      phase: "failed",
+    };
+  };
+  for (const [coarse, minHeight] of [
+    [false, 28],
+    [true, 44],
+  ] as const) {
+    const context = await browser.newContext(
+      coarse ? { hasTouch: true, isMobile: true } : {},
+    );
+    try {
+      const page = await context.newPage();
+      await desktop(page, mock);
+      await page.goto("https://desktop.test/index.html?mode=status");
+      await page.getByText("Restore loopback admin access").click();
+      const toggle = page.locator(".recovery-dialog .toggle");
+      await expect(toggle).toBeVisible();
+      const metrics = await toggle.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const input = el.querySelector("input")!.getBoundingClientRect();
+        return {
+          height: rect.height,
+          width: rect.width,
+          cursor: getComputedStyle(el).cursor,
+          inputWidth: input.width,
+          inputHeight: input.height,
+        };
+      });
+      expect(metrics.height).toBeGreaterThanOrEqual(minHeight);
+      expect(metrics.width).toBeGreaterThanOrEqual(24);
+      expect(metrics.cursor).toBe("pointer");
+      expect(metrics.inputWidth).toBeGreaterThanOrEqual(16);
+      expect(metrics.inputHeight).toBeGreaterThanOrEqual(16);
+    } finally {
+      await context.close();
+    }
+  }
+});
