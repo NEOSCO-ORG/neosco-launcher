@@ -19,10 +19,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/mod/semver"
 )
+
+const maxConcurrency = 16
 
 var (
 	ErrURL            = errors.New("use an HTTPS base URL without credentials, query or fragment")
@@ -176,6 +179,9 @@ func newSafeTransport(resolver netIPResolver, dial func(ctx context.Context, net
 			dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 		}
 	}
+	if tr.MaxIdleConnsPerHost < maxConcurrency {
+		tr.MaxIdleConnsPerHost = maxConcurrency
+	}
 	tr.DialContext = safeDialContext(resolver, dial)
 	return tr
 }
@@ -295,38 +301,115 @@ type Catalog struct {
 	Schema   int      `json:"schemaVersion"`
 }
 
+type repoPage struct {
+	Items      []struct{ Key string }
+	Pagination struct {
+		Page  int
+		Pages int `json:"total_pages"`
+	}
+}
+
+func runBounded(ctx context.Context, count int, fn func(context.Context, int) error) error {
+	if count <= 0 {
+		return nil
+	}
+	workers := min(maxConcurrency, count)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		next     atomic.Int64
+		mu       sync.Mutex
+		firstErr error
+	)
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+		mu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= count {
+					return
+				}
+				if runCtx.Err() != nil {
+					recordErr(ErrConnect)
+					return
+				}
+				if err := fn(runCtx, i); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}
+
+func (c *Client) fetchRepoPage(ctx context.Context, page int) (repoPage, error) {
+	var result repoPage
+	if _, err := c.fetch(ctx, "repositories?page="+strconv.Itoa(page)+"&per_page=100", nil, &result); err != nil {
+		return repoPage{}, err
+	}
+	if result.Items == nil || result.Pagination.Page != page || result.Pagination.Pages < 0 || result.Pagination.Pages > 100 || len(result.Items) > 100 {
+		return repoPage{}, ErrMetadata
+	}
+	return result, nil
+}
+
 func (c *Client) repositories(ctx context.Context) ([]string, error) {
 	if c.repository != "" {
 		return []string{c.repository}, nil
 	}
+	first, err := c.fetchRepoPage(ctx, 1)
+	if err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
-	keys := []string{}
-	for page := 1; page <= 100; page++ {
-		var result struct {
-			Items      []struct{ Key string }
-			Pagination struct {
-				Page  int
-				Pages int `json:"total_pages"`
-			}
-		}
-		if _, err := c.fetch(ctx, "repositories?page="+strconv.Itoa(page)+"&per_page=100", nil, &result); err != nil {
-			return nil, err
-		}
-		if result.Items == nil || result.Pagination.Page != page || result.Pagination.Pages < 0 || len(result.Items) > 100 {
+	keys := make([]string, 0, len(first.Items))
+	for _, item := range first.Items {
+		if !name.MatchString(item.Key) || seen[item.Key] {
 			return nil, ErrMetadata
 		}
-		for _, item := range result.Items {
+		seen[item.Key] = true
+		keys = append(keys, item.Key)
+	}
+	totalPages := first.Pagination.Pages
+	if totalPages <= 1 {
+		return keys, nil
+	}
+	pages := make([]repoPage, totalPages-1)
+	err = runBounded(ctx, totalPages-1, func(pctx context.Context, i int) error {
+		res, err := c.fetchRepoPage(pctx, i+2)
+		if err != nil {
+			return err
+		}
+		pages[i] = res
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pages {
+		for _, item := range p.Items {
 			if !name.MatchString(item.Key) || seen[item.Key] {
 				return nil, ErrMetadata
 			}
 			seen[item.Key] = true
 			keys = append(keys, item.Key)
 		}
-		if page >= result.Pagination.Pages {
-			return keys, nil
-		}
 	}
-	return nil, ErrMetadata
+	return keys, nil
 }
 func (c *Client) catalog(ctx context.Context, key string) (Catalog, error) {
 	var v Catalog
@@ -352,24 +435,43 @@ func (c *Client) Discover(ctx context.Context) ([]Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(keys) == 0 {
+		return []Catalog{}, nil
+	}
+	type catalogResult struct {
+		catalog Catalog
+		err     error
+	}
+	results := make([]catalogResult, len(keys))
+	err = runBounded(ctx, len(keys), func(dctx context.Context, i int) error {
+		v, err := c.catalog(dctx, keys[i])
+		if err == ErrAccess || err == ErrMissing || err == ErrMetadata {
+			results[i].err = err
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		results[i].catalog = v
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	catalogs := []Catalog{}
 	var unavailable error
-	for _, key := range keys {
-		v, err := c.catalog(ctx, key)
-		if err == ErrAccess || err == ErrMissing || err == ErrMetadata {
-			if err == ErrMetadata {
+	for _, res := range results {
+		if res.err != nil {
+			if res.err == ErrMetadata {
 				unavailable = ErrCatalogInvalid
-			} else if err == ErrMissing && unavailable != ErrCatalogInvalid {
+			} else if res.err == ErrMissing && unavailable != ErrCatalogInvalid {
 				unavailable = ErrCatalogMissing
 			} else if unavailable == nil {
 				unavailable = ErrAccess
 			}
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		catalogs = append(catalogs, v)
+		catalogs = append(catalogs, res.catalog)
 	}
 	if len(catalogs) == 0 && unavailable != nil {
 		return catalogs, unavailable
@@ -410,14 +512,7 @@ type Index struct {
 	Digest    string     `json:"-"`
 }
 
-func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) {
-	keys, err := c.repositories(ctx)
-	if err != nil {
-		return Index{}, err
-	}
-	if !slices.Contains(keys, repo) {
-		return Index{}, ErrAccess
-	}
+func (c *Client) readIndex(ctx context.Context, repo, channel string) (Index, error) {
 	catalog, err := c.catalog(ctx, repo)
 	if err != nil {
 		return Index{}, err
@@ -439,6 +534,49 @@ func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) 
 		}
 	}
 	return idx, nil
+}
+
+func (c *Client) Read(ctx context.Context, repo, channel string) (Index, error) {
+	keys, err := c.repositories(ctx)
+	if err != nil {
+		return Index{}, err
+	}
+	if !slices.Contains(keys, repo) {
+		return Index{}, ErrAccess
+	}
+	return c.readIndex(ctx, repo, channel)
+}
+
+func (c *Client) ReadMany(ctx context.Context, repos []string, channel string) ([]Index, error) {
+	if len(repos) == 0 {
+		return []Index{}, nil
+	}
+	keys, err := c.repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		allowed[k] = struct{}{}
+	}
+	for _, repo := range repos {
+		if _, ok := allowed[repo]; !ok {
+			return nil, ErrAccess
+		}
+	}
+	indices := make([]Index, len(repos))
+	err = runBounded(ctx, len(repos), func(rctx context.Context, i int) error {
+		idx, err := c.readIndex(rctx, repos[i], channel)
+		if err != nil {
+			return err
+		}
+		indices[i] = idx
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return indices, nil
 }
 
 func Select(items []Artifact, component, variant, os, arch, pin string, prerelease bool) (Artifact, error) {

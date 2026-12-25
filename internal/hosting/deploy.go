@@ -141,12 +141,11 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 	if err != nil {
 		return err
 	}
-	readRepo := func(repo string) (releases.Artifact, error) {
-		idx, err := client.Read(ctx, repo, req.Channel)
-		if err != nil {
-			return releases.Artifact{}, err
-		}
-		if err = h.db.Remember(env, src, repo, req.Channel, idx.Sequence, idx.Digest); err != nil {
+	repos := make([]string, 0, 1+len(req.Required))
+	repos = append(repos, req.Repository)
+	repos = append(repos, req.Required...)
+	checkRepo := func(repo string, idx releases.Index) (releases.Artifact, error) {
+		if err := h.db.Remember(env, src, repo, req.Channel, idx.Sequence, idx.Digest); err != nil {
 			return releases.Artifact{}, err
 		}
 		item, err := releases.Select(idx.Artifacts, req.Component, req.Variant, runtime.GOOS, runtime.GOARCH, req.Version, req.Channel != "stable")
@@ -176,12 +175,16 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 		return item, nil
 	}
 	read := func() (releases.Artifact, error) {
-		first, err := readRepo(req.Repository)
+		indices, err := client.ReadMany(ctx, repos, req.Channel)
+		if err != nil {
+			return releases.Artifact{}, err
+		}
+		first, err := checkRepo(repos[0], indices[0])
 		if err != nil {
 			return first, err
 		}
-		for _, key := range req.Required {
-			item, err := readRepo(key)
+		for i := 1; i < len(repos); i++ {
+			item, err := checkRepo(repos[i], indices[i])
 			if err != nil {
 				return first, err
 			}
