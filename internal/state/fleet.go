@@ -73,7 +73,7 @@ func parseFleetToken(token string) (id, secret string, ok bool) {
 }
 
 func (s *Store) FleetLinks() ([]FleetLink, error) {
-	rows, err := s.db.Query("SELECT id,name,role,ip_allow,created,rotated,last_used FROM fleet_links ORDER BY name,id")
+	rows, err := s.readDB.Query("SELECT id,name,role,ip_allow,created,rotated,last_used FROM fleet_links ORDER BY name,id")
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +277,7 @@ func (s *Store) FleetLinkAllows(link FleetLink, address netip.Addr) bool {
 }
 
 func (s *Store) FleetSpokes() ([]FleetSpoke, error) {
-	rows, err := s.db.Query(`SELECT s.key,s.name,s.url,s.allow_http,s.ca_pem,
+	rows, err := s.readDB.Query(`SELECT s.key,s.name,s.url,s.allow_http,s.ca_pem,
  EXISTS(SELECT 1 FROM secrets WHERE scope='fleet-spoke' AND owner=s.key AND field='credential'),s.created,s.updated
  FROM fleet_spokes s ORDER BY s.name,s.key`)
 	if err != nil {
@@ -358,7 +358,7 @@ func (s *Store) FleetSpoke(key string) (FleetSpoke, string, error) {
 	var credential string
 	s.vault.RLock()
 	defer s.vault.RUnlock()
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return sp, "", err
 	}

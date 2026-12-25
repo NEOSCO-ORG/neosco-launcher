@@ -16,7 +16,7 @@ type Source struct {
 var ErrStale = errors.New("stale or conflicting index")
 
 func (s *Store) Sources(env string) ([]Source, error) {
-	rows, err := s.db.Query("SELECT name,url,revision,repository,preferred FROM sources WHERE environment=? ORDER BY preferred DESC,name", env)
+	rows, err := s.readDB.Query("SELECT name,url,revision,repository,preferred FROM sources WHERE environment=? ORDER BY preferred DESC,name", env)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (s *Store) ConfigureSource(actor, env string, src Source, token string) err
 func (s *Store) SourceCredential(env, name string) (Source, string, error) {
 	s.vault.RLock()
 	defer s.vault.RUnlock()
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return Source{}, "", err
 	}

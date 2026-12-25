@@ -23,7 +23,7 @@ func (p AuditPolicy) Valid() bool {
 
 func (s *Store) AuditPolicy() (AuditPolicy, error) {
 	var p AuditPolicy
-	err := s.db.QueryRow("SELECT audit_days,audit_mode FROM settings WHERE id=1").Scan(&p.Days, &p.Mode)
+	err := s.readDB.QueryRow("SELECT audit_days,audit_mode FROM settings WHERE id=1").Scan(&p.Days, &p.Mode)
 	return p, err
 }
 
@@ -43,8 +43,11 @@ type archiveRow struct {
 }
 
 // PruneAudit processes expired events in bounded batches until the backlog is
-// cleared. Each batch commits its archive and removal together.
+// cleared. Concurrent calls are serialized so the same batch is not archived
+// twice.
 func (s *Store) PruneAudit(now time.Time) (int, error) {
+	s.pruneMu.Lock()
+	defer s.pruneMu.Unlock()
 	total := 0
 	for {
 		n, err := s.pruneAuditBatch(now)
@@ -61,13 +64,10 @@ func (s *Store) PruneAudit(now time.Time) (int, error) {
 // A failure before commit leaves the original events available, even if a
 // complete archive already exists.
 func (s *Store) pruneAuditBatch(now time.Time) (int, error) {
-	tx, err := s.db.Begin()
+	// Phase 1: Read policy and up to 1,000 expired rows from the read-only pool
+	// without holding a write transaction.
+	p, err := s.AuditPolicy()
 	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var p AuditPolicy
-	if err = tx.QueryRow("SELECT audit_days,audit_mode FROM settings WHERE id=1").Scan(&p.Days, &p.Mode); err != nil {
 		return 0, err
 	}
 	if !p.Valid() {
@@ -77,7 +77,7 @@ func (s *Store) pruneAuditBatch(now time.Time) (int, error) {
 		return 0, nil
 	}
 	cutoff := now.UTC().AddDate(0, 0, -p.Days).Format(time.DateTime)
-	rows, err := tx.Query("SELECT id,occurred_at,actor,action,target,outcome,source FROM audit WHERE occurred_at<? ORDER BY occurred_at,id LIMIT 1000", cutoff)
+	rows, err := s.readDB.Query("SELECT id,occurred_at,actor,action,target,outcome,source FROM audit WHERE occurred_at<? ORDER BY occurred_at,id LIMIT 1000", cutoff)
 	if err != nil {
 		return 0, err
 	}
@@ -100,12 +100,35 @@ func (s *Store) pruneAuditBatch(now time.Time) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
 	}
+
+	// Phase 2: Archive JSONL files and sync to disk outside any SQLite transaction.
 	destination := "no-archive"
 	if p.Mode == "archive" {
+		if s.onArchive != nil {
+			s.onArchive()
+		}
 		destination, err = s.archiveAudit(events, now)
 		if err != nil {
 			return 0, err
 		}
+	}
+
+	// Phase 3: Open a short write transaction on s.db, verify the retention policy
+	// has not changed, record audit.prune, and delete the archived batch.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var current AuditPolicy
+	if err = tx.QueryRow("SELECT audit_days,audit_mode FROM settings WHERE id=1").Scan(&current.Days, &current.Mode); err != nil {
+		return 0, err
+	}
+	if !current.Valid() {
+		return 0, ErrInvalid
+	}
+	if current != p {
+		return 0, nil
 	}
 	target := fmt.Sprintf("%s/%d/%d-days", destination, len(events), p.Days)
 	if _, err = tx.Exec("INSERT INTO audit(occurred_at,actor,action,target) VALUES(?,?,?,?)", now.UTC().Format(time.DateTime), "scheduler", "audit.prune", target); err != nil {

@@ -18,7 +18,7 @@ type Snapshot struct {
 }
 
 func (s *Store) Snapshots(env, key string) ([]Snapshot, error) {
-	rows, err := s.db.Query("SELECT id,actor,created,size,digest,encrypted,scheduled,wrapped,destination FROM snapshots WHERE environment=? AND app=? ORDER BY rowid DESC", env, key)
+	rows, err := s.readDB.Query("SELECT id,actor,created,size,digest,encrypted,scheduled,wrapped,destination FROM snapshots WHERE environment=? AND app=? ORDER BY rowid DESC", env, key)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ type Schedule struct {
 
 func (s *Store) Schedule(env, key string) (Schedule, error) {
 	p := Schedule{Env: env, Key: key}
-	err := s.db.QueryRow("SELECT hours,keep,next,outcome,recipient,wrapped FROM backup_schedules WHERE environment=? AND app=?", env, key).Scan(&p.Hours, &p.Keep, &p.Next, &p.Outcome, &p.Recipient, &p.Wrapped)
+	err := s.readDB.QueryRow("SELECT hours,keep,next,outcome,recipient,wrapped FROM backup_schedules WHERE environment=? AND app=?", env, key).Scan(&p.Hours, &p.Keep, &p.Next, &p.Outcome, &p.Recipient, &p.Wrapped)
 	if err == sql.ErrNoRows {
 		return p, nil
 	}
@@ -80,7 +80,7 @@ func (s *Store) SaveSchedule(actor string, p Schedule) error {
 	})
 }
 func (s *Store) Due(now time.Time) ([][2]string, error) {
-	rows, err := s.db.Query("SELECT environment,app FROM backup_schedules WHERE next<=? ORDER BY next", now.Unix())
+	rows, err := s.readDB.Query("SELECT environment,app FROM backup_schedules WHERE next<=? ORDER BY next", now.Unix())
 	if err != nil {
 		return nil, err
 	}

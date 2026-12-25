@@ -15,7 +15,7 @@ type Window struct {
 }
 
 func (s *Store) Windows() ([]Window, error) {
-	rows, err := s.db.Query("SELECT id,environment,app,starts,ends,waiting FROM maintenance_windows ORDER BY starts,environment,app,id")
+	rows, err := s.readDB.Query("SELECT id,environment,app,starts,ends,waiting FROM maintenance_windows ORDER BY starts,environment,app,id")
 	if err != nil {
 		return nil, err
 	}

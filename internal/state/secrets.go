@@ -86,7 +86,7 @@ func (s *Store) SaveSecret(actor, env, key, name, value string, clear bool, file
 }
 
 func (s *Store) SecretNames(env, key string) ([]string, error) {
-	rows, err := s.db.Query("SELECT field FROM secrets WHERE scope='process' AND owner=? ORDER BY field", env+"/"+key)
+	rows, err := s.readDB.Query("SELECT field FROM secrets WHERE scope='process' AND owner=? ORDER BY field", env+"/"+key)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (s *Store) ProcessSecrets(a Application) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func setDelivery(tx *sql.Tx, r ref, file *bool) error {
 }
 
 func (s *Store) FileVariables(env, key string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT field FROM secrets WHERE file_delivery=1 AND
+	rows, err := s.readDB.Query(`SELECT field FROM secrets WHERE file_delivery=1 AND
  ((scope='process' AND owner=?) OR (scope='shared' AND owner='global' AND field IN (SELECT name FROM secret_grants WHERE environment=? AND app=?))) ORDER BY field`, env+"/"+key, env, key)
 	if err != nil {
 		return nil, err

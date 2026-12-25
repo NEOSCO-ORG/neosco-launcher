@@ -8,7 +8,7 @@ func validLogLevel(level string) bool {
 
 func (s *Store) LogLevel() (string, error) {
 	var level string
-	err := s.db.QueryRow("SELECT log_level FROM settings WHERE id=1").Scan(&level)
+	err := s.readDB.QueryRow("SELECT log_level FROM settings WHERE id=1").Scan(&level)
 	return level, err
 }
 

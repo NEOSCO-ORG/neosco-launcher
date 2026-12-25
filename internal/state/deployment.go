@@ -45,11 +45,11 @@ func (a Application) InstalledUnchanged(history []Deployment) bool {
 
 func (s *Store) History(env, app string) ([]Deployment, error) {
 	limit := 3
-	err := s.db.QueryRow("SELECT retain_artifacts FROM applications WHERE environment=? AND key=?", env, app).Scan(&limit)
+	err := s.readDB.QueryRow("SELECT retain_artifacts FROM applications WHERE environment=? AND key=?", env, app).Scan(&limit)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	rows, err := s.db.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC LIMIT ?", env, app, limit)
+	rows, err := s.readDB.Query("SELECT id,actor,installed,config FROM deployments WHERE environment=? AND app=? ORDER BY id DESC LIMIT ?", env, app, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ var ErrChannel = errors.New("this environment accepts stable releases only")
 
 func (s *Store) CheckChannel(env, channel string) error {
 	var stable bool
-	if err := s.db.QueryRow("SELECT stable_only FROM environments WHERE key=?", env).Scan(&stable); err != nil {
+	if err := s.readDB.QueryRow("SELECT stable_only FROM environments WHERE key=?", env).Scan(&stable); err != nil {
 		return err
 	}
 	if stable && channel != "stable" {

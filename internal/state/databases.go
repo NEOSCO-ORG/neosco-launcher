@@ -23,7 +23,7 @@ func (s *Store) DatabasePath(env, key string) string {
 	return filepath.Join(s.DataDir(), "databases", env, key, "data.db")
 }
 func (s *Store) Databases(env string) ([]Database, error) {
-	rows, err := s.db.Query("SELECT profile FROM databases WHERE environment=? ORDER BY key", env)
+	rows, err := s.readDB.Query("SELECT profile FROM databases WHERE environment=? ORDER BY key", env)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,7 @@ func (s *Store) DatabaseCredential(env, key string) (Database, string, error) {
 	s.vault.RLock()
 	defer s.vault.RUnlock()
 	var d Database
-	tx, err := s.db.Begin()
+	tx, err := s.readDB.Begin()
 	if err != nil {
 		return d, "", err
 	}
