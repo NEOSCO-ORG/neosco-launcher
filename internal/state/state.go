@@ -35,6 +35,10 @@ type Store struct {
 }
 
 func Open(dir, seedPort string) (*Store, error) {
+	return OpenDriver(dir, seedPort, "sqlite")
+}
+
+func OpenDriver(dir, seedPort, driver string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -73,7 +77,7 @@ func Open(dir, seedPort string) (*Store, error) {
 	default:
 		fresh = info.Size() == 0
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(driver, path)
 	if err != nil {
 		return nil, err
 	}

@@ -70,6 +70,34 @@ func (s *Store) History(env, app string) ([]Deployment, error) {
 	return items, rows.Err()
 }
 
+func (s *Store) EnvironmentHistory(env string) (map[string][]Deployment, error) {
+	rows, err := s.db.Query(`SELECT app,id,actor,installed,config FROM (
+ SELECT d.app,d.id,d.actor,d.installed,d.config,a.retain_artifacts,
+  ROW_NUMBER() OVER (PARTITION BY d.app ORDER BY d.id DESC) AS rn
+ FROM deployments d
+ JOIN applications a ON a.environment=d.environment AND a.key=d.app
+ WHERE d.environment=?
+) WHERE rn<=retain_artifacts ORDER BY app,id DESC`, env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	history := map[string][]Deployment{}
+	for rows.Next() {
+		var app, data string
+		var d Deployment
+		if err = rows.Scan(&app, &d.ID, &d.Actor, &d.Installed, &data); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(data), &d.Config); err != nil {
+			return nil, err
+		}
+		d.Release = d.Config.Release
+		history[app] = append(history[app], d)
+	}
+	return history, rows.Err()
+}
+
 // SetRetention updates the retained version count and returns deployment
 // records removed from history so installed directories can be cleaned up.
 func (s *Store) SetRetention(actor, env, key string, retain int) ([]Deployment, error) {

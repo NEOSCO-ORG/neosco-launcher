@@ -161,3 +161,76 @@ func TestSharedSecretDelegation(t *testing.T) {
 		t.Fatal("shared variable remains")
 	}
 }
+
+func TestEnvironmentSecretsBatch(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, env := range []string{"lab", "other"} {
+		_, err = s.CreateEnvironment("owner", env, env)
+		check(err)
+	}
+	check(s.ConfigureApp("owner", "lab", "one", Config{Kind: "process"}, true))
+	check(s.ConfigureApp("owner", "lab", "two", Config{Kind: "process"}, true))
+	check(s.ConfigureApp("owner", "lab", "web", Config{Kind: "static"}, true))
+	check(s.ConfigureApp("owner", "other", "one", Config{Kind: "process"}, true))
+
+	fileTrue := true
+	fileFalse := false
+	check(s.SaveSecret("owner", "lab", "one", "Z_VAR", "vz", false, &fileFalse))
+	check(s.SaveSecret("owner", "lab", "one", "A_FILE", "va", false, &fileTrue))
+	check(s.SaveSecret("owner", "other", "one", "OTHER_SECRET", "vo", false, &fileTrue))
+
+	check(s.SaveShared("owner", SharedChange{Name: "M_SHARED_FILE", Value: "msf", File: &fileTrue, Environments: []string{"lab", "other"}}))
+	check(s.SaveShared("owner", SharedChange{Name: "B_SHARED_ENV", Value: "bse", File: &fileFalse, Environments: []string{"lab"}}))
+	check(s.GrantShared("owner", "lab", "one", "M_SHARED_FILE", false))
+	check(s.GrantShared("owner", "lab", "one", "B_SHARED_ENV", false))
+	check(s.GrantShared("owner", "other", "one", "M_SHARED_FILE", false))
+
+	names, err := s.EnvironmentSecretNames("lab")
+	check(err)
+	if len(names) != 1 || len(names["one"]) != 2 || names["one"][0] != "A_FILE" || names["one"][1] != "Z_VAR" {
+		t.Fatalf("EnvironmentSecretNames(lab) = %#v", names)
+	}
+	if _, ok := names["two"]; ok {
+		t.Fatal("app without secrets unexpectedly present")
+	}
+
+	files, err := s.EnvironmentFileVariables("lab")
+	check(err)
+	if len(files) != 1 || len(files["one"]) != 2 || files["one"][0] != "A_FILE" || files["one"][1] != "M_SHARED_FILE" {
+		t.Fatalf("EnvironmentFileVariables(lab) = %#v", files)
+	}
+	if _, ok := files["two"]; ok {
+		t.Fatal("app without file variables unexpectedly present")
+	}
+
+	for _, key := range []string{"one", "two"} {
+		singleNames, err := s.SecretNames("lab", key)
+		check(err)
+		gotNames := names[key]
+		if gotNames == nil {
+			gotNames = []string{}
+		}
+		if len(gotNames) != len(singleNames) {
+			t.Fatalf("%s secret names mismatch: %v vs %v", key, gotNames, singleNames)
+		}
+		singleFiles, err := s.FileVariables("lab", key)
+		check(err)
+		gotFiles := files[key]
+		if gotFiles == nil {
+			gotFiles = []string{}
+		}
+		if len(gotFiles) != len(singleFiles) {
+			t.Fatalf("%s file variables mismatch: %v vs %v", key, gotFiles, singleFiles)
+		}
+	}
+}

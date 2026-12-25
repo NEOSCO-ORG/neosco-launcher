@@ -73,6 +73,38 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		appError(w, err)
 		return
 	}
+	hasRelease := false
+	hasProcess := false
+	for _, a := range apps {
+		if a.Desired.Release != nil {
+			hasRelease = true
+		}
+		if a.Desired.Kind == "process" {
+			hasProcess = true
+		}
+	}
+	var histories map[string][]state.Deployment
+	if hasRelease && (role == "admin" || role == "operator") {
+		histories, err = s.db.EnvironmentHistory(env)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+	}
+	var secretNames map[string][]string
+	var fileVariables map[string][]string
+	if v.identity.Global && hasProcess {
+		secretNames, err = s.db.EnvironmentSecretNames(env)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		fileVariables, err = s.db.EnvironmentFileVariables(env)
+		if err != nil {
+			appError(w, err)
+			return
+		}
+	}
 	result := []map[string]any{}
 	environmentRoute := s.host.Route(env, "")
 	for _, a := range apps {
@@ -115,10 +147,9 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			row["version"] = a.Desired.Release.Version
 		}
 		if a.Desired.Release != nil && (role == "admin" || role == "operator") {
-			history, e := s.db.History(env, a.Key)
-			if e != nil {
-				appError(w, e)
-				return
+			history := histories[a.Key]
+			if history == nil {
+				history = []state.Deployment{}
 			}
 			unchanged := a.InstalledUnchanged(history)
 			row["installedUnchanged"] = unchanged
@@ -136,16 +167,14 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 			}
 			row["retainArtifacts"] = a.RetainArtifacts
 			if a.Desired.Kind == "process" {
-				names, err := s.db.SecretNames(env, a.Key)
-				if err != nil {
-					appError(w, err)
-					return
+				names := secretNames[a.Key]
+				if names == nil {
+					names = []string{}
 				}
 				row["secrets"] = names
-				files, err := s.db.FileVariables(env, a.Key)
-				if err != nil {
-					appError(w, err)
-					return
+				files := fileVariables[a.Key]
+				if files == nil {
+					files = []string{}
 				}
 				row["fileVariables"] = files
 			}

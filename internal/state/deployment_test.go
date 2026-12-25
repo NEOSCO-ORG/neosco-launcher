@@ -70,3 +70,119 @@ func TestArtifactRetentionState(t *testing.T) {
 		t.Fatal("retention audit", events, err)
 	}
 }
+
+func TestEnvironmentHistory(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, env := range []string{"lab", "other"} {
+		if _, err = s.CreateEnvironment("owner", env, env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"alpha", "beta", "empty"} {
+		if err = s.ConfigureApp("owner", "lab", key, Config{Kind: "static", Path: "/srv/" + key}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.ConfigureApp("owner", "other", "alpha", Config{Kind: "static", Path: "/srv/other"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetRetention("owner", "lab", "alpha", 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetRetention("owner", "lab", "beta", 4); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(env, app, ver string) {
+		t.Helper()
+		cfg := Config{Kind: "static", Path: "release-" + ver, Release: &Release{Source: "store", Repository: "test", Channel: "stable", Component: app, Version: ver, SHA: fmt.Sprintf("%064s", ver)}}
+		data, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.db.Exec("INSERT INTO deployments(environment,app,actor,config) VALUES(?,?,?,?)", env, app, "owner", string(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 5; i++ {
+		insert("lab", "alpha", fmt.Sprintf("1.0.%d", i))
+		insert("lab", "beta", fmt.Sprintf("2.0.%d", i))
+	}
+	insert("other", "alpha", "9.9.9")
+
+	all, err := s.EnvironmentHistory("lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("got %d apps in history map, want 2", len(all))
+	}
+	if _, ok := all["empty"]; ok {
+		t.Fatal("empty app unexpectedly present in history map")
+	}
+	if len(all["alpha"]) != 2 || all["alpha"][0].Release.Version != "1.0.5" || all["alpha"][1].Release.Version != "1.0.4" {
+		t.Fatalf("alpha history = %+v", all["alpha"])
+	}
+	if len(all["beta"]) != 4 || all["beta"][0].Release.Version != "2.0.5" || all["beta"][3].Release.Version != "2.0.2" {
+		t.Fatalf("beta history = %+v", all["beta"])
+	}
+	for _, key := range []string{"alpha", "beta", "empty"} {
+		single, err := s.History("lab", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := all[key]
+		if got == nil {
+			got = []Deployment{}
+		}
+		if len(got) != len(single) {
+			t.Fatalf("%s: batch len %d != single len %d", key, len(got), len(single))
+		}
+		for i := range single {
+			if got[i].ID != single[i].ID || got[i].Release.Version != single[i].Release.Version {
+				t.Fatalf("%s[%d]: batch %+v != single %+v", key, i, got[i], single[i])
+			}
+		}
+	}
+
+	// Verify SQLite uses the deployment_history index.
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT app,id,actor,installed,config FROM (
+ SELECT d.app,d.id,d.actor,d.installed,d.config,a.retain_artifacts,
+  ROW_NUMBER() OVER (PARTITION BY d.app ORDER BY d.id DESC) AS rn
+ FROM deployments d
+ JOIN applications a ON a.environment=d.environment AND a.key=d.app
+ WHERE d.environment=?
+) WHERE rn<=retain_artifacts ORDER BY app,id DESC`, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	usedIndex := false
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if containsIndex(detail, "deployment_history") {
+			usedIndex = true
+		}
+	}
+	if !usedIndex {
+		t.Fatal("EnvironmentHistory query plan did not use deployment_history index")
+	}
+}
+
+func containsIndex(detail, name string) bool {
+	return len(detail) >= len(name) && func() bool {
+		for i := 0; i <= len(detail)-len(name); i++ {
+			if detail[i:i+len(name)] == name {
+				return true
+			}
+		}
+		return false
+	}()
+}
