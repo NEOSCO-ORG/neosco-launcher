@@ -503,6 +503,10 @@ dialog::backdrop {
 dialog form {
   margin: 0;
 }
+dialog code,
+.digest {
+  overflow-wrap: anywhere;
+}
 .hint {
   font-size: 12px;
   margin: 0;

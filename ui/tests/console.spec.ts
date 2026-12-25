@@ -61,6 +61,25 @@ test("embedded console runs offline, protects setup and persists the environment
   `,
   );
   const errors: string[] = [];
+  await page.exposeFunction("__recordCspViolation", (violation: string) => {
+    errors.push(violation);
+  });
+  await page.addInitScript(() => {
+    window.addEventListener(
+      "securitypolicyviolation",
+      (event) => {
+        const record = (
+          window as unknown as {
+            __recordCspViolation?: (violation: string) => void;
+          }
+        ).__recordCspViolation;
+        record?.(
+          `CSP violation: ${event.violatedDirective} (${event.blockedURI || "inline"})`,
+        );
+      },
+      true,
+    );
+  });
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (e) => {
     if (
@@ -1424,6 +1443,20 @@ test("embedded console runs offline, protects setup and persists the environment
         name: "Bulk launcher update",
       });
       await expect(batchDialog).toContainText(buildHash);
+      const batchDigest = batchDialog.locator("code", { hasText: buildHash });
+      await expect(batchDigest).toHaveCount(1);
+      await expect(batchDigest).not.toHaveAttribute("style");
+      const dialogBox = await batchDialog.boundingBox();
+      const batchDigestBox = await batchDigest.boundingBox();
+      expect(dialogBox).not.toBeNull();
+      expect(batchDigestBox).not.toBeNull();
+      expect(batchDigestBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
+      expect(batchDigestBox!.x + batchDigestBox!.width).toBeLessThanOrEqual(
+        dialogBox!.x + dialogBox!.width,
+      );
+      expect(
+        await batchDialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
       await batchDialog.getByRole("checkbox").check();
       await batchDialog.getByRole("button", { name: "Close" }).click();
       await reviewBatch.click();
