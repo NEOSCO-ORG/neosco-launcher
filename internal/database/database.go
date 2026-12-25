@@ -37,6 +37,7 @@ var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 var hostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
 var oracleService = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$-]{0,127}$`)
 var oracleUser = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.$#-]{0,127}$`)
+var openSQL = sql.Open
 
 type Target struct {
 	Profile  state.Database
@@ -132,7 +133,7 @@ func (t Target) open(readOnly bool) (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		return sql.Open(driver, dsn)
+		return openSQL(driver, dsn)
 	case "postgres":
 		cfg, err := pgx.ParseConfig("host=127.0.0.1 sslmode=disable")
 		if err != nil {

@@ -84,6 +84,41 @@ func statementTokens(text, engine string) ([]string, string) {
 			}
 			end = i
 			i++
+		case engine == "oracle" && oracleQuotePrefix(text, i) > 0:
+			if len(tokens) == 0 {
+				return nil, ""
+			}
+			prefix := oracleQuotePrefix(text, i)
+			delimIdx := i + prefix
+			if delimIdx >= len(text) {
+				return nil, ""
+			}
+			delim := text[delimIdx]
+			if delim < 0x21 || delim > 0x7e {
+				return nil, ""
+			}
+			closing := delim
+			switch delim {
+			case '[':
+				closing = ']'
+			case '(':
+				closing = ')'
+			case '{':
+				closing = '}'
+			case '<':
+				closing = '>'
+			}
+			i = delimIdx + 1
+			for {
+				if i+1 >= len(text) {
+					return nil, ""
+				}
+				if text[i] == closing && text[i+1] == '\'' {
+					i += 2
+					break
+				}
+				i++
+			}
 		case c == '\'' || c == '"' || c == '`' && (engine == "sqlite" || engine == "mysql" || engine == "mariadb") || c == '[' && (engine == "sqlite" || engine == "sqlserver"):
 			if len(tokens) == 0 {
 				return nil, ""
@@ -110,8 +145,7 @@ func statementTokens(text, engine string) ([]string, string) {
 		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_':
 			start := i
 			for i < len(text) {
-				ch := text[i]
-				if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '$' || ch == '#' {
+				if isIdentChar(text[i]) {
 					i++
 				} else {
 					break
@@ -126,6 +160,24 @@ func statementTokens(text, engine string) ([]string, string) {
 		}
 	}
 	return tokens, strings.TrimSpace(text[:end])
+}
+
+func isIdentChar(ch byte) bool {
+	return ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '$' || ch == '#'
+}
+
+func oracleQuotePrefix(text string, i int) int {
+	if i > 0 && isIdentChar(text[i-1]) {
+		return 0
+	}
+	c := text[i]
+	if (c == 'q' || c == 'Q') && i+1 < len(text) && text[i+1] == '\'' {
+		return 2
+	}
+	if (c == 'n' || c == 'N') && i+2 < len(text) && (text[i+1] == 'q' || text[i+1] == 'Q') && text[i+2] == '\'' {
+		return 3
+	}
+	return 0
 }
 
 func safeTokens(tokens []string) bool {
@@ -200,6 +252,11 @@ func (t Target) Run(ctx context.Context, q Query) (Result, error) {
 		return result, ErrConnect
 	}
 	defer tx.Rollback()
+	if t.Profile.Engine == "oracle" && !q.Write {
+		if _, err = tx.ExecContext(ctx, "SET TRANSACTION READ ONLY"); err != nil {
+			return result, ErrConnect
+		}
+	}
 	if verb != "SELECT" && verb != "WITH" {
 		change, err := tx.ExecContext(ctx, text)
 		if err != nil {
