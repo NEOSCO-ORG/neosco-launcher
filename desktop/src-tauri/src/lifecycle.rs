@@ -1024,9 +1024,7 @@ pub fn install_service_with_recovery(
         Err(err) => {
             let recovery = prepare_engine(host, paths);
             Err(ServiceInstallError {
-                message: format!(
-                    "The host service was installed but did not become ready: {err}"
-                ),
+                message: format!("The host service was installed but did not become ready: {err}"),
                 recovery: Some(Box::new(recovery)),
             })
         }
