@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "npm run typecheck && vite build && node licenses.mjs",
+    "build": "npm run typecheck && vite build && node licenses.mjs && node check-bundle.mjs",
     "test": "playwright test",
     "format": "prettier --write src index.html *.ts *.mjs tests",
     "check": "prettier --check src index.html *.ts *.mjs tests",
