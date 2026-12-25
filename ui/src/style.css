@@ -20,6 +20,8 @@
   font-size: 13px;
   --gutter: clamp(14px, 2.2vw, 32px);
   --line: light-dark(#dfe5ef, #394963);
+  --control-border: light-dark(#717e96, #6f84a8);
+  --placeholder: light-dark(#59677e, #b1c0da);
   --muted: light-dark(#56647a, #bbc8dd);
   --blue: light-dark(#2456d8, #9bbaff);
   line-height: 1.45;
@@ -222,15 +224,17 @@ input {
   font-weight: 400;
   color: light-dark(#152544, #e6eeff);
   padding: 6px 9px;
-  border: 1px solid light-dark(#cbd4e3, #475a78);
+  border: 1px solid var(--control-border);
   box-shadow: 0 1px 3px #13254709;
   border-radius: 6px;
   background: light-dark(white, #172237);
   width: 100%;
   min-width: 0;
 }
-input::placeholder {
-  color: light-dark(#758197, #b1c0da);
+input::placeholder,
+textarea::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
 }
 input:focus {
   outline: 0;
@@ -586,7 +590,7 @@ dialog form {
 }
 select {
   padding: 6px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   background: light-dark(white, #172237);
   max-width: 100%;
@@ -632,7 +636,7 @@ select {
   margin-bottom: 10px;
 }
 .site button:not(.primary) {
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   padding: 5px 9px;
 }
@@ -647,7 +651,7 @@ select {
 }
 textarea {
   padding: 7px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   background: light-dark(white, #172237);
   color: light-dark(#142039, #edf2ff);
@@ -864,7 +868,7 @@ details summary {
 }
 .launcher-switch select {
   padding: 4px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
   background: light-dark(white, #172237);
   color: light-dark(#142039, #edf2ff);
@@ -992,7 +996,7 @@ details summary {
   color: var(--blue);
 }
 .workspace-search {
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   background: light-dark(#f8f9fc, #111c31);
   font-weight: 450;
   padding: 4px 8px;
@@ -1007,7 +1011,7 @@ details summary {
   font: inherit;
   font-size: 11px;
   border-radius: 4px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
 }
 .palette [role="option"] {
   overflow-wrap: anywhere;
