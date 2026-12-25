@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
@@ -141,9 +142,17 @@ func TestProcessRestart(t *testing.T) {
 	if !errors.Is(terminate(forged), ErrIdentity) || !alive(p) {
 		t.Fatal("identity check failed")
 	}
-	logs, err := h.Logs(envKey, "api")
+	var logs string
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		logs, err = h.Logs(envKey, "api")
+		if err != nil || strings.Count(logs, "fixture started") == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if err != nil || strings.Count(logs, "fixture started") != 1 {
-		t.Fatal("unexpected log")
+		t.Fatalf("unexpected log %q (err=%v)", logs, err)
 	}
 	unsafe := cfg
 	unsafe.Parallel = false

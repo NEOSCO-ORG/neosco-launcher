@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSlotLogFixture(t *testing.T) {
@@ -39,8 +40,16 @@ func TestLogsRegression(t *testing.T) {
 	must(h.Restart("tester", env, "worker", false))
 	after := readApp(t, db, env, "worker")
 	want := fmt.Sprintf("running on %d", after.Process.Port)
-	current, e := h.Logs(env, "worker")
-	must(e)
+	var current string
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		current, e = h.Logs(env, "worker")
+		must(e)
+		if strings.Contains(current, want) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if !strings.Contains(current, want) {
 		t.Fatalf("unexpected active log %q", current)
 	}
