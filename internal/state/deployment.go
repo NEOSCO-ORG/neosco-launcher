@@ -71,7 +71,7 @@ func (s *Store) History(env, app string) ([]Deployment, error) {
 }
 
 func (s *Store) EnvironmentHistory(env string) (map[string][]Deployment, error) {
-	rows, err := s.db.Query(`SELECT app,id,actor,installed,config FROM (
+	rows, err := s.read.Query(`SELECT app,id,actor,installed,config FROM (
  SELECT d.app,d.id,d.actor,d.installed,d.config,a.retain_artifacts,
   ROW_NUMBER() OVER (PARTITION BY d.app ORDER BY d.id DESC) AS rn
  FROM deployments d

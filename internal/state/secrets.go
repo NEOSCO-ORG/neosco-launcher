@@ -103,7 +103,7 @@ func (s *Store) SecretNames(env, key string) ([]string, error) {
 }
 
 func (s *Store) EnvironmentSecretNames(env string) (map[string][]string, error) {
-	rows, err := s.db.Query(`SELECT a.key,s.field FROM applications a
+	rows, err := s.read.Query(`SELECT a.key,s.field FROM applications a
  JOIN secrets s ON s.scope='process' AND s.owner=a.environment||'/'||a.key
  WHERE a.environment=? ORDER BY a.key,s.field`, env)
 	if err != nil {
@@ -212,7 +212,7 @@ func (s *Store) FileVariables(env, key string) ([]string, error) {
 }
 
 func (s *Store) EnvironmentFileVariables(env string) (map[string][]string, error) {
-	rows, err := s.db.Query(`SELECT a.key AS app,s.field FROM applications a
+	rows, err := s.read.Query(`SELECT a.key AS app,s.field FROM applications a
  JOIN secrets s ON s.scope='process' AND s.owner=a.environment||'/'||a.key
  WHERE a.environment=? AND s.file_delivery=1
  UNION
