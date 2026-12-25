@@ -22,6 +22,7 @@
   --line: light-dark(#dfe5ef, #394963);
   --muted: light-dark(#56647a, #bbc8dd);
   --blue: light-dark(#2456d8, #9bbaff);
+  --focus: light-dark(#2456d8, #9bbaff);
   line-height: 1.45;
 }
 button {
@@ -45,7 +46,7 @@ button:disabled {
   cursor: not-allowed;
 }
 :focus-visible {
-  outline: 3px solid #628df4;
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
 h1,
@@ -233,9 +234,7 @@ input::placeholder {
   color: light-dark(#758197, #b1c0da);
 }
 input:focus {
-  outline: 0;
-  border-color: #4374e8;
-  box-shadow: 0 0 0 3px light-dark(#e1eaff, #263e68);
+  border-color: var(--focus);
 }
 .command {
   font-size: 13px;
