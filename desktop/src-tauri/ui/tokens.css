@@ -1,0 +1,115 @@
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --surface-canvas: light-dark(#f8f9fc, #0e1729);
+  --surface-shell: light-dark(#f4f7fc, #0e1729);
+  --surface-card: light-dark(#ffffff, #172237);
+  --surface-subtle: light-dark(#f7f9fd, #111e36);
+  --surface-elevated: light-dark(#fbfcff, #1b2a44);
+  --surface-tint: light-dark(#f4f7ff, #192844);
+  --surface-hover: light-dark(#eaf0fa, #233657);
+  --surface-row-hover: light-dark(#f7faff, #1c2c46);
+  --surface-active: light-dark(#eaf0ff, #23395f);
+  --surface-table-header: light-dark(#eef3ff, #223556);
+  --surface-code: light-dark(#eef3fb, #1c2b47);
+  --surface-terminal: light-dark(#111e37, #09101f);
+  --surface-chip: light-dark(#edf2ff, #203554);
+  --surface-directory: light-dark(#f3f6fd, #202f4b);
+  --surface-summary-head: light-dark(#edf2ff, #1f304e);
+
+  /* Borders */
+  --line: light-dark(#dfe5ef, #394963);
+  --border-control: light-dark(#717e96, #6f84a8);
+  --border-control-hover: light-dark(#aebfe0, #6680ab);
+  --border-focus: light-dark(#4374e8, #6b97ff);
+  --border-active: light-dark(#9db8ff, #567cc8);
+  --border-code: light-dark(#dbe4f1, #344768);
+
+  /* Text */
+  --text-primary: light-dark(#142039, #edf2ff);
+  --text-strong: light-dark(#152647, #d4e2ff);
+  --text-secondary: light-dark(#4b5a72, #bbc8dd);
+  --muted: light-dark(#56647a, #bbc8dd);
+  --text-placeholder: light-dark(#59677e, #b1c0da);
+  --text-code: light-dark(#243756, #d8e3ff);
+  --text-terminal: light-dark(#ebf2ff, #edf3ff);
+  --text-on-accent: light-dark(#ffffff, #ffffff);
+
+  /* Brand & interactive accents */
+  --blue: light-dark(#2456d8, #9bbaff);
+  --accent-active: light-dark(#1d50ce, #b2caff);
+  --accent-badge: light-dark(#2958d1, #aac7ff);
+  --accent-primary: light-dark(#2456d8, #2456d8);
+  --accent-primary-hover: light-dark(#1645b9, #1d4cc9);
+  --focus-ring: light-dark(#2456d8, #9bbaff);
+  --focus-halo: light-dark(#e1eaff, #263e68);
+
+  /* Status: Info */
+  --status-info-bg: light-dark(#eef4ff, #1a2d4f);
+  --status-info-border: light-dark(#c9dafb, #36558a);
+  --status-info-text: light-dark(#1d407f, #b8d2ff);
+
+  /* Status: Success / Healthy */
+  --status-ok-bg: light-dark(#dff7ea, #12362a);
+  --status-ok-text: light-dark(#087755, #65dfb1);
+  --status-local-text: light-dark(#196449, #81dbbf);
+  --status-local-dot: light-dark(#17a474, #34d399);
+  --status-local-ring: light-dark(#d9f6eb, #164237);
+
+  /* Status: Warning */
+  --status-warn-bg: light-dark(#fff6e7, #3d2a12);
+  --status-warn-badge-bg: light-dark(#fff0d6, #422d12);
+  --status-warn-border: light-dark(#f2d4a3, #7a5520);
+  --status-warn-text: light-dark(#713f00, #ffd198);
+  --status-warning-text: light-dark(#9a5300, #ffd198);
+  --status-remote-text: light-dark(#8a3b00, #ffd198);
+  --status-remote-dot: light-dark(#d97706, #f59e0b);
+  --status-remote-ring: light-dark(#fde7c7, #5b3208);
+
+  /* Status: Danger / Error */
+  --status-error-bg: light-dark(#fff2f3, #441f30);
+  --status-error-badge-bg: light-dark(#ffe2e7, #4d2033);
+  --status-error-border: light-dark(#f7d9df, #743951);
+  --status-error-text: light-dark(#a71d33, #ffadb9);
+  --status-failed-text: light-dark(#a33418, #ffa581);
+  --status-invalid-border: light-dark(#bb2640, #ff9bad);
+  --status-invalid-text: light-dark(#ab213b, #ffafbf);
+  --danger-bg: light-dark(#fff5f6, #3d1c2b);
+  --danger-border: light-dark(#e3adb7, #7a3b52);
+  --danger-text: light-dark(#911a32, #ffadb9);
+
+  /* Neutral badges */
+  --badge-neutral-bg: light-dark(#eef3fb, #223556);
+  --badge-neutral-text: light-dark(#3d5477, #c4d3eb);
+
+  /* Decorative & chrome */
+  --visual-start: light-dark(#f2f6ff, #152746);
+  --visual-end: light-dark(#dce8ff, #172237);
+  --visual-dot: light-dark(#b4c9f2, #2c4673);
+  --remote-banner-bg: light-dark(#172554, #14224d);
+  --remote-banner-border: light-dark(#f59e0b, #fbbf24);
+  --remote-banner-btn-bg: rgba(255, 255, 255, 0.1);
+  --remote-banner-btn-hover: rgba(255, 255, 255, 0.18);
+  --remote-banner-btn-border: rgba(255, 255, 255, 0.4);
+
+  /* Shadows & backdrops */
+  --shadow-card: light-dark(rgba(27, 55, 100, 0.04), rgba(0, 0, 0, 0.35));
+  --shadow-control: light-dark(rgba(19, 37, 71, 0.04), rgba(0, 0, 0, 0.28));
+  --shadow-primary: light-dark(rgba(25, 73, 192, 0.1), rgba(0, 0, 0, 0.35));
+  --shadow-dialog: light-dark(rgba(13, 30, 69, 0.2), rgba(0, 0, 0, 0.6));
+  --backdrop-dialog: light-dark(rgba(10, 21, 59, 0.37), rgba(4, 9, 20, 0.68));
+
+  /* Chart series (WCAG 2.1 AA >= 3.0:1 on #ffffff and #172237) */
+  --chart-allowed: light-dark(#087755, #4fd1a5);
+  --chart-detected: light-dark(#ba6300, #f59e0b);
+  --chart-blocked: light-dark(#bc324d, #fb7185);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}

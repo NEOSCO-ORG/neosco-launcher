@@ -2276,3 +2276,145 @@ test("idle console session rolls over SSE without refetching queries and still s
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("console theme syncs to desktop and meets WCAG contrast in light and dark modes", async ({
+  page,
+}) => {
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-theme-test-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
+    NEOSCO_ADMIN_PORT: "20006",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
+  };
+  const synced: string[] = [];
+  await page.exposeFunction("recordDesktopThemeSync", (theme: string) => {
+    synced.push(theme);
+  });
+  await page.addInitScript(() => {
+    const host = window as unknown as {
+      __NEOSCO_DESKTOP__: boolean;
+      __NEOSCO_DESKTOP_SYNC_THEME__: (theme: string) => void;
+      recordDesktopThemeSync: (theme: string) => void;
+    };
+    host.__NEOSCO_DESKTOP__ = true;
+    host.__NEOSCO_DESKTOP_SYNC_THEME__ = (theme: string) => {
+      host.recordDesktopThemeSync(theme);
+    };
+  });
+  const engine = spawn(binary, ["serve"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(engine, "close");
+  try {
+    const url = await Promise.race([
+      once(engine.stdout, "data").then(([data]) =>
+        String(data).trim().split(" ").at(-1)!,
+      ),
+      closed.then(() => {
+        throw Error("Temporary launcher stopped");
+      }),
+    ]);
+    await page.setViewportSize({ width: 1100, height: 760 });
+    await page.goto(url);
+    await expect(
+      page.getByRole("heading", { name: "Set up your launcher" }),
+    ).toBeVisible();
+
+    const checkVisualAndTokens = async (mode: "light" | "dark") => {
+      await page.emulateMedia({ colorScheme: mode });
+      return page.evaluate(() => {
+        const parseRgb = (css: string) => {
+          const match = css.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+          if (!match) throw new Error("Unexpected color: " + css);
+          return [Number(match[1]), Number(match[2]), Number(match[3])] as [
+            number,
+            number,
+            number,
+          ];
+        };
+        const lum = ([r, g, b]: [number, number, number]) => {
+          const [rl, gl, bl] = [r, g, b].map((v) => {
+            const s = v / 255;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+        };
+        const contrast = (a: string, b: string) => {
+          const [l1, l2] = [lum(parseRgb(a)), lum(parseRgb(b))].sort(
+            (x, y) => y - x,
+          );
+          return (l1 + 0.05) / (l2 + 0.05);
+        };
+        const resolveColor = (value: string) => {
+          const probe = document.createElement("span");
+          probe.style.color = value;
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        };
+        const cardBg = resolveColor("var(--surface-card)");
+        const placeholderColor = resolveColor("var(--text-placeholder)");
+        const chartAllowed = resolveColor("var(--chart-allowed)");
+        const chartDetected = resolveColor("var(--chart-detected)");
+        const chartBlocked = resolveColor("var(--chart-blocked)");
+        const visual = document.querySelector(".visual");
+        const dotImage = visual
+          ? getComputedStyle(visual, "::before").backgroundImage
+          : "";
+        return {
+          cardBg,
+          dotImage,
+          placeholderContrast: contrast(placeholderColor, cardBg),
+          chartContrast: {
+            allowed: contrast(chartAllowed, cardBg),
+            detected: contrast(chartDetected, cardBg),
+            blocked: contrast(chartBlocked, cardBg),
+          },
+        };
+      });
+    };
+
+    const light = await checkVisualAndTokens("light");
+    const dark = await checkVisualAndTokens("dark");
+    expect(light.cardBg).toBe("rgb(255, 255, 255)");
+    expect(dark.cardBg).toBe("rgb(23, 34, 55)");
+    expect(light.dotImage).not.toBe(dark.dotImage);
+    expect(light.placeholderContrast).toBeGreaterThanOrEqual(4.5);
+    expect(dark.placeholderContrast).toBeGreaterThanOrEqual(4.5);
+    for (const metrics of [light, dark]) {
+      expect(metrics.chartContrast.allowed).toBeGreaterThanOrEqual(3.0);
+      expect(metrics.chartContrast.detected).toBeGreaterThanOrEqual(3.0);
+      expect(metrics.chartContrast.blocked).toBeGreaterThanOrEqual(3.0);
+    }
+
+    await page
+      .getByLabel("Setup code")
+      .fill(
+        execFileSync(binary, ["setup-code"], { env, encoding: "utf8" }).trim(),
+      );
+    await page.getByLabel("Username").fill("operator");
+    await page.getByLabel("Password", { exact: true }).fill(randomUUID());
+    await page.getByRole("button", { name: "Create administrator" }).click();
+    const switcher = page.getByLabel("Theme", { exact: true });
+    await expect(switcher).toBeVisible();
+    await switcher.selectOption("dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await switcher.selectOption("light");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await switcher.selectOption("system");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "system");
+    expect(synced.slice(-3)).toEqual(["dark", "light", "system"]);
+  } finally {
+    if (!engine.killed) engine.kill("SIGTERM");
+    await closed;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

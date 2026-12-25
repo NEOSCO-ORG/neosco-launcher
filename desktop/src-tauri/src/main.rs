@@ -51,6 +51,7 @@ struct Inner {
     pending_downloads: Vec<PendingDownload>,
     busy: bool,
     action_error: Option<String>,
+    theme: String,
 }
 
 struct Controller {
@@ -109,6 +110,51 @@ struct DesktopView {
     service_install_allowed: bool,
     action_error: Option<String>,
     desktop_version: String,
+    theme: String,
+}
+
+fn normalize_theme(value: &str) -> &'static str {
+    match value.trim() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    }
+}
+
+fn theme_file_path(paths: Option<&EnginePaths>) -> PathBuf {
+    let data_dir = paths
+        .map(|p| p.data_dir.clone())
+        .unwrap_or_else(|| fallback_paths().data_dir);
+    data_dir.join("desktop-theme")
+}
+
+fn load_persisted_theme(paths: Option<&EnginePaths>) -> String {
+    let path = theme_file_path(paths);
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|value| normalize_theme(&value).to_string())
+        .unwrap_or_else(|| "system".to_string())
+}
+
+fn persist_theme(paths: Option<&EnginePaths>, theme: &str) {
+    let path = theme_file_path(paths);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, theme);
+}
+
+fn theme_init_script(theme: &str) -> String {
+    let normalized = normalize_theme(theme);
+    let encoded = serde_json::to_string(normalized).unwrap_or_else(|_| "\"system\"".into());
+    format!("window.__NEOSCO_THEME__ = {encoded};")
+}
+
+fn main_init_script(theme: &str) -> String {
+    format!(
+        "{}\nwindow.__NEOSCO_DESKTOP__ = true;\nwindow.__NEOSCO_DESKTOP_SYNC_THEME__ = function(theme) {{\n  if (theme !== 'light' && theme !== 'dark' && theme !== 'system') return;\n  var sync = function() {{ location.assign('/neosco-launcher/desktop/theme?value=' + encodeURIComponent(theme)); }};\n  if (document.readyState === 'loading') {{ document.addEventListener('DOMContentLoaded', sync, {{ once: true }}); }} else {{ sync(); }}\n}};",
+        theme_init_script(theme)
+    )
 }
 
 fn fallback_paths() -> EnginePaths {
@@ -184,6 +230,7 @@ impl Controller {
                 pending_downloads: Vec::new(),
                 busy: false,
                 action_error: None,
+                theme: load_persisted_theme(None),
             }),
             tray_available: AtomicBool::new(false),
             allow_exit: AtomicBool::new(false),
@@ -223,6 +270,25 @@ impl Controller {
         }
     }
 
+    fn theme(&self) -> String {
+        self.inner
+            .lock()
+            .map(|inner| inner.theme.clone())
+            .unwrap_or_else(|_| "system".to_string())
+    }
+
+    fn set_theme(&self, value: &str) -> String {
+        let normalized = normalize_theme(value).to_string();
+        let paths = if let Ok(mut inner) = self.inner.lock() {
+            inner.theme = normalized.clone();
+            inner.paths.clone()
+        } else {
+            None
+        };
+        persist_theme(paths.as_ref(), &normalized);
+        normalized
+    }
+
     fn engine_origin(&self) -> Option<String> {
         let inner = self.inner.lock().ok()?;
         let discovery = inner.discovery.as_ref()?;
@@ -258,6 +324,7 @@ impl Controller {
             service_install_allowed,
             action_error: inner.action_error.clone(),
             desktop_version: env!("CARGO_PKG_VERSION").into(),
+            theme: inner.theme.clone(),
         }
     }
 
@@ -275,6 +342,7 @@ impl Controller {
                     service_install_allowed: false,
                     action_error: None,
                     desktop_version: env!("CARGO_PKG_VERSION").into(),
+                    theme: "system".into(),
                 }
             }
         }
@@ -987,6 +1055,28 @@ fn choose_site_folder<R: Runtime>(app: AppHandle<R>, controller: Shared, origin:
     });
 }
 
+fn apply_theme_to_window<R: Runtime>(window: &tauri::WebviewWindow<R>, theme: &str) {
+    let Ok(url) = window.url() else { return };
+    if !is_app_url(&url) {
+        return;
+    }
+    let Ok(encoded) = serde_json::to_string(normalize_theme(theme)) else {
+        return;
+    };
+    let _ = window.eval(format!(
+        "window.__NEOSCO_THEME__ = {encoded}; document.documentElement.dataset.theme = {encoded}; window.dispatchEvent(new CustomEvent('neosco-theme', {{ detail: {encoded} }}));"
+    ));
+}
+
+fn sync_theme<R: Runtime>(app: &AppHandle<R>, controller: &Shared, value: &str) {
+    let normalized = controller.set_theme(value);
+    for label in ["main", "status", "quit"] {
+        if let Some(window) = app.get_webview_window(label) {
+            apply_theme_to_window(&window, &normalized);
+        }
+    }
+}
+
 fn apply_window_handlers<R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'_, R, M>,
     controller: Shared,
@@ -1001,6 +1091,17 @@ fn apply_window_handlers<R: Runtime, M: Manager<R>>(
                     let origin = url.origin().ascii_serialization();
                     if nav_controller.engine_origin().as_deref() == Some(&origin) {
                         choose_site_folder(app.clone(), nav_controller.clone(), origin);
+                    }
+                }
+                return false;
+            }
+            if url.path() == "/neosco-launcher/desktop/theme" {
+                if let Some(app) = &main_app {
+                    let origin = url.origin().ascii_serialization();
+                    if nav_controller.engine_origin().as_deref() == Some(&origin) {
+                        if let Some((_, value)) = url.query_pairs().find(|(k, _)| k == "value") {
+                            sync_theme(app, &nav_controller, &value);
+                        }
                     }
                 }
                 return false;
@@ -1044,18 +1145,21 @@ fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let controller = app.state::<Shared>().inner().clone();
+    let theme = controller.theme();
     if let Some(window) = app.get_webview_window("status") {
+        apply_theme_to_window(&window, &theme);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
         return Ok(());
     }
-    let controller = app.state::<Shared>().inner().clone();
     let builder = WebviewWindowBuilder::new(
         app,
         "status",
         WebviewUrl::App("index.html?mode=status".into()),
     )
+    .initialization_script(theme_init_script(&theme))
     .title("Neosco Launcher Desktop")
     .inner_size(STATUS_WINDOW_SIZE.0, STATUS_WINDOW_SIZE.1)
     .min_inner_size(560.0, 520.0)
@@ -1067,15 +1171,18 @@ fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 }
 
 fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let controller = app.state::<Shared>().inner().clone();
+    let theme = controller.theme();
     if let Some(window) = app.get_webview_window("quit") {
+        apply_theme_to_window(&window, &theme);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
         return Ok(());
     }
-    let controller = app.state::<Shared>().inner().clone();
     let builder =
         WebviewWindowBuilder::new(app, "quit", WebviewUrl::App("index.html?mode=quit".into()))
+            .initialization_script(theme_init_script(&theme))
             .title("Quit Neosco Launcher")
             .inner_size(QUIT_WINDOW_SIZE.0, QUIT_WINDOW_SIZE.1)
             .min_inner_size(460.0, 340.0)
@@ -1447,9 +1554,10 @@ fn main() {
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let main_controller = setup_controller.clone();
+            let main_theme = main_controller.theme();
             let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .initialization_script("window.__NEOSCO_DESKTOP__ = true;")
+                    .initialization_script(main_init_script(&main_theme))
                     .title("Neosco Launcher")
                     .inner_size(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1)
                     .min_inner_size(720.0, 520.0)
@@ -1606,5 +1714,38 @@ mod tests {
         );
         assert_eq!(app_menu_accelerator("app-quit"), Some("CmdOrCtrl+Q"));
         assert_eq!(app_menu_accelerator("unknown"), None);
+    }
+
+    #[test]
+    fn theme_normalization_persistence_and_view_propagation() {
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("dark"), "dark");
+        assert_eq!(normalize_theme("system"), "system");
+        assert_eq!(normalize_theme(" dark "), "dark");
+        assert_eq!(normalize_theme("unexpected"), "system");
+
+        let dir = std::env::temp_dir().join(format!("neosco-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = EnginePaths::new(
+            dir.clone(),
+            PathBuf::from("neosco-launcher"),
+            "20000".into(),
+        );
+        let controller = Controller::new();
+        controller.inner.lock().unwrap().paths = Some(paths.clone());
+
+        assert_eq!(controller.set_theme("dark"), "dark");
+        assert_eq!(controller.theme(), "dark");
+        assert_eq!(controller.state_view().theme, "dark");
+        assert_eq!(load_persisted_theme(Some(&paths)), "dark");
+
+        assert_eq!(controller.set_theme("light"), "light");
+        assert_eq!(load_persisted_theme(Some(&paths)), "light");
+
+        assert_eq!(controller.set_theme("invalid"), "system");
+        assert_eq!(controller.state_view().theme, "system");
+        assert_eq!(load_persisted_theme(Some(&paths)), "system");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,18 +3,32 @@ import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment, Session } from "./api";
 
 const storageKey = "neosco.theme";
-function readTheme() {
+type ThemePreference = "light" | "dark" | "system";
+
+function normalizeTheme(value: string | null | undefined): ThemePreference {
+  return value === "light" || value === "dark" ? value : "system";
+}
+
+function readTheme(): ThemePreference {
   try {
-    const value = localStorage.getItem(storageKey);
-    if (value === "light" || value === "dark") return value;
+    return normalizeTheme(localStorage.getItem(storageKey));
   } catch {
     // A private browser can disable storage.
   }
   return "system";
 }
 
-export function applyTheme(theme = readTheme()) {
-  document.documentElement.dataset.theme = theme;
+function syncDesktopTheme(theme: ThemePreference) {
+  const host = window as Window & {
+    __NEOSCO_DESKTOP_SYNC_THEME__?: (value: ThemePreference) => void;
+  };
+  host.__NEOSCO_DESKTOP_SYNC_THEME__?.(theme);
+}
+
+export function applyTheme(theme: string = readTheme()) {
+  const next = normalizeTheme(theme);
+  document.documentElement.dataset.theme = next;
+  syncDesktopTheme(next);
 }
 
 export function WorkspaceTools({
@@ -252,7 +266,7 @@ export function WorkspaceTools({
           aria-label="Theme"
           value={theme}
           onChange={(event) => {
-            const value = event.target.value;
+            const value = normalizeTheme(event.target.value);
             setTheme(value);
             applyTheme(value);
             try {
