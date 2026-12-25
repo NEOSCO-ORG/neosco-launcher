@@ -44,7 +44,7 @@ func (h *eventHub) publish() launcherEvent {
 	return event
 }
 
-func (h *eventHub) subscribe(lastID uint64) (chan launcherEvent, []launcherEvent, bool, uint64) {
+func (h *eventHub) subscribe(lastID uint64, hasCursor bool) (chan launcherEvent, []launcherEvent, bool, uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.subscribers == nil {
@@ -53,7 +53,7 @@ func (h *eventHub) subscribe(lastID uint64) (chan launcherEvent, []launcherEvent
 	ch := make(chan launcherEvent, 32)
 	h.subscribers[ch] = struct{}{}
 	latest := h.next
-	if lastID == 0 {
+	if !hasCursor {
 		return ch, nil, false, latest
 	}
 	if lastID > latest {
@@ -81,14 +81,25 @@ func (s *Server) publishChange() {
 	s.events.publish()
 }
 
+func (s *Server) streamWindow() time.Duration {
+	if s.eventWindow > 0 {
+		return s.eventWindow
+	}
+	return eventStreamWindow
+}
+
 func (s *Server) launcherEvents(w http.ResponseWriter, r *http.Request, v session) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	var lastID uint64
+	var hasCursor bool
 	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
-		lastID, _ = strconv.ParseUint(raw, 10, 64)
+		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			lastID = parsed
+			hasCursor = true
+		}
 	}
-	ch, replay, reset, latest := s.events.subscribe(lastID)
+	ch, replay, reset, latest := s.events.subscribe(lastID, hasCursor)
 	defer s.events.unsubscribe(ch)
 	controller := http.NewResponseController(w)
 	writeEvent := func(id uint64) error {
@@ -101,11 +112,18 @@ func (s *Server) launcherEvents(w http.ResponseWriter, r *http.Request, v sessio
 		if err := writeEvent(latest); err != nil {
 			return
 		}
-	} else {
+	} else if len(replay) > 0 {
 		for _, event := range replay {
 			if err := writeEvent(event.ID); err != nil {
 				return
 			}
+		}
+	} else {
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: {\"type\":\"sync\"}\n\n", latest); err != nil {
+			return
+		}
+		if err := controller.Flush(); err != nil {
+			return
 		}
 	}
 	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
@@ -116,7 +134,7 @@ func (s *Server) launcherEvents(w http.ResponseWriter, r *http.Request, v sessio
 	}
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	end := time.NewTimer(eventStreamWindow)
+	end := time.NewTimer(s.streamWindow())
 	defer end.Stop()
 	for {
 		select {
@@ -125,6 +143,9 @@ func (s *Server) launcherEvents(w http.ResponseWriter, r *http.Request, v sessio
 		case <-s.shutdown:
 			return
 		case <-end.C:
+			if _, err := fmt.Fprint(w, "data: {\"type\":\"rollover\"}\n\n"); err == nil {
+				_ = controller.Flush()
+			}
 			return
 		case event := <-ch:
 			if err := writeEvent(event.ID); err != nil {

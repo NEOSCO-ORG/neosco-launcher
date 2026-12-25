@@ -59,7 +59,7 @@ func (w *streamRecorder) text() string {
 
 func TestEventHubReplayAndReset(t *testing.T) {
 	var hub eventHub
-	ch, replay, reset, latest := hub.subscribe(0)
+	ch, replay, reset, latest := hub.subscribe(0, false)
 	if len(replay) != 0 || reset || latest != 0 {
 		t.Fatal("unexpected initial subscription", replay, reset, latest)
 	}
@@ -76,19 +76,27 @@ func TestEventHubReplayAndReset(t *testing.T) {
 		t.Fatal("event was not broadcast")
 	}
 	hub.unsubscribe(ch)
+	_, replay, reset, latest = hub.subscribe(0, true)
+	if reset || latest != 1 || len(replay) != 1 || replay[0].ID != 1 {
+		t.Fatal("cursor zero replay mismatch", replay, reset, latest)
+	}
 	hub.publish()
-	_, replay, reset, latest = hub.subscribe(1)
+	_, replay, reset, latest = hub.subscribe(1, true)
 	if reset || latest != 2 || len(replay) != 1 || replay[0].ID != 2 {
 		t.Fatal("replay mismatch", replay, reset, latest)
 	}
-	_, replay, reset, latest = hub.subscribe(99)
+	_, replay, reset, latest = hub.subscribe(99, true)
 	if !reset || latest != 2 {
 		t.Fatal("future cursor not reset", replay, reset, latest)
 	}
 	for i := 0; i < eventHistoryLimit+2; i++ {
 		hub.publish()
 	}
-	_, replay, reset, latest = hub.subscribe(2)
+	_, replay, reset, latest = hub.subscribe(0, true)
+	if !reset || latest != uint64(eventHistoryLimit+4) {
+		t.Fatal("evicted cursor zero not reset", replay, reset, latest)
+	}
+	_, replay, reset, latest = hub.subscribe(2, true)
 	if !reset || latest != uint64(eventHistoryLimit+4) {
 		t.Fatal("old cursor not reset", replay, reset, latest)
 	}
@@ -196,6 +204,91 @@ func TestLauncherEventStreamReplayHeader(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestLauncherEventStreamInitialCursorZeroReplayAndRollover(t *testing.T) {
+	s, code := newServer(t)
+	s.eventWindow = 50 * time.Millisecond
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	// Start from cursor 0 as on a fresh server boot with an authenticated session.
+	s.events = eventHub{}
+
+	// Initial connect before any mutations emits id: 0 sync frame before : connected
+	// and emits a rollover frame when eventStreamWindow expires.
+	stream := newStreamRecorder()
+	r := httptest.NewRequest("GET", "http://"+host+api+"events", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Cookie", owner)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.ServeHTTP(stream, r)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("event stream did not roll over")
+	}
+	body := stream.text()
+	syncFrame := "id: 0\ndata: {\"type\":\"sync\"}\n\n"
+	syncIdx := strings.Index(body, syncFrame)
+	connIdx := strings.Index(body, ": connected\n\n")
+	rollIdx := strings.Index(body, "data: {\"type\":\"rollover\"}\n\n")
+	if syncIdx < 0 || connIdx < 0 || syncIdx > connIdx {
+		t.Fatal("initial sync cursor frame missing or after connected", body)
+	}
+	if rollIdx < 0 || rollIdx < connIdx {
+		t.Fatal("rollover frame missing on stream window expiry", body)
+	}
+
+	// A mutation during the rollover gap is replayed when the client reconnects with Last-Event-ID: 0.
+	request(t, s, "environments", `{"name":"Gap","key":"gap"}`, owner, csrf, 201)
+	replayStream := newStreamRecorder()
+	replayReq := httptest.NewRequest("GET", "http://"+host+api+"events", nil)
+	replayReq.RemoteAddr = "127.0.0.1:12345"
+	replayReq.Header.Set("Cookie", owner)
+	replayReq.Header.Set("Last-Event-ID", "0")
+	replayDone := make(chan struct{})
+	go func() {
+		defer close(replayDone)
+		s.ServeHTTP(replayStream, replayReq)
+	}()
+	select {
+	case <-replayDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replayed event stream did not roll over")
+	}
+	replayBody := replayStream.text()
+	if !strings.Contains(replayBody, "id: 1\ndata: {\"type\":\"change\"}\n\n") {
+		t.Fatal("Last-Event-ID: 0 did not replay event 1", replayBody)
+	}
+	if !strings.Contains(replayBody, "data: {\"type\":\"rollover\"}\n\n") {
+		t.Fatal("rollover frame missing after replay", replayBody)
+	}
+
+	// Reconnecting with Last-Event-ID: 1 when no new events occurred emits sync id: 1 (no change).
+	idleStream := newStreamRecorder()
+	idleReq := httptest.NewRequest("GET", "http://"+host+api+"events", nil)
+	idleReq.RemoteAddr = "127.0.0.1:12345"
+	idleReq.Header.Set("Cookie", owner)
+	idleReq.Header.Set("Last-Event-ID", "1")
+	idleDone := make(chan struct{})
+	go func() {
+		defer close(idleDone)
+		s.ServeHTTP(idleStream, idleReq)
+	}()
+	select {
+	case <-idleDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle event stream did not roll over")
+	}
+	idleBody := idleStream.text()
+	if !strings.Contains(idleBody, "id: 1\ndata: {\"type\":\"sync\"}\n\n") {
+		t.Fatal("idle reconnect did not emit sync cursor frame", idleBody)
+	}
+	if strings.Contains(idleBody, `"type":"change"`) {
+		t.Fatal("idle reconnect unexpectedly emitted change event", idleBody)
+	}
 }
 
 func TestUnknownAPIPathAndSPAFallback(t *testing.T) {

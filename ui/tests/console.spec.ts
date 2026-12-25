@@ -2090,3 +2090,120 @@ test("a local editor accepts the desktop folder choice and removes controls when
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("idle console session rolls over SSE without refetching queries and still syncs mutations", async ({
+  page,
+}) => {
+  test.slow();
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-rollover-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
+    NEOSCO_ADMIN_PORT: "20006",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
+  };
+  const engine = spawn(binary, ["serve"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(engine, "close");
+  try {
+    const url = await Promise.race([
+      once(engine.stdout, "data").then(([data]) =>
+        String(data).trim().split(" ").at(-1)!,
+      ),
+      closed.then(() => {
+        throw Error("Temporary launcher stopped");
+      }),
+    ]);
+    const origin = new URL(url).origin;
+    await page.goto(url);
+    await page
+      .getByLabel("Setup code")
+      .fill(
+        execFileSync(binary, ["setup-code"], { env, encoding: "utf8" }).trim(),
+      );
+    await page.getByLabel("Username").fill("operator");
+    await page.getByLabel("Password", { exact: true }).fill(randomUUID());
+    await page.getByRole("button", { name: "Create administrator" }).click();
+    await expect(page.getByText("No environments yet")).toBeVisible();
+    await page
+      .getByRole("button", { name: "Installation", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Installation" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Installed runtimes" }),
+    ).toBeVisible();
+    // Wait for initial tab queries to settle before measuring idle rollovers.
+    await page.waitForTimeout(1500);
+
+    const idleCounts = {
+      session: 0,
+      overview: 0,
+      runtimes: 0,
+      rum: 0,
+    };
+    const eventCursors: (string | undefined)[] = [];
+    const onRequest = (req: import("@playwright/test").Request) => {
+      const pathname = new URL(req.url()).pathname;
+      if (!pathname.startsWith("/neosco-launcher/api/v1/")) return;
+      const endpoint = pathname.slice("/neosco-launcher/api/v1/".length);
+      if (endpoint === "events") {
+        eventCursors.push(req.headers()["last-event-id"]);
+      } else if (endpoint in idleCounts) {
+        idleCounts[endpoint as keyof typeof idleCounts]++;
+      }
+    };
+    page.on("request", onRequest);
+    // Hold the session idle across at least two 12-second SSE rollover cycles.
+    await page.waitForTimeout(30500);
+    page.off("request", onRequest);
+
+    expect(eventCursors.length).toBeGreaterThanOrEqual(2);
+    for (const cursor of eventCursors) {
+      expect(cursor).toBeTruthy();
+    }
+    expect(idleCounts).toEqual({
+      session: 0,
+      overview: 0,
+      runtimes: 0,
+      rum: 0,
+    });
+
+    // Verify a real backend mutation still triggers live UI refresh via SSE.
+    await page
+      .getByRole("button", { name: "Environments", exact: true })
+      .click();
+    await expect(page.getByText("No environments yet")).toBeVisible();
+    const session = await (
+      await page.request.get(origin + "/neosco-launcher/api/v1/session")
+    ).json();
+    const created = await page.request.post(
+      origin + "/neosco-launcher/api/v1/environments",
+      {
+        headers: {
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": session.csrf,
+        },
+        data: { name: "Rollover Sync", key: "rollover-sync" },
+      },
+    );
+    expect(created.status()).toBe(201);
+    await expect(
+      page.getByRole("heading", { name: "Rollover Sync" }),
+    ).toBeVisible();
+    await page.goto("about:blank");
+  } finally {
+    if (!engine.killed) engine.kill("SIGTERM");
+    await closed;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
