@@ -1,9 +1,10 @@
-import { useId, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
+import { useAccessibleDescription } from "./shared";
 
 type InputProps = ComponentProps<"input">;
 
 function GuidedInput({ title, ...props }: InputProps & { title: string }) {
-  const id = useId();
+  const { controlProps, descriptionProps } = useAccessibleDescription();
   return (
     <>
       <input
@@ -12,7 +13,7 @@ function GuidedInput({ title, ...props }: InputProps & { title: string }) {
         autoCapitalize="off"
         autoCorrect="off"
         {...props}
-        aria-describedby={id}
+        {...controlProps}
         onInvalid={(event) => {
           event.preventDefault();
           const field = event.currentTarget;
@@ -20,7 +21,7 @@ function GuidedInput({ title, ...props }: InputProps & { title: string }) {
             field.focus();
         }}
       />
-      <small className="field-tip" id={id}>
+      <small className="field-tip" {...descriptionProps}>
         {title}
       </small>
     </>

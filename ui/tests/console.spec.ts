@@ -1,12 +1,20 @@
+import AxeBuilder from "@axe-core/playwright";
 import { createServer } from "node:net";
 import { sourceFixture } from "./source";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
 import { randomUUID, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
+
+async function expectAlignedAccessibleNames(page: Page) {
+  const { violations } = await new AxeBuilder({ page })
+    .withRules(["label-content-name-mismatch"])
+    .analyze();
+  expect(violations).toEqual([]);
+}
 
 function authenticator(seed: string) {
   const bits = Array.from(seed, (c) =>
@@ -394,7 +402,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("checkbox", { name: "Denied addresses" }).uncheck();
       await page.getByRole("checkbox", { name: "Allowed countries" }).check();
       const searchCountries = page.getByRole("searchbox", {
-        name: "Search allowed countries",
+        name: "Find a country for allowed countries",
       });
       await searchCountries.fill("Germany");
       const countryList = page.getByRole("group", {
@@ -411,8 +419,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await searchCountries.fill("Canada");
       await page.getByRole("checkbox", { name: /Canada.*CA/ }).check();
       await page.getByRole("checkbox", { name: "Denied countries" }).check();
+      await expectAlignedAccessibleNames(page);
       await page
-        .getByRole("searchbox", { name: "Search denied countries" })
+        .getByRole("searchbox", { name: "Find a country for denied countries" })
         .fill("KR");
       await page.getByRole("checkbox", { name: /Korea.*KR/ }).check();
       await page
@@ -421,7 +430,7 @@ test("embedded console runs offline, protects setup and persists the environment
         })
         .click();
       await page
-        .getByRole("searchbox", { name: "Search denied countries" })
+        .getByRole("searchbox", { name: "Find a country for denied countries" })
         .fill("Canada");
       await page
         .getByRole("group", { name: "Denied countries selection" })
@@ -1595,6 +1604,13 @@ test("embedded console runs offline, protects setup and persists the environment
         name: "Stop all applications",
       });
       await expect(stopAll).toBeVisible();
+      await expect(
+        stopAll.getByRole("button", {
+          name: "Stop all applications",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expectAlignedAccessibleNames(page);
       await stopAll.getByRole("button", { name: "Close" }).click();
       await page.getByRole("button", { name: "Run local checks" }).click();
       await expect(page.getByText(/SQLite quick check passed/)).toBeVisible();
@@ -1725,8 +1741,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.unroute("**/api/v1/updates/check");
       await page.unroute(updatesRoute);
       await refreshUpdates();
+      await expectAlignedAccessibleNames(page);
       const sourceProbe = page
-        .getByRole("button", { name: /Test Release source/ })
+        .getByRole("button", { name: /Test connection Release source/ })
         .first();
       await sourceProbe.click();
       await expect(page.getByText(/readable catalogs/)).toBeVisible();
@@ -1908,9 +1925,12 @@ test("embedded console runs offline, protects setup and persists the environment
         "New environment",
       ])
         await expect(page.getByRole("button", { name })).toHaveCount(0);
-      await page
-        .getByRole("link", { name: /Manage service.* in Integration Lab/ })
-        .click();
+      await expectAlignedAccessibleNames(page);
+      const serviceLink = page.getByRole("link", { name: /^service\b/ });
+      await expect(serviceLink).toHaveAccessibleDescription(
+        "in Integration Lab",
+      );
+      await serviceLink.click();
       await expect(page).toHaveURL(
         /environments\/integration-lab\/apps\/service$/,
       );
@@ -2173,9 +2193,11 @@ test("a local editor accepts the desktop folder choice and removes controls when
     await page.getByRole("button", { name: "Start site" }).click();
     await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "All environments" }).click();
+    await expectAlignedAccessibleNames(page);
     const portal = page.getByRole("link", {
-      name: /Manage portal.* in Training/,
+      name: /^portal\b/,
     });
+    await expect(portal).toHaveAccessibleDescription("in Training");
     await expect(portal).toContainText("Running");
     await portal.click();
     await expect(

@@ -2,31 +2,33 @@ import { Box, ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { Environment } from "./api";
 import { navigateRoute, routeURL, useLauncherRoute } from "./navigation";
+import { useAccessibleDescription } from "./shared";
 
 export function AppDirectory({ env }: { env: Environment }) {
   const route = useLauncherRoute();
   const [expanded, setExpanded] = useState(true);
+  const envContext = useAccessibleDescription();
   if (!env.apps?.length) return null;
   const count = env.apps.length;
   return (
     <div className="app-directory">
+      <span className="sr-only" {...envContext.descriptionProps}>
+        in {env.name}
+      </span>
       <button
+        type="button"
         className="directory-toggle"
         aria-expanded={expanded}
         aria-controls={"children-" + env.key}
-        aria-label={
-          (expanded ? "Collapse" : "Expand") +
-          " " +
-          count +
-          " " +
-          (count === 1 ? "app" : "apps") +
-          " for " +
-          env.name
-        }
         onClick={() => setExpanded(!expanded)}
       >
-        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        {count} {count === 1 ? "app" : "apps"}
+        {expanded ? (
+          <ChevronDown size={14} aria-hidden />
+        ) : (
+          <ChevronRight size={14} aria-hidden />
+        )}
+        {count} {count === 1 ? "app" : "apps"}{" "}
+        <span className="sr-only">for {env.name}</span>
       </button>
       <ul id={"children-" + env.key} hidden={!expanded}>
         {env.apps.map(({ key, displayName, status }) => {
@@ -41,14 +43,7 @@ export function AppDirectory({ env }: { env: Environment }) {
             <li key={key}>
               <a
                 href={routeURL(target)}
-                aria-label={
-                  "Manage " +
-                  (displayName || key) +
-                  (status ? " · " + status : "") +
-                  (displayName && displayName !== key ? " " + key : "") +
-                  " in " +
-                  env.name
-                }
+                {...envContext.controlProps}
                 onClick={(event) => {
                   if (
                     event.button ||
@@ -65,19 +60,27 @@ export function AppDirectory({ env }: { env: Environment }) {
                 <Box size={14} aria-hidden />
                 <span>{displayName || key}</span>
                 {status && (
-                  <small
-                    className={
-                      status === "Running"
-                        ? "hint"
-                        : status === "Stopped"
-                          ? ""
-                          : "warning"
-                    }
-                  >
-                    · {status}
-                  </small>
+                  <>
+                    {" "}
+                    <small
+                      className={
+                        status === "Running"
+                          ? "hint"
+                          : status === "Stopped"
+                            ? ""
+                            : "warning"
+                      }
+                    >
+                      · {status}
+                    </small>
+                  </>
                 )}
-                {displayName && displayName !== key && <code>{key}</code>}
+                {displayName && displayName !== key && (
+                  <>
+                    {" "}
+                    <code>{key}</code>
+                  </>
+                )}
               </a>
             </li>
           );
