@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -118,28 +119,94 @@ func Send(ctx context.Context, transport http.RoundTripper, d state.Delivery) bo
 	return true
 }
 
-// One worker owns the persistent queue for this installation.
+const (
+	maxConcurrentDeliveries = 8
+	maxDeliveriesPerCycle   = 20
+)
+
+type deliveryResult struct {
+	target string
+	err    error
+}
+
+// One coordinator owns the persistent queue for this installation and
+// dispatches at most one in-flight delivery per target up to a bounded worker limit.
 func Run(ctx context.Context, db *state.Store, transport http.RoundTripper) {
+	if ctx.Err() != nil {
+		return
+	}
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	for ctx.Err() == nil {
-		for range 20 {
-			d, err := db.NextDelivery(time.Now())
-			if err != nil {
-				break
-			}
-			ok := Send(ctx, transport, d)
-			if ctx.Err() != nil {
-				return
-			}
-			if db.FinishDelivery(d, ok, time.Now()) != nil {
-				break
-			}
+
+	inFlight := make(map[string]struct{}, maxConcurrentDeliveries)
+	done := make(chan deliveryResult, maxConcurrentDeliveries)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	dispatched := 0
+	dispatch := func() {
+		if ctx.Err() != nil {
+			return
 		}
+		slots := maxConcurrentDeliveries - len(inFlight)
+		remaining := maxDeliveriesPerCycle - dispatched
+		limit := min(slots, remaining)
+		if limit <= 0 {
+			return
+		}
+		exclude := make([]string, 0, len(inFlight))
+		for target := range inFlight {
+			exclude = append(exclude, target)
+		}
+		batch, err := db.NextDeliveries(time.Now(), exclude, limit)
+		if err != nil || len(batch) == 0 {
+			return
+		}
+		for _, d := range batch {
+			if _, active := inFlight[d.Name]; active {
+				continue
+			}
+			inFlight[d.Name] = struct{}{}
+			dispatched++
+			wg.Add(1)
+			go func(delivery state.Delivery) {
+				defer wg.Done()
+				ok := Send(ctx, transport, delivery)
+				var finishErr error
+				if ctx.Err() == nil {
+					finishErr = db.FinishDelivery(delivery, ok, time.Now())
+				}
+				done <- deliveryResult{target: delivery.Name, err: finishErr}
+			}(d)
+		}
+	}
+
+	dispatch()
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
+		case res := <-done:
+			delete(inFlight, res.target)
+			if res.err != nil {
+				dispatched = maxDeliveriesPerCycle
+			}
+			for {
+				select {
+				case next := <-done:
+					delete(inFlight, next.target)
+					if next.err != nil {
+						dispatched = maxDeliveriesPerCycle
+					}
+				default:
+					goto drained
+				}
+			}
+		drained:
+			dispatch()
 		case <-tick.C:
+			dispatched = 0
+			dispatch()
 		}
 	}
 }
