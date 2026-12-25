@@ -33,7 +33,35 @@ function errorText(error) {
   return typeof error === "string" ? error : error?.message || String(error);
 }
 
+let statusRefs = null;
+let announceFrame = 0;
+
+function clearStatusView() {
+  delete app.dataset.view;
+  statusRefs = null;
+}
+
+function announceStatus(message) {
+  const announcer = document.querySelector("#status-announcer");
+  const text = String(message || "").trim();
+  if (!announcer || !text) return;
+  if (announceFrame) {
+    cancelAnimationFrame(announceFrame);
+    announceFrame = 0;
+  }
+  if (announcer.textContent === text) {
+    announcer.textContent = "";
+    announceFrame = requestAnimationFrame(() => {
+      announceFrame = 0;
+      announcer.textContent = text;
+    });
+  } else {
+    announcer.textContent = text;
+  }
+}
+
 function renderError(message) {
+  clearStatusView();
   app.innerHTML = `<section class="card">
     <div class="brand-title">${brandLogo(32)}<h1>Neosco Launcher Desktop</h1></div>
     <div class="banner error" role="alert">${escapeHtml(message)}</div>
@@ -69,6 +97,7 @@ async function openLogs(feedbackEl) {
 }
 
 function renderSetup(state) {
+  clearStatusView();
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>First-run setup</h1></div><span class="spacer"></span>${phaseBadge("ready")}</div>
     <p>The bundled engine is running, but no administrator account exists yet.
@@ -171,41 +200,62 @@ function reviewService(state, action, button) {
   });
 }
 
+async function runServiceAction(button, state) {
+  if (servicePending || !state) return;
+  servicePending = true;
+  const action = button.dataset.service;
+  const progress = document.querySelector("#service-progress");
+  const enabled = app.querySelectorAll("button:enabled");
+  let completedInStatus = false;
+  try {
+    if (!await reviewService(state, action, button)) return;
+    enabled.forEach((item) => { item.disabled = true; });
+    if (progress) {
+      progress.textContent = "Checking the service, requesting permission and verifying the result…";
+    }
+    const next = await invoke("desktop_control_service", {
+      request: {
+        action,
+        enginePid: state.enginePid ?? null,
+        expectedVersion: state.expectedVersion,
+        runningVersion: state.runningVersion ?? null,
+      },
+    });
+    if (mode === "status") {
+      completedInStatus = true;
+      if (progress && progress.isConnected) progress.textContent = "";
+      const prevState = lastState;
+      lastState = next;
+      renderStatus(next, prevState);
+    } else if (next.phase === "ready" && !next.actionError) {
+      await prepareMain();
+    } else {
+      renderMainNotice(next);
+    }
+  } catch (error) {
+    if (progress && progress.isConnected) {
+      progress.innerHTML = actionErrorPanel(errorText(error));
+    }
+  } finally {
+    servicePending = false;
+    if (mode === "status" && statusRefs && lastState) {
+      syncStatusButtonStates(lastState);
+      if (!completedInStatus) {
+        enabled.forEach((item) => {
+          if (item.isConnected && !item.matches("#recheck, #install-service, [data-service]")) {
+            item.disabled = false;
+          }
+        });
+      }
+    } else {
+      enabled.forEach((item) => { item.disabled = false; });
+    }
+  }
+}
+
 function bindServiceControls(state) {
   for (const button of app.querySelectorAll("[data-service]")) {
-    button.addEventListener("click", async () => {
-      if (servicePending) return;
-      servicePending = true;
-      const action = button.dataset.service;
-      const progress = document.querySelector("#service-progress");
-      const enabled = app.querySelectorAll("button:enabled");
-      try {
-        if (!await reviewService(state, action, button)) return;
-        enabled.forEach((item) => { item.disabled = true; });
-        progress.textContent = "Checking the service, requesting permission and verifying the result…";
-        const next = await invoke("desktop_control_service", {
-          request: {
-            action,
-            enginePid: state.enginePid ?? null,
-            expectedVersion: state.expectedVersion,
-            runningVersion: state.runningVersion ?? null,
-          },
-        });
-        if (mode === "status") {
-          lastState = next;
-          renderStatus(next);
-        } else if (next.phase === "ready" && !next.actionError) {
-          await prepareMain();
-        } else {
-          renderMainNotice(next);
-        }
-      } catch (error) {
-        progress.innerHTML = actionErrorPanel(errorText(error));
-      } finally {
-        servicePending = false;
-        enabled.forEach((item) => { item.disabled = false; });
-      }
-    });
+    button.addEventListener("click", () => runServiceAction(button, state));
   }
 }
 
@@ -376,6 +426,7 @@ function openRecoveryDialog() {
 }
 
 function renderMainNotice(state) {
+  clearStatusView();
   const service = state.phase === "service-mismatch";
   const pkg = state.phase === "package-mismatch";
   const failed = state.phase === "failed";
@@ -442,6 +493,7 @@ function renderMainNotice(state) {
 }
 
 async function prepareMain() {
+  clearStatusView();
   app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
     const state = await invoke("desktop_prepare");
@@ -466,104 +518,249 @@ async function prepareMain() {
 let statusTimer;
 let lastState = null;
 let statusRefreshing = false;
+let recheckPending = false;
+let lastRefreshHadError = false;
 
-function renderStatus(state) {
-  const engine = state;
-  const phase = engine.adminAccessBlocked ? "blocked" : engine.phase === "failed" ? "unavailable" : engine.phase;
-  const userOffline = !engine.serviceMode && !engine.engineUrl;
-  const serviceButton = engine.serviceMode
-    ? serviceControls(engine) || `<p>Check the registered service in ${escapeHtml(engine.serviceManager || "the host service manager")}.</p>`
-    : engine.adminAccessBlocked
-      ? "<p>Restore local access before installing a service.</p>"
-    : userOffline
-      ? "<p>Connect to the engine before installing a service.</p>"
-    : engine.serviceSupported
-      ? `<p>Currently running under your account. Installing a service briefly interrupts the console while applications stay running. The service starts at boot.</p>
-         <details><summary>Manual installation command</summary><code>${escapeHtml(engine.serviceInstallCommand)}</code></details>
-         <div class="actions">
-           <button type="button" class="primary" id="install-service" ${state.serviceInstallAllowed && !state.busy ? "" : "disabled"}>Install as service</button>
-           <span class="note">Requires administrator privileges. Your system may prompt for authorization.</span>
-         </div>`
-      : `<div class="banner warn">Native host services are not supported on this operating system.</div>`;
-  const download = state.lastDownload
-    ? `<div class="stat">
-         <strong>Last download</strong>
-         <span>${escapeHtml(state.lastDownload.suggestedName || "Download")} · ${
-           state.lastDownload.success === true
-             ? "saved"
-             : state.lastDownload.success === false
-               ? "failed"
-               : "in progress"
-         }</span>
-         <p class="note">${escapeHtml(state.lastDownload.path || "")}${
-           state.lastDownload.error ? " — " + escapeHtml(state.lastDownload.error) : ""
-         }</p>
-       </div>`
-    : `<p class="note">No downloads from this desktop session yet.</p>`;
-  app.innerHTML = `<div class="row">
-      <div class="brand-title">${brandLogo(32)}<div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell ${escapeHtml(state.desktopVersion)}</p></div></div>
-      <span class="spacer"></span>
-      ${phaseBadge(phase)}
-    </div>
-    <section class="card">
-      <h2>Engine status</h2>
-      <p>${escapeHtml(state.notice || state.error || "The engine is connected through the loopback admin listener and local discovery credential.")}</p>
-      ${actionErrorPanel(state.actionError)}
-      <div class="grid">
-        <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(engine.expectedVersion || "Unknown")}</span></div>
-        <div class="stat"><strong>Running engine version</strong><span>${escapeHtml(engine.runningVersion || "Unavailable")}</span></div>
-        <div class="stat"><strong>Build match</strong><span>${!engine.runningVersion ? "Unavailable" : engine.matchOk ? "Matches" : "Mismatch"}</span></div>
-        <div class="stat"><strong>Mode</strong><span>${engine.serviceMode ? "Service mode · " + escapeHtml(engine.serviceManager || "") : "User mode"}</span></div>
-        <div class="stat"><strong>Engine ownership</strong><span>${userOffline ? "Unavailable" : engine.desktopManaged ? (engine.serviceMode ? "Desktop package · service" : engine.engineOwned ? "Started by this desktop" : "Reconnected desktop engine") : engine.owner === "package" ? "System package" : "External user process"}</span></div>
-        <div class="stat"><strong>Public listener</strong><span>${escapeHtml(engine.publicAddress || "Unavailable")}</span></div>
-        <div class="stat"><strong>Admin listener</strong><span>${escapeHtml(engine.engineUrl || "Unavailable")}</span></div>
-        <div class="stat"><strong>Tray restore</strong><span>${state.trayAvailable ? "Available" : "Unavailable — closing opens the quit prompt"}</span></div>
-      </div>
-      ${engine.publicFallback ? `<div class="banner info">Preferred public port ${escapeHtml(engine.preferredPublicPort)} was unavailable. Using <strong>${escapeHtml(engine.publicAddress)}</strong> for this engine session; the choice stays stable until the engine restarts.</div>` : ""}
+function effectiveStatusPhase(state) {
+  return state.adminAccessBlocked
+    ? "blocked"
+    : state.phase === "failed"
+      ? "unavailable"
+      : state.phase;
+}
+
+function servicePanelKey(engine, userOffline) {
+  if (engine.serviceMode) {
+    const actions = engine.serviceActions || [];
+    return actions.length
+      ? `controls:${actions.join(",")}`
+      : `manager:${engine.serviceManager || ""}`;
+  }
+  if (engine.adminAccessBlocked) return "blocked";
+  if (userOffline) return "user-offline";
+  if (engine.serviceSupported) return "install";
+  return "unsupported";
+}
+
+function servicePanelMarkup(engine, userOffline) {
+  if (engine.serviceMode) {
+    return (
+      serviceControls(engine) ||
+      `<p>Check the registered service in ${escapeHtml(engine.serviceManager || "the host service manager")}.</p>`
+    );
+  }
+  if (engine.adminAccessBlocked) {
+    return "<p>Restore local access before installing a service.</p>";
+  }
+  if (userOffline) {
+    return "<p>Connect to the engine before installing a service.</p>";
+  }
+  if (engine.serviceSupported) {
+    return `<p>Currently running under your account. Installing a service briefly interrupts the console while applications stay running. The service starts at boot.</p>
+      <details><summary>Manual installation command</summary><code data-field="service-install-command">${escapeHtml(engine.serviceInstallCommand)}</code></details>
       <div class="actions">
-        ${engine.adminAccessBlocked ? '<button type="button" class="primary" id="restore-access">Restore loopback admin access</button>' : ""}
-        ${engine.setupRequired ? '<button type="button" id="show-setup">Show setup code</button>' : ""}
-        ${userOffline && !engine.adminAccessBlocked && !state.busy ? '<button type="button" id="start-user">Start engine and resume configured apps</button>' : ""}
-        ${engine.phase === "ready" ? '<button type="button" class="primary" id="open-console">Open console</button>' : ""}
-        ${engine.engineUrl && !engine.adminAccessBlocked ? '<button type="button" id="open-browser">Open in browser</button>' : ""}
-        <button type="button" id="recheck" ${state.busy ? "disabled" : ""}>${state.busy ? "Working…" : "Recheck engine"}</button>
+        <button type="button" class="primary" id="install-service" ${engine.serviceInstallAllowed && !engine.busy ? "" : "disabled"}>Install as service</button>
+        <span class="note">Requires administrator privileges. Your system may prompt for authorization.</span>
+      </div>`;
+  }
+  return '<div class="banner warn">Native host services are not supported on this operating system.</div>';
+}
+
+function focusFallbackButton(card, excluded = new Set()) {
+  const buttons = Array.from(card.querySelectorAll("button")).filter(
+    (button) => !excluded.has(button) && !button.hidden,
+  );
+  const target =
+    buttons.find((button) => !button.disabled) ||
+    buttons[0] ||
+    (statusRefs?.recheck && !statusRefs.recheck.hidden && !statusRefs.recheck.disabled
+      ? statusRefs.recheck
+      : statusRefs?.quitDialog);
+  if (target && target.isConnected && !target.hidden) {
+    target.focus();
+  }
+}
+
+function syncStatusButtonStates(state) {
+  if (!statusRefs || !state) return;
+  statusRefs.recheck.disabled = Boolean(state.busy) || recheckPending || servicePending;
+  statusRefs.recheck.textContent = state.busy ? "Working…" : "Recheck engine";
+  if (!servicePending) {
+    for (const button of statusRefs.serviceBody.querySelectorAll("[data-service]")) {
+      button.disabled = Boolean(state.busy);
+    }
+    statusRefs.quitDialog.disabled = false;
+    statusRefs.openLogs.disabled = false;
+    statusRefs.openDownloads.disabled = false;
+    statusRefs.restoreAccess.disabled = false;
+    statusRefs.openConsole.disabled = false;
+  }
+  const installButton = statusRefs.serviceBody.querySelector("#install-service");
+  if (installButton && !installPending) {
+    installButton.disabled = !(state.serviceInstallAllowed && !state.busy) || servicePending;
+    installButton.textContent = "Install as service";
+  }
+}
+
+function announceStatusChanges(prevState, nextState) {
+  const parts = [];
+  const prevPhase = effectiveStatusPhase(prevState);
+  const nextPhase = effectiveStatusPhase(nextState);
+  if (nextPhase !== prevPhase) {
+    const [label] = phaseLabels[nextPhase] || [nextPhase || "Unknown"];
+    parts.push(`Engine status: ${label}.`);
+  }
+  const prevError = prevState.actionError || prevState.error || "";
+  const nextError = nextState.actionError || nextState.error || "";
+  if (nextError && nextError !== prevError) {
+    parts.push(nextError);
+  }
+  const prevDownload = prevState.lastDownload;
+  const nextDownload = nextState.lastDownload;
+  if (
+    nextDownload &&
+    (nextDownload.success === true || nextDownload.success === false) &&
+    (!prevDownload ||
+      prevDownload.path !== nextDownload.path ||
+      prevDownload.suggestedName !== nextDownload.suggestedName ||
+      prevDownload.success !== nextDownload.success)
+  ) {
+    const name = nextDownload.suggestedName || "Download";
+    if (nextDownload.success === true) {
+      parts.push(`Download saved: ${name}.`);
+    } else {
+      parts.push(
+        `Download failed: ${name}${nextDownload.error ? ` — ${nextDownload.error}` : ""}.`,
+      );
+    }
+  }
+  if (parts.length) {
+    announceStatus(parts.join(" "));
+  }
+}
+
+function mountStatusView() {
+  app.innerHTML = `<div class="row">
+      <div class="brand-title">${brandLogo(32)}<div><h1>Neosco Launcher Desktop</h1><p class="note">Desktop shell <span data-field="desktop-version"></span></p></div></div>
+      <span class="spacer"></span>
+      <span class="badge" data-field="phase-badge"></span>
+    </div>
+    <section class="card" id="engine-status-card">
+      <h2>Engine status</h2>
+      <p data-field="engine-summary"></p>
+      <div data-field="action-error"></div>
+      <div class="grid">
+        <div class="stat"><strong>Desktop bundled version</strong><span data-field="expected-version"></span></div>
+        <div class="stat"><strong>Running engine version</strong><span data-field="running-version"></span></div>
+        <div class="stat"><strong>Build match</strong><span data-field="build-match"></span></div>
+        <div class="stat"><strong>Mode</strong><span data-field="engine-mode"></span></div>
+        <div class="stat"><strong>Engine ownership</strong><span data-field="engine-ownership"></span></div>
+        <div class="stat"><strong>Public listener</strong><span data-field="public-listener"></span></div>
+        <div class="stat"><strong>Admin listener</strong><span data-field="admin-listener"></span></div>
+        <div class="stat"><strong>Tray restore</strong><span data-field="tray-restore"></span></div>
+      </div>
+      <div class="banner info" data-field="public-fallback" hidden>Preferred public port <span data-field="preferred-public-port"></span> was unavailable. Using <strong data-field="fallback-public-address"></strong> for this engine session; the choice stays stable until the engine restarts.</div>
+      <div class="actions">
+        <button type="button" class="primary" id="restore-access" hidden>Restore loopback admin access</button>
+        <button type="button" id="show-setup" hidden>Show setup code</button>
+        <button type="button" id="start-user" hidden>Start engine and resume configured apps</button>
+        <button type="button" class="primary" id="open-console" hidden>Open console</button>
+        <button type="button" id="open-browser" hidden>Open in browser</button>
+        <button type="button" id="recheck">Recheck engine</button>
         <button type="button" id="quit-dialog">Quit…</button>
       </div>
       <div id="status-feedback"></div>
     </section>
-    <section class="card">
-      <h2>${engine.serviceMode ? "Host service" : "Install as service"}</h2>
-      ${serviceButton}
+    <section class="card" id="service-card">
+      <h2 data-field="service-heading"></h2>
+      <div id="service-body"></div>
       <div id="service-feedback"></div>
     </section>
     <section class="card">
       <h2>Logs and diagnostics</h2>
-      ${logsBlock(engine)}
+      <h3>Engine logs</h3>
+      <div class="grid">
+        <div class="stat"><strong>Engine output log</strong><span><code data-field="engine-log"></code></span></div>
+        <div class="stat"><strong>Launcher log</strong><span><code data-field="launcher-log"></code></span></div>
+        <div class="stat"><strong>Desktop log</strong><span><code data-field="desktop-log"></code></span></div>
+      </div>
+      <pre aria-label="Recent engine log" data-field="log-tail" hidden></pre>
       <div class="actions">
         <button type="button" id="open-logs">Open log folder</button>
       </div>
     </section>
     <section class="card">
       <h2>Downloads</h2>
-      <p class="note">Downloads save to <code>${escapeHtml(state.downloadsDir || "Unavailable")}</code> with collision-safe filenames.</p>
-      ${download}
+      <p class="note">Downloads save to <code data-field="downloads-dir"></code> with collision-safe filenames.</p>
+      <div class="stat" data-field="last-download" hidden>
+        <strong>Last download</strong>
+        <span data-field="download-status"></span>
+        <p class="note" data-field="download-detail"></p>
+      </div>
+      <p class="note" data-field="no-downloads">No downloads from this desktop session yet.</p>
       <div class="actions"><button type="button" id="open-downloads">Open downloads folder</button></div>
     </section>
     <section class="card">
       <h2>Updates and ownership</h2>
-      <p>${escapeHtml(engine.desktopUpdateNote)}</p>
+      <p data-field="update-note"></p>
       <p class="note">External links open in your system browser. One-time browser sessions are creation-only explicit actions through the local discovery credential.</p>
     </section>`;
-  bindServiceControls(state);
-  const feedback = document.querySelector("#status-feedback");
-  document.querySelector("#open-console")?.addEventListener("click", async () => {
+  app.dataset.view = "status";
+  const q = (selector) => app.querySelector(selector);
+  statusRefs = {
+    desktopVersion: q('[data-field="desktop-version"]'),
+    phaseBadge: q('[data-field="phase-badge"]'),
+    engineCard: q("#engine-status-card"),
+    engineSummary: q('[data-field="engine-summary"]'),
+    actionError: q('[data-field="action-error"]'),
+    expectedVersion: q('[data-field="expected-version"]'),
+    runningVersion: q('[data-field="running-version"]'),
+    buildMatch: q('[data-field="build-match"]'),
+    engineMode: q('[data-field="engine-mode"]'),
+    engineOwnership: q('[data-field="engine-ownership"]'),
+    publicListener: q('[data-field="public-listener"]'),
+    adminListener: q('[data-field="admin-listener"]'),
+    trayRestore: q('[data-field="tray-restore"]'),
+    publicFallback: q('[data-field="public-fallback"]'),
+    preferredPublicPort: q('[data-field="preferred-public-port"]'),
+    fallbackPublicAddress: q('[data-field="fallback-public-address"]'),
+    restoreAccess: q("#restore-access"),
+    showSetup: q("#show-setup"),
+    startUser: q("#start-user"),
+    openConsole: q("#open-console"),
+    openBrowser: q("#open-browser"),
+    recheck: q("#recheck"),
+    quitDialog: q("#quit-dialog"),
+    statusFeedback: q("#status-feedback"),
+    serviceCard: q("#service-card"),
+    serviceHeading: q('[data-field="service-heading"]'),
+    serviceBody: q("#service-body"),
+    serviceFeedback: q("#service-feedback"),
+    engineLog: q('[data-field="engine-log"]'),
+    launcherLog: q('[data-field="launcher-log"]'),
+    desktopLog: q('[data-field="desktop-log"]'),
+    logTail: q('[data-field="log-tail"]'),
+    openLogs: q("#open-logs"),
+    downloadsDir: q('[data-field="downloads-dir"]'),
+    lastDownload: q('[data-field="last-download"]'),
+    downloadStatus: q('[data-field="download-status"]'),
+    downloadDetail: q('[data-field="download-detail"]'),
+    noDownloads: q('[data-field="no-downloads"]'),
+    openDownloads: q("#open-downloads"),
+    updateNote: q('[data-field="update-note"]'),
+    serviceKey: null,
+    lastActionError: "",
+  };
+
+  const feedback = statusRefs.statusFeedback;
+  statusRefs.openConsole.addEventListener("click", async () => {
     try {
       await invoke("desktop_open_console");
     } catch (error) {
       feedback.innerHTML = actionErrorPanel(errorText(error));
     }
   });
-  document.querySelector("#open-browser")?.addEventListener("click", async (event) => {
+  statusRefs.openBrowser.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -575,49 +772,60 @@ function renderStatus(state) {
       button.disabled = false;
     }
   });
-  document.getElementById("restore-access")?.addEventListener("click", openRecoveryDialog);
-  for (const [id, command] of [["show-setup", "desktop_show_setup"], ["start-user", "desktop_prepare"]]) {
-    document.getElementById(id)?.addEventListener("click", async (event) => {
-      const button = event.currentTarget;
+  statusRefs.restoreAccess.addEventListener("click", openRecoveryDialog);
+  for (const [button, command] of [
+    [statusRefs.showSetup, "desktop_show_setup"],
+    [statusRefs.startUser, "desktop_prepare"],
+  ]) {
+    button.addEventListener("click", async () => {
       button.disabled = true;
       try {
         await invoke(command);
         await refreshStatus(true);
       } catch (error) {
         feedback.innerHTML = actionErrorPanel(errorText(error));
-      } finally { button.disabled = false; }
+      } finally {
+        button.disabled = false;
+      }
     });
   }
-  document.querySelector("#recheck")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
+  statusRefs.recheck.addEventListener("click", async () => {
+    recheckPending = true;
+    statusRefs.recheck.disabled = true;
     try {
       await refreshStatus(true);
     } finally {
-      button.disabled = false;
+      recheckPending = false;
+      statusRefs.recheck.disabled = Boolean(lastState?.busy) || servicePending;
     }
   });
-  document.querySelector("#quit-dialog")?.addEventListener("click", async () => {
+  statusRefs.quitDialog.addEventListener("click", async () => {
     try {
       await invoke("desktop_open_quit");
     } catch (error) {
       feedback.innerHTML = actionErrorPanel(errorText(error));
     }
   });
-  document.querySelector("#open-logs")?.addEventListener("click", () => openLogs(feedback));
-  document.querySelector("#open-downloads")?.addEventListener("click", async () => {
+  statusRefs.openLogs.addEventListener("click", () => openLogs(feedback));
+  statusRefs.openDownloads.addEventListener("click", async () => {
     try {
       await invoke("desktop_open_downloads");
     } catch (error) {
       feedback.innerHTML = actionErrorPanel(errorText(error));
     }
   });
-  document.querySelector("#install-service")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget;
+  statusRefs.serviceBody.addEventListener("click", async (event) => {
+    const serviceButton = event.target.closest("[data-service]");
+    if (serviceButton && statusRefs.serviceBody.contains(serviceButton)) {
+      await runServiceAction(serviceButton, lastState);
+      return;
+    }
+    const installButton = event.target.closest("#install-service");
+    if (!installButton || !statusRefs.serviceBody.contains(installButton)) return;
     if (installPending) return;
     installPending = true;
-    button.disabled = true;
-    button.textContent = "Installing…";
+    installButton.disabled = true;
+    installButton.textContent = "Installing…";
     let installError = null;
     try {
       await invoke("desktop_install_service");
@@ -627,18 +835,162 @@ function renderStatus(state) {
       installPending = false;
     }
     await refreshStatus();
-    const currentButton = document.querySelector("#install-service");
+    const currentButton = statusRefs?.serviceBody.querySelector("#install-service");
     if (currentButton) {
       currentButton.disabled = !(lastState?.serviceInstallAllowed && !lastState?.busy);
       currentButton.textContent = "Install as service";
     }
     if (installError) {
-      const currentFeedback = document.querySelector("#service-feedback");
+      const currentFeedback = statusRefs?.serviceFeedback;
       if (currentFeedback && lastState?.actionError !== installError) {
         currentFeedback.innerHTML = actionErrorPanel(installError);
       }
     }
   });
+}
+
+function patchStatusView(state) {
+  const engine = state;
+  const phase = effectiveStatusPhase(engine);
+  const [phaseLabel, phaseKind] = phaseLabels[phase] || [phase || "Unknown", ""];
+  const userOffline = !engine.serviceMode && !engine.engineUrl;
+
+  statusRefs.desktopVersion.textContent = state.desktopVersion ?? "";
+  statusRefs.phaseBadge.className = phaseKind ? `badge ${phaseKind}` : "badge";
+  statusRefs.phaseBadge.textContent = phaseLabel;
+
+  statusRefs.engineSummary.textContent =
+    state.notice ||
+    state.error ||
+    "The engine is connected through the loopback admin listener and local discovery credential.";
+  const nextActionError = state.actionError || "";
+  if (nextActionError !== statusRefs.lastActionError) {
+    statusRefs.lastActionError = nextActionError;
+    statusRefs.actionError.innerHTML = actionErrorPanel(nextActionError);
+  }
+
+  statusRefs.expectedVersion.textContent = engine.expectedVersion || "Unknown";
+  statusRefs.runningVersion.textContent = engine.runningVersion || "Unavailable";
+  statusRefs.buildMatch.textContent = !engine.runningVersion
+    ? "Unavailable"
+    : engine.matchOk
+      ? "Matches"
+      : "Mismatch";
+  statusRefs.engineMode.textContent = engine.serviceMode
+    ? "Service mode · " + (engine.serviceManager || "")
+    : "User mode";
+  statusRefs.engineOwnership.textContent = userOffline
+    ? "Unavailable"
+    : engine.desktopManaged
+      ? engine.serviceMode
+        ? "Desktop package · service"
+        : engine.engineOwned
+          ? "Started by this desktop"
+          : "Reconnected desktop engine"
+      : engine.owner === "package"
+        ? "System package"
+        : "External user process";
+  statusRefs.publicListener.textContent = engine.publicAddress || "Unavailable";
+  statusRefs.adminListener.textContent = engine.engineUrl || "Unavailable";
+  statusRefs.trayRestore.textContent = state.trayAvailable
+    ? "Available"
+    : "Unavailable — closing opens the quit prompt";
+
+  statusRefs.publicFallback.hidden = !engine.publicFallback;
+  if (engine.publicFallback) {
+    statusRefs.preferredPublicPort.textContent = String(engine.preferredPublicPort ?? "");
+    statusRefs.fallbackPublicAddress.textContent = engine.publicAddress || "";
+  }
+
+  statusRefs.recheck.disabled = Boolean(state.busy) || recheckPending || servicePending;
+  statusRefs.recheck.textContent = state.busy ? "Working…" : "Recheck engine";
+
+  const conditionalButtons = [
+    [statusRefs.restoreAccess, Boolean(engine.adminAccessBlocked)],
+    [statusRefs.showSetup, Boolean(engine.setupRequired)],
+    [statusRefs.startUser, Boolean(userOffline && !engine.adminAccessBlocked && !state.busy)],
+    [statusRefs.openConsole, engine.phase === "ready"],
+    [statusRefs.openBrowser, Boolean(engine.engineUrl && !engine.adminAccessBlocked)],
+  ];
+  const hidingButtons = new Set(
+    conditionalButtons.filter(([, visible]) => !visible).map(([button]) => button),
+  );
+  if (hidingButtons.has(document.activeElement)) {
+    focusFallbackButton(statusRefs.engineCard, hidingButtons);
+  }
+  for (const [button, visible] of conditionalButtons) {
+    button.hidden = !visible;
+  }
+
+  statusRefs.serviceHeading.textContent = engine.serviceMode
+    ? "Host service"
+    : "Install as service";
+  const nextServiceKey = servicePanelKey(engine, userOffline);
+  if (nextServiceKey !== statusRefs.serviceKey) {
+    const hadFocus = statusRefs.serviceBody.contains(document.activeElement);
+    statusRefs.serviceBody.innerHTML = servicePanelMarkup(engine, userOffline);
+    statusRefs.serviceKey = nextServiceKey;
+    if (hadFocus) {
+      focusFallbackButton(statusRefs.serviceCard);
+    }
+  } else if (nextServiceKey === "install") {
+    const commandEl = statusRefs.serviceBody.querySelector(
+      '[data-field="service-install-command"]',
+    );
+    if (commandEl) {
+      commandEl.textContent = engine.serviceInstallCommand || "";
+    }
+  }
+
+  syncStatusButtonStates(state);
+
+  statusRefs.engineLog.textContent = engine.engineLog || "";
+  statusRefs.launcherLog.textContent = engine.launcherLog || "";
+  statusRefs.desktopLog.textContent = engine.desktopLog || "";
+  if (engine.logTail) {
+    statusRefs.logTail.hidden = false;
+    if (statusRefs.logTail.textContent !== engine.logTail) {
+      const prevScrollTop = statusRefs.logTail.scrollTop;
+      const prevScrollLeft = statusRefs.logTail.scrollLeft;
+      statusRefs.logTail.textContent = engine.logTail;
+      statusRefs.logTail.scrollTop = prevScrollTop;
+      statusRefs.logTail.scrollLeft = prevScrollLeft;
+    }
+  } else {
+    statusRefs.logTail.hidden = true;
+    statusRefs.logTail.textContent = "";
+  }
+
+  statusRefs.downloadsDir.textContent = state.downloadsDir || "Unavailable";
+  if (state.lastDownload) {
+    statusRefs.lastDownload.hidden = false;
+    statusRefs.noDownloads.hidden = true;
+    const outcome =
+      state.lastDownload.success === true
+        ? "saved"
+        : state.lastDownload.success === false
+          ? "failed"
+          : "in progress";
+    statusRefs.downloadStatus.textContent = `${state.lastDownload.suggestedName || "Download"} · ${outcome}`;
+    statusRefs.downloadDetail.textContent = `${state.lastDownload.path || ""}${
+      state.lastDownload.error ? " — " + state.lastDownload.error : ""
+    }`;
+  } else {
+    statusRefs.lastDownload.hidden = true;
+    statusRefs.noDownloads.hidden = false;
+  }
+
+  statusRefs.updateNote.textContent = engine.desktopUpdateNote || "";
+}
+
+function renderStatus(state, prevState = null) {
+  if (app.dataset.view !== "status" || !statusRefs || !statusRefs.recheck?.isConnected) {
+    mountStatusView();
+  }
+  patchStatusView(state);
+  if (prevState) {
+    announceStatusChanges(prevState, state);
+  }
 }
 
 async function refreshStatus(refreshService = false) {
@@ -647,18 +999,25 @@ async function refreshStatus(refreshService = false) {
   try {
     const state = await invoke("desktop_state", { refreshService });
     if (servicePending || recoveryPending || installPending) return;
+    if (lastRefreshHadError && statusRefs?.statusFeedback) {
+      statusRefs.statusFeedback.innerHTML = "";
+      lastRefreshHadError = false;
+    }
     if (
       !lastState ||
       JSON.stringify(state) !== JSON.stringify(lastState) ||
+      app.dataset.view !== "status" ||
       !document.querySelector("#recheck")
     ) {
+      const prevState = lastState;
       lastState = state;
-      renderStatus(state);
+      renderStatus(state, prevState);
     }
   } catch (error) {
     const message = errorText(error);
     const feedback = document.querySelector("#status-feedback");
     if (lastState && feedback) {
+      lastRefreshHadError = true;
       feedback.innerHTML = actionErrorPanel(message);
     } else {
       renderError(message);
@@ -678,6 +1037,7 @@ function startStatus() {
 let lastQuitProblem = "";
 
 async function renderQuit(problem = "") {
+  clearStatusView();
   let state;
   try {
     state = await invoke("desktop_state", { refreshService: true });
