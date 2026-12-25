@@ -572,7 +572,7 @@ function BulkUpdates({
               {reviewed.map(({ key, name, sha256 }) => (
                 <p key={key}>
                   {name} ({key}) · SHA-256{" "}
-                  <code style={{ overflowWrap: "anywhere" }}>{sha256}</code>
+                  <code className="digest">{sha256}</code>
                 </p>
               ))}
               <label className="toggle">
