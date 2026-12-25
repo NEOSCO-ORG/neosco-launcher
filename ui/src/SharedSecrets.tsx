@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, TargetNodeBadge } from "./shared";
 
 type Shared = {
   name: string;
@@ -76,16 +76,19 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>{item?.name ?? "New shared secret"}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>{item?.name ?? "New shared secret"}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           {!item && (
             <label>
@@ -259,13 +262,16 @@ export function Grants({
         aria-label="Shared grants"
         onClose={() => toggle(false)}
       >
-        <div className="titlebar">
-          <h2>
-            {env.key} / {app}
-          </h2>
-          <button aria-label="Close" onClick={() => dialog.current?.close()}>
-            <X size={18} />
-          </button>
+        <div className="dialog-header">
+          <div className="titlebar">
+            <h2>
+              {env.key} / {app}
+            </h2>
+            <button aria-label="Close" onClick={() => dialog.current?.close()}>
+              <X size={18} />
+            </button>
+          </div>
+          <TargetNodeBadge />
         </div>
         <p>
           Grant only the variables this process needs. Changes apply on reload

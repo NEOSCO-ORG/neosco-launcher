@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, TargetNodeBadge } from "./shared";
 export type WindowEntry = {
   id: string;
   app: string;
@@ -151,16 +151,19 @@ export function Maintenance({
             submit.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>Schedule downtime</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={submit.isPending}
-              onClick={() => ref.current?.close()}
-            >
-              <X size={16} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>Schedule downtime</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={submit.isPending}
+                onClick={() => ref.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
           <label className="toggle">
@@ -288,7 +291,10 @@ export function Maintenance({
       >
         {reviewed ? (
           <>
-            <h2>Override readiness in {environment}?</h2>
+            <div className="dialog-header">
+              <h2>Override readiness in {environment}?</h2>
+              <TargetNodeBadge />
+            </div>
             <p>
               {new Date(reviewed.starts * 1000).toLocaleString()} –{" "}
               {new Date(reviewed.ends * 1000).toLocaleString()}

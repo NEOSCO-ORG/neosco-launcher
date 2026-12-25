@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, type Session } from "./api";
-import { Feedback } from "./shared";
+import { ConfirmDialog, Feedback } from "./shared";
 
 type Check = {
   current: string;
@@ -305,40 +305,33 @@ export function Updates({ session }: { session: Session }) {
               </small>
             </div>
           )}
-          <dialog
-            ref={dialog}
-            aria-label="Apply launcher update"
-            onCancel={(e) => {
-              if (apply.isPending) e.preventDefault();
-            }}
+          <ConfirmDialog
+            dialogRef={dialog}
+            ariaLabel="Apply launcher update"
+            title={selected ? `Apply ${selected.version}` : "Apply update"}
+            pending={apply.isPending}
+            error={apply.error}
+            submitLabel="Confirm update"
+            pendingLabel="Preparing…"
+            submitAriaLabel="Confirm update"
+            formKey={
+              selected ? `${selected.version}:${selected.sha256}` : undefined
+            }
+            empty={!selected}
             onClose={() => {
-              dialog.current?.querySelector("form")?.reset();
               if (!apply.isPending) setSelected(null);
+            }}
+            onSubmit={(form) => {
+              if (!selected) return;
+              apply.mutate({
+                version: selected.version,
+                sha256: selected.sha256,
+                confirm: new FormData(form).has("confirm"),
+              });
             }}
           >
             {selected && (
-              <form
-                key={`${selected.version}:${selected.sha256}`}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  apply.mutate({
-                    version: selected.version,
-                    sha256: selected.sha256,
-                    confirm: new FormData(e.currentTarget).has("confirm"),
-                  });
-                }}
-              >
-                <div className="titlebar">
-                  <h2>Apply {selected.version}</h2>
-                  <button
-                    type="button"
-                    aria-label="Close"
-                    disabled={apply.isPending}
-                    onClick={() => dialog.current?.close()}
-                  >
-                    ×
-                  </button>
-                </div>
+              <>
                 <p>
                   The signed metadata and artifact will be verified, the staged
                   launcher will run a self-check, and the running engine will
@@ -352,17 +345,9 @@ export function Updates({ session }: { session: Session }) {
                   <input type="checkbox" name="confirm" required />I understand
                   that the launcher will restart to install this update
                 </label>
-                <Feedback error={apply.error} />
-                <button
-                  className="primary"
-                  disabled={apply.isPending}
-                  aria-label="Confirm update"
-                >
-                  {apply.isPending ? "Preparing…" : "Confirm update"}
-                </button>
-              </form>
+              </>
             )}
-          </dialog>
+          </ConfirmDialog>
         </>
       )}
     </section>

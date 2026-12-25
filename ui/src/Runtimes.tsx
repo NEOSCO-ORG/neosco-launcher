@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, TargetNodeBadge } from "./shared";
 
 type Distribution = "java" | "node" | "corretto";
 type Runtime = {
@@ -151,16 +151,19 @@ export function RuntimeEditor({
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>Runtime for {app}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => ref.current?.close()}
-            >
-              <X size={16} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>Runtime for {app}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => ref.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <Executable path={path} />
           <p>

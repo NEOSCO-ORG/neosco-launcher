@@ -447,6 +447,10 @@
                     "publicAddress": {
                       "type": "string",
                       "description": "Actual loopback public listener address, including a session fallback port when the preferred port was unavailable."
+                    },
+                    "version": {
+                      "type": "string",
+                      "description": "Build version of the launcher responding to the overview request."
                     }
                   },
                   "additionalProperties": false

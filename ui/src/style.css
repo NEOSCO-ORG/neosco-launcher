@@ -503,6 +503,80 @@ dialog::backdrop {
 dialog form {
   margin: 0;
 }
+.dialog-header {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.dialog-header .titlebar {
+  margin-bottom: 0;
+}
+.dialog-header .target-node-badge,
+.palette-header .target-node-badge {
+  margin-left: 0;
+  justify-self: start;
+}
+.target-node-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  margin-left: 0;
+  justify-self: start;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+.target-node-badge i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.target-node-badge.remote {
+  background: light-dark(#fef3c7, #3b2106);
+  color: light-dark(#78350f, #fde68a);
+  border-color: light-dark(#d97706, #f59e0b);
+}
+.target-node-badge.remote i {
+  background: light-dark(#d97706, #f59e0b);
+}
+.target-node-badge.local-target {
+  background: light-dark(#ecfdf5, #0d2f26);
+  color: light-dark(#065f46, #a7f3d0);
+  border-color: light-dark(#17a474, #34d399);
+}
+.target-node-badge.local-target i {
+  background: light-dark(#17a474, #34d399);
+}
+.target-node-badge.local-hub {
+  background: light-dark(#eff6ff, #172554);
+  color: light-dark(#1e3a8a, #dbeafe);
+  border-color: light-dark(#2563eb, #60a5fa);
+}
+.target-node-badge.local-hub i {
+  background: light-dark(#2563eb, #60a5fa);
+}
+.hub-only-banner {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  margin: 12px 0;
+  border-radius: 10px;
+  border: 1px solid light-dark(#93c5fd, #3b82f6);
+  border-left: 4px solid light-dark(#1d4ed8, #60a5fa);
+  background: light-dark(#eff6ff, #172554);
+  color: light-dark(#1e3a8a, #eff6ff);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.hub-only-banner strong {
+  color: inherit;
+}
 .hint {
   font-size: 12px;
   margin: 0;
@@ -927,6 +1001,13 @@ details summary {
   padding: 12px;
   color: light-dark(#142039, #edf2ff);
   background: light-dark(white, #172237);
+}
+.palette-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .palette input {
   flex: 1;

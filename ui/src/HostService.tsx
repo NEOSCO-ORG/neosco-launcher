@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { ConfirmDialog, Feedback } from "./shared";
 
 type Info = {
   mode: "user" | "service";
@@ -106,52 +106,31 @@ export function HostService({ session }: { session: Session }) {
               </small>
             )}
           </div>
-          <dialog
-            ref={dialog}
-            aria-label="Stop all applications"
-            onCancel={(e) => {
-              if (stop.isPending) e.preventDefault();
+          <ConfirmDialog
+            dialogRef={dialog}
+            ariaLabel="Stop all applications"
+            title="Stop all applications"
+            pending={stop.isPending}
+            error={stop.error}
+            submitLabel="Stop all applications"
+            pendingLabel="Stopping…"
+            submitAriaLabel="Confirm stop all"
+            onSubmit={(form) => {
+              if (!new FormData(form).has("confirm")) return;
+              stop.mutate();
             }}
-            onClose={() => dialog.current?.querySelector("form")?.reset()}
           >
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!new FormData(e.currentTarget).has("confirm")) return;
-                stop.mutate();
-              }}
-            >
-              <div className="titlebar">
-                <h2>Stop all applications</h2>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  disabled={stop.isPending}
-                  onClick={() => dialog.current?.close()}
-                >
-                  ×
-                </button>
-              </div>
-              <p>
-                This explicitly stops every running managed process and static
-                application across all environments. Launcher operation and the
-                host service remain active. Applications configured to always
-                start will start again only on the next launcher start.
-              </p>
-              <label className="toggle">
-                <input type="checkbox" name="confirm" required />I understand
-                that all managed applications will be stopped
-              </label>
-              <Feedback error={stop.error} />
-              <button
-                className="primary"
-                disabled={stop.isPending}
-                aria-label="Confirm stop all"
-              >
-                {stop.isPending ? "Stopping…" : "Stop all applications"}
-              </button>
-            </form>
-          </dialog>
+            <p>
+              This explicitly stops every running managed process and static
+              application across all environments. Launcher operation and the
+              host service remain active. Applications configured to always
+              start will start again only on the next launcher start.
+            </p>
+            <label className="toggle">
+              <input type="checkbox" name="confirm" required />I understand that
+              all managed applications will be stopped
+            </label>
+          </ConfirmDialog>
         </>
       )}
     </section>

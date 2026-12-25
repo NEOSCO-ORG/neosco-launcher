@@ -94,7 +94,7 @@ func TestFleetProxyAuditOverviewAndChaining(t *testing.T) {
 	}
 	// Proxy read and live overview.
 	body := request(t, hub, "fleet/proxy/spoke-a/overview", "", owner, csrf, 200).Body.String()
-	if !strings.Contains(body, "remote-env") || strings.Contains(body, spoke.token) {
+	if !strings.Contains(body, "remote-env") || !strings.Contains(body, `"version":"test"`) || strings.Contains(body, spoke.token) {
 		t.Fatal("proxied overview", body)
 	}
 	overviewBody := request(t, hub, "fleet/overview", "", owner, csrf, 200).Body.String()

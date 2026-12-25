@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, TargetNodeBadge } from "./shared";
 
 type Source = {
   name: string;
@@ -90,20 +90,23 @@ function Connect({
             connect.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>
-              {source
-                ? "Replace credential for " + source.name
-                : "Add release source"}
-            </h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={connect.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>
+                {source
+                  ? "Replace credential for " + source.name
+                  : "Add release source"}
+              </h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={connect.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <label>
             Source type
