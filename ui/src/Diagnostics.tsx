@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useId } from "react";
 import { api, type Session } from "./api";
 import { Feedback } from "./shared";
 
@@ -17,6 +18,8 @@ const labels = {
   unchecked: "Not tested",
 };
 function Result({ session, check }: { check: Check } & Props) {
+  const nameId = useId();
+  const actionId = useId();
   const test = useMutation({
     mutationFn: (probe: Probe) =>
       api<Check[]>("diagnostics", probe, session.csrf),
@@ -26,7 +29,7 @@ function Result({ session, check }: { check: Check } & Props) {
   return (
     <li>
       <div>
-        <strong>{row.name}</strong>
+        <strong id={nameId}>{row.name}</strong>
         <span className={"verdict " + row.status}>{labels[row.status]}</span>
         <p>{row.detail}</p>
         <Feedback error={test.error} />
@@ -35,9 +38,11 @@ function Result({ session, check }: { check: Check } & Props) {
         <button
           disabled={test.isPending}
           onClick={() => test.mutate(probe)}
-          aria-label={"Test " + row.name}
+          aria-labelledby={`${actionId} ${nameId}`}
         >
-          {test.isPending ? "Testing…" : "Test connection"}
+          <span id={actionId}>
+            {test.isPending ? "Testing…" : "Test connection"}
+          </span>
         </button>
       )}
     </li>

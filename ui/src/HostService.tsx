@@ -143,11 +143,7 @@ export function HostService({ session }: { session: Session }) {
                 that all managed applications will be stopped
               </label>
               <Feedback error={stop.error} />
-              <button
-                className="primary"
-                disabled={stop.isPending}
-                aria-label="Confirm stop all"
-              >
+              <button className="primary" disabled={stop.isPending}>
                 {stop.isPending ? "Stopping…" : "Stop all applications"}
               </button>
             </form>

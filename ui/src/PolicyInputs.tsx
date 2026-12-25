@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
+import { useAccessibleDescription } from "./shared";
 
 const names = new Intl.DisplayNames(["en"], { type: "region" });
 // The engine also accepts historical codes. Never silently change an
@@ -43,6 +44,7 @@ export function Countries({
 }: Choices & { options: string[] }) {
   const [search, filter] = useState("");
   const [selected, set] = useState(initial);
+  const summaryDescription = useAccessibleDescription();
   const [countries] = useState(() =>
     [...new Set([...options.filter(currentRegion), ...initial])]
       .map((code) => {
@@ -79,10 +81,11 @@ export function Countries({
         ))}
       </div>
       <label>
-        Find a country
+        Find a country{" "}
+        <span className="sr-only">for {title.toLowerCase()}</span>
         <input
           type="search"
-          aria-label={"Search " + title.toLowerCase()}
+          {...summaryDescription.controlProps}
           value={search}
           autoComplete="off"
           placeholder="Country name or code"
@@ -113,7 +116,7 @@ export function Countries({
           </span>
         )}
       </div>
-      <small>
+      <small {...summaryDescription.descriptionProps}>
         {selected.length} selected · {visible.length} shown
       </small>
     </div>

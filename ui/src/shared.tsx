@@ -1,5 +1,14 @@
-import { Component, type ReactNode } from "react";
+import { Component, useId, type ReactNode } from "react";
 import logo from "./assets/logo.png";
+
+export function useAccessibleDescription(active = true) {
+  const id = useId();
+  return {
+    id,
+    controlProps: active ? { "aria-describedby": id } : {},
+    descriptionProps: { id },
+  };
+}
 
 type BoundaryProps = {
   children: ReactNode;
