@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, StatusRegion } from "./shared";
 
 type Source = {
   name: string;
@@ -245,8 +245,15 @@ function Browser({
     queryFn: () => api<Index>(url + "/" + selection),
     gcTime: 0,
   });
+  const releaseSummary =
+    selected && !release.isFetching && !release.error && release.data
+      ? release.data.artifacts.length === 0
+        ? `${selection}: This channel is empty.`
+        : `${selection}: ${release.data.artifacts.length} ${release.data.artifacts.length === 1 ? "artifact" : "artifacts"} loaded.`
+      : "";
   return (
     <section>
+      <StatusRegion visuallyHidden>{releaseSummary}</StatusRegion>
       <button
         onClick={() => {
           choose("");
@@ -400,32 +407,44 @@ export function Sources({
           <p>Use a read credential to discover available releases.</p>
         </div>
       )}
-      {list.data?.map((src) => (
-        <section className="site" key={src.name}>
-          <div className="titlebar">
-            <h2>{src.name}</h2>
-            {src.preferred && <small>Default</small>}
-            <Connect
-              path={path}
-              onReplace={() => show("")}
-              source={src}
-              session={session}
-            />
-          </div>
-          <code>{src.url}</code>
-          <div>
-            <button
-              aria-expanded={open === src.name}
-              onClick={() => show(open === src.name ? "" : src.name)}
-            >
-              {open === src.name ? "Close catalogs" : "Browse releases"}
-            </button>
-          </div>
-          {open === src.name && (
-            <Browser path={path} name={src.name} session={session} env={env} />
-          )}
-        </section>
-      ))}
+      {list.data?.map((src) => {
+        const panelId = "source-catalog-" + src.name;
+        const expanded = open === src.name;
+        return (
+          <section className="site" key={src.name}>
+            <div className="titlebar">
+              <h2>{src.name}</h2>
+              {src.preferred && <small>Default</small>}
+              <Connect
+                path={path}
+                onReplace={() => show("")}
+                source={src}
+                session={session}
+              />
+            </div>
+            <code>{src.url}</code>
+            <div>
+              <button
+                aria-expanded={expanded}
+                aria-controls={panelId}
+                onClick={() => show(expanded ? "" : src.name)}
+              >
+                {expanded ? "Close catalogs" : "Browse releases"}
+              </button>
+            </div>
+            <div id={panelId} hidden={!expanded}>
+              {expanded && (
+                <Browser
+                  path={path}
+                  name={src.name}
+                  session={session}
+                  env={env}
+                />
+              )}
+            </div>
+          </section>
+        );
+      })}
     </>
   );
 }

@@ -940,21 +940,37 @@ function Logs({ env, app, session }: Props & { app: App }) {
     refetchInterval: open ? 3000 : false,
     gcTime: 0,
   });
+  const panelId = `logs-${env.key}-${app.key}`;
+  const label = `${app.displayName || app.key} logs`;
   return (
     <div>
-      <button aria-expanded={open} onClick={() => toggle(!open)}>
+      <button
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => toggle(!open)}
+      >
         {open ? "Hide logs" : "View logs"}
       </button>
-      {open && (
-        <>
-          <p className="hint">Latest 64 KiB of standard output and errors</p>
-          <Feedback error={error} />
-          <pre className="output">{data?.text || "No output yet"}</pre>
-          {session.global && (
-            <LogSettings env={env} app={app} session={session} />
-          )}
-        </>
-      )}
+      <div id={panelId} hidden={!open}>
+        {open && (
+          <>
+            <p className="hint">Latest 64 KiB of standard output and errors</p>
+            <Feedback error={error} />
+            <pre
+              className="output"
+              role="log"
+              aria-live="polite"
+              aria-atomic="false"
+              aria-label={label}
+            >
+              {data?.text || "No output yet"}
+            </pre>
+            {session.global && (
+              <LogSettings env={env} app={app} session={session} />
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

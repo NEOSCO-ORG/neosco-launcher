@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, StatusRegion } from "./shared";
 
 const engines = {
   sqlite: "SQLite",
@@ -473,47 +473,57 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         <Feedback error={run.error} />
       )}
       {run.isSuccess && !result && <p role="status">Connection verified</p>}
-      {result &&
-        (result.affected !== undefined ? (
-          <p role="status">{result.affected} rows affected</p>
-        ) : (
-          <>
-            <div className="titlebar">
-              <strong>
-                {result.rows.length} rows
-                {result.truncated ? " · limit reached" : ""}
-              </strong>
-              <div className="flex gap-2">
-                <button onClick={() => download(profile.key, result, true)}>
-                  Export CSV
-                </button>
-                <button onClick={() => download(profile.key, result, false)}>
-                  Export JSON
-                </button>
-              </div>
-            </div>
-            <div className="results" tabIndex={0}>
-              <table>
-                <thead>
-                  <tr>
-                    {result.columns.map((name, i) => (
-                      <th key={i}>{name}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.rows.map((row, i) => (
-                    <tr key={i}>
-                      {row.map((v, j) => (
-                        <td key={j}>{v ?? <em>NULL</em>}</td>
-                      ))}
-                    </tr>
+      {result && result.affected !== undefined && (
+        <p role="status">{result.affected} rows affected</p>
+      )}
+      <div
+        className={
+          result && !run.isPending && result.affected === undefined
+            ? "titlebar"
+            : "sr-only"
+        }
+      >
+        <StatusRegion>
+          {result && !run.isPending && result.affected === undefined && (
+            <strong>
+              {result.rows.length} rows
+              {result.truncated ? " · limit reached" : ""}
+            </strong>
+          )}
+        </StatusRegion>
+        {result && !run.isPending && result.affected === undefined && (
+          <div className="flex gap-2">
+            <button onClick={() => download(profile.key, result, true)}>
+              Export CSV
+            </button>
+            <button onClick={() => download(profile.key, result, false)}>
+              Export JSON
+            </button>
+          </div>
+        )}
+      </div>
+      {result && result.affected === undefined && (
+        <div className="results" tabIndex={0}>
+          <table>
+            <thead>
+              <tr>
+                {result.columns.map((name, i) => (
+                  <th key={i}>{name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {result.rows.map((row, i) => (
+                <tr key={i}>
+                  {row.map((v, j) => (
+                    <td key={j}>{v ?? <em>NULL</em>}</td>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
