@@ -4,7 +4,14 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo, StatusRegion } from "./shared";
+import {
+  ConfirmDialog as TargetConfirmDialog,
+  Feedback,
+  JumpTo,
+  StatusRegion,
+  TargetNodeBadge,
+  useLauncherContext,
+} from "./shared";
 
 type Spoke = {
   key: string;
@@ -140,16 +147,19 @@ function SpokeEditor({
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>{editing ? editing.name : "Add linked launcher"}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              ×
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>{editing ? editing.name : "Add linked launcher"}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                ×
+              </button>
+            </div>
+            <TargetNodeBadge scope="local" />
           </div>
           <label>
             Launcher key
@@ -282,16 +292,19 @@ function LinkEditor({ session }: { session: Session }) {
             create.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>New link credential</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={create.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              ×
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>New link credential</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={create.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                ×
+              </button>
+            </div>
+            <TargetNodeBadge scope="local" />
           </div>
           <label>
             Credential name
@@ -566,57 +579,39 @@ function BulkUpdates({
               ))}
             </div>
           )}
-          <dialog
-            ref={dialog}
-            aria-label="Bulk launcher update"
-            onCancel={(e) => {
-              if (apply.isPending) e.preventDefault();
+          <TargetConfirmDialog
+            dialogRef={dialog}
+            ariaLabel="Bulk launcher update"
+            title={`Apply launcher ${version}`}
+            pending={apply.isPending}
+            error={apply.error}
+            submitLabel="Confirm bulk update"
+            pendingLabel="Updating…"
+            submitAriaLabel="Confirm bulk update"
+            submitDisabled={!canReview}
+            scope="local"
+            onSubmit={() => {
+              if (canReview && !apply.isPending) apply.mutate();
             }}
           >
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (canReview && !apply.isPending) apply.mutate();
-              }}
-            >
-              <div className="titlebar">
-                <h2>Apply launcher {version}</h2>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  disabled={apply.isPending}
-                  onClick={() => dialog.current?.close()}
-                >
-                  ×
-                </button>
-              </div>
-              <p>
-                Apply launcher version {version} to {selected.length} linked
-                launcher{selected.length === 1 ? "" : "s"} one at a time. Each
-                target downloads, verifies and self-checks independently, then
-                restarts through its own host service if configured. Remaining
-                targets pause after a failure.
+            <p>
+              Apply launcher version {version} to {selected.length} linked
+              launcher{selected.length === 1 ? "" : "s"} one at a time. Each
+              target downloads, verifies and self-checks independently, then
+              restarts through its own host service if configured. Remaining
+              targets pause after a failure.
+            </p>
+            {reviewed.map(({ key, name, sha256 }) => (
+              <p key={key}>
+                {name} ({key}) · SHA-256{" "}
+                <code className="digest">{sha256}</code>
               </p>
-              {reviewed.map(({ key, name, sha256 }) => (
-                <p key={key}>
-                  {name} ({key}) · SHA-256{" "}
-                  <code className="digest">{sha256}</code>
-                </p>
-              ))}
-              <label className="toggle">
-                <input type="checkbox" name="confirm" required />I confirm the
-                explicit bulk launcher update
-              </label>
-              <Feedback error={apply.error} />
-              <button
-                className="primary"
-                disabled={apply.isPending || !canReview}
-                aria-label="Confirm bulk update"
-              >
-                {apply.isPending ? "Updating…" : "Confirm bulk update"}
-              </button>
-            </form>
-          </dialog>
+            ))}
+            <label className="toggle">
+              <input type="checkbox" name="confirm" required />I confirm the
+              explicit bulk launcher update
+            </label>
+          </TargetConfirmDialog>
         </>
       )}
     </section>
@@ -624,6 +619,7 @@ function BulkUpdates({
 }
 
 export function Fleet({ session }: { session: Session }) {
+  const launcher = useLauncherContext();
   const spokes = useQuery({
     queryKey: ["fleet-spokes"],
     queryFn: () => api<Spoke[]>("fleet/spokes"),
@@ -688,6 +684,17 @@ export function Fleet({ session }: { session: Session }) {
         <h1>Fleet and linked launchers</h1>
         <strong>{role}</strong>
       </div>
+      {launcher.isRemote && (
+        <div className="hub-only-banner" role="note">
+          <strong>Local hub scope</strong>
+          <span>
+            Fleet settings always manage the <strong>local hub</strong>, not{" "}
+            <strong>{launcher.label}</strong>. Adding or removing linked
+            launchers, rotating or revoking inbound credentials, and running
+            bulk updates affect the local hub.
+          </span>
+        </div>
+      )}
       <p>
         Link launchers explicitly with a one-time credential and optional IP
         allowlist. Relayed management API calls and streams are proxied

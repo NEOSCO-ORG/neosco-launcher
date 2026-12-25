@@ -19,7 +19,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
-import { Feedback } from "./shared";
+import { ConfirmDialog, Feedback, TargetNodeBadge } from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
@@ -133,16 +133,19 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>Public route</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>Public route</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p className="hint">
             Changing this route takes effect immediately. The internal key
@@ -412,16 +415,19 @@ function Editor({ session, env, app }: Props & { app?: App }) {
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>{app ? app.key : "New application"}</h2>
-            <button
-              aria-label="Close"
-              type="button"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>{app ? app.key : "New application"}</h2>
+              <button
+                aria-label="Close"
+                type="button"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           {!app && (
             <label>
@@ -631,16 +637,19 @@ function Secrets({ env, app, session }: Props & { app: App }) {
             save.mutate(new FormData(e.currentTarget, e.nativeEvent.submitter));
           }}
         >
-          <div className="titlebar">
-            <h2>Process secrets</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>Process secrets</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p className="hint">
             Only {env.key}/{app.key} receives these variables.{" "}
@@ -838,58 +847,33 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
       >
         Delete
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Delete application"
-        onCancel={(e) => {
-          if (remove.isPending) e.preventDefault();
-        }}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      <ConfirmDialog
+        dialogRef={dialog}
+        ariaLabel="Delete application"
+        title={`Delete ${app.key} from ${env.name}`}
+        pending={remove.isPending}
+        error={remove.error}
+        submitLabel="Confirm deletion"
+        pendingLabel="Deleting…"
+        submitAriaLabel="Confirm deletion"
+        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            remove.mutate(new FormData(e.currentTarget).has("confirm"));
-          }}
-        >
-          <div className="titlebar">
-            <h2>
-              Delete {app.key} from {env.name}
-            </h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={remove.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <p>
-            This stops any running process and removes this application's
-            configuration, public and dedicated routes, retained version
-            records, launcher-managed release packages, log files, process
-            secret assignments and shared-secret grants.
-          </p>
-          <p className="hint">
-            Operator-owned site directories, executables, working and data
-            directories, database files, backups, audit records and external
-            database data are retained. This action cannot be undone.
-          </p>
-          <label className="toggle">
-            <input type="checkbox" name="confirm" required />I understand these
-            launcher-managed records will be removed
-          </label>
-          <Feedback error={remove.error} />
-          <button
-            className="primary"
-            disabled={remove.isPending}
-            aria-label="Confirm deletion"
-          >
-            {remove.isPending ? "Deleting…" : "Confirm deletion"}
-          </button>
-        </form>
-      </dialog>
+        <p>
+          This stops any running process and removes this application's
+          configuration, public and dedicated routes, retained version records,
+          launcher-managed release packages, log files, process secret
+          assignments and shared-secret grants.
+        </p>
+        <p className="hint">
+          Operator-owned site directories, executables, working and data
+          directories, database files, backups, audit records and external
+          database data are retained. This action cannot be undone.
+        </p>
+        <label className="toggle">
+          <input type="checkbox" name="confirm" required />I understand these
+          launcher-managed records will be removed
+        </label>
+      </ConfirmDialog>
     </>
   );
 }
@@ -1062,16 +1046,19 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
             restart.mutate(new FormData(e.currentTarget).has("downtime"));
           }}
         >
-          <div className="titlebar">
-            <h2>Restart {app.key}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={restart.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>Restart {app.key}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={restart.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p>
             Use the current settings and{" "}
@@ -1409,9 +1396,12 @@ function Item({
             if (actions.isPending) e.preventDefault();
           }}
         >
-          <h2>
-            Pause traffic to {env.name} / {app.key}?
-          </h2>
+          <div className="dialog-header">
+            <h2>
+              Pause traffic to {env.name} / {app.key}?
+            </h2>
+            <TargetNodeBadge />
+          </div>
           <p>
             Visitors to {publicURL || app.prefix} will receive a maintenance
             response until you resume traffic. The application keeps running.

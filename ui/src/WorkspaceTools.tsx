@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment, Session } from "./api";
+import { TargetNodeBadge, useLauncherContext } from "./LauncherContext";
 
 const storageKey = "neosco.theme";
 type ThemePreference = "light" | "dark" | "system";
@@ -48,6 +49,7 @@ export function WorkspaceTools({
     sub?: string,
   ) => void;
 }) {
+  const launcher = useLauncherContext();
   const [theme, setTheme] = useState<string>(readTheme);
   const [text, setText] = useState("");
   const [active, highlight] = useState(0);
@@ -117,7 +119,8 @@ export function WorkspaceTools({
       key: "",
       app: "",
       label: section,
-      context: "",
+      context: section === "Fleet" ? "Local hub" : "",
+      aliases: section === "Fleet" ? "local hub linked spokes" : undefined,
     })),
     ...(session.global
       ? [
@@ -282,6 +285,12 @@ export function WorkspaceTools({
         </select>
       </label>
       <dialog ref={dialog} className="palette" aria-label="Search workspace">
+        <div className="palette-header">
+          <TargetNodeBadge />
+          {launcher.isRemote && (
+            <small className="hint">Fleet always targets the local hub</small>
+          )}
+        </div>
         <div className="titlebar">
           <input
             ref={input}

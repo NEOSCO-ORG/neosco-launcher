@@ -1763,11 +1763,144 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("button", { name: "Retry connection" }),
       ).toBeVisible();
+      // Persistent remote context stays visible during overview fetch errors.
+      await expect(page.locator(".breadcrumbs")).toContainText(
+        "Linked launcher · Remote lab",
+      );
+      await expect(page.locator(".remote-pill")).toContainText(
+        "Remote · Remote lab",
+      );
+      await expect(page.locator(".remote-banner")).toContainText(
+        "Managing Remote lab",
+      );
+      // Non-JSON failure on a proxied route emits a remote-aware fallback message.
+      const proxiedOverview = "**/api/v1/fleet/proxy/remote-lab/overview";
+      await page.route(proxiedOverview, (route) =>
+        route.fulfill({
+          status: 502,
+          contentType: "text/plain",
+          body: "Bad Gateway",
+        }),
+      );
+      await page.getByRole("button", { name: "Retry connection" }).click();
       await expect(
-        page.getByRole("button", { name: "Return to local launcher" }),
+        page.getByText("Request failed. Check the remote launcher."),
       ).toBeVisible();
-      await expect(page.getByText(/Managing/)).toHaveCount(0);
+      // Mock a healthy remote overview + host service to verify remote Installation,
+      // destructive dialog target badge, Fleet hub-only disclaimer, and command palette.
+      await page.unroute(proxiedOverview);
+      await page.route(proxiedOverview, (route) =>
+        route.fulfill({
+          json: {
+            address: "127.0.0.1:21000",
+            publicAddress: "127.0.0.1:8180",
+            version: "9.9.9-remote",
+            schema: 1,
+            firstPort: 20000,
+            lastPort: 29999,
+            blockSize: 16,
+            environments: [
+              {
+                key: "remote-env",
+                name: "Remote Env",
+                port: 20016,
+                stableOnly: false,
+                apps: [],
+              },
+            ],
+          },
+        }),
+      );
+      const proxiedService = "**/api/v1/fleet/proxy/remote-lab/service";
+      await page.route(proxiedService, (route) =>
+        route.fulfill({
+          json: {
+            mode: "user",
+            manager: "",
+            serviceName: "",
+            executable: "/usr/bin/neosco-launcher",
+            dataDir: "/tmp/remote",
+            desktopManaged: false,
+            startup: { restore: 1, always: 0, manual: 0 },
+            installCommand: "",
+            applicationCount: 1,
+          },
+        }),
+      );
+      await page.getByRole("button", { name: "Retry connection" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Fleet and linked launchers" }),
+      ).toBeVisible();
+      await expect(page.locator(".hub-only-banner")).toContainText(
+        "Local hub scope",
+      );
+      await expect(page.locator(".hub-only-banner")).toContainText(
+        "Remote lab",
+      );
+      // Fleet dialogs explicitly mark that they target the local hub.
+      await page.getByRole("button", { name: "New link credential" }).click();
+      const fleetLinkDialog = page.getByRole("dialog", {
+        name: "New link credential",
+      });
+      await expect(fleetLinkDialog).toContainText("Target: Local hub");
+      await fleetLinkDialog.getByRole("button", { name: "Close" }).click();
+      // Command palette shows the active remote target badge and labels Fleet as Local hub.
+      await page.keyboard.press("Control+k");
+      const remotePalette = page.getByRole("dialog", {
+        name: "Search workspace",
+      });
+      await expect(remotePalette).toContainText("Target: Remote lab");
+      await expect(
+        remotePalette.getByRole("option", { name: /Fleet/ }),
+      ).toContainText("Local hub");
+      await remotePalette.getByRole("button", { name: "Close" }).click();
+      // Remote Environments DeleteEnvironment dialog shows Target: Remote lab.
+      await page.getByRole("button", { name: "Environments" }).click();
+      await page.getByRole("button", { name: "Delete environment" }).click();
+      const remoteDeleteEnv = page.getByRole("dialog", {
+        name: "Delete environment",
+      });
+      await expect(remoteDeleteEnv).toContainText("Target: Remote lab");
+      await remoteDeleteEnv.getByRole("button", { name: "Close" }).click();
+      // Remote Installation shows remote /overview version and separates hub account/version.
+      await page.getByRole("button", { name: "Installation" }).click();
+      await expect(page.getByText("9.9.9-remote")).toBeVisible();
+      await expect(page.getByText("Local hub account")).toBeVisible();
+      await expect(page.getByText("Local hub version")).toBeVisible();
+      await page.getByRole("button", { name: "Stop all applications" }).click();
+      const remoteStopAll = page.getByRole("dialog", {
+        name: "Stop all applications",
+      });
+      await expect(remoteStopAll).toContainText("Target: Remote lab");
+      await remoteStopAll.getByRole("button", { name: "Close" }).click();
+      await page.unroute(proxiedService);
+      await page.unroute(proxiedOverview);
+      // Unresolved ?launcher= route while fleet/spokes fails still shows remote key.
+      const spokesRoute = "**/api/v1/fleet/spokes";
+      const unresolvedProxy = "**/api/v1/fleet/proxy/unresolved-spoke/**";
+      await page.route(spokesRoute, (route) =>
+        route.fulfill({ status: 502, body: "spokes error" }),
+      );
+      await page.route(unresolvedProxy, (route) =>
+        route.fulfill({ status: 502, body: "remote unavailable" }),
+      );
+      await page.goto(
+        new URL("/neosco-launcher/fleet?launcher=unresolved-spoke", page.url())
+          .href,
+      );
+      await expect(page.locator(".breadcrumbs")).toContainText(
+        "Linked launcher · unresolved-spoke",
+      );
+      await expect(page.locator(".remote-pill")).toContainText(
+        "Remote · unresolved-spoke",
+      );
+      await expect(page.locator(".remote-banner")).toContainText(
+        "Managing unresolved-spoke",
+      );
+      await page.unroute(unresolvedProxy);
+      await page.unroute(spokesRoute);
       await page
+        .locator(".remote-banner")
         .getByRole("button", { name: "Return to local launcher" })
         .click();
       await expect(

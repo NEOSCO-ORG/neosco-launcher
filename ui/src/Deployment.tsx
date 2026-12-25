@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, TargetNodeBadge } from "./shared";
 
 export type Approval = {
   required?: string[];
@@ -416,16 +416,19 @@ export function Deployment({
             deploy.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>{action}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={deploy.isPending || inspect.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>{action}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={deploy.isPending || inspect.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p>
             {env.name} · {release.component} {release.variant} ·{" "}

@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, StatusRegion } from "./shared";
+import { Feedback, StatusRegion, TargetNodeBadge } from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
   disabled: boolean;
@@ -78,16 +78,19 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>{user ? user.username : "New user"}</h2>
-            <button
-              aria-label="Close"
-              type="button"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>{user ? user.username : "New user"}</h2>
+              <button
+                aria-label="Close"
+                type="button"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           {!user && (
             <label>

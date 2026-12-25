@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, TargetNodeBadge } from "./shared";
 
 export type Policy = {
   startup?: string;
@@ -87,16 +87,19 @@ export function Supervision({
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>Recovery for {app}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>Recovery for {app}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p>
             Restart the active version on its current port. Maintenance, pending

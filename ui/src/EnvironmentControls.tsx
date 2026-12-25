@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
-import { Feedback, StatusRegion } from "./shared";
+import { Feedback, StatusRegion, TargetNodeBadge } from "./shared";
 
 type Result = { app: string; status: string };
 type Action = "start" | "stop" | "restart" | "reload";
@@ -72,25 +72,28 @@ export function EnvironmentControls({
             change.mutate(new FormData(e.currentTarget).has("downtime"));
           }}
         >
-          <div className="titlebar">
-            <h2>
-              {action === "start"
-                ? "Start"
-                : action === "stop"
-                  ? "Stop"
-                  : action === "reload"
-                    ? "Reload pending changes in"
-                    : "Restart"}{" "}
-              {env.name}
-            </h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={change.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>
+                {action === "start"
+                  ? "Start"
+                  : action === "stop"
+                    ? "Stop"
+                    : action === "reload"
+                      ? "Reload pending changes in"
+                      : "Restart"}{" "}
+                {env.name}
+              </h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={change.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           <p>
             {action === "reload"

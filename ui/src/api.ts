@@ -22,6 +22,7 @@ export type Environment = {
 export type Overview = {
   address: string;
   publicAddress?: string;
+  version?: string;
   schema: number;
   firstPort: number;
   lastPort: number;
@@ -77,8 +78,10 @@ export async function api<T>(
   csrf = "",
   signal?: AbortSignal,
 ): Promise<T> {
+  const url = apiURL(route);
+  const proxied = url.includes("/fleet/proxy/");
   const r = await fetch(
-    apiURL(route),
+    url,
     body === undefined
       ? { signal }
       : {
@@ -94,7 +97,10 @@ export async function api<T>(
     const error = await r.json().catch(() => null);
     throw new ApiError(
       error?.code ?? "",
-      error?.message || "Request failed. Check the local launcher.",
+      error?.message ||
+        (proxied
+          ? "Request failed. Check the remote launcher."
+          : "Request failed. Check the local launcher."),
     );
   }
   return r.status === 204 ? (undefined as T) : r.json();

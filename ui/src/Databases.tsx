@@ -5,7 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, StatusRegion } from "./shared";
+import {
+  ConfirmDialog,
+  Feedback,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 const engines = {
   sqlite: "SQLite",
@@ -97,16 +102,19 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
             save.mutate(new FormData(e.currentTarget));
           }}
         >
-          <div className="titlebar">
-            <h2>{profile?.key ?? "Add database"}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
+          <div className="dialog-header">
+            <div className="titlebar">
+              <h2>{profile?.key ?? "Add database"}</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={save.isPending}
+                onClick={() => dialog.current?.close()}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <TargetNodeBadge />
           </div>
           {!profile && (
             <>
@@ -256,51 +264,28 @@ function DeleteDatabase({
       >
         Delete database
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Delete database"
-        onCancel={(e) => {
-          if (remove.isPending) e.preventDefault();
-        }}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      <ConfirmDialog
+        dialogRef={dialog}
+        ariaLabel="Delete database"
+        title={`Delete ${profile.key}`}
+        pending={remove.isPending}
+        error={remove.error}
+        submitLabel="Confirm deletion"
+        pendingLabel="Deleting…"
+        submitAriaLabel="Confirm deletion"
+        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            remove.mutate(new FormData(e.currentTarget).has("confirm"));
-          }}
-        >
-          <div className="titlebar">
-            <h2>Delete {profile.key}</h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={remove.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <p>
-            {sqlite
-              ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory."
-              : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained."}{" "}
-            Audit records are retained. This action cannot be undone.
-          </p>
-          <label className="toggle">
-            <input type="checkbox" name="confirm" required />I understand the
-            profile, history and launcher-managed files will be removed
-          </label>
-          <Feedback error={remove.error} />
-          <button
-            className="primary"
-            disabled={remove.isPending}
-            aria-label="Confirm deletion"
-          >
-            {remove.isPending ? "Deleting…" : "Confirm deletion"}
-          </button>
-        </form>
-      </dialog>
+        <p>
+          {sqlite
+            ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory."
+            : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained."}{" "}
+          Audit records are retained. This action cannot be undone.
+        </p>
+        <label className="toggle">
+          <input type="checkbox" name="confirm" required />I understand the
+          profile, history and launcher-managed files will be removed
+        </label>
+      </ConfirmDialog>
     </>
   );
 }
