@@ -52,6 +52,9 @@ func (c *Client) Stage(ctx context.Context, parent, repo string, a Artifact, lim
 	client.Timeout = 5 * time.Minute
 	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, ErrBlockedHost) {
+			return "", ErrBlockedHost
+		}
 		return "", ErrConnect
 	}
 	defer res.Body.Close()
