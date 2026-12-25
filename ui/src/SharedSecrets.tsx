@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, TargetNodeBadge } from "./shared";
+import { Feedback, QueryState, TargetNodeBadge } from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Shared = {
@@ -170,7 +170,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
 export function SharedSecrets(props: Props) {
   const { scopeEnv, scopeApp } = useLauncherRoute();
   const source = props.environments.find((e) => e.key === scopeEnv);
-  const { data, error } = useQuery({
+  const shared = useQuery({
     queryKey: ["shared", "global", props.session.username],
     queryFn: () => api<Shared[]>("shared-secrets"),
   });
@@ -201,22 +201,32 @@ export function SharedSecrets(props: Props) {
         Choose which environments can use a variable. An administrator must then
         grant it to each process.
       </p>
-      <Feedback error={error} />
-      {data?.length === 0 && (
-        <div className="empty">
-          <h2>No shared secrets</h2>
-        </div>
-      )}
-      {data?.map((item) => (
-        <article key={item.name}>
-          <div className="titlebar">
-            <h2>{item.name}</h2>
-            <Editor key={item.name} item={item} {...props} />
+      <QueryState
+        isPending={shared.isPending}
+        isFetching={shared.isFetching}
+        error={shared.error}
+        data={shared.data}
+        refetch={shared.refetch}
+        loadingLabel="Loading shared secrets…"
+        empty={
+          <div className="empty">
+            <h2>No shared secrets</h2>
           </div>
-          <p>Environments · {item.environments?.join(", ") || "None"}</p>
-          <p>Consumers · {item.consumers.join(", ") || "None"}</p>
-        </article>
-      ))}
+        }
+      >
+        {(items) =>
+          items.map((item) => (
+            <article key={item.name}>
+              <div className="titlebar">
+                <h2>{item.name}</h2>
+                <Editor key={item.name} item={item} {...props} />
+              </div>
+              <p>Environments · {item.environments?.join(", ") || "None"}</p>
+              <p>Consumers · {item.consumers.join(", ") || "None"}</p>
+            </article>
+          ))
+        }
+      </QueryState>
     </>
   );
 }
@@ -234,7 +244,7 @@ export function Grants({
   const [open, toggle] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const base = "environments/" + env.key;
-  const { data, error, isFetching } = useQuery({
+  const grants = useQuery({
     queryKey: ["shared", "env", env.key, session.username],
     queryFn: () => api<Shared[]>(base + "/shared-secrets"),
     enabled: open,
@@ -290,56 +300,68 @@ export function Grants({
           Grant only the variables this process needs. Changes apply on reload
           or restart.
         </p>
-        <Feedback error={(revokeTarget ? null : save.error) ?? error} />
-        {data?.length === 0 && (
-          <>
-            <p>No shared secrets delegated to this environment.</p>
-            {session.global ? (
-              <button
-                onClick={() =>
-                  navigateRoute({
-                    section: "Shared secrets",
-                    scopeEnv: env.key,
-                    scopeApp: app,
-                  })
-                }
-              >
-                Manage shared secrets for {env.name}
-              </button>
-            ) : (
-              <p>
-                Ask a global administrator to share a secret with {env.name}{" "}
-                first.
-              </p>
-            )}
-          </>
-        )}
-        {!error &&
-          data?.map((item) => {
-            const clear = item.consumers.includes(app);
-            return (
-              <div className="titlebar" key={item.name}>
-                <code>
-                  {item.name}
-                  {item.file ? " · file path" : ""}
-                </code>
-                <button
-                  type="button"
-                  disabled={isFetching || save.isPending}
-                  onClick={() => {
-                    if (clear) {
-                      save.reset();
-                      setRevokeTarget(item.name);
-                    } else {
-                      save.mutate({ name: item.name, clear: false });
+        <Feedback error={revokeTarget ? null : save.error} />
+        {open && (
+          <QueryState
+            isPending={grants.isPending}
+            isFetching={grants.isFetching}
+            error={grants.error}
+            data={grants.data}
+            refetch={grants.refetch}
+            loadingLabel="Loading shared secrets…"
+            empty={
+              <>
+                <p>No shared secrets delegated to this environment.</p>
+                {session.global ? (
+                  <button
+                    onClick={() =>
+                      navigateRoute({
+                        section: "Shared secrets",
+                        scopeEnv: env.key,
+                        scopeApp: app,
+                      })
                     }
-                  }}
-                >
-                  {clear ? "Revoke" : "Grant"} {item.name}
-                </button>
-              </div>
-            );
-          })}
+                  >
+                    Manage shared secrets for {env.name}
+                  </button>
+                ) : (
+                  <p>
+                    Ask a global administrator to share a secret with {env.name}{" "}
+                    first.
+                  </p>
+                )}
+              </>
+            }
+          >
+            {(items) =>
+              items.map((item) => {
+                const clear = item.consumers.includes(app);
+                return (
+                  <div className="titlebar" key={item.name}>
+                    <code>
+                      {item.name}
+                      {item.file ? " · file path" : ""}
+                    </code>
+                    <button
+                      type="button"
+                      disabled={grants.isFetching || save.isPending}
+                      onClick={() => {
+                        if (clear) {
+                          save.reset();
+                          setRevokeTarget(item.name);
+                        } else {
+                          save.mutate({ name: item.name, clear: false });
+                        }
+                      }}
+                    >
+                      {clear ? "Revoke" : "Grant"} {item.name}
+                    </button>
+                  </div>
+                );
+              })
+            }
+          </QueryState>
+        )}
       </dialog>
       <ConfirmActionDialog
         open={!!revokeTarget}

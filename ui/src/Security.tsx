@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { NetworkList } from "./NetworkList";
 import { api, ApiError, queries, type Session } from "./api";
 import { useLauncherRoute } from "./navigation";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type Enrollment = { image: string; seed: string };
 export function Security({ session }: { session: Session }) {
@@ -181,87 +181,99 @@ function AdminAccess({ session }: { session: Session }) {
           </>
         )}
       </p>
-      <Feedback error={view.error ?? save.error} />
-      {view.data && (
-        <form
-          key={currentAddresses}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const text = String(
-              new FormData(e.currentTarget).get("addresses") ?? "",
-            );
-            save.mutate({
-              disconnect:
-                locked && new FormData(e.currentTarget).has("disconnect"),
-              addresses: text
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter(Boolean),
-            });
-          }}
-        >
-          <label>
-            Allowed admin addresses
-            <NetworkList
-              name="addresses"
-              onChange={() => {
-                save.reset();
-                setSavedAddresses("");
-              }}
-              rows={4}
-              required
-              defaultValue={currentAddresses}
-            />
-          </label>
-          <p className="hint">
-            One IP address or CIDR prefix per line, up to 64 entries. Keep
-            loopback in the list if you use the local console. Removing the
-            address you are using takes effect immediately; if locked out,
-            restore loopback access from the desktop error view or run
-            neosco-launcher reset-admin-allowlist.
-          </p>
-          {locked && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  const field =
-                    e.currentTarget.form?.elements.namedItem("addresses");
-                  if (
-                    field instanceof HTMLTextAreaElement &&
-                    view.data?.currentAddress
-                  ) {
-                    const existing = field.value.trim();
-                    field.value = existing
-                      ? existing + "\n" + view.data.currentAddress
-                      : view.data.currentAddress;
-                    field.dispatchEvent(new Event("input", { bubbles: true }));
-                    field.focus();
-                    save.reset();
-                  }
-                }}
-              >
-                Add my current address
-              </button>
-              <label className="toggle">
-                <input name="disconnect" type="checkbox" required />I understand
-                this will disconnect my console and may require local recovery.
-              </label>
-            </>
-          )}
-          <button
-            className={locked ? "danger-action" : "primary"}
-            disabled={save.isPending}
+      <Feedback error={save.error} />
+      <QueryState
+        isPending={view.isPending}
+        isFetching={view.isFetching}
+        error={view.error}
+        data={view.data}
+        refetch={view.refetch}
+        loadingLabel="Loading admin allowlist…"
+      >
+        {(data) => (
+          <form
+            key={currentAddresses}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = String(
+                new FormData(e.currentTarget).get("addresses") ?? "",
+              );
+              save.mutate({
+                disconnect:
+                  locked && new FormData(e.currentTarget).has("disconnect"),
+                addresses: text
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .filter(Boolean),
+              });
+            }}
           >
-            {locked ? "Save and disconnect" : "Save allowlist"}
-          </button>
-          {save.isSuccess &&
-            savedAddresses === currentAddresses &&
-            savedAddresses !== "" && (
-              <small role="status">Allowlist saved</small>
+            <label>
+              Allowed admin addresses
+              <NetworkList
+                name="addresses"
+                onChange={() => {
+                  save.reset();
+                  setSavedAddresses("");
+                }}
+                rows={4}
+                required
+                defaultValue={currentAddresses}
+              />
+            </label>
+            <p className="hint">
+              One IP address or CIDR prefix per line, up to 64 entries. Keep
+              loopback in the list if you use the local console. Removing the
+              address you are using takes effect immediately; if locked out,
+              restore loopback access from the desktop error view or run
+              neosco-launcher reset-admin-allowlist.
+            </p>
+            {locked && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    const field =
+                      e.currentTarget.form?.elements.namedItem("addresses");
+                    if (
+                      field instanceof HTMLTextAreaElement &&
+                      data.currentAddress
+                    ) {
+                      const existing = field.value.trim();
+                      field.value = existing
+                        ? existing + "\n" + data.currentAddress
+                        : data.currentAddress;
+                      field.dispatchEvent(
+                        new Event("input", { bubbles: true }),
+                      );
+                      field.focus();
+                      save.reset();
+                    }
+                  }}
+                >
+                  Add my current address
+                </button>
+                <label className="toggle">
+                  <input name="disconnect" type="checkbox" required />I
+                  understand this will disconnect my console and may require
+                  local recovery.
+                </label>
+              </>
             )}
-        </form>
-      )}
+            <button
+              className={locked ? "danger-action" : "primary"}
+              disabled={save.isPending}
+            >
+              {locked ? "Save and disconnect" : "Save allowlist"}
+            </button>
+            {save.isSuccess &&
+              savedAddresses === currentAddresses &&
+              savedAddresses !== "" && (
+                <small role="status">Allowlist saved</small>
+              )}
+          </form>
+        )}
+      </QueryState>
     </section>
   );
 }

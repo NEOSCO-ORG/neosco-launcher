@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
@@ -18,11 +18,12 @@ type Action = {
 };
 
 export function Telegram({ session }: { session: Session }) {
-  const { data, error, refetch } = useQuery({
+  const telegram = useQuery({
     queryKey: ["telegram", session.username],
     queryFn: () => api<Status>("telegram"),
     refetchInterval: 5000,
   });
+  const { data, error, refetch } = telegram;
   const alerts = useQuery({
     queryKey: ["alerts", session.username],
     queryFn: () => api<{ name: string; kind: string }[]>("alerts"),
@@ -76,8 +77,18 @@ export function Telegram({ session }: { session: Session }) {
           {data?.handle ? " · @" + data.handle : ""}
         </span>
       </div>
-      <Feedback error={error ?? failure} />
-      {session.global && (
+      <Feedback error={failure} />
+      <QueryState
+        isPending={telegram.isPending}
+        isFetching={telegram.isFetching}
+        error={telegram.error}
+        data={telegram.data}
+        refetch={telegram.refetch}
+        loadingLabel="Loading Telegram commands…"
+      >
+        {() => (
+          <>
+            {session.global && (
         <>
           <p>
             Use a dedicated bot with one {mode} receiver. Commands are limited
@@ -251,6 +262,9 @@ export function Telegram({ session }: { session: Session }) {
         }}
         onConfirm={() => unlink.mutate()}
       />
+          </>
+        )}
+      </QueryState>
     </section>
   );
 }

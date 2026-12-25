@@ -8,6 +8,7 @@ import { api, queries, type Session, type Environment } from "./api";
 import {
   ConfirmDialog,
   Feedback,
+  QueryState,
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
@@ -527,14 +528,13 @@ export function Databases({
   back: () => void;
 }) {
   const path = "environments/" + env.key + "/databases";
-  const { data, error } = useQuery({
+  const databases = useQuery({
     queryKey: ["databases", path, session.username],
     queryFn: () => api<Profile[]>(path),
   });
   const database = useDraft<string>("active-db", path);
   const [active, select] = useState(() => database.read() ?? "");
   const admin = session.global || session.roles[env.key] === "admin";
-  const profile = data?.find((d) => d.key === active) ?? data?.[0];
   return (
     <>
       <button className="back" onClick={back}>
@@ -548,48 +548,59 @@ export function Databases({
         Private connections for {env.name}. Query results may contain sensitive
         data.
       </p>
-      <Feedback error={error} />
-      {data?.length === 0 && (
-        <div className="empty">
-          <h2>No databases connected</h2>
-        </div>
-      )}
-      {data && profile && (
-        <>
-          <label>
-            Current database
-            <select
-              value={profile.key}
-              onChange={(e) => {
-                database.write(e.target.value);
-                select(e.target.value);
-              }}
-            >
-              {data.map((d) => (
-                <option value={d.key} key={d.key}>
-                  {d.key} · {engines[d.engine]}
-                </option>
-              ))}
-            </select>
-          </label>
-          {admin && (
-            <Console
-              key={JSON.stringify(profile)}
-              profile={profile}
-              path={path}
-              session={session}
-            />
-          )}
-          <Backups
-            network={profile.engine !== "sqlite"}
-            key={profile.key}
-            session={session}
-            path={path + "/" + profile.key}
-            target={env.key + "/" + profile.key}
-            admin={admin}
-          />
-        </>
-      )}
+      <QueryState
+        isPending={databases.isPending}
+        isFetching={databases.isFetching}
+        error={databases.error}
+        data={databases.data}
+        refetch={databases.refetch}
+        loadingLabel="Loading databases…"
+        empty={
+          <div className="empty">
+            <h2>No databases connected</h2>
+          </div>
+        }
+      >
+        {(data) => {
+          const profile = data.find((d) => d.key === active) ?? data[0]!;
+          return (
+            <>
+              <label>
+                Current database
+                <select
+                  value={profile.key}
+                  onChange={(e) => {
+                    database.write(e.target.value);
+                    select(e.target.value);
+                  }}
+                >
+                  {data.map((d) => (
+                    <option value={d.key} key={d.key}>
+                      {d.key} · {engines[d.engine]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {admin && (
+                <Console
+                  key={JSON.stringify(profile)}
+                  profile={profile}
+                  path={path}
+                  session={session}
+                />
+              )}
+              <Backups
+                network={profile.engine !== "sqlite"}
+                key={profile.key}
+                session={session}
+                path={path + "/" + profile.key}
+                target={env.key + "/" + profile.key}
+                admin={admin}
+              />
+            </>
+          );
+        }}
+      </QueryState>
     </>
   );
 }

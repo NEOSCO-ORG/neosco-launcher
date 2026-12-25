@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, StatusRegion, TargetNodeBadge } from "./shared";
+import { Feedback, QueryState, StatusRegion, TargetNodeBadge } from "./shared";
 
 type Source = {
   name: string;
@@ -232,19 +232,19 @@ function Browser({
 }) {
   const [selection, choose] = useState("");
   const url = path + "/" + name;
-  const { data, error, isFetching, refetch } = useQuery({
+  const catalog = useQuery({
     queryKey: ["catalog", path, name],
     queryFn: () => api<Catalog[]>(url),
     gcTime: 0,
   });
   const selected =
     !!selection &&
-    !!data?.some((c) =>
+    !!catalog.data?.some((c) =>
       c.channels.some((ch) => c.repository + "/" + ch === selection),
     );
   const release = useQuery({
     queryKey: ["catalog", path, name, selection],
-    enabled: selected && !error && !isFetching,
+    enabled: selected && !catalog.error && !catalog.isFetching,
     queryFn: () => api<Index>(url + "/" + selection),
     gcTime: 0,
   });
@@ -260,20 +260,24 @@ function Browser({
       <button
         onClick={() => {
           choose("");
-          void refetch();
+          void catalog.refetch();
         }}
-        disabled={isFetching}
+        disabled={catalog.isFetching}
       >
         Refresh access
       </button>
-      <Feedback error={error} />
-      {isFetching && !data ? (
-        <p role="status">Checking repositories…</p>
-      ) : (
-        !error && (
+      <QueryState
+        isPending={catalog.isPending}
+        isFetching={catalog.isFetching}
+        error={catalog.error}
+        data={catalog.data}
+        refetch={catalog.refetch}
+        loadingLabel="Checking repositories…"
+        empty={<p>No readable release catalogs found.</p>}
+      >
+        {(catalogs) => (
           <>
-            {data?.length === 0 && <p>No readable release catalogs found.</p>}
-            {data?.map((c) => (
+            {catalogs.map((c) => (
               <div
                 key={c.repository}
                 className="flex items-center flex-wrap gap-2"
@@ -291,85 +295,80 @@ function Browser({
               </div>
             ))}
             {selected && (
-              <>
-                <Feedback error={release.error} />
-                {release.isFetching && !release.data ? (
-                  <p role="status">Checking releases…</p>
-                ) : (
-                  !release.error &&
-                  release.data && (
-                    <>
-                      <h3>
-                        {selection} · sequence {release.data.sequence}
-                      </h3>
-                      {release.data.artifacts.length === 0 && (
-                        <p>This channel is empty.</p>
-                      )}
-                      {release.data.artifacts.map((item, i) => (
-                        <div key={i} className="release">
-                          <strong>
-                            {item.component} {item.variant} · {item.version}
-                          </strong>
-                          <span>
-                            {item.os} / {item.arch} ·{" "}
-                            {item.size.toLocaleString()} bytes
-                          </span>
-                          {item.source?.ref && <span>{item.source.ref}</span>}
-                          <code>
-                            {item.source?.commit || "Commit unavailable"}
-                          </code>
-                          <code>SHA-256 {item.sha256}</code>
-                          {item.compatibility?.api && (
-                            <span>API · {item.compatibility.api}</span>
-                          )}
-                          {session.global &&
-                          (!env.stableOnly ||
-                            release.data!.channel === "stable") &&
-                          ((item.kind === "static" &&
-                            item.compatibility?.standalone) ||
-                            item.kind === "process") &&
-                          item.source?.commit ? (
-                            <Deployment
-                              kind={item.kind}
-                              compatibility={item.compatibility}
-                              available={
-                                data
-                                  ?.filter(
-                                    (c) =>
-                                      c.repository !==
-                                        selection.split("/")[0] &&
-                                      c.channels.includes(
-                                        release.data!.channel,
-                                      ),
-                                  )
-                                  .map((c) => c.repository) ?? []
-                              }
-                              env={env}
-                              session={session}
-                              release={{
-                                source: name,
-                                repository: selection.split("/")[0]!,
-                                channel: release.data!.channel,
-                                component: item.component,
-                                variant: item.variant,
-                                version: item.version,
-                                sha256: item.sha256,
-                                commit: item.source.commit,
-                              }}
-                            />
-                          ) : (
-                            <small>Inspection only</small>
-                          )}
-                        </div>
-                      ))}
-                    </>
-                  )
+              <QueryState
+                isPending={release.isPending}
+                isFetching={release.isFetching}
+                error={release.error}
+                data={release.data}
+                refetch={release.refetch}
+                loadingLabel="Checking releases…"
+              >
+                {(index) => (
+                  <>
+                    <h3>
+                      {selection} · sequence {index.sequence}
+                    </h3>
+                    {index.artifacts.length === 0 && (
+                      <p>This channel is empty.</p>
+                    )}
+                    {index.artifacts.map((item, i) => (
+                      <div key={i} className="release">
+                        <strong>
+                          {item.component} {item.variant} · {item.version}
+                        </strong>
+                        <span>
+                          {item.os} / {item.arch} · {item.size.toLocaleString()}{" "}
+                          bytes
+                        </span>
+                        {item.source?.ref && <span>{item.source.ref}</span>}
+                        <code>
+                          {item.source?.commit || "Commit unavailable"}
+                        </code>
+                        <code>SHA-256 {item.sha256}</code>
+                        {item.compatibility?.api && (
+                          <span>API · {item.compatibility.api}</span>
+                        )}
+                        {session.global &&
+                        (!env.stableOnly || index.channel === "stable") &&
+                        ((item.kind === "static" &&
+                          item.compatibility?.standalone) ||
+                          item.kind === "process") &&
+                        item.source?.commit ? (
+                          <Deployment
+                            kind={item.kind}
+                            compatibility={item.compatibility}
+                            available={catalogs
+                              .filter(
+                                (c) =>
+                                  c.repository !== selection.split("/")[0] &&
+                                  c.channels.includes(index.channel),
+                              )
+                              .map((c) => c.repository)}
+                            env={env}
+                            session={session}
+                            release={{
+                              source: name,
+                              repository: selection.split("/")[0]!,
+                              channel: index.channel,
+                              component: item.component,
+                              variant: item.variant,
+                              version: item.version,
+                              sha256: item.sha256,
+                              commit: item.source.commit,
+                            }}
+                          />
+                        ) : (
+                          <small>Inspection only</small>
+                        )}
+                      </div>
+                    ))}
+                  </>
                 )}
-              </>
+              </QueryState>
             )}
           </>
-        )
-      )}
+        )}
+      </QueryState>
     </section>
   );
 }
@@ -403,40 +402,48 @@ export function Sources({
         Browse releases for {env.name}. Selecting a channel does not install
         anything.
       </p>
-      <Feedback error={list.error} />
-      {list.data?.length === 0 && (
-        <div className="empty">
-          <h2>No sources connected</h2>
-          <p>Use a read credential to discover available releases.</p>
-        </div>
-      )}
-      {list.data?.map((src) => {
-        const panelId = "source-catalog-" + src.name;
-        const expanded = open === src.name;
-        return (
-          <section className="site" key={src.name}>
-            <div className="titlebar">
-              <h2>{src.name}</h2>
-              {src.preferred && <small>Default</small>}
-              <Connect
-                path={path}
-                onReplace={() => show("")}
-                source={src}
-                session={session}
-              />
-            </div>
-            <code>{src.url}</code>
-            <div>
-              <button
-                aria-expanded={expanded}
-                aria-controls={panelId}
-                onClick={() => show(expanded ? "" : src.name)}
-              >
-                {expanded ? "Close catalogs" : "Browse releases"}
-              </button>
-            </div>
-            <div id={panelId} hidden={!expanded}>
-              {expanded && (
+      <QueryState
+        isPending={list.isPending}
+        isFetching={list.isFetching}
+        error={list.error}
+        data={list.data}
+        refetch={list.refetch}
+        loadingLabel="Loading release sources…"
+        empty={
+          <div className="empty">
+            <h2>No sources connected</h2>
+            <p>Use a read credential to discover available releases.</p>
+          </div>
+        }
+      >
+        {(sources) =>
+          sources.map((src) => {
+            const panelId = "source-catalog-" + src.name;
+            const expanded = open === src.name;
+            return (
+              <section className="site" key={src.name}>
+                <div className="titlebar">
+                  <h2>{src.name}</h2>
+                  {src.preferred && <small>Default</small>}
+                  <Connect
+                    path={path}
+                    onReplace={() => show("")}
+                    source={src}
+                    session={session}
+                  />
+                </div>
+                <code>{src.url}</code>
+                <div>
+                  <button
+                    aria-expanded={expanded}
+                    aria-controls={panelId}
+                    onClick={() => show(expanded ? "" : src.name)}
+                  >
+                    {expanded ? "Close catalogs" : "Browse releases"}
+                  </button>
+                </div>
+                <div id={panelId} hidden={!expanded}>
+                  {expanded && (
                 <Browser
                   path={path}
                   name={src.name}
@@ -444,10 +451,12 @@ export function Sources({
                   env={env}
                 />
               )}
-            </div>
-          </section>
-        );
-      })}
+                </div>
+              </section>
+            );
+          })
+        }
+      </QueryState>
     </>
   );
 }

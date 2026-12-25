@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, type Session } from "./api";
-import { ConfirmDialog, Feedback } from "./shared";
+import { ConfirmDialog, Feedback, QueryState } from "./shared";
 
 type Check = {
   current: string;
@@ -140,9 +140,17 @@ export function Updates({ session }: { session: Session }) {
         )}
         manually or on a schedule. Checks never install updates.
       </p>
-      <Feedback error={error ?? save.error} />
-      {data && (
-        <>
+      <Feedback error={save.error} />
+      <QueryState
+        isPending={updates.isPending}
+        isFetching={updates.isFetching}
+        error={updates.error}
+        data={updates.data}
+        refetch={updates.refetch}
+        loadingLabel="Loading launcher updates…"
+      >
+        {(data) => (
+          <>
           {!data.keyConfigured && (
             <div className="release">
               <a target="_blank" rel="noreferrer" href={releases + "/latest"}>
@@ -348,8 +356,9 @@ export function Updates({ session }: { session: Session }) {
               </>
             )}
           </ConfirmDialog>
-        </>
-      )}
+          </>
+        )}
+      </QueryState>
     </section>
   );
 }

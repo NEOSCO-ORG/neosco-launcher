@@ -33,6 +33,7 @@ export function LiveTraffic() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [status, change] = useState("Connecting");
   const [filter, select] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [paused, setPaused] = useState(false);
   const [pending, setPending] = useState(0);
   const pausedRef = useRef(false);
@@ -60,7 +61,6 @@ export function LiveTraffic() {
       flush();
     }
   };
-
   useEffect(() => {
     const stream = new EventSource(apiURL("traffic/events"));
     stream.onopen = () => change("Connected");
@@ -109,16 +109,28 @@ export function LiveTraffic() {
       );
     };
     return () => stream.close();
-  }, []);
+  }, [attempt]);
+  const reconnect = () => {
+    change("Connecting");
+    setAttempt((n) => n + 1);
+  };
   const visible = rows
     .filter((row) => !filter || row.action === filter)
     .slice(-100)
     .reverse();
+  const closed = status === "Stream closed";
   return (
     <section className="site">
       <div className="titlebar">
         <h2>Live traffic</h2>
-        <span role="status">{status}</span>
+        <span
+          role="status"
+          className={
+            status === "Connected" ? "healthy" : closed ? "error" : "warning"
+          }
+        >
+          {status}
+        </span>
       </div>
       <LiveUpdateControl
         paused={paused}
@@ -140,7 +152,21 @@ export function LiveTraffic() {
           </button>
         ))}
       </div>
-      {visible.length === 0 ? (
+      {closed ? (
+        <div className="error query-error" role="alert">
+          <p>
+            Live traffic stream closed. Reconnect to resume real-time admission
+            events.
+          </p>
+          <button type="button" onClick={reconnect}>
+            Reconnect
+          </button>
+        </div>
+      ) : status === "Connecting" && visible.length === 0 ? (
+        <p className="query-status" role="status" aria-busy="true">
+          Connecting to live traffic stream…
+        </p>
+      ) : visible.length === 0 ? (
         <p>No matching events visible.</p>
       ) : (
         <p>Showing the latest {visible.length} matching events.</p>

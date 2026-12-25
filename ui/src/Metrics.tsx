@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { api, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo, LiveUpdateControl } from "./shared";
+import { Feedback, JumpTo, LiveUpdateControl, QueryState } from "./shared";
 
 type AppMetrics = {
   environment: string;
@@ -31,11 +31,12 @@ type Snapshot = {
 export function Metrics({ session }: { session: Session }) {
   const remote = !!useLauncherRoute().launcher;
   const [paused, setPaused] = useState(false);
-  const { data, error, dataUpdatedAt, isFetching, refetch } = useQuery({
+  const metrics = useQuery({
     queryKey: ["metrics", session.username],
     queryFn: () => api<Snapshot>("metrics"),
     refetchInterval: paused ? false : 5000,
   });
+  const { dataUpdatedAt, isFetching, refetch } = metrics;
   const token = useRef<HTMLInputElement>(null);
   const [confirming, setConfirming] = useState<
     { action: "enable"; token: string } | { action: "disable" } | null
@@ -55,10 +56,9 @@ export function Metrics({ session }: { session: Session }) {
       ),
     onSuccess: async () => {
       if (token.current) token.current.value = "";
-      await refetch();
+      await metrics.refetch();
     },
   });
-  const engine = data?.launcher;
   return (
     <>
       <h1>Metrics</h1>
@@ -75,80 +75,91 @@ export function Metrics({ session }: { session: Session }) {
         refreshing={isFetching}
         updatedAt={dataUpdatedAt}
       />
-      {engine && (
-        <JumpTo
-          sections={{
-            "traffic-totals": "Application traffic",
-            scrape: "Prometheus",
-            telemetry: "OpenTelemetry",
-          }}
-        />
-      )}
-      <Feedback error={error} />
-      {engine && (
-        <div className="metric-summary">
-          <div>
-            Uptime
-            <strong>
-              {Math.floor(engine.uptimeSeconds / 3600)}h{" "}
-              {Math.floor(engine.uptimeSeconds / 60) % 60}m
-            </strong>
-          </div>
-          <div>
-            Heap in use
-            <strong>{(engine.heapBytes / 1048576).toFixed(1)} MiB</strong>
-          </div>
-          <div>
-            Goroutines<strong>{engine.goroutines}</strong>
-          </div>
-        </div>
-      )}
-      {data && (
-        <section className="site">
-          <div className="titlebar">
-            <h2 id="traffic-totals" tabIndex={-1}>
-              Application traffic
-            </h2>
-            <span>Updated {new Date(dataUpdatedAt).toLocaleTimeString()}</span>
-          </div>
-          {data.apps.length === 0 ? (
-            <p>No applications in your environments.</p>
-          ) : (
-            <div
-              className="results summary-table"
-              tabIndex={0}
-              role="region"
-              aria-label="Application metrics"
-            >
-              <table>
-                <thead>
-                  <tr>
-                    <th>Application</th>
-                    <th>State</th>
-                    <th>In flight</th>
-                    <th>Requests</th>
-                    <th>4xx</th>
-                    <th>5xx</th>
-                    <th>Mean time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.apps.map((a) => (
-                    <tr key={a.environment + "/" + a.app}>
-                      <th scope="row">
+      <QueryState
+        isPending={metrics.isPending}
+        isFetching={metrics.isFetching}
+        error={metrics.error}
+        data={metrics.data}
+        refetch={metrics.refetch}
+        loadingLabel="Loading metrics…"
+      >
+        {(data) => {
+          const engine = data.launcher;
+          return (
+            <>
+              {engine && (
+                <JumpTo
+                  sections={{
+                    "traffic-totals": "Application traffic",
+                    scrape: "Prometheus",
+                    telemetry: "OpenTelemetry",
+                  }}
+                />
+              )}
+              {engine && (
+                <div className="metric-summary">
+                  <div>
+                    Uptime
+                    <strong>
+                      {Math.floor(engine.uptimeSeconds / 3600)}h{" "}
+                      {Math.floor(engine.uptimeSeconds / 60) % 60}m
+                    </strong>
+                  </div>
+                  <div>
+                    Heap in use
+                    <strong>
+                      {(engine.heapBytes / 1048576).toFixed(1)} MiB
+                    </strong>
+                  </div>
+                  <div>
+                    Goroutines<strong>{engine.goroutines}</strong>
+                  </div>
+                </div>
+              )}
+              <section className="site">
+                <div className="titlebar">
+                  <h2 id="traffic-totals" tabIndex={-1}>
+                    Application traffic
+                  </h2>
+                  <span>
+                    Updated{" "}
+                    {new Date(metrics.dataUpdatedAt).toLocaleTimeString()}
+                  </span>
+                </div>
+                {data.apps.length === 0 ? (
+                  <p>No applications in your environments.</p>
+                ) : (
+                  <div
+                    className="results summary-table"
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Application metrics"
+                  >
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Application</th>
+                          <th>State</th>
+                          <th>In flight</th>
+                          <th>Requests</th>
+                          <th>4xx</th>
+                          <th>5xx</th>
+                          <th>Mean time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.apps.map((a) => (
+                          <tr key={a.environment + "/" + a.app}>
+                            <th scope="row">
                         <button
                           type="button"
-                          className="app-link"
-                          onClick={() =>
-                            navigateRoute({
-                              section: "Environments",
-                              environment: a.environment,
-                              application: a.app,
-                              view: "",
-                            })
-                          }
+                          disabled={change.isPending}
+                          onClick={() => {
+                            if (window.confirm("Revoke the scrape token?"))
+                              change.mutate("disable");
+                          }}
                         >
-                          {a.environment}/{a.app}
+                          Disable scraping
                         </button>
                       </th>
                       <td data-label="State">
@@ -181,7 +192,6 @@ export function Metrics({ session }: { session: Session }) {
             Environments.
           </p>
         </section>
-      )}
       {engine && (
         <section className="site">
           <div className="titlebar">
@@ -288,6 +298,10 @@ export function Metrics({ session }: { session: Session }) {
         </section>
       )}
       {engine && <Telemetry session={session} />}
+            </>
+          );
+        }}
+      </QueryState>
     </>
   );
 }

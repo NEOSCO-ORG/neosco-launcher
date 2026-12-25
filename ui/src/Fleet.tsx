@@ -8,6 +8,7 @@ import {
   ConfirmDialog as TargetConfirmDialog,
   Feedback,
   JumpTo,
+  QueryState,
   StatusRegion,
   TargetNodeBadge,
   useLauncherContext,
@@ -747,11 +748,18 @@ export function Fleet({ session }: { session: Session }) {
           requires an explicit scoped exception. Custom CA certificates can
           verify private certificate authorities.
         </p>
-        {spokeList.length === 0 ? (
-          <p>No linked launchers configured.</p>
-        ) : (
+        <QueryState
+          isPending={spokes.isPending}
+          isFetching={spokes.isFetching}
+          error={spokes.error}
+          data={spokes.data}
+          refetch={spokes.refetch}
+          loadingLabel="Loading linked launchers…"
+          empty={<p>No linked launchers configured.</p>}
+        >
+          {(items) => (
           <div className="rows">
-            {spokeList.map((spoke) => {
+            {items.map((spoke) => {
               const status = statusByKey.get(spoke.key);
               return (
                 <div className="release" key={spoke.key}>
@@ -807,7 +815,8 @@ export function Fleet({ session }: { session: Session }) {
               );
             })}
           </div>
-        )}
+          )}
+        </QueryState>
       </section>
       <section className="site">
         <div className="titlebar">
@@ -833,11 +842,18 @@ export function Fleet({ session }: { session: Session }) {
             </button>
           </div>
         )}
-        {linkList.length === 0 ? (
-          <p>No inbound link credentials.</p>
-        ) : (
+        <QueryState
+          isPending={links.isPending}
+          isFetching={links.isFetching}
+          error={links.error}
+          data={links.data}
+          refetch={links.refetch}
+          loadingLabel="Loading inbound credentials…"
+          empty={<p>No inbound link credentials.</p>}
+        >
+          {(items) => (
           <div className="rows">
-            {linkList.map((link) => (
+            {items.map((link) => (
               <div className="release" key={link.id}>
                 <strong>
                   {link.name} · {link.role}
@@ -878,7 +894,8 @@ export function Fleet({ session }: { session: Session }) {
               </div>
             ))}
           </div>
-        )}
+          )}
+        </QueryState>
       </section>
       <ConfirmDialog
         open={Boolean(confirming)}

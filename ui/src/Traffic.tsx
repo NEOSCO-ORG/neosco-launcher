@@ -15,7 +15,7 @@ import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo } from "./shared";
+import { Feedback, JumpTo, QueryState } from "./shared";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
@@ -840,7 +840,7 @@ export function Traffic({ session, environments }: Props) {
       scopeEnv: next.environment,
       scopeApp: next.environment ? next.app : "",
     });
-  const { data, error } = useQuery({
+  const traffic = useQuery({
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
@@ -854,13 +854,15 @@ export function Traffic({ session, environments }: Props) {
       rules &&
       !!scope.app &&
       !missingEnvironment &&
-      !!data?.routes.some((r) => r.app === scope.app),
+      !!traffic.data?.routes.some((r) => r.app === scope.app),
     refetchOnWindowFocus: false,
   });
 
+  const data = traffic.data;
   const missingApp =
     !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
-  const current = scope.app ? target.data : data;
+  const activeQuery =
+    rules && scope.app && !traffic.error && data ? target : traffic;
   return (
     <>
       <h1>SecOps</h1>
@@ -964,16 +966,26 @@ export function Traffic({ session, environments }: Props) {
               </label>
             )}
           </div>
-          <Feedback error={error ?? target.error} />
-          {tab === "pages"
-            ? data && (
+          <QueryState
+            isPending={activeQuery.isPending}
+            isFetching={activeQuery.isFetching}
+            error={activeQuery.error}
+            data={activeQuery.data}
+            refetch={activeQuery.refetch}
+            loadingLabel={
+              tab === "pages"
+                ? "Loading error page scopes…"
+                : "Loading security rules…"
+            }
+          >
+            {(current) =>
+              tab === "pages" ? (
                 <ErrorPages
                   key={scope.environment + "/" + scope.app}
                   session={session}
                   scope={scope}
                 />
-              )
-            : current && (
+              ) : (
                 <Editor
                   key={scope.environment + "/" + scope.app}
                   session={session}
@@ -991,7 +1003,9 @@ export function Traffic({ session, environments }: Props) {
                     )
                   }
                 />
-              )}
+              )
+            }
+          </QueryState>
         </>
       )}
     </>

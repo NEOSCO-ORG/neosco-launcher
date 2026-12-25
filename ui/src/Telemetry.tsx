@@ -3,7 +3,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
@@ -30,11 +30,12 @@ export function Telemetry({ session }: { session: Session }) {
   >(null);
   const [confirmPause, setConfirmPause] = useState(false);
   const key = ["telemetry", session.username];
-  const { data, error } = useQuery({
+  const telemetry = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => api<Status>("telemetry", undefined, "", signal),
     refetchInterval: 10000,
   });
+  const { data } = telemetry;
   const probe = useMutation({
     mutationFn: () => api("telemetry", { action: "test" }, session.csrf),
   });
@@ -91,10 +92,18 @@ export function Telemetry({ session }: { session: Session }) {
         launcher.
       </p>
       <Feedback
-        error={error ?? update.error ?? (confirmPause ? null : pause.error)}
+        error={update.error ?? (confirmPause ? null : pause.error)}
       />
-      {data && (
-        <>
+      <QueryState
+        isPending={telemetry.isPending}
+        isFetching={telemetry.isFetching}
+        error={telemetry.error}
+        data={telemetry.data}
+        refetch={telemetry.refetch}
+        loadingLabel="Loading OpenTelemetry settings…"
+      >
+        {(data) => (
+          <>
           {(data.enabled || data.paused) && (
             <div className="release">
               <strong>
@@ -359,8 +368,9 @@ export function Telemetry({ session }: { session: Session }) {
               if (!update.isPending) update.reset();
             }}
           />
-        </>
-      )}
+          </>
+        )}
+      </QueryState>
       <ConfirmActionDialog
         open={confirmPause}
         title="Pause OpenTelemetry export?"

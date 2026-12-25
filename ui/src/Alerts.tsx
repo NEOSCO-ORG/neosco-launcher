@@ -5,7 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, TargetNodeBadge } from "./shared";
+import { Feedback, QueryState, TargetNodeBadge } from "./shared";
 
 type Destination = {
   name: string;
@@ -238,7 +238,7 @@ function Editor({
 }
 function Destinations(props: Props) {
   const { session } = props;
-  const { data, error } = useQuery({
+  const destinations = useQuery({
     queryKey: ["alerts", session.username],
     queryFn: () => api<Destination[]>("alerts"),
     refetchInterval: 5000,
@@ -255,51 +255,62 @@ function Destinations(props: Props) {
         <h2>Destinations</h2>
         <Editor {...props} />
       </div>
-      <Feedback error={error ?? action.error} />
+      <Feedback error={action.error} />
       {action.isSuccess && action.variables.action === "test" && (
         <p role="status">
           Test queued for {action.variables.name}. Check the latest delivery
           status below.
         </p>
       )}
-      {data?.length === 0 && (
-        <p>No destinations configured. Incidents stay local.</p>
-      )}
-      {data?.map((d) => (
-        <div className="release" key={d.name}>
-          <strong>
-            {d.name} · {names[d.kind]}
-          </strong>
-          <span>
-            {d.environment || "All environments and launcher"} ·{" "}
-            {d.critical ? "Critical only" : "All severities"}
-          </span>
-          <span>
-            {d.updated
-              ? `Last delivery ${d.status} · ${date(d.updated)}`
-              : "No delivery attempts"}
-          </span>
-          <div className="actions">
-            <button
-              disabled={action.isPending}
-              onClick={() => action.mutate({ name: d.name, action: "test" })}
-            >
-              Send test
-            </button>
-            <Editor {...props} item={d} />
-            <button
-              type="button"
-              disabled={action.isPending}
-              onClick={() => {
-                action.reset();
-                setRemoving(d);
-              }}
-            >
-              Remove
-            </button>
-          </div>
-        </div>
-      ))}
+      <QueryState
+        isPending={destinations.isPending}
+        isFetching={destinations.isFetching}
+        error={destinations.error}
+        data={destinations.data}
+        refetch={destinations.refetch}
+        loadingLabel="Loading destinations…"
+        empty={<p>No destinations configured. Incidents stay local.</p>}
+      >
+        {(data) =>
+          data.map((d) => (
+            <div className="release" key={d.name}>
+              <strong>
+                {d.name} · {names[d.kind]}
+              </strong>
+              <span>
+                {d.environment || "All environments and launcher"} ·{" "}
+                {d.critical ? "Critical only" : "All severities"}
+              </span>
+              <span>
+                {d.updated
+                  ? `Last delivery ${d.status} · ${date(d.updated)}`
+                  : "No delivery attempts"}
+              </span>
+              <div className="actions">
+                <button
+                  disabled={action.isPending}
+                  onClick={() =>
+                    action.mutate({ name: d.name, action: "test" })
+                  }
+                >
+                  Send test
+                </button>
+                <Editor {...props} item={d} />
+                <button
+                  type="button"
+                  disabled={action.isPending}
+                  onClick={() => {
+                    action.reset();
+                    setRemoving(d);
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          ))
+        }
+      </QueryState>
       <ConfirmDialog
         open={Boolean(removing)}
         title={removing ? "Remove " + removing.name : ""}
@@ -332,7 +343,7 @@ function Destinations(props: Props) {
 }
 export function Alerts(props: Props) {
   const { session } = props;
-  const { data, error } = useQuery({
+  const incidents = useQuery({
     queryKey: ["incidents", session.username],
     queryFn: () => api<Incident[]>("incidents"),
     refetchInterval: 10000,
@@ -347,55 +358,66 @@ export function Alerts(props: Props) {
       <h1>Alerts</h1>
       <section className="site">
         <h2>Incidents</h2>
-        <Feedback error={error ?? act.error} />
-        {data?.length === 0 && <p>No incidents recorded.</p>}
-        {data?.map((i) => (
-          <div key={i.id} className="release">
-            <strong>
-              #{i.id} · {i.reason}
-            </strong>
-            <span>
-              {i.environment ? i.environment + "/" + i.app : "Launcher"} ·{" "}
-              {i.critical ? "Critical" : "Warning"} · {date(i.opened)}
-            </span>
-            {i.resolved ? (
-              <span>Recovered {date(i.resolved)}</span>
-            ) : i.acknowledged ? (
-              <span>Acknowledged by {i.acknowledged}</span>
-            ) : (
-              <div className="actions">
-                <button
-                  disabled={act.isPending}
-                  onClick={() =>
-                    act.mutate({
-                      id: i.id,
-                      environment: i.environment,
-                      action: "acknowledge",
-                    })
-                  }
-                >
-                  Acknowledge
-                </button>
-                {i.muted > Date.now() / 1000 ? (
-                  <span>Silenced until {date(i.muted)}</span>
+        <Feedback error={act.error} />
+        <QueryState
+          isPending={incidents.isPending}
+          isFetching={incidents.isFetching}
+          error={incidents.error}
+          data={incidents.data}
+          refetch={incidents.refetch}
+          loadingLabel="Loading incidents…"
+          empty={<p>No incidents recorded.</p>}
+        >
+          {(data) =>
+            data.map((i) => (
+              <div key={i.id} className="release">
+                <strong>
+                  #{i.id} · {i.reason}
+                </strong>
+                <span>
+                  {i.environment ? i.environment + "/" + i.app : "Launcher"} ·{" "}
+                  {i.critical ? "Critical" : "Warning"} · {date(i.opened)}
+                </span>
+                {i.resolved ? (
+                  <span>Recovered {date(i.resolved)}</span>
+                ) : i.acknowledged ? (
+                  <span>Acknowledged by {i.acknowledged}</span>
                 ) : (
-                  <button
-                    disabled={act.isPending}
-                    onClick={() =>
-                      act.mutate({
-                        id: i.id,
-                        environment: i.environment,
-                        action: "silence",
-                      })
-                    }
-                  >
-                    Silence for 1 hour
-                  </button>
+                  <div className="actions">
+                    <button
+                      disabled={act.isPending}
+                      onClick={() =>
+                        act.mutate({
+                          id: i.id,
+                          environment: i.environment,
+                          action: "acknowledge",
+                        })
+                      }
+                    >
+                      Acknowledge
+                    </button>
+                    {i.muted > Date.now() / 1000 ? (
+                      <span>Silenced until {date(i.muted)}</span>
+                    ) : (
+                      <button
+                        disabled={act.isPending}
+                        onClick={() =>
+                          act.mutate({
+                            id: i.id,
+                            environment: i.environment,
+                            action: "silence",
+                          })
+                        }
+                      >
+                        Silence for 1 hour
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
-        ))}
+            ))
+          }
+        </QueryState>
       </section>
       {session.global && <Destinations {...props} />}
       <Telegram session={props.session} />

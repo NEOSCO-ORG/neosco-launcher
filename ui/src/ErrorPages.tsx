@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, queries, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type Scope = { environment: string; app: string };
 type Props = { session: Session; scope: Scope };
@@ -65,18 +65,26 @@ export function ErrorPages({ session, scope }: Props) {
         Customize the HTML shown to visitors. JSON and XML responses stay
         unchanged.
       </p>
-      <Feedback error={page.error} />
-      {page.data && (
-        <Editor
-          key={status}
-          session={session}
-          scope={scope}
-          status={status}
-          current={page.data}
-          update={(view) => queries.setQueryData(key, view)}
-          reload={async () => (await page.refetch()).data}
-        />
-      )}
+      <QueryState
+        isPending={page.isPending}
+        isFetching={page.isFetching}
+        error={page.error}
+        data={page.data}
+        refetch={page.refetch}
+        loadingLabel="Loading error page…"
+      >
+        {(current) => (
+          <Editor
+            key={status}
+            session={session}
+            scope={scope}
+            status={status}
+            current={current}
+            update={(view) => queries.setQueryData(key, view)}
+            reload={async () => (await page.refetch()).data}
+          />
+        )}
+      </QueryState>
     </section>
   );
 }

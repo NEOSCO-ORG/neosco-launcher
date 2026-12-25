@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback, TargetNodeBadge } from "./shared";
+import { Feedback, QueryState, TargetNodeBadge } from "./shared";
 
 type Distribution = "java" | "node" | "corretto";
 type Runtime = {
@@ -30,28 +30,40 @@ function useInventory() {
 }
 export function Executable({ path }: { path?: string }) {
   const [executable, setExecutable] = useState(path ?? "");
-  const { data, error } = useInventory();
+  const inventory = useInventory();
   return (
     <>
-      {!!data?.length && (
-        <label>
-          Installed runtime
-          <select
-            value={
-              data.some((item) => item.path === executable) ? executable : ""
-            }
-            onChange={(e) => setExecutable(e.target.value)}
-          >
-            <option value="">Choose an executable to fill the path</option>
-            {data.map((item) => (
-              <option key={item.path} value={item.path}>
-                {title(item)} · {item.path}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      <Feedback error={error} />
+      <QueryState
+        isPending={inventory.isPending}
+        isFetching={inventory.isFetching}
+        error={inventory.error}
+        data={inventory.data}
+        refetch={inventory.refetch}
+        loadingLabel="Scanning installed runtimes…"
+      >
+        {(data) =>
+          data.length > 0 ? (
+            <label>
+              Installed runtime
+              <select
+                value={
+                  data.some((item) => item.path === executable)
+                    ? executable
+                    : ""
+                }
+                onChange={(e) => setExecutable(e.target.value)}
+              >
+                <option value="">Choose an executable to fill the path</option>
+                {data.map((item) => (
+                  <option key={item.path} value={item.path}>
+                    {title(item)} · {item.path}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null
+        }
+      </QueryState>
       <label>
         Executable
         <input
@@ -66,14 +78,17 @@ export function Executable({ path }: { path?: string }) {
   );
 }
 export function RuntimeList({ session }: { session: Session }) {
-  const { data, error, refetch, isFetching } = useInventory();
+  const inventory = useInventory();
   return (
     <section className="site">
       <div className="titlebar">
         <h2 id="runtimes" tabIndex={-1}>
           Installed runtimes
         </h2>
-        <button disabled={isFetching} onClick={() => void refetch()}>
+        <button
+          disabled={inventory.isFetching}
+          onClick={() => void inventory.refetch()}
+        >
           Rescan
         </button>
       </div>
@@ -81,22 +96,32 @@ export function RuntimeList({ session }: { session: Session }) {
         Check for a newer release in the same major version. Installs keep your
         existing files and running applications unchanged.
       </p>
-      <Install session={session} inventory={data ?? []} />
-      <Feedback error={error} />
-      {data?.length === 0 && (
-        <span>
-          No Java or Node.js installations found. You can still enter a custom
-          executable.
-        </span>
-      )}
-      {data?.map((item) => (
-        <InventoryItem
-          key={JSON.stringify(item)}
-          item={item}
-          inventory={data}
-          session={session}
-        />
-      ))}
+      <Install session={session} inventory={inventory.data ?? []} />
+      <QueryState
+        isPending={inventory.isPending}
+        isFetching={inventory.isFetching}
+        error={inventory.error}
+        data={inventory.data}
+        refetch={inventory.refetch}
+        loadingLabel="Scanning installed runtimes…"
+        empty={
+          <span>
+            No Java or Node.js installations found. You can still enter a custom
+            executable.
+          </span>
+        }
+      >
+        {(data) =>
+          data.map((item) => (
+            <InventoryItem
+              key={JSON.stringify(item)}
+              item={item}
+              inventory={data}
+              session={session}
+            />
+          ))
+        }
+      </QueryState>
     </section>
   );
 }

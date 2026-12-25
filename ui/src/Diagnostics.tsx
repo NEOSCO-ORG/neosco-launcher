@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { api, type Session } from "./api";
-import { Feedback } from "./shared";
+import { Feedback, QueryState } from "./shared";
 
 type Probe = { kind: "source" | "database"; environment: string; key: string };
 type Check = {
@@ -118,34 +118,43 @@ export function LauncherLogs({ session }: Props) {
         private data directory. The current file rotates at 5 MiB and keeps
         three older files.
       </p>
-      <Feedback error={view.error ?? save.error} />
-      {view.data && (
-        <form
-          key={view.data.level}
-          onChange={() => save.reset()}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(
-              String(new FormData(e.currentTarget).get("level") ?? ""),
-            );
-          }}
-        >
-          <label>
-            Log level
-            <select name="level" defaultValue={view.data.level} required>
-              <option value="debug">Debug</option>
-              <option value="info">Info</option>
-              <option value="warn">Warn</option>
-              <option value="error">Error</option>
-            </select>
-          </label>
-          <p className="hint">
-            Log file: <code>{view.data.file}</code>
-          </p>
-          <button disabled={save.isPending}>Save log level</button>
-          {save.isSuccess && <small role="status">Log level saved</small>}
-        </form>
-      )}
+      <Feedback error={save.error} />
+      <QueryState
+        isPending={view.isPending}
+        isFetching={view.isFetching}
+        error={view.error}
+        data={view.data}
+        refetch={view.refetch}
+        loadingLabel="Loading log settings…"
+      >
+        {(data) => (
+          <form
+            key={data.level}
+            onChange={() => save.reset()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(
+                String(new FormData(e.currentTarget).get("level") ?? ""),
+              );
+            }}
+          >
+            <label>
+              Log level
+              <select name="level" defaultValue={data.level} required>
+                <option value="debug">Debug</option>
+                <option value="info">Info</option>
+                <option value="warn">Warn</option>
+                <option value="error">Error</option>
+              </select>
+            </label>
+            <p className="hint">
+              Log file: <code>{data.file}</code>
+            </p>
+            <button disabled={save.isPending}>Save log level</button>
+            {save.isSuccess && <small role="status">Log level saved</small>}
+          </form>
+        )}
+      </QueryState>
     </section>
   );
 }

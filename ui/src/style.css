@@ -762,6 +762,26 @@ select {
 .warning {
   color: var(--status-warning-text);
 }
+strong.error,
+span.error {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.query-status {
+  color: var(--muted);
+  margin: 0;
+}
+.query-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.query-error p {
+  margin: 0;
+}
 textarea {
   padding: 7px 9px;
   border: 1px solid var(--control-border);
@@ -1020,6 +1040,38 @@ details summary {
 .remote-banner button:hover {
   background: var(--remote-banner-btn-hover);
   color: var(--text-on-accent);
+}
+.connection-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px var(--gutter);
+  font-size: 13px;
+}
+.connection-banner.warning {
+  background: light-dark(#fff7ed, #3b2407);
+  color: light-dark(#7c2d12, #ffedd5);
+  border-bottom: 2px solid #f59e0b;
+}
+.connection-banner.error {
+  background: light-dark(#fff1f2, #441f30);
+  color: light-dark(#881337, #ffe4e6);
+  border: none;
+  border-radius: 0;
+  border-bottom: 2px solid light-dark(#e11d48, #fb7185);
+}
+.connection-banner span {
+  flex: 1;
+  min-width: 220px;
+  line-height: 1.5;
+}
+.connection-banner button {
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: transparent;
+  color: inherit;
 }
 .fleet-targets {
   border: 1px solid var(--line);

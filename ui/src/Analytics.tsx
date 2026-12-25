@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Session, type Environment } from "./api";
-import { Feedback, LiveUpdateControl } from "./shared";
+import { Feedback, LiveUpdateControl, QueryState } from "./shared";
 
 type Counts = { allowed: number; detected: number; blocked: number };
 type Report = {
@@ -163,12 +163,13 @@ export function Analytics({
 }) {
   const [env, choose] = useState("");
   const [paused, setPaused] = useState(false);
-  const { data, error, dataUpdatedAt, isFetching, refetch } = useQuery({
+  const analytics = useQuery({
     queryKey: ["analytics", session.username, env],
     queryFn: () =>
       api<Report>("traffic/analytics?environment=" + encodeURIComponent(env)),
     refetchInterval: paused ? false : 5000,
   });
+  const { dataUpdatedAt, isFetching, refetch } = analytics;
   const details =
     session.global ||
     (env
@@ -201,11 +202,17 @@ export function Analytics({
         Current minute and the previous 14 minutes, limited to the last 2,000
         requests across this launcher. Detected requests were allowed through.
       </p>
-      <Feedback error={error} />
-      {data &&
-        (total(data.total) === 0 ? (
-          <p>No traffic in this interval.</p>
-        ) : (
+      <QueryState
+        isPending={analytics.isPending}
+        isFetching={analytics.isFetching}
+        error={analytics.error}
+        data={analytics.data}
+        refetch={analytics.refetch}
+        loadingLabel="Loading analytics…"
+        isEmpty={(d) => total(d.total) === 0}
+        empty={<p>No traffic in this interval.</p>}
+      >
+        {(data) => (
           <>
             <Timeline report={data} />
             <h3>By application</h3>
@@ -229,7 +236,8 @@ export function Analytics({
               </>
             )}
           </>
-        ))}
+        )}
+      </QueryState>
     </section>
   );
 }
