@@ -1018,6 +1018,23 @@ fn apply_window_handlers<R: Runtime, M: Manager<R>>(
         })
 }
 
+const MAIN_WINDOW_SIZE: (f64, f64) = (1120.0, 700.0);
+const STATUS_WINDOW_SIZE: (f64, f64) = (740.0, 660.0);
+const QUIT_WINDOW_SIZE: (f64, f64) = (560.0, 530.0);
+
+const APP_MENU_ACCELERATORS: [(&str, &str); 4] = [
+    ("app-open", "CmdOrCtrl+O"),
+    ("app-browser", "CmdOrCtrl+B"),
+    ("app-status", "CmdOrCtrl+Shift+S"),
+    ("app-quit", "CmdOrCtrl+Q"),
+];
+
+fn app_menu_accelerator(id: &str) -> Option<&'static str> {
+    APP_MENU_ACCELERATORS
+        .iter()
+        .find_map(|(item_id, accel)| (*item_id == id).then_some(*accel))
+}
+
 fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -1040,8 +1057,9 @@ fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         WebviewUrl::App("index.html?mode=status".into()),
     )
     .title("Neosco Launcher Desktop")
-    .inner_size(780.0, 780.0)
-    .min_inner_size(560.0, 520.0);
+    .inner_size(STATUS_WINDOW_SIZE.0, STATUS_WINDOW_SIZE.1)
+    .min_inner_size(560.0, 520.0)
+    .center();
     apply_window_handlers(builder, controller, None)
         .build()
         .map_err(|err| format!("Could not open the desktop status window: {err}"))?;
@@ -1059,8 +1077,9 @@ fn show_quit_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let builder =
         WebviewWindowBuilder::new(app, "quit", WebviewUrl::App("index.html?mode=quit".into()))
             .title("Quit Neosco Launcher")
-            .inner_size(560.0, 530.0)
+            .inner_size(QUIT_WINDOW_SIZE.0, QUIT_WINDOW_SIZE.1)
             .min_inner_size(460.0, 340.0)
+            .center()
             .always_on_top(true);
     apply_window_handlers(builder, controller, None)
         .build()
@@ -1304,16 +1323,34 @@ fn build_tray_menu<R: Runtime, M: Manager<R>>(manager: &M, prefix: &str) -> taur
 }
 
 fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
-    let open = MenuItem::with_id(app, "app-open", "Open Neosco Launcher", true, None::<&str>)?;
-    let browser = MenuItem::with_id(app, "app-browser", "Open in Browser", true, None::<&str>)?;
+    let open = MenuItem::with_id(
+        app,
+        "app-open",
+        "Open Neosco Launcher",
+        true,
+        app_menu_accelerator("app-open"),
+    )?;
+    let browser = MenuItem::with_id(
+        app,
+        "app-browser",
+        "Open in Browser",
+        true,
+        app_menu_accelerator("app-browser"),
+    )?;
     let status = MenuItem::with_id(
         app,
         "app-status",
         "Desktop Status and Service",
         true,
-        None::<&str>,
+        app_menu_accelerator("app-status"),
     )?;
-    let quit = MenuItem::with_id(app, "app-quit", "Quit…", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(
+        app,
+        "app-quit",
+        "Quit…",
+        true,
+        app_menu_accelerator("app-quit"),
+    )?;
     let app_separator = PredefinedMenuItem::separator(app)?;
     let launcher_menu = Submenu::with_items(
         app,
@@ -1414,8 +1451,9 @@ fn main() {
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .initialization_script("window.__NEOSCO_DESKTOP__ = true;")
                     .title("Neosco Launcher")
-                    .inner_size(1180.0, 780.0)
-                    .min_inner_size(720.0, 520.0);
+                    .inner_size(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1)
+                    .min_inner_size(720.0, 520.0)
+                    .center();
             let main =
                 apply_window_handlers(builder, main_controller.clone(), Some(app_handle.clone()))
                     .build()
@@ -1545,5 +1583,28 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
         assert_eq!(first, dir.join("export.json"));
         assert_eq!(second, dir.join("export (1).json"));
+    }
+
+    #[test]
+    fn desktop_windows_fit_standard_laptop_viewport() {
+        assert_eq!(MAIN_WINDOW_SIZE, (1120.0, 700.0));
+        assert_eq!(STATUS_WINDOW_SIZE, (740.0, 660.0));
+        assert_eq!(QUIT_WINDOW_SIZE, (560.0, 530.0));
+        for (width, height) in [MAIN_WINDOW_SIZE, STATUS_WINDOW_SIZE, QUIT_WINDOW_SIZE] {
+            assert!(width <= 1366.0);
+            assert!(height <= 700.0);
+        }
+    }
+
+    #[test]
+    fn app_menu_accelerators_cover_all_shell_actions() {
+        assert_eq!(app_menu_accelerator("app-open"), Some("CmdOrCtrl+O"));
+        assert_eq!(app_menu_accelerator("app-browser"), Some("CmdOrCtrl+B"));
+        assert_eq!(
+            app_menu_accelerator("app-status"),
+            Some("CmdOrCtrl+Shift+S")
+        );
+        assert_eq!(app_menu_accelerator("app-quit"), Some("CmdOrCtrl+Q"));
+        assert_eq!(app_menu_accelerator("unknown"), None);
     }
 }
