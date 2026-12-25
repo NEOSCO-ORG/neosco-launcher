@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -60,11 +61,46 @@ type netIPResolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
+func allowedReleasePrefixes() []netip.Prefix {
+	raw := strings.TrimSpace(os.Getenv("NEOSCO_RELEASE_ALLOWED_HOSTS"))
+	if raw == "" {
+		return nil
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			addr := prefix.Addr().Unmap().WithZone("")
+			bits := prefix.Bits()
+			if prefix.Addr().Is4In6() {
+				bits -= 96
+			}
+			if bits >= 0 && bits <= addr.BitLen() {
+				prefixes = append(prefixes, netip.PrefixFrom(addr, bits).Masked())
+			}
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap().WithZone("")
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
+}
+
 func isRestrictedAddr(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return true
 	}
 	addr = addr.Unmap().WithZone("")
+	for _, prefix := range allowedReleasePrefixes() {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
 	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() || !addr.IsGlobalUnicast() {
 		return true
 	}

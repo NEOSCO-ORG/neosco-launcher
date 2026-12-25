@@ -33,6 +33,7 @@ test("embedded console runs offline, protects setup and persists the environment
   const env = {
     ...process.env,
     SSL_CERT_FILE: source.cert,
+    NEOSCO_RELEASE_ALLOWED_HOSTS: "127.0.0.1",
     NEOSCO_DATA_DIR: join(dir, "data"),
     NEOSCO_PUBLIC_PORT: "0",
     NEOSCO_ADMIN_PORT: "20004",

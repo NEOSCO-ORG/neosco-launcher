@@ -192,3 +192,23 @@ func TestSafeDialContextPostDNSValidationAndPinning(t *testing.T) {
 		t.Fatalf("dialed %q, want pinned IP %q", dialedAddr, "93.184.216.34:443")
 	}
 }
+
+func TestAllowedReleaseHostsEnvOverride(t *testing.T) {
+	t.Setenv("NEOSCO_RELEASE_ALLOWED_HOSTS", "127.0.0.1, 10.20.0.0/16, invalid-entry")
+	if _, err := New("https://127.0.0.1:8443", "token", nil); err != nil {
+		t.Fatalf("New(127.0.0.1) with allowlist failed: %v", err)
+	}
+	if _, err := New("https://10.20.1.5:8443", "token", nil); err != nil {
+		t.Fatalf("New(10.20.1.5) with CIDR allowlist failed: %v", err)
+	}
+	for _, blocked := range []string{
+		"https://169.254.169.254",
+		"https://10.21.0.1",
+		"https://[::1]",
+		"https://192.168.1.1",
+	} {
+		if _, err := New(blocked, "token", nil); !errors.Is(err, ErrBlockedHost) {
+			t.Fatalf("New(%q) = %v, want ErrBlockedHost", blocked, err)
+		}
+	}
+}
