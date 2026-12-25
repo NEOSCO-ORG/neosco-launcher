@@ -19,7 +19,11 @@ const minute = (start: number, i: number) =>
     minute: "2-digit",
   });
 const types = ["allowed", "detected", "blocked"] as const;
-const colors = { allowed: "#087755", detected: "#ba6300", blocked: "#bc324d" };
+const colors = {
+  allowed: "var(--chart-allowed)",
+  detected: "var(--chart-detected)",
+  blocked: "var(--chart-blocked)",
+};
 function Timeline({ report }: { report: Report }) {
   const high = Math.max(1, ...report.minutes.map(total));
   return (

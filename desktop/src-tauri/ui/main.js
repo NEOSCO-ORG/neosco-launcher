@@ -2,6 +2,29 @@ const invoke = (command, args = {}) =>
   window.__TAURI__.core.invoke(command, args);
 const mode = new URLSearchParams(location.search).get("mode") || "main";
 const app = document.querySelector("#app");
+
+function normalizeTheme(value) {
+  return value === "light" || value === "dark" ? value : "system";
+}
+
+function applyDesktopTheme(value) {
+  const next = normalizeTheme(value);
+  document.documentElement.dataset.theme = next;
+  return next;
+}
+
+function syncThemeFromState(state) {
+  if (typeof state?.theme === "string") {
+    applyDesktopTheme(state.theme);
+  }
+}
+
+if (typeof window.__NEOSCO_THEME__ === "string") {
+  applyDesktopTheme(window.__NEOSCO_THEME__);
+}
+window.addEventListener("neosco-theme", (event) => {
+  applyDesktopTheme(event?.detail);
+});
 const escapeHtml = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -191,6 +214,7 @@ function bindServiceControls(state) {
             runningVersion: state.runningVersion ?? null,
           },
         });
+        syncThemeFromState(next);
         if (mode === "status") {
           lastState = next;
           renderStatus(next);
@@ -445,6 +469,7 @@ async function prepareMain() {
   app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
     const state = await invoke("desktop_prepare");
+    syncThemeFromState(state);
     if (state.phase === "ready") {
       if (state.setupRequired) {
         renderSetup(state);
@@ -646,6 +671,7 @@ async function refreshStatus(refreshService = false) {
   statusRefreshing = true;
   try {
     const state = await invoke("desktop_state", { refreshService });
+    syncThemeFromState(state);
     if (servicePending || recoveryPending || installPending) return;
     if (
       !lastState ||
@@ -681,6 +707,7 @@ async function renderQuit(problem = "") {
   let state;
   try {
     state = await invoke("desktop_state", { refreshService: true });
+    syncThemeFromState(state);
   } catch (error) {
     state = { error: errorText(error) };
   }

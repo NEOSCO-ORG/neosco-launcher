@@ -49,7 +49,15 @@ async function desktop(
   });
   await page.route("https://desktop.test/**", (route) => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    if (!["index.html", "main.js", "style.css", "logo.png"].includes(file))
+    if (
+      ![
+        "index.html",
+        "main.js",
+        "style.css",
+        "tokens.css",
+        "logo.png",
+      ].includes(file)
+    )
       return route.abort();
     return route.fulfill({ path: resolve("../desktop/src-tauri/ui", file) });
   });
@@ -418,4 +426,54 @@ test("offline user engines do not claim a running owner or suggest installing a 
     }),
   ).toBeVisible();
   expect(calls.every((c) => c.command === "desktop_state")).toBe(true);
+});
+
+test("desktop main, status, and quit views honor light, dark, and system themes", async ({
+  page,
+}) => {
+  let theme = "dark";
+  await desktop(page, (command) => {
+    if (command === "desktop_prepare") return { ...mismatch, theme };
+    return { ...ready, theme };
+  });
+  for (const mode of ["main", "status", "quit"] as const) {
+    theme = "dark";
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(
+      mode === "main"
+        ? "https://desktop.test/index.html"
+        : `https://desktop.test/index.html?mode=${mode}`,
+    );
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+    await expect(page.locator(".card").first()).toHaveCSS(
+      "background-color",
+      "rgb(23, 34, 55)",
+    );
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("neosco-theme", { detail: "light" }),
+      );
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+    await expect(page.locator(".card").first()).toHaveCSS(
+      "background-color",
+      "rgb(255, 255, 255)",
+    );
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("neosco-theme", { detail: "system" }),
+      );
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "system");
+    await expect(page.locator("html")).toHaveCSS("color-scheme", "light dark");
+    await expect(page.locator(".card").first()).toHaveCSS(
+      "background-color",
+      "rgb(23, 34, 55)",
+    );
+  }
 });
