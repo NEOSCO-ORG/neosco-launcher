@@ -166,8 +166,8 @@ export function StatusRegion({
   );
 }
 
+export { ConfirmDialog, type ConfirmDialogProps } from "./ConfirmDialog";
 export {
-  ConfirmDialog,
   LauncherContext,
   LauncherProvider,
   TargetNodeBadge,

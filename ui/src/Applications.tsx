@@ -20,7 +20,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
 import { ConfirmDialog, Feedback, QueryState, TargetNodeBadge } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
@@ -716,7 +715,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
           )}
         </form>
       </dialog>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={confirmRevoke}
         title={`Revoke secret ${name}?`}
         impact={
@@ -734,7 +733,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
         confirmLabel="Revoke secret"
         isPending={save.isPending}
         error={save.error}
-        onCancel={() => {
+        onClose={() => {
           save.reset();
           setConfirmRevoke(false);
         }}
@@ -824,12 +823,12 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
   );
 }
 function DeleteApplication({ env, app, session }: Props & { app: App }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const remove = useMutation({
     mutationFn: (confirm: boolean) =>
       api(endpoint(env) + "/" + app.key + "/delete", { confirm }, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setOpen(false);
       await Promise.all([
         refresh(env),
         queries.invalidateQueries({ queryKey: ["overview"] }),
@@ -842,20 +841,22 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
         className="danger-action"
         onClick={() => {
           remove.reset();
-          dialog.current?.showModal();
+          setOpen(true);
         }}
       >
         Delete
       </button>
       <ConfirmDialog
-        dialogRef={dialog}
+        open={open}
         ariaLabel="Delete application"
         title={`Delete ${app.key} from ${env.name}`}
-        pending={remove.isPending}
+        isPending={remove.isPending}
         error={remove.error}
-        submitLabel="Confirm deletion"
+        confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
-        submitAriaLabel="Confirm deletion"
+        confirmAriaLabel="Confirm deletion"
+        danger
+        onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
         <p>
@@ -1029,7 +1030,7 @@ function Logs({ env, app, session }: Props & { app: App }) {
   );
 }
 function RestartProcess({ session, env, app }: Props & { app: App }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const restart = useMutation({
     mutationFn: (downtime: boolean) =>
       api(
@@ -1039,7 +1040,7 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
       ),
     onSuccess: async () => {
       await refresh(env);
-      dialog.current?.close();
+      setOpen(false);
     },
     onError: () => refresh(env),
   });
@@ -1049,69 +1050,49 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
         disabled={restart.isPending}
         onClick={() => {
           restart.reset();
-          dialog.current?.showModal();
+          setOpen(true);
         }}
       >
         Restart
       </button>
-      <dialog
-        aria-label="Restart process"
-        ref={dialog}
-        onCancel={(e) => {
-          if (restart.isPending) e.preventDefault();
+      <ConfirmDialog
+        open={open}
+        ariaLabel="Restart process"
+        title={`Restart ${app.key}`}
+        confirmLabel="Restart current version"
+        danger
+        isPending={restart.isPending}
+        error={restart.error}
+        onClose={() => setOpen(false)}
+        onSubmit={(form) => {
+          restart.mutate(new FormData(form).has("downtime"));
         }}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            restart.mutate(new FormData(e.currentTarget).has("downtime"));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>Restart {app.key}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={restart.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <TargetNodeBadge />
-          </div>
+        <p>
+          Use the current settings and{" "}
+          {app.version
+            ? "installed version " + app.version
+            : "local executable"}
+          . Existing maintenance holds stay in place.
+        </p>
+        {app.parallel ? (
           <p>
-            Use the current settings and{" "}
-            {app.version
-              ? "installed version " + app.version
-              : "local executable"}
-            . Existing maintenance holds stay in place.
+            The launcher checks the replacement before switching traffic. A
+            failed replacement leaves the current instance in place.
           </p>
-          {app.parallel ? (
+        ) : (
+          <>
             <p>
-              The launcher checks the replacement before switching traffic. A
-              failed replacement leaves the current instance in place.
+              The current process stops first. If startup fails, the application
+              stays stopped under maintenance.
             </p>
-          ) : (
-            <>
-              <p>
-                The current process stops first. If startup fails, the
-                application stays stopped under maintenance.
-              </p>
-              <label className="toggle">
-                <input name="downtime" type="checkbox" required />I accept the
-                service interruption
-              </label>
-            </>
-          )}
-          <Feedback error={restart.error} />
-          <button className="primary" disabled={restart.isPending}>
-            Restart current version
-          </button>
-        </form>
-      </dialog>
+            <label className="toggle">
+              <input name="downtime" type="checkbox" required />I accept the
+              service interruption
+            </label>
+          </>
+        )}
+      </ConfirmDialog>
     </>
   );
 }
@@ -1182,7 +1163,7 @@ function Item({
   automatic: boolean;
   paused: boolean;
 }) {
-  const pause = useRef<HTMLDialogElement>(null);
+  const [confirmPause, setConfirmPause] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const remote = !!useLauncherRoute().launcher;
   const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
@@ -1371,7 +1352,7 @@ function Item({
                   disabled={actions.isPending}
                   onClick={() => {
                     actions.reset();
-                    pause.current?.showModal();
+                    setConfirmPause(true);
                   }}
                 >
                   Pause public traffic now
@@ -1427,46 +1408,37 @@ function Item({
             </details>
           ))}
       </div>
-      {canControl && app.running && !app.maintenance && !paused && (
-        <dialog
-          ref={pause}
-          aria-label="Pause public traffic"
-          onCancel={(e) => {
-            if (actions.isPending) e.preventDefault();
-          }}
-        >
-          <div className="dialog-header">
-            <h2>
-              Pause traffic to {env.name} / {app.key}?
-            </h2>
-            <TargetNodeBadge />
-          </div>
+      <ConfirmDialog
+        open={
+          confirmPause &&
+          canControl &&
+          app.running &&
+          !app.maintenance &&
+          !paused
+        }
+        ariaLabel="Pause public traffic"
+        title={`Pause traffic to ${env.name} / ${app.key}?`}
+        impact={
           <p>
             Visitors to {publicURL || app.prefix} will receive a maintenance
             response until you resume traffic. The application keeps running.
           </p>
-          <Feedback error={actions.error} />
-          <div className="actions">
-            <button
-              disabled={actions.isPending}
-              onClick={() => pause.current?.close()}
-            >
-              Cancel
-            </button>
-            <button
-              disabled={actions.isPending}
-              onClick={() =>
-                actions.mutate("hold", {
-                  onSuccess: () => pause.current?.close(),
-                })
-              }
-            >
-              Pause traffic
-            </button>
-          </div>
-        </dialog>
-      )}
-      <ConfirmActionDialog
+        }
+        confirmLabel="Pause traffic"
+        danger
+        isPending={actions.isPending}
+        error={actions.error}
+        onClose={() => {
+          actions.reset();
+          setConfirmPause(false);
+        }}
+        onConfirm={() =>
+          actions.mutate("hold", {
+            onSuccess: () => setConfirmPause(false),
+          })
+        }
+      />
+      <ConfirmDialog
         open={confirmStop}
         title={`Stop ${env.name} / ${app.key}?`}
         impact={
@@ -1481,7 +1453,7 @@ function Item({
         confirmLabel="Stop application"
         isPending={actions.isPending}
         error={actions.error}
-        onCancel={() => {
+        onClose={() => {
           actions.reset();
           setConfirmStop(false);
         }}
@@ -1491,7 +1463,7 @@ function Item({
           })
         }
       />
-      <Feedback error={confirmStop ? null : actions.error} />
+      <Feedback error={confirmStop || confirmPause ? null : actions.error} />
       {(session.global || session.roles[env.key] === "admin") && (
         <div className="app-settings">
           {session.global && (

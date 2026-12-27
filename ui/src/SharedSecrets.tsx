@@ -5,7 +5,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import { Feedback, QueryState, TargetNodeBadge } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 type Shared = {
   name: string;
@@ -363,7 +363,7 @@ export function Grants({
           </QueryState>
         )}
       </dialog>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={!!revokeTarget}
         title={`Revoke ${revokeTarget ?? ""}?`}
         impact={
@@ -379,7 +379,7 @@ export function Grants({
         confirmLabel={revokeTarget ? `Revoke ${revokeTarget}` : "Revoke"}
         isPending={save.isPending}
         error={save.error}
-        onCancel={() => {
+        onClose={() => {
           save.reset();
           setRevokeTarget(null);
         }}

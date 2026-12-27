@@ -4,7 +4,6 @@ import { useRef, useState } from "react";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback, QueryState } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
   enabled: boolean;
@@ -369,7 +368,7 @@ export function Telemetry({ session }: { session: Session }) {
           </>
         )}
       </QueryState>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={confirmPause}
         title="Pause OpenTelemetry export?"
         impact={
@@ -384,7 +383,7 @@ export function Telemetry({ session }: { session: Session }) {
         confirmLabel="Pause export"
         isPending={pause.isPending}
         error={pause.error}
-        onCancel={() => {
+        onClose={() => {
           pause.reset();
           setConfirmPause(false);
         }}

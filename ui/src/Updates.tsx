@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Session } from "./api";
 import { ConfirmDialog, Feedback, QueryState } from "./shared";
 
@@ -44,7 +44,6 @@ const statusLabels: Record<Status["state"], string> = {
   failed: "Failed",
 };
 export function Updates({ session }: { session: Session }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<{
     version: string;
     sha256: string;
@@ -82,7 +81,7 @@ export function Updates({ session }: { session: Session }) {
     mutationFn: (body: { version: string; sha256: string; confirm: boolean }) =>
       api("updates/apply", body, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setSelected(null);
       await refetch();
     },
   });
@@ -117,7 +116,6 @@ export function Updates({ session }: { session: Session }) {
       candidate.version !== selected.version ||
       candidate.sha256 !== selected.sha256
     ) {
-      dialog.current?.close();
       setSelected(null);
     }
   }, [selected, apply.isPending, error, data, portable, candidate]);
@@ -292,7 +290,6 @@ export function Updates({ session }: { session: Session }) {
                       onClick={() => {
                         apply.reset();
                         setSelected(candidate);
-                        dialog.current?.showModal();
                       }}
                     >
                       Apply update
@@ -322,18 +319,18 @@ export function Updates({ session }: { session: Session }) {
               </div>
             )}
             <ConfirmDialog
-              dialogRef={dialog}
+              open={Boolean(selected)}
               ariaLabel="Apply launcher update"
               title={selected ? `Apply ${selected.version}` : "Apply update"}
-              pending={apply.isPending}
+              isPending={apply.isPending}
               error={apply.error}
-              submitLabel="Confirm update"
+              confirmLabel="Confirm update"
               pendingLabel="Preparing…"
-              submitAriaLabel="Confirm update"
+              confirmAriaLabel="Confirm update"
+              danger
               formKey={
                 selected ? `${selected.version}:${selected.sha256}` : undefined
               }
-              empty={!selected}
               onClose={() => {
                 if (!apply.isPending) setSelected(null);
               }}

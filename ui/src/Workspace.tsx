@@ -271,12 +271,12 @@ function DeleteEnvironment({
   env: Overview["environments"][number];
   csrf: string;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const remove = useMutation({
     mutationFn: (confirm: boolean) =>
       api("environments/" + env.key + "/delete", { confirm }, csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setOpen(false);
       await queries.invalidateQueries({ queryKey: ["overview"] });
     },
   });
@@ -286,20 +286,22 @@ function DeleteEnvironment({
         className="remove-env"
         onClick={() => {
           remove.reset();
-          dialog.current?.showModal();
+          setOpen(true);
         }}
       >
         Delete environment
       </button>
       <ConfirmDialog
-        dialogRef={dialog}
+        open={open}
         ariaLabel="Delete environment"
         title={`Delete ${env.name}`}
-        pending={remove.isPending}
+        isPending={remove.isPending}
         error={remove.error}
-        submitLabel="Confirm deletion"
+        confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
-        submitAriaLabel="Confirm deletion"
+        confirmAriaLabel="Confirm deletion"
+        danger
+        onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
         <p>

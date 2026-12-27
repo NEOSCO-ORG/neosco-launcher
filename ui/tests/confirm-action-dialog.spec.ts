@@ -219,6 +219,32 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
       });
     }
     if (apiPath === "fleet/spokes") {
+      return json([
+        {
+          key: "edge-eu",
+          name: "Edge EU",
+          url: "https://edge-eu.example.test",
+          allowHttp: false,
+          hasCredential: true,
+          created: now - 3600,
+          updated: now - 600,
+        },
+      ]);
+    }
+    if (apiPath === "fleet/links") {
+      return json([
+        {
+          id: "link-1",
+          name: "hub-primary",
+          role: "admin",
+          ipAllow: ["127.0.0.1/32"],
+          created: now - 3600,
+          rotated: now - 1800,
+          lastUsed: now - 120,
+        },
+      ]);
+    }
+    if (apiPath === "fleet/overview") {
       return json([]);
     }
     if (apiPath === "rum") {
@@ -666,7 +692,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
           return `
             import { useState } from "react";
             import { createRoot } from "react-dom/client";
-            import { ConfirmActionDialog } from "/src/ConfirmActionDialog.tsx";
+            import { ConfirmDialog } from "/src/ConfirmDialog.tsx";
             import "/src/style.css";
 
             function Harness() {
@@ -676,7 +702,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
                 <main>
                   <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
                   <p data-testid="confirmed">{confirmed}</p>
-                  <ConfirmActionDialog
+                  <ConfirmDialog
                     open={open}
                     title="Delete shared secret?"
                     impact={<p>All process grants for this secret will be revoked.</p>}
@@ -684,7 +710,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
                     checkboxLabel="I understand this revokes all grants"
                     isPending={false}
                     error={null}
-                    onCancel={() => setOpen(false)}
+                    onClose={() => setOpen(false)}
                     onConfirm={() => {
                       setConfirmed((n) => n + 1);
                       setOpen(false);
@@ -751,4 +777,201 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
   } finally {
     await server.close();
   }
+});
+
+test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA wiring, styling, and focus restoration consistently", async ({
+  page,
+}) => {
+  const { baseOrigin } = await mountConsole(page);
+
+  async function expectCanonicalDialog(
+    dialog: ReturnType<typeof page.getByRole>,
+    {
+      scope,
+      targetText,
+      confirmName,
+      danger,
+    }: {
+      scope: "local" | "remote";
+      targetText: string;
+      confirmName: string;
+      danger: boolean;
+    },
+  ) {
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("aria-labelledby", /.+/);
+    await expect(dialog).toHaveAttribute("aria-describedby", /.+/);
+    const badge = dialog.locator(".dialog-header .target-node-badge");
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveAttribute("data-target-scope", scope);
+    await expect(badge).toContainText(targetText);
+    await expect(
+      dialog.locator('.dialog-header button[aria-label="Close"]'),
+    ).toBeVisible();
+
+    const actionButtons = dialog.locator(".actions button");
+    await expect(actionButtons).toHaveCount(2);
+    await expect(actionButtons.nth(0)).toHaveText("Cancel");
+    await expect(actionButtons.nth(1)).toHaveText(confirmName);
+    await expect(actionButtons.nth(1)).toHaveClass(
+      danger ? /danger-action/ : /primary/,
+    );
+  }
+
+  // 1. Telemetry same-page consistency (Disable export vs Pause export)
+  await page.goto(`${baseOrigin}/neosco-launcher/`);
+  await page.getByRole("button", { name: "Metrics", exact: true }).click();
+  const disableExportTrigger = page.getByRole("button", {
+    name: "Disable export and erase settings",
+  });
+  await disableExportTrigger.click();
+  const disableExportDialog = page.getByRole("dialog", {
+    name: "Disable export and erase settings",
+  });
+  await expectCanonicalDialog(disableExportDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Disable and erase",
+    danger: true,
+  });
+  await disableExportDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(disableExportDialog).toBeHidden();
+  await expect(disableExportTrigger).toBeFocused();
+
+  const pauseExportTrigger = page.getByRole("button", { name: "Pause export" });
+  await pauseExportTrigger.click();
+  const pauseExportDialog = page.getByRole("dialog", {
+    name: "Pause OpenTelemetry export?",
+  });
+  await expectCanonicalDialog(pauseExportDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Pause export",
+    danger: true,
+  });
+  await pauseExportDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(pauseExportDialog).toBeHidden();
+  await expect(pauseExportTrigger).toBeFocused();
+
+  // 2. Telegram same-page consistency (Disable polling vs Unlink account)
+  await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  const disablePollingTrigger = page.getByRole("button", {
+    name: "Disable polling",
+  });
+  await disablePollingTrigger.click();
+  const disablePollingDialog = page.getByRole("dialog", {
+    name: "Disable Telegram polling",
+  });
+  await expectCanonicalDialog(disablePollingDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Disable polling",
+    danger: true,
+  });
+  await disablePollingDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(disablePollingDialog).toBeHidden();
+  await expect(disablePollingTrigger).toBeFocused();
+
+  const unlinkTrigger = page.getByRole("button", { name: "Unlink my account" });
+  await unlinkTrigger.click();
+  const unlinkDialog = page.getByRole("dialog", {
+    name: "Unlink Telegram account?",
+  });
+  await expectCanonicalDialog(unlinkDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Unlink account",
+    danger: true,
+  });
+  await unlinkDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(unlinkDialog).toBeHidden();
+  await expect(unlinkTrigger).toBeFocused();
+
+  // 3. Form-backed non-destructive (Create backup -> primary) vs destructive (Delete database -> danger-action)
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod/databases`);
+  const createBackupTrigger = page.getByRole("button", {
+    name: "Create backup",
+  });
+  await createBackupTrigger.click();
+  const createBackupDialog = page.getByRole("dialog", {
+    name: "Create backup",
+  });
+  await expectCanonicalDialog(createBackupDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Save backup",
+    danger: false,
+  });
+  await createBackupDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(createBackupDialog).toBeHidden();
+  await expect(createBackupTrigger).toBeFocused();
+
+  const deleteDbTrigger = page.getByRole("button", { name: "Delete database" });
+  await deleteDbTrigger.click();
+  const deleteDbDialog = page.getByRole("dialog", { name: "Delete database" });
+  await expectCanonicalDialog(deleteDbDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Confirm deletion",
+    danger: true,
+  });
+  await deleteDbDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(deleteDbDialog).toBeHidden();
+  await expect(deleteDbTrigger).toBeFocused();
+
+  // 4. Fleet local-hub mutations show Target: Local hub (scope="local")
+  await page.getByRole("button", { name: "Fleet", exact: true }).click();
+  const removeSpokeTrigger = page.getByRole("button", {
+    name: "Remove",
+    exact: true,
+  });
+  await removeSpokeTrigger.click();
+  const removeSpokeDialog = page.getByRole("dialog", {
+    name: "Remove linked launcher",
+  });
+  await expectCanonicalDialog(removeSpokeDialog, {
+    scope: "local",
+    targetText: "Target: Local hub",
+    confirmName: "Remove launcher",
+    danger: true,
+  });
+  await removeSpokeDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(removeSpokeDialog).toBeHidden();
+  await expect(removeSpokeTrigger).toBeFocused();
+
+  const rotateTrigger = page.getByRole("button", {
+    name: "Rotate",
+    exact: true,
+  });
+  await rotateTrigger.click();
+  const rotateDialog = page.getByRole("dialog", {
+    name: "Rotate link credential",
+  });
+  await expectCanonicalDialog(rotateDialog, {
+    scope: "local",
+    targetText: "Target: Local hub",
+    confirmName: "Rotate credential",
+    danger: true,
+  });
+  await rotateDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(rotateDialog).toBeHidden();
+  await expect(rotateTrigger).toBeFocused();
+
+  const revokeTrigger = page.getByRole("button", {
+    name: "Revoke",
+    exact: true,
+  });
+  await revokeTrigger.click();
+  const revokeDialog = page.getByRole("dialog", {
+    name: "Revoke link credential",
+  });
+  await expectCanonicalDialog(revokeDialog, {
+    scope: "local",
+    targetText: "Target: Local hub",
+    confirmName: "Revoke credential",
+    danger: true,
+  });
+  await revokeDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(revokeDialog).toBeHidden();
+  await expect(revokeTrigger).toBeFocused();
 });
