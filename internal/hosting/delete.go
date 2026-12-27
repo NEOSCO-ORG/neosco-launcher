@@ -118,6 +118,13 @@ func (h *Host) deleteApplicationLocked(actor, env, key string) error {
 	h.samplesMu.Lock()
 	delete(h.samples, prefix)
 	h.samplesMu.Unlock()
+	h.versionedAssets.invalidate(prefix)
+	if original.Desired.Kind == "static" && original.Desired.Path != "" {
+		h.rootCache.evict(rootKey(original.Desired), false)
+	}
+	if originalActive != nil && originalActive.Kind == "static" && originalActive.Path != "" {
+		h.rootCache.evict(rootKey(*originalActive), false)
+	}
 	original.Active = nil
 	original.Maintenance = false
 	if err = h.activate(actor, original, "delete"); err != nil {
@@ -196,6 +203,7 @@ func (h *Host) DeleteEnvironment(actor, env string, confirm bool) error {
 			return err
 		}
 	}
+	h.versionedAssets.invalidateEnv(env)
 	databases, err := h.db.Databases(env)
 	if err != nil {
 		return err
