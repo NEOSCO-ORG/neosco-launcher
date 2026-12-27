@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, TargetNodeBadge } from "./shared";
 
 type Template = {
@@ -111,137 +112,138 @@ export function Transfer({
       >
         Clone or transfer
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Clone or transfer"
-        onCancel={(e) => {
-          if (transfer.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={transfer.isPending}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (template) transfer.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>Clone or transfer</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={transfer.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
+        {({ titleId }) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (template) transfer.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>Clone or transfer</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={transfer.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          <label>
-            Copy from
-            <select
-              value={source}
-              onChange={(e) => {
-                choose(e.target.value);
-                load.reset();
-                transfer.reset();
-                if (e.target.value) load.mutate(e.target.value);
-              }}
-              disabled={transfer.isPending}
-            >
-              <option value="">JSON file</option>
-              {environments.map((e) => (
-                <option value={e.key} key={e.key}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {!source && (
             <label>
-              Environment file
-              <input
-                type="file"
-                accept="application/json,.json"
-                disabled={transfer.isPending}
+              Copy from
+              <select
+                value={source}
                 onChange={(e) => {
+                  choose(e.target.value);
                   load.reset();
                   transfer.reset();
-                  const f = e.target.files?.[0];
-                  if (f) load.mutate(f);
+                  if (e.target.value) load.mutate(e.target.value);
                 }}
-              />
+                disabled={transfer.isPending}
+              >
+                <option value="">JSON file</option>
+                {environments.map((e) => (
+                  <option value={e.key} key={e.key}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
             </label>
-          )}
-          {load.isPending && <p role="status">Reading definitions…</p>}
-          {template && (
-            <fieldset key={load.submittedAt}>
-              <legend>{template.apps.length} applications</legend>
-              <p>
-                Copies start stopped on fresh ports. Configure paths, API
-                addresses, credentials and hostnames separately. Review all
-                arguments before use.
-              </p>
-              {template.apps.map((a, i) => (
-                <p key={i}>
-                  {a.key} · {a.kind}{" "}
-                  {a.secrets?.length ? " · needs " + a.secrets.join(", ") : ""}
+            {!source && (
+              <label>
+                Environment file
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  disabled={transfer.isPending}
+                  onChange={(e) => {
+                    load.reset();
+                    transfer.reset();
+                    const f = e.target.files?.[0];
+                    if (f) load.mutate(f);
+                  }}
+                />
+              </label>
+            )}
+            {load.isPending && <p role="status">Reading definitions…</p>}
+            {template && (
+              <fieldset key={load.submittedAt}>
+                <legend>{template.apps.length} applications</legend>
+                <p>
+                  Copies start stopped on fresh ports. Configure paths, API
+                  addresses, credentials and hostnames separately. Review all
+                  arguments before use.
                 </p>
-              ))}
-              {template.databases?.length ? (
-                <p>Configure databases · {template.databases.join(", ")}</p>
-              ) : null}
-              {template.sources.length > 0 && (
-                <p>Reconnect sources · {template.sources.join(", ")}</p>
-              )}
-              {source && (
-                <button type="button" onClick={download}>
-                  Export JSON
+                {template.apps.map((a, i) => (
+                  <p key={i}>
+                    {a.key} · {a.kind}{" "}
+                    {a.secrets?.length
+                      ? " · needs " + a.secrets.join(", ")
+                      : ""}
+                  </p>
+                ))}
+                {template.databases?.length ? (
+                  <p>Configure databases · {template.databases.join(", ")}</p>
+                ) : null}
+                {template.sources.length > 0 && (
+                  <p>Reconnect sources · {template.sources.join(", ")}</p>
+                )}
+                {source && (
+                  <button type="button" onClick={download}>
+                    Export JSON
+                  </button>
+                )}
+                <label>
+                  New display name
+                  <input
+                    name="name"
+                    maxLength={80}
+                    required
+                    defaultValue={
+                      collision
+                        ? template.name.slice(0, 75) + " copy"
+                        : template.name
+                    }
+                  />
+                </label>
+                <label>
+                  New environment key
+                  <KeyField
+                    reserved
+                    name="key"
+                    defaultValue={
+                      collision
+                        ? template.key.slice(0, 35) + "-copy"
+                        : template.key
+                    }
+                  />
+                </label>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    name="stableOnly"
+                    defaultChecked={template.stableOnly}
+                  />
+                  Stable releases only
+                </label>
+                <button className="primary" disabled={transfer.isPending}>
+                  {source ? "Create clone" : "Import environment"}
                 </button>
-              )}
-              <label>
-                New display name
-                <input
-                  name="name"
-                  maxLength={80}
-                  required
-                  defaultValue={
-                    collision
-                      ? template.name.slice(0, 75) + " copy"
-                      : template.name
-                  }
-                />
-              </label>
-              <label>
-                New environment key
-                <KeyField
-                  reserved
-                  name="key"
-                  defaultValue={
-                    collision
-                      ? template.key.slice(0, 35) + "-copy"
-                      : template.key
-                  }
-                />
-              </label>
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  name="stableOnly"
-                  defaultChecked={template.stableOnly}
-                />
-                Stable releases only
-              </label>
-              <button className="primary" disabled={transfer.isPending}>
-                {source ? "Create clone" : "Import environment"}
-              </button>
-            </fieldset>
-          )}
-          <Feedback error={load.error ?? transfer.error} />
-        </form>
-      </dialog>
+              </fieldset>
+            )}
+            <Feedback error={load.error ?? transfer.error} />
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }

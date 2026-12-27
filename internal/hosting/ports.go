@@ -124,10 +124,12 @@ func (h *Host) PortReady(port int) bool {
 }
 func (h *Host) ClosePorts() {
 	h.dedicatedMu.Lock()
-	defer h.dedicatedMu.Unlock()
 	h.closed = true
 	for p, srv := range h.dedicated {
 		srv.Close()
 		delete(h.dedicated, p)
 	}
+	h.dedicatedMu.Unlock()
+	h.rootCache.closeAll()
+	h.versionedAssets.clear()
 }

@@ -10,7 +10,6 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -361,6 +360,47 @@ func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
 	return out, nil
 }
 
+func hexDigit(b byte) (byte, bool) {
+	switch {
+	case '0' <= b && b <= '9':
+		return b - '0', true
+	case 'a' <= b && b <= 'f':
+		return b - 'a' + 10, true
+	case 'A' <= b && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func tolerantQueryUnescape(s string) string {
+	if !strings.ContainsAny(s, "%+") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				hi, okHi := hexDigit(s[i+1])
+				lo, okLo := hexDigit(s[i+2])
+				if okHi && okLo {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
 func bodyPrefix(r *http.Request) (string, error) {
 	if r.Body == nil || r.Body == http.NoBody || isProtocolUpgrade(r) {
 		return "", nil
@@ -426,34 +466,30 @@ func inspectQueryPairs(re *regexp.Regexp, rawQuery string, skipParams map[string
 		return false
 	}
 	if len(skipParams) == 0 {
-		decoded, err := url.QueryUnescape(rawQuery)
-		if err != nil {
-			decoded = rawQuery
+		if re.MatchString(rawQuery) {
+			return true
 		}
-		return re.MatchString(decoded)
+		if decoded := tolerantQueryUnescape(rawQuery); decoded != rawQuery && re.MatchString(decoded) {
+			return true
+		}
+		return false
 	}
 	for _, pair := range strings.Split(rawQuery, "&") {
 		if pair == "" {
 			continue
 		}
 		rawKey, rawVal, hasEq := strings.Cut(pair, "=")
-		key, err := url.QueryUnescape(rawKey)
-		if err != nil {
-			key = rawKey
-		}
+		key := tolerantQueryUnescape(rawKey)
 		if label, ok := skipParams[key]; ok {
 			*applied = appendUnique(*applied, label)
 			continue
 		}
-		if re.MatchString(key) {
+		if re.MatchString(rawKey) || (key != rawKey && re.MatchString(key)) {
 			return true
 		}
 		if hasEq {
-			val, err := url.QueryUnescape(rawVal)
-			if err != nil {
-				val = rawVal
-			}
-			if re.MatchString(val) {
+			val := tolerantQueryUnescape(rawVal)
+			if re.MatchString(rawVal) || (val != rawVal && re.MatchString(val)) {
 				return true
 			}
 		}
@@ -468,9 +504,13 @@ func inspectBody(re *regexp.Regexp, body, contentType string, skipParams map[str
 	media, _, _ := mime.ParseMediaType(contentType)
 	if len(skipParams) == 0 {
 		if media == "application/x-www-form-urlencoded" {
-			if decoded, err := url.QueryUnescape(body); err == nil {
-				return re.MatchString(decoded)
+			if re.MatchString(body) {
+				return true
 			}
+			if decoded := tolerantQueryUnescape(body); decoded != body && re.MatchString(decoded) {
+				return true
+			}
+			return false
 		}
 		return re.MatchString(body)
 	}

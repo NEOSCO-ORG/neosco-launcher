@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { apiURL, queries } from "./api";
-import { LiveUpdateControl } from "./shared";
+import { useCallback, useRef, useState } from "react";
+import { useSSEStream, type SSEMessage, type SSEStreamStatus } from "./events";
+import { FilteredEmptyState, LiveUpdateControl } from "./shared";
 type Entry = {
   id: number;
   at: number;
@@ -29,12 +29,18 @@ type Buffer = {
 };
 const emptyBuffer = (): Buffer => ({ reset: false, events: [], counts: null });
 
+const statusLabels: Record<SSEStreamStatus, string> = {
+  connecting: "Connecting",
+  connected: "Connected",
+  reconnecting: "Reconnecting",
+  offline: "Offline",
+  unauthorized: "Session expired",
+};
+
 export function LiveTraffic() {
   const [rows, update] = useState<Entry[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [status, change] = useState("Connecting");
   const [filter, select] = useState("");
-  const [attempt, setAttempt] = useState(0);
   const [paused, setPaused] = useState(false);
   const [pending, setPending] = useState(0);
   const pausedRef = useRef(false);
@@ -62,78 +68,70 @@ export function LiveTraffic() {
       flush();
     }
   };
-  useEffect(() => {
-    const stream = new EventSource(apiURL("traffic/events"));
-    stream.onopen = () => change("Connected");
-    stream.onerror = () => {
-      change(
-        stream.readyState === EventSource.CLOSED
-          ? "Stream closed"
-          : "Reconnecting",
-      );
-      if (stream.readyState === EventSource.CLOSED) {
-        bufferRef.current = emptyBuffer();
-        setPending(0);
-        update([]);
-        setCounts({});
-        void queries.invalidateQueries({ queryKey: ["session"] });
+
+  const handleMessage = useCallback((message: SSEMessage) => {
+    let batch: Partial<Batch>;
+    try {
+      batch = JSON.parse(message.data) as Partial<Batch>;
+    } catch {
+      return;
+    }
+    const incoming = Array.isArray(batch.events) ? batch.events : [];
+    if (pausedRef.current) {
+      if (batch.reset) {
+        bufferRef.current = {
+          reset: true,
+          events: incoming.slice(-2000),
+          counts: batch.counts ?? {},
+        };
+      } else {
+        bufferRef.current = {
+          reset: bufferRef.current.reset,
+          events: [...bufferRef.current.events, ...incoming].slice(-2000),
+          counts: batch.counts ?? bufferRef.current.counts,
+        };
       }
-    };
-    stream.onmessage = (e) => {
-      let batch: Partial<Batch>;
-      try {
-        batch = JSON.parse(e.data) as Partial<Batch>;
-      } catch {
-        return;
-      }
-      const incoming = Array.isArray(batch.events) ? batch.events : [];
-      if (pausedRef.current) {
-        if (batch.reset) {
-          bufferRef.current = {
-            reset: true,
-            events: incoming.slice(-2000),
-            counts: batch.counts ?? {},
-          };
-        } else {
-          bufferRef.current = {
-            reset: bufferRef.current.reset,
-            events: [...bufferRef.current.events, ...incoming].slice(-2000),
-            counts: batch.counts ?? bufferRef.current.counts,
-          };
-        }
-        setPending(bufferRef.current.events.length);
-        return;
-      }
-      setCounts(batch.counts ?? {});
-      update((previous) =>
-        [...(batch.reset ? [] : previous), ...incoming].slice(-2000),
-      );
-    };
-    return () => stream.close();
-  }, [attempt]);
-  const reconnect = () => {
-    change("Connecting");
-    setAttempt((n) => n + 1);
-  };
+      setPending(bufferRef.current.events.length);
+      return;
+    }
+    setCounts(batch.counts ?? {});
+    update((previous) =>
+      [...(batch.reset ? [] : previous), ...incoming].slice(-2000),
+    );
+  }, []);
+
+  const stream = useSSEStream({
+    route: "traffic/events",
+    initialStatus: "connecting",
+    silentCleanEnd: true,
+    onMessage: handleMessage,
+  });
+
   const visible = rows
     .filter((row) => !filter || row.action === filter)
     .slice(-100)
     .reverse();
-  const closed = status === "Stream closed";
+  const degraded =
+    stream.status === "reconnecting" ||
+    stream.status === "offline" ||
+    stream.status === "unauthorized";
+  const badgeClass =
+    stream.status === "connected"
+      ? "healthy"
+      : stream.status === "offline" || stream.status === "unauthorized"
+        ? "error"
+        : "warning";
+
   return (
     <section className="site">
       <div className="titlebar">
         <h2>Live traffic</h2>
-        <span
-          role="status"
-          className={
-            status === "Connected" ? "healthy" : closed ? "error" : "warning"
-          }
-        >
-          {status}
+        <span role="status" className={badgeClass}>
+          {statusLabels[stream.status]}
         </span>
       </div>
       <LiveUpdateControl
+        mode="stream"
         paused={paused}
         onToggle={togglePause}
         onRefresh={flush}
@@ -153,25 +151,54 @@ export function LiveTraffic() {
           </button>
         ))}
       </div>
-      {closed ? (
-        <div className="error query-error" role="alert">
-          <p>
-            Live traffic stream closed. Reconnect to resume real-time admission
-            events.
-          </p>
-          <button type="button" onClick={reconnect}>
+      {degraded && (
+        <div
+          className={
+            "connection-banner " +
+            (stream.status === "reconnecting" ? "warning" : "error")
+          }
+          role={stream.status === "reconnecting" ? "status" : "alert"}
+        >
+          <strong>
+            {stream.status === "unauthorized"
+              ? "Session expired"
+              : stream.status === "offline"
+                ? "Offline"
+                : "Reconnecting"}
+          </strong>
+          <span>
+            {stream.status === "unauthorized"
+              ? "Sign in again or retry to restore live traffic updates. Displayed events may be stale."
+              : stream.status === "offline"
+                ? "Live traffic stream is offline. Displayed events may be stale."
+                : `Live traffic stream interrupted. Retrying in ${Math.round(stream.backoffMs / 1000)}s. Displayed events may be stale.`}
+            {stream.lastConnectedAt
+              ? " Last live update " +
+                new Date(stream.lastConnectedAt).toLocaleTimeString() +
+                "."
+              : ""}
+          </span>
+          <button type="button" onClick={stream.reconnect}>
             Reconnect
           </button>
         </div>
-      ) : status === "Connecting" && visible.length === 0 ? (
+      )}
+      {stream.status === "connecting" && visible.length === 0 ? (
         <p className="query-status" role="status" aria-busy="true">
           Connecting to live traffic stream…
         </p>
-      ) : visible.length === 0 ? (
-        <p>No matching events visible.</p>
-      ) : (
+      ) : visible.length === 0 && (!degraded || rows.length > 0) ? (
+        <FilteredEmptyState
+          totalCount={rows.length}
+          hasActiveFilter={filter !== ""}
+          emptyMessage="No admission events recorded yet."
+          filteredMessage={`No ${filter} events in the current window. ${rows.length} ${rows.length === 1 ? "event is" : "events are"} hidden by the active filter.`}
+          clearLabel="Clear filter"
+          onClear={() => select("")}
+        />
+      ) : visible.length > 0 ? (
         <p>Showing the latest {visible.length} matching events.</p>
-      )}
+      ) : null}
       {visible.map((row) => (
         <article className="release" key={row.id}>
           <strong>

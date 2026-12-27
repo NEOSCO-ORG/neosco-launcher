@@ -21,6 +21,7 @@ func TestMetricsScopeAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer h.ClosePorts()
 	s.WithHost(h)
 	dir := t.TempDir()
 	if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte("ok"), 0600); err != nil {

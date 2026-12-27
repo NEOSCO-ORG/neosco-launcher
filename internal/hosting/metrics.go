@@ -92,7 +92,7 @@ func (h *Host) Metrics(u state.Identity) ([]ApplicationMetrics, error) {
 		scheduled, _ := h.Scheduled(a.Environment, a.Key)
 		row := ApplicationMetrics{Environment: a.Environment, App: a.Key, Active: a.Active != nil, Maintenance: a.Maintenance || scheduled}
 		if a.Active != nil && a.Active.Kind == "process" {
-			running := alive(a.Process)
+			running := h.liveness.alive(a.Process)
 			row.ProcessAlive = &running
 		}
 		h.metrics.mu.Lock()

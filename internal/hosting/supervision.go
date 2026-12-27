@@ -106,6 +106,9 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 			h.samplesMu.Unlock()
 			continue
 		}
+		if healthy && p.MemoryMiB == 0 && a.Recovery == (state.Recovery{}) {
+			continue
+		}
 		var rss uint64
 		if p.MemoryMiB > 0 {
 			rss = ResidentBytes(a.Process)
@@ -126,19 +129,15 @@ func (h *Host) supervise(ctx context.Context, now time.Time) {
 }
 
 func (h *Host) evaluate(ctx context.Context, a state.Application, healthy bool, count int, rss uint64, now time.Time) error {
-	apps, err := h.db.Applications(a.Environment)
+	cur, found, err := h.db.Application(a.Environment, a.Key)
 	if err != nil {
 		return err
 	}
-	found := false
-	for _, cur := range apps {
-		if cur.Key == a.Key && reflect.DeepEqual(cur, a) {
-			found = true
-			break
-		}
+	if !found || !reflect.DeepEqual(cur, a) {
+		return nil
 	}
 	scheduled, _ := h.Scheduled(a.Environment, a.Key)
-	if !found || h.Paused(a.Environment) || scheduled || ctx.Err() != nil {
+	if h.Paused(a.Environment) || scheduled || ctx.Err() != nil {
 		return nil
 	}
 	h.routesMu.RLock()

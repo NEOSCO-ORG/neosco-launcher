@@ -1,11 +1,4 @@
-import {
-  createContext,
-  useContext,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { X } from "lucide-react";
-import { Feedback } from "./shared";
+import { createContext, useContext, type ReactNode } from "react";
 
 export type LauncherContextValue = {
   isRemote: boolean;
@@ -71,90 +64,5 @@ export function TargetNodeBadge({
         ? `Target: ${launcher.label}`
         : "Target: Local launcher"}
     </span>
-  );
-}
-
-export function ConfirmDialog({
-  dialogRef,
-  ariaLabel,
-  title,
-  pending,
-  error,
-  submitLabel,
-  pendingLabel,
-  submitAriaLabel,
-  submitDisabled,
-  scope = "active",
-  formKey,
-  empty = false,
-  onSubmit,
-  onInput,
-  onClose,
-  children,
-}: {
-  dialogRef: RefObject<HTMLDialogElement | null>;
-  ariaLabel: string;
-  title: ReactNode;
-  pending: boolean;
-  error?: Error | null;
-  submitLabel: string;
-  pendingLabel?: string;
-  submitAriaLabel?: string;
-  submitDisabled?: boolean;
-  scope?: "active" | "local";
-  formKey?: string | number;
-  empty?: boolean;
-  onSubmit: (form: HTMLFormElement) => void;
-  onInput?: (form: HTMLFormElement) => void;
-  onClose?: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <dialog
-      ref={dialogRef}
-      aria-label={ariaLabel}
-      onCancel={(e) => {
-        if (pending) e.preventDefault();
-      }}
-      onClose={() => {
-        dialogRef.current?.querySelector("form")?.reset();
-        onClose?.();
-      }}
-    >
-      {!empty && (
-        <form
-          key={formKey}
-          onInput={onInput ? (e) => onInput(e.currentTarget) : undefined}
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSubmit(e.currentTarget);
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{title}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={pending}
-                onClick={() => dialogRef.current?.close()}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <TargetNodeBadge scope={scope} />
-          </div>
-          {children}
-          <Feedback error={error ?? null} />
-          <button
-            className="primary"
-            disabled={pending || submitDisabled}
-            aria-label={submitAriaLabel}
-          >
-            {pending ? (pendingLabel ?? submitLabel) : submitLabel}
-          </button>
-        </form>
-      )}
-    </dialog>
   );
 }

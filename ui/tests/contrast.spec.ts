@@ -168,7 +168,7 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
     expect(styles.sideBorder).toBe(expectedLine);
     expect(styles.resultsBorder).toBe(expectedLine);
 
-    // Focus border uses unified --focus token; invalid border remains distinct.
+    // Focus border uses unified --focus-ring token; invalid border remains distinct.
     expect(styles.inputFocused.borderColor).toBe(
       theme === "light" ? "rgb(36, 86, 216)" : "rgb(155, 186, 255)",
     );
@@ -178,7 +178,7 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
   }
 });
 
-test("desktop shell control borders and placeholders meet WCAG AA contrast", async ({
+test("desktop shell control borders and placeholders meet WCAG AA contrast in light and dark themes", async ({
   page,
 }) => {
   const tokens = await readFile(
@@ -191,7 +191,7 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast", asy
   );
 
   await page.setContent(`<!doctype html>
-<html>
+<html data-theme="light">
   <head><style>${tokens}\n${css}</style></head>
   <body>
     <div id="app">
@@ -228,44 +228,57 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast", asy
       };
     });
 
-  const beforeHover = await readStyles();
-  expect(
-    contrastRatio(
-      beforeHover.button.borderColor,
-      beforeHover.button.backgroundColor,
-    ),
-  ).toBeGreaterThanOrEqual(3);
-  expect(
-    contrastRatio(
-      beforeHover.danger.borderColor,
-      beforeHover.danger.backgroundColor,
-    ),
-  ).toBeGreaterThanOrEqual(3);
-  expect(
-    contrastRatio(
-      beforeHover.input.borderColor,
-      beforeHover.input.backgroundColor,
-    ),
-  ).toBeGreaterThanOrEqual(3);
-  expect(beforeHover.placeholder.opacity).toBe("1");
-  expect(
-    contrastRatio(
-      beforeHover.placeholder.color,
-      beforeHover.input.backgroundColor,
-    ),
-  ).toBeGreaterThanOrEqual(4.5);
-  expect(beforeHover.card.borderColor).toBe("rgb(223, 229, 239)");
+  for (const theme of ["light", "dark"] as const) {
+    await page.mouse.move(0, 0);
+    await page.evaluate((nextTheme) => {
+      document.documentElement.dataset.theme = nextTheme;
+    }, theme);
 
-  await page.locator("#default-btn").hover();
-  const hoveredButton = await page.evaluate(() => {
-    const computed = getComputedStyle(document.querySelector("#default-btn")!);
-    return {
-      borderColor: computed.borderTopColor,
-      backgroundColor: computed.backgroundColor,
-    };
-  });
-  expect(hoveredButton.backgroundColor).toBe("rgb(234, 240, 250)");
-  expect(
-    contrastRatio(hoveredButton.borderColor, hoveredButton.backgroundColor),
-  ).toBeGreaterThanOrEqual(3);
+    const beforeHover = await readStyles();
+    expect(
+      contrastRatio(
+        beforeHover.button.borderColor,
+        beforeHover.button.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(
+        beforeHover.danger.borderColor,
+        beforeHover.danger.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(
+        beforeHover.input.borderColor,
+        beforeHover.input.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(beforeHover.placeholder.opacity).toBe("1");
+    expect(
+      contrastRatio(
+        beforeHover.placeholder.color,
+        beforeHover.input.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(beforeHover.card.borderColor).toBe(
+      theme === "light" ? "rgb(223, 229, 239)" : "rgb(57, 73, 99)",
+    );
+
+    await page.locator("#default-btn").hover();
+    const hoveredButton = await page.evaluate(() => {
+      const computed = getComputedStyle(
+        document.querySelector("#default-btn")!,
+      );
+      return {
+        borderColor: computed.borderTopColor,
+        backgroundColor: computed.backgroundColor,
+      };
+    });
+    expect(hoveredButton.backgroundColor).toBe(
+      theme === "light" ? "rgb(234, 240, 250)" : "rgb(35, 54, 87)",
+    );
+    expect(
+      contrastRatio(hoveredButton.borderColor, hoveredButton.backgroundColor),
+    ).toBeGreaterThanOrEqual(3);
+  }
 });
