@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -149,21 +148,62 @@ func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
 	return out, nil
 }
 
-func bodyPrefix(r *http.Request) (string, error) {
+func hexDigit(b byte) (byte, bool) {
+	switch {
+	case '0' <= b && b <= '9':
+		return b - '0', true
+	case 'a' <= b && b <= 'f':
+		return b - 'a' + 10, true
+	case 'A' <= b && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func tolerantQueryUnescape(s string) string {
+	if !strings.ContainsAny(s, "%+") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				hi, okHi := hexDigit(s[i+1])
+				lo, okLo := hexDigit(s[i+2])
+				if okHi && okLo {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func bodyPrefix(r *http.Request) (string, string, error) {
 	if r.Body == nil || r.Body == http.NoBody || isProtocolUpgrade(r) {
-		return "", nil
+		return "", "", nil
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !(strings.HasPrefix(media, "text/") || media == "application/json" || strings.HasSuffix(media, "+json") || media == "application/x-www-form-urlencoded") {
-		return "", nil
+		return "", "", nil
 	}
 	encodings := contentEncodings(r.Header)
 	if len(encodings) > 0 {
 		if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
-			return "", nil
+			return "", "", nil
 		}
 		if len(encodings) > 1 || (encodings[0] != "gzip" && encodings[0] != "x-gzip" && encodings[0] != "deflate") {
-			return "", errUnsupportedEncoding
+			return "", "", errUnsupportedEncoding
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, inspectionLimit))
@@ -176,35 +216,51 @@ func bodyPrefix(r *http.Request) (string, error) {
 	inspected := raw
 	if len(encodings) == 1 {
 		if len(raw) == 0 {
-			return "", nil
+			return "", "", nil
 		}
 		inspected, err = decompressPrefix(encodings[0], raw)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
+	rawBody := string(inspected)
 	if media == "application/x-www-form-urlencoded" {
-		if decoded, err := url.QueryUnescape(string(inspected)); err == nil {
-			return decoded, nil
+		if decoded := tolerantQueryUnescape(rawBody); decoded != rawBody {
+			return rawBody, decoded, nil
 		}
 	}
-	return string(inspected), nil
+	return rawBody, "", nil
 }
 
-func (p *policy) inspect(path, query, body string) ([]Match, int) {
+func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 	if p.WAF == "off" || slices.Contains(p.Exclude, path) {
 		return nil, 0
 	}
-	decoded, err := url.QueryUnescape(query)
-	if err != nil {
-		decoded = query
+	decodedQuery := tolerantQueryUnescape(query)
+	targets := make([]string, 0, 3+len(bodies))
+	if path != "" {
+		targets = append(targets, path)
+	}
+	if query != "" {
+		targets = append(targets, query)
+	}
+	if decodedQuery != "" && decodedQuery != query {
+		targets = append(targets, decodedQuery)
+	}
+	for _, body := range bodies {
+		if body != "" {
+			targets = append(targets, body)
+		}
 	}
 	var matches []Match
 	score := 0
 	for _, rule := range p.rules {
-		if rule.pattern.MatchString(path) || rule.pattern.MatchString(decoded) || rule.pattern.MatchString(body) {
-			matches = append(matches, Match{rule.id, rule.score})
-			score += rule.score
+		for _, target := range targets {
+			if rule.pattern.MatchString(target) {
+				matches = append(matches, Match{rule.id, rule.score})
+				score += rule.score
+				break
+			}
 		}
 	}
 	return matches, score
