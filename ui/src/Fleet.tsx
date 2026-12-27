@@ -6,7 +6,6 @@ import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { navigateRoute } from "./navigation";
 import {
-  ConfirmDialog as TargetConfirmDialog,
   Feedback,
   JumpTo,
   QueryState,
@@ -388,7 +387,7 @@ function BulkUpdates({
   session: Session;
   spokes: Spoke[];
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [selected, setSelected] = useState(() =>
     spokes.map((spoke) => spoke.key),
   );
@@ -436,7 +435,7 @@ function BulkUpdates({
         session.csrf,
       ),
     onSuccess: async () => {
-      dialog.current?.close();
+      setReviewOpen(false);
       check.reset();
       setVersion("");
       await queries.invalidateQueries({ queryKey: ["fleet-overview"] });
@@ -517,8 +516,7 @@ function BulkUpdates({
               disabled={apply.isPending || !canReview}
               onClick={() => {
                 apply.reset();
-                dialog.current?.querySelector("form")?.reset();
-                dialog.current?.showModal();
+                setReviewOpen(true);
               }}
             >
               Review bulk update
@@ -581,17 +579,19 @@ function BulkUpdates({
               ))}
             </div>
           )}
-          <TargetConfirmDialog
-            dialogRef={dialog}
+          <ConfirmDialog
+            open={reviewOpen}
             ariaLabel="Bulk launcher update"
             title={`Apply launcher ${version}`}
-            pending={apply.isPending}
+            isPending={apply.isPending}
             error={apply.error}
-            submitLabel="Confirm bulk update"
+            confirmLabel="Confirm bulk update"
             pendingLabel="Updating…"
-            submitAriaLabel="Confirm bulk update"
+            confirmAriaLabel="Confirm bulk update"
             submitDisabled={!canReview}
             scope="local"
+            danger
+            onClose={() => setReviewOpen(false)}
             onSubmit={() => {
               if (canReview && !apply.isPending) apply.mutate();
             }}
@@ -613,7 +613,7 @@ function BulkUpdates({
               <input type="checkbox" name="confirm" required />I confirm the
               explicit bulk launcher update
             </label>
-          </TargetConfirmDialog>
+          </ConfirmDialog>
         </>
       )}
     </section>
@@ -916,6 +916,7 @@ export function Fleet({ session }: { session: Session }) {
       </section>
       <ConfirmDialog
         open={Boolean(confirming)}
+        scope="local"
         title={
           confirming?.kind === "remove-spoke"
             ? `Remove ${confirming.spoke.name}`

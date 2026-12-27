@@ -13,7 +13,6 @@ import {
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 const engines = {
   sqlite: "SQLite",
@@ -247,12 +246,12 @@ function DeleteDatabase({
   path,
   profile,
 }: Props & { profile: Profile }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const remove = useMutation({
     mutationFn: (confirm: boolean) =>
       api(path + "/" + profile.key + "/delete", { confirm }, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setOpen(false);
       await queries.invalidateQueries({ queryKey: ["databases", path] });
     },
   });
@@ -262,20 +261,22 @@ function DeleteDatabase({
       <button
         onClick={() => {
           remove.reset();
-          dialog.current?.showModal();
+          setOpen(true);
         }}
       >
         Delete database
       </button>
       <ConfirmDialog
-        dialogRef={dialog}
+        open={open}
         ariaLabel="Delete database"
         title={`Delete ${profile.key}`}
-        pending={remove.isPending}
+        isPending={remove.isPending}
         error={remove.error}
-        submitLabel="Confirm deletion"
+        confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
-        submitAriaLabel="Confirm deletion"
+        confirmAriaLabel="Confirm deletion"
+        danger
+        onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
         <p>
@@ -469,7 +470,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
           </button>
         )}
       </form>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={pendingWrite !== null}
         title={`Run write query on ${profile.key}?`}
         targetContext={
@@ -487,7 +488,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         confirmLabel="Run and commit"
         isPending={run.isPending}
         error={run.error?.name === "AbortError" ? null : run.error}
-        onCancel={() => {
+        onClose={() => {
           run.reset();
           setPendingWrite(null);
         }}

@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { Feedback, TargetNodeBadge } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
 export type WindowEntry = {
   id: string;
   app: string;
@@ -61,7 +61,6 @@ export function Maintenance({
   onlyApp,
 }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
-  const override = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState("");
   const [cancelTarget, setCancelTarget] = useState<WindowEntry | null>(null);
   const reviewed = windows.find((w) => w.id === review);
@@ -117,7 +116,7 @@ export function Maintenance({
     },
     onSuccess: async () => {
       ref.current?.close();
-      override.current?.close();
+      setReview("");
       setCancelTarget(null);
       await queries.invalidateQueries({ queryKey: ["apps", environment] });
     },
@@ -288,23 +287,30 @@ export function Maintenance({
         </form>
       </dialog>
       {!cancelTarget &&
+        !review &&
         submit.variables &&
         !(submit.variables instanceof FormData) && (
           <Feedback error={submit.error} />
         )}
-      <dialog
-        ref={override}
-        aria-label="Review readiness override"
-        onCancel={(e) => {
-          if (submit.isPending) e.preventDefault();
+      <ConfirmDialog
+        open={Boolean(review)}
+        ariaLabel="Review readiness override"
+        title={`Override readiness in ${environment}?`}
+        confirmLabel="Resume traffic anyway"
+        danger
+        isPending={submit.isPending}
+        submitDisabled={!reviewed || !admin}
+        error={submit.error}
+        onClose={() => {
+          submit.reset();
+          setReview("");
+        }}
+        onConfirm={() => {
+          if (reviewed) submit.mutate({ action: "override", id: reviewed.id });
         }}
       >
         {reviewed ? (
           <>
-            <div className="dialog-header">
-              <h2>Override readiness in {environment}?</h2>
-              <TargetNodeBadge />
-            </div>
             <p>
               {new Date(reviewed.starts * 1000).toLocaleString()} –{" "}
               {new Date(reviewed.ends * 1000).toLocaleString()}
@@ -321,26 +327,11 @@ export function Maintenance({
               Removing this window can send traffic to an unhealthy application.
               Other holds still apply.
             </p>
-            <Feedback error={submit.error} />
-            <button
-              disabled={!admin || submit.isPending}
-              onClick={() =>
-                submit.mutate({ action: "override", id: reviewed.id })
-              }
-            >
-              Resume traffic anyway
-            </button>
           </>
         ) : (
           <p>This window is no longer active.</p>
         )}
-        <button
-          disabled={submit.isPending}
-          onClick={() => override.current?.close()}
-        >
-          Cancel
-        </button>
-      </dialog>
+      </ConfirmDialog>
       {windows.map((w) => (
         <section className="release" key={w.id}>
           <strong>
@@ -376,7 +367,6 @@ export function Maintenance({
                 onClick={() => {
                   submit.reset();
                   setReview(w.id);
-                  override.current?.showModal();
                 }}
               >
                 Override readiness
@@ -385,7 +375,7 @@ export function Maintenance({
           </div>
         </section>
       ))}
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={!!cancelTarget}
         title="Cancel maintenance window?"
         impact={
@@ -411,7 +401,7 @@ export function Maintenance({
         confirmLabel="Cancel window"
         isPending={submit.isPending}
         error={submit.error}
-        onCancel={() => {
+        onClose={() => {
           submit.reset();
           setCancelTarget(null);
         }}

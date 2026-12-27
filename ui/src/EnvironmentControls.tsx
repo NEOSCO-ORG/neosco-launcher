@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api, queries, type Environment, type Session } from "./api";
-import { StatusRegion, TargetNodeBadge } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { ConfirmDialog, StatusRegion } from "./shared";
 
 type Result = { app: string; status: string };
 type Action = "start" | "stop" | "restart" | "reload";
@@ -91,19 +90,16 @@ export function EnvironmentControls({
         {!paused && button("restart", "Restart environment")}
         {!paused && button("reload", "Reload pending changes")}
       </div>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={pendingAction !== null}
         title={actionTitle(activeAction, env.name)}
         targetContext={
-          <>
-            <TargetNodeBadge />
-            <p className="hint">
+          <p className="hint">
               Environment: <strong>{env.name}</strong> ({env.key}) ·{" "}
               {runningApps.length === 0
                 ? "No running applications"
                 : `${runningApps.length} running ${runningApps.length === 1 ? "application" : "applications"}: ${runningApps.join(", ")}`}
-            </p>
-          </>
+        </p>
         }
         impact={
           <>
@@ -114,13 +110,13 @@ export function EnvironmentControls({
           </>
         }
         confirmLabel={`Confirm ${activeAction}`}
-        severity={disruptive ? "danger" : "primary"}
+        danger={disruptive}
         checkboxLabel={
           disruptive ? "I accept the environment interruption" : undefined
         }
         isPending={change.isPending}
         error={change.error}
-        onCancel={() => {
+        onClose={() => {
           change.reset();
           setPendingAction(null);
         }}

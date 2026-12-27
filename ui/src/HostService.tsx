@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useState } from "react";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog, Feedback, QueryState } from "./shared";
 
@@ -21,7 +21,7 @@ type Summary = {
 };
 
 export function HostService({ session }: { session: Session }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const service = useQuery({
     queryKey: ["host-service", session.username],
     queryFn: () => api<Info>("service"),
@@ -29,7 +29,7 @@ export function HostService({ session }: { session: Session }) {
   const stop = useMutation({
     mutationFn: () => api<Summary>("stop-all", { confirm: true }, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setConfirmOpen(false);
       await Promise.all([
         service.refetch(),
         queries.invalidateQueries({ queryKey: ["apps"] }),
@@ -102,7 +102,7 @@ export function HostService({ session }: { session: Session }) {
                 disabled={stop.isPending || data.applicationCount === 0}
                 onClick={() => {
                   stop.reset();
-                  dialog.current?.showModal();
+                  setConfirmOpen(true);
                 }}
               >
                 Stop all applications
@@ -116,13 +116,15 @@ export function HostService({ session }: { session: Session }) {
               )}
             </div>
             <ConfirmDialog
-              dialogRef={dialog}
+              open={confirmOpen}
               ariaLabel="Stop all applications"
               title="Stop all applications"
-              pending={stop.isPending}
+              isPending={stop.isPending}
               error={stop.error}
-              submitLabel="Stop all applications"
+              confirmLabel="Stop all applications"
               pendingLabel="Stopping…"
+              danger
+              onClose={() => setConfirmOpen(false)}
               onSubmit={(form) => {
                 if (!new FormData(form).has("confirm")) return;
                 stop.mutate();

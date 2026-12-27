@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog, Feedback, QueryState } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Snapshot = {
   scheduled: boolean;
@@ -57,7 +56,7 @@ function Action({
   entry?: Snapshot;
   network: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const [encrypt, set] = useState(false);
   const restore = !!entry;
   const title = restore ? "Restore database" : "Create backup";
@@ -75,7 +74,7 @@ function Action({
         session.csrf,
       ),
     onSuccess: async () => {
-      dialog.current?.close();
+      setOpen(false);
       await queries.invalidateQueries({ queryKey: ["backups", path] });
     },
   });
@@ -86,7 +85,7 @@ function Action({
         onClick={() => {
           save.reset();
           set(false);
-          dialog.current?.showModal();
+          setOpen(true);
         }}
       >
         {title}
@@ -97,13 +96,18 @@ function Action({
         </span>
       )}
       <ConfirmDialog
-        dialogRef={dialog}
+        open={open}
         ariaLabel={title}
         title={title}
-        pending={save.isPending}
+        isPending={save.isPending}
         error={save.error}
-        submitLabel={restore ? "Confirm replacement" : "Save backup"}
+        confirmLabel={restore ? "Confirm replacement" : "Save backup"}
         pendingLabel="Working…"
+        danger={restore}
+        onClose={() => {
+          setOpen(false);
+          set(false);
+        }}
         onInput={(form) => matchingPassphrases(form)}
         onSubmit={(form) => {
           if (!matchingPassphrases(form)) return void form.reportValidity();
@@ -400,7 +404,7 @@ function ScheduleForm({
           </button>
         )}
       </form>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={confirmDisable}
         title="Disable backup schedule?"
         impact={
@@ -412,7 +416,7 @@ function ScheduleForm({
         confirmLabel="Disable schedule"
         isPending={change.isPending}
         error={change.error}
-        onCancel={() => {
+        onClose={() => {
           change.reset();
           setConfirmDisable(false);
         }}
