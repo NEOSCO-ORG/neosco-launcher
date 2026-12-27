@@ -3,8 +3,15 @@ package state
 import (
 	"database/sql"
 	"net/netip"
+	"slices"
 	"strings"
 )
+
+type allowlistSnapshot struct {
+	entries  []string
+	prefixes []netip.Prefix
+	err      error
+}
 
 // DefaultAdminAllowlist restores local loopback access after an operator
 // removes all allowed admin addresses.
@@ -15,11 +22,10 @@ func DefaultAdminAllowlist() []string {
 // AddDefaultAdminAllowlist adds the default loopback entries to a valid
 // allowlist without removing existing entries. It returns the normalized list.
 func AddDefaultAdminAllowlist(entries []string) ([]string, error) {
-	raw, err := normalizeAllowlist(entries)
+	merged, _, err := parseAllowlist(entries)
 	if err != nil {
 		return nil, err
 	}
-	merged := strings.Fields(raw)
 	for _, fallback := range DefaultAdminAllowlist() {
 		found := false
 		for _, entry := range merged {
@@ -38,28 +44,29 @@ func AddDefaultAdminAllowlist(entries []string) ([]string, error) {
 	return merged, nil
 }
 
-func normalizeAllowlist(entries []string) (string, error) {
+func parseAllowlist(entries []string) ([]string, []netip.Prefix, error) {
 	if len(entries) == 0 || len(entries) > 64 {
-		return "", ErrInvalid
+		return nil, nil, ErrInvalid
 	}
-	seen := map[string]bool{}
-	var normalized []string
+	seen := make(map[string]struct{}, len(entries))
+	normalized := make([]string, 0, len(entries))
+	prefixes := make([]netip.Prefix, 0, len(entries))
 	for _, raw := range entries {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
-			return "", ErrInvalid
+			return nil, nil, ErrInvalid
 		}
 		var prefix netip.Prefix
 		if strings.Contains(raw, "/") {
 			p, err := netip.ParsePrefix(raw)
 			if err != nil || p.Addr().Zone() != "" {
-				return "", ErrInvalid
+				return nil, nil, ErrInvalid
 			}
 			prefix = p.Masked()
 		} else {
 			addr, err := netip.ParseAddr(raw)
 			if err != nil || addr.Zone() != "" {
-				return "", ErrInvalid
+				return nil, nil, ErrInvalid
 			}
 			if addr.Is4In6() {
 				addr = addr.Unmap()
@@ -67,79 +74,87 @@ func normalizeAllowlist(entries []string) (string, error) {
 			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
 		value := prefix.String()
-		if !seen[value] {
-			seen[value] = true
+		if _, ok := seen[value]; !ok {
+			seen[value] = struct{}{}
 			normalized = append(normalized, value)
+			prefixes = append(prefixes, prefix)
 		}
+	}
+	return normalized, prefixes, nil
+}
+
+func normalizeAllowlist(entries []string) (string, error) {
+	normalized, _, err := parseAllowlist(entries)
+	if err != nil {
+		return "", err
 	}
 	return strings.Join(normalized, " "), nil
 }
 
-func (s *Store) AdminAllowlist() ([]string, error) {
-	var raw string
-	if err := s.readDB.QueryRow("SELECT admin_allow FROM settings WHERE id=1").Scan(&raw); err != nil {
-		return nil, err
+func loadAllowlistSnapshot(raw string) *allowlistSnapshot {
+	entries, prefixes, err := parseAllowlist(strings.Fields(raw))
+	if err != nil {
+		return &allowlistSnapshot{err: err}
 	}
-	entries := strings.Fields(raw)
-	if len(entries) == 0 {
+	return &allowlistSnapshot{
+		entries:  entries,
+		prefixes: prefixes,
+	}
+}
+
+func (s *Store) AdminAllowlist() ([]string, error) {
+	snap := s.allowlist.Load()
+	if snap == nil {
 		return nil, ErrInvalid
 	}
-	return entries, nil
+	if snap.err != nil {
+		return nil, snap.err
+	}
+	return slices.Clone(snap.entries), nil
 }
 
 // AdminAccessAfterChange evaluates a proposed list without changing the
 // active policy. Normalize prefixes exactly as the save path does.
 func AdminAccessAfterChange(entries []string, address netip.Addr) (bool, error) {
-	raw, err := normalizeAllowlist(entries)
+	_, prefixes, err := parseAllowlist(entries)
 	if err != nil {
 		return false, err
 	}
-	return allowsAdmin(strings.Fields(raw), address)
+	return allowsAdmin(prefixes, address), nil
 }
 
 func (s *Store) AdminAllows(address netip.Addr) (bool, error) {
-	entries, err := s.AdminAllowlist()
-	if err != nil {
-		return false, err
+	snap := s.allowlist.Load()
+	if snap == nil {
+		return false, ErrInvalid
 	}
-	return allowsAdmin(entries, address)
+	if snap.err != nil {
+		return false, snap.err
+	}
+	return allowsAdmin(snap.prefixes, address), nil
 }
 
-func allowsAdmin(entries []string, address netip.Addr) (bool, error) {
+func allowsAdmin(prefixes []netip.Prefix, address netip.Addr) bool {
 	if address.Is4In6() {
 		address = address.Unmap()
 	}
-	for _, entry := range entries {
-		var prefix netip.Prefix
-		if strings.Contains(entry, "/") {
-			p, err := netip.ParsePrefix(entry)
-			if err != nil {
-				return false, ErrInvalid
-			}
-			prefix = p
-		} else {
-			addr, err := netip.ParseAddr(entry)
-			if err != nil {
-				return false, ErrInvalid
-			}
-			if addr.Is4In6() {
-				addr = addr.Unmap()
-			}
-			prefix = netip.PrefixFrom(addr, addr.BitLen())
-		}
+	for _, prefix := range prefixes {
 		if prefix.Contains(address) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 func (s *Store) SetAdminAllowlist(actor string, entries []string) error {
-	raw, err := normalizeAllowlist(entries)
+	normalized, prefixes, err := parseAllowlist(entries)
 	if err != nil {
 		return err
 	}
-	return s.change(actor, "access.configure", "admin-allowlist", func(tx *sql.Tx) error {
+	raw := strings.Join(normalized, " ")
+	s.allowlistMu.Lock()
+	defer s.allowlistMu.Unlock()
+	if err := s.change(actor, "access.configure", "admin-allowlist", func(tx *sql.Tx) error {
 		res, err := tx.Exec("UPDATE settings SET admin_allow=? WHERE id=1", raw)
 		if err != nil {
 			return err
@@ -148,5 +163,12 @@ func (s *Store) SetAdminAllowlist(actor string, entries []string) error {
 			return ErrMissing
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	s.allowlist.Store(&allowlistSnapshot{
+		entries:  normalized,
+		prefixes: prefixes,
 	})
+	return nil
 }
