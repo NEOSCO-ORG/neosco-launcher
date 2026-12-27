@@ -151,7 +151,11 @@ func TestTrafficSimulateEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeEvents := s.events.next
 	res := request(t, s, "traffic/simulate", string(payload), owner, csrf, 200)
+	if s.events.next != beforeEvents {
+		t.Fatalf("read-only traffic/simulate published an SSE event (before=%d, after=%d)", beforeEvents, s.events.next)
+	}
 	var report traffic.SimulationReport
 	if err = json.Unmarshal(res.Body.Bytes(), &report); err != nil {
 		t.Fatal(err)
