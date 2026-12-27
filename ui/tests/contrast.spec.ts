@@ -168,7 +168,7 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
     expect(styles.sideBorder).toBe(expectedLine);
     expect(styles.resultsBorder).toBe(expectedLine);
 
-    // Focus border uses unified --focus token; invalid border remains distinct.
+    // Focus border uses unified --focus-ring token; invalid border remains distinct.
     expect(styles.inputFocused.borderColor).toBe(
       theme === "light" ? "rgb(36, 86, 216)" : "rgb(155, 186, 255)",
     );
@@ -229,6 +229,7 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast in li
     });
 
   for (const theme of ["light", "dark"] as const) {
+    await page.mouse.move(0, 0);
     await page.evaluate((nextTheme) => {
       document.documentElement.dataset.theme = nextTheme;
     }, theme);
@@ -279,6 +280,5 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast in li
     expect(
       contrastRatio(hoveredButton.borderColor, hoveredButton.backgroundColor),
     ).toBeGreaterThanOrEqual(3);
-    await page.mouse.move(0, 0);
   }
 });

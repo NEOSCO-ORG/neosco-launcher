@@ -6,17 +6,9 @@
   color: var(--text-primary);
   background: var(--surface-shell);
   font-size: 13px;
-  --danger-border: #b94a5f;
 }
 * {
   box-sizing: border-box;
-}
-[hidden] {
-  display: none !important;
-}
-:focus-visible {
-  outline: 3px solid #628df4;
-  outline-offset: 3px;
 }
 body {
   margin: 0;

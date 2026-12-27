@@ -17,6 +17,7 @@
   --surface-chip: light-dark(#edf2ff, #203554);
   --surface-directory: light-dark(#f3f6fd, #202f4b);
   --surface-summary-head: light-dark(#edf2ff, #1f304e);
+  --surface-search: light-dark(#f8f9fc, #111c31);
 
   /* Borders */
   --line: light-dark(#dfe5ef, #394963);
@@ -76,34 +77,53 @@
   --status-invalid-border: light-dark(#bb2640, #ff9bad);
   --status-invalid-text: light-dark(#ab213b, #ffafbf);
   --danger-bg: light-dark(#fff5f6, #3d1c2b);
-  --danger-border: light-dark(#e3adb7, #7a3b52);
+  --danger-border: light-dark(#b94a5f, #d46a82);
   --danger-text: light-dark(#911a32, #ffadb9);
 
-  /* Neutral badges */
+  /* Neutral & target-node badges */
   --badge-neutral-bg: light-dark(#eef3fb, #223556);
   --badge-neutral-text: light-dark(#3d5477, #c4d3eb);
+  --badge-remote-bg: light-dark(#fef3c7, #3b2106);
+  --badge-remote-text: light-dark(#78350f, #fde68a);
+  --badge-local-target-bg: light-dark(#ecfdf5, #0d2f26);
+  --badge-local-target-text: light-dark(#065f46, #a7f3d0);
+  --badge-local-hub-bg: light-dark(#eff6ff, #172554);
+  --badge-local-hub-text: light-dark(#1e3a8a, #dbeafe);
+  --badge-local-hub-accent: light-dark(#2563eb, #60a5fa);
 
   /* Decorative & chrome */
+  --skip-link-text: light-dark(#ffffff, #0e1729);
+  --skip-link-border: light-dark(#1645b9, #dbeafe);
   --visual-start: light-dark(#f2f6ff, #152746);
   --visual-end: light-dark(#dce8ff, #172237);
   --visual-dot: light-dark(#b4c9f2, #2c4673);
+  --hub-banner-border: light-dark(#93c5fd, #3b82f6);
+  --hub-banner-accent: light-dark(#1d4ed8, #60a5fa);
+  --hub-banner-bg: light-dark(#eff6ff, #172554);
+  --hub-banner-text: light-dark(#1e3a8a, #eff6ff);
   --remote-banner-bg: light-dark(#172554, #14224d);
   --remote-banner-border: light-dark(#f59e0b, #fbbf24);
   --remote-banner-btn-bg: rgba(255, 255, 255, 0.1);
   --remote-banner-btn-hover: rgba(255, 255, 255, 0.18);
   --remote-banner-btn-border: rgba(255, 255, 255, 0.4);
+  --connection-warn-bg: light-dark(#fff7ed, #3b2407);
+  --connection-warn-text: light-dark(#7c2d12, #ffedd5);
+  --connection-error-bg: light-dark(#fff1f2, #441f30);
+  --connection-error-text: light-dark(#881337, #ffe4e6);
+  --connection-error-border: light-dark(#e11d48, #fb7185);
 
   /* Shadows & backdrops */
   --shadow-card: light-dark(rgba(27, 55, 100, 0.04), rgba(0, 0, 0, 0.35));
   --shadow-control: light-dark(rgba(19, 37, 71, 0.04), rgba(0, 0, 0, 0.28));
   --shadow-primary: light-dark(rgba(25, 73, 192, 0.1), rgba(0, 0, 0, 0.35));
+  --shadow-skip-link: light-dark(#0d1e4533, #00000080);
   --shadow-dialog: light-dark(rgba(13, 30, 69, 0.2), rgba(0, 0, 0, 0.6));
   --backdrop-dialog: light-dark(rgba(10, 21, 59, 0.37), rgba(4, 9, 20, 0.68));
 
   /* Chart series (WCAG 2.1 AA >= 3.0:1 on #ffffff and #172237) */
-  --chart-allowed: light-dark(#087755, #4fd1a5);
-  --chart-detected: light-dark(#ba6300, #f59e0b);
-  --chart-blocked: light-dark(#bc324d, #fb7185);
+  --chart-allowed: light-dark(#087755, #65dfb1);
+  --chart-detected: light-dark(#ba6300, #ffd198);
+  --chart-blocked: light-dark(#bc324d, #ffadb9);
 }
 
 :root[data-theme="dark"] {
