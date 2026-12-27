@@ -267,6 +267,31 @@ test("embedded console runs offline, protects setup and persists the environment
         }
       }
       await page.keyboard.press("Control+k");
+      const searchDialog = page.getByRole("dialog", {
+        name: "Search workspace",
+      });
+      const searchCombobox = page.locator('dialog.palette [role="combobox"]');
+      const searchListbox = page.locator("dialog.palette #choices");
+      await expect(searchDialog).toBeVisible();
+      await expect(searchCombobox).toHaveAttribute("aria-expanded", "true");
+      await expect(searchListbox).toBeVisible();
+      await searchCombobox.fill("no-matching-destination-xyz");
+      await expect(searchCombobox).toHaveAttribute("aria-expanded", "false");
+      await expect(searchListbox).toBeHidden();
+      await expect(searchDialog.getByRole("status")).toHaveText(
+        "No matching destinations",
+      );
+      await page.keyboard.press("Escape");
+      await expect(searchDialog).not.toBeVisible();
+      await expect(searchCombobox).toHaveAttribute("aria-expanded", "false");
+      await expect(searchListbox).toBeHidden();
+      await page.keyboard.press("Control+k");
+      await expect(searchCombobox).toHaveAttribute("aria-expanded", "true");
+      await searchDialog.getByRole("button", { name: "Close" }).click();
+      await expect(searchDialog).not.toBeVisible();
+      await expect(searchCombobox).toHaveAttribute("aria-expanded", "false");
+      await expect(searchListbox).toBeHidden();
+      await page.keyboard.press("Control+k");
       await page
         .getByRole("combobox", {
           name: "Find a section, environment or application",
@@ -276,6 +301,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("dialog", { name: "Search workspace" }),
       ).not.toBeVisible();
+      await expect(searchCombobox).toHaveAttribute("aria-expanded", "false");
       await page
         .getByRole("button", { name: "Create your first environment" })
         .click();
