@@ -2,12 +2,14 @@ package state
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
-func openAlertTestStore(t *testing.T) *Store {
+func openAlertTestStore(t testing.TB) *Store {
 	t.Helper()
 	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
 	if err != nil {
@@ -146,5 +148,197 @@ func TestNextDeliveriesExclusionAndFIFO(t *testing.T) {
 	}
 	if _, err = s.NextDelivery(t2); err != sql.ErrNoRows {
 		t.Fatalf("expected sql.ErrNoRows when queue drained, got %v", err)
+	}
+}
+
+func TestNextDeliveriesMissingSecret(t *testing.T) {
+	s := openAlertTestStore(t)
+	if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: "alpha", Kind: "slack"}, []byte(`{"url":"https://alpha.example.test/hook"}`)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	if err := s.Report(Incident{Reason: "Low disk space", Critical: true}, true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM secrets WHERE scope='alert' AND owner='launcher' AND field='alpha'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NextDeliveries(now, nil, 8); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows from NextDeliveries when secret missing, got %v", err)
+	}
+	if _, err := s.NextDelivery(now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows from NextDelivery when secret missing, got %v", err)
+	}
+}
+
+func explainPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN failed for %q: %v", query, err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestNextDeliveriesQueryPlan(t *testing.T) {
+	s := openAlertTestStore(t)
+	now := time.Now().Unix()
+
+	for _, tc := range []struct {
+		name  string
+		db    *sql.DB
+		query string
+		args  []any
+		want  string
+	}{
+		{
+			name:  "NextDeliveries without exclude",
+			db:    s.readDB,
+			query: nextDeliveriesQuery(nil),
+			args:  []any{now, 8},
+			want:  "deliveries_target_id",
+		},
+		{
+			name:  "NextDeliveries with exclude",
+			db:    s.readDB,
+			query: nextDeliveriesQuery([]string{"alpha"}),
+			args:  []any{now, "alpha", 8},
+			want:  "deliveries_target_id",
+		},
+		{
+			name:  "Delete deliveries by target",
+			db:    s.db,
+			query: "DELETE FROM deliveries WHERE target=?",
+			args:  []any{"alpha"},
+			want:  "deliveries_target_id",
+		},
+		{
+			name:  "Delete reminder deliveries by incident",
+			db:    s.db,
+			query: "DELETE FROM deliveries WHERE incident=? AND event='reminder'",
+			args:  []any{1},
+			want:  "deliveries_incident_event",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := explainPlan(t, tc.db, tc.query, tc.args...)
+			if !strings.Contains(plan, tc.want) {
+				t.Fatalf("expected query plan to use %s, got:\n%s", tc.want, plan)
+			}
+			for _, forbidden := range []string{"SCAN deliveries", "SCAN d ", "SCAN p "} {
+				if strings.Contains(plan, forbidden) {
+					t.Fatalf("unexpected full table scan (%q) in query plan:\n%s", forbidden, plan)
+				}
+			}
+		})
+	}
+}
+
+func TestNextDeliveriesConcurrentWithWriteTx(t *testing.T) {
+	s := openAlertTestStore(t)
+	secret := `{"url":"https://alpha.example.test/hook"}`
+	if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: "alpha", Kind: "slack"}, []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	if err := s.Report(Incident{Reason: "Low disk space", Critical: true}, true, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the single write connection in an active write transaction.
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO audit(actor,action,target) VALUES('owner','test','lock')"); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		list []Delivery
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		list, err := s.NextDeliveries(now, nil, 8)
+		ch <- result{list: list, err: err}
+	}()
+
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			t.Fatalf("NextDeliveries failed while write tx held: %v", res.err)
+		}
+		if len(res.list) != 1 || res.list[0].Name != "alpha" || string(res.list[0].Secret) != secret {
+			t.Fatalf("unexpected deliveries while write tx held: %+v", res.list)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("NextDeliveries blocked on active write transaction on s.db")
+	}
+}
+
+func BenchmarkNextDeliveries(b *testing.B) {
+	s := openAlertTestStore(b)
+	targets := []string{"alpha", "beta"}
+	for _, name := range targets {
+		if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: name, Kind: "slack"}, []byte(`{"url":"https://`+name+`.example.test/hook"}`)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	now := time.Now().Truncate(time.Second)
+	backedOff := now.Add(time.Minute).Unix()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	stmt, err := tx.Prepare("INSERT INTO deliveries(target,event,due) VALUES(?,?,?)")
+	if err != nil {
+		tx.Rollback()
+		b.Fatal(err)
+	}
+	for i := 0; i < 10000; i++ {
+		target := targets[i%len(targets)]
+		due := int64(0)
+		if i < len(targets) {
+			due = backedOff
+		}
+		if _, err := stmt.Exec(target, "opened", due); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			b.Fatal(err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		b.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		list, err := s.NextDeliveries(now, nil, 8)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(list) != 0 {
+			b.Fatalf("expected 0 due deliveries while both targets are backed off, got %d", len(list))
+		}
 	}
 }
