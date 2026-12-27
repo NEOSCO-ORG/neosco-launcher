@@ -40,6 +40,12 @@ type FleetSpoke struct {
 	Updated       int64  `json:"updated"`
 }
 
+type FleetSpokeCredential struct {
+	Spoke           FleetSpoke
+	Credential      string
+	ValidCredential bool
+}
+
 func validFleetRole(role string) bool {
 	return role == "viewer" || role == "operator" || role == "admin"
 }
@@ -296,6 +302,49 @@ func (s *Store) FleetSpokes() ([]FleetSpoke, error) {
 			return nil, err
 		}
 		spokes = append(spokes, sp)
+	}
+	return spokes, rows.Err()
+}
+
+func (s *Store) FleetSpokesWithCredentials(keys []string) ([]FleetSpokeCredential, error) {
+	query := `SELECT s.key,s.name,s.url,s.allow_http,s.ca_pem,
+ sec.ciphertext IS NOT NULL,s.created,s.updated,sec.ciphertext
+ FROM fleet_spokes s
+ LEFT JOIN secrets sec ON sec.scope='fleet-spoke' AND sec.owner=s.key AND sec.field='credential'`
+	var args []any
+	if len(keys) > 0 {
+		query += " WHERE s.key IN (" + strings.Repeat("?,", len(keys)-1) + "?)"
+		args = make([]any, len(keys))
+		for i, k := range keys {
+			args[i] = k
+		}
+	}
+	query += " ORDER BY s.name,s.key"
+	s.vault.RLock()
+	defer s.vault.RUnlock()
+	rows, err := s.readDB.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	spokes := []FleetSpokeCredential{}
+	for rows.Next() {
+		var item FleetSpokeCredential
+		var ciphertext []byte
+		if err = rows.Scan(
+			&item.Spoke.Key, &item.Spoke.Name, &item.Spoke.URL,
+			&item.Spoke.AllowHTTP, &item.Spoke.CAPEM, &item.Spoke.HasCredential,
+			&item.Spoke.Created, &item.Spoke.Updated, &ciphertext,
+		); err != nil {
+			return nil, err
+		}
+		if item.Spoke.HasCredential {
+			if raw, openErr := s.vault.open(ref{"fleet-spoke", item.Spoke.Key, "credential"}, ciphertext); openErr == nil {
+				item.Credential = string(raw)
+				item.ValidCredential = true
+			}
+		}
+		spokes = append(spokes, item)
 	}
 	return spokes, rows.Err()
 }

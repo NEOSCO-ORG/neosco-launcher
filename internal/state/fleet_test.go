@@ -333,3 +333,98 @@ func TestAuthenticateFleetLinkReadDBContention(t *testing.T) {
 		t.Fatalf("AuthenticateFleetLink stalled behind s.db write transaction: %v (want < 5ms)", stallDur)
 	}
 }
+
+func TestFleetSpokesWithCredentials(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Empty fleet returns empty slices for both nil and explicit key filters.
+	got, err := s.FleetSpokesWithCredentials(nil)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty fleet nil keys: got %#v, err=%v", got, err)
+	}
+	got, err = s.FleetSpokesWithCredentials([]string{"missing"})
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty fleet explicit keys: got %#v, err=%v", got, err)
+	}
+
+	// Insert spokes out of order to verify ORDER BY s.name, s.key.
+	for _, tc := range []struct {
+		sp   FleetSpoke
+		cred string
+	}{
+		{FleetSpoke{Key: "spoke-c", Name: "Charlie", URL: "https://c.example.test"}, "cred-c"},
+		{FleetSpoke{Key: "spoke-b", Name: "Alpha", URL: "https://b.example.test"}, "cred-b"},
+		{FleetSpoke{Key: "spoke-a", Name: "Alpha", URL: "https://a.example.test", AllowHTTP: true, CAPEM: "synthetic-ca"}, "cred-a"},
+	} {
+		if err = s.SetFleetSpoke("owner", tc.sp, tc.cred, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err = s.FleetSpokesWithCredentials(nil)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("all spokes: got %d, err=%v", len(got), err)
+	}
+	wantOrder := []struct{ key, cred string }{
+		{"spoke-a", "cred-a"},
+		{"spoke-b", "cred-b"},
+		{"spoke-c", "cred-c"},
+	}
+	for i, w := range wantOrder {
+		if got[i].Spoke.Key != w.key || !got[i].Spoke.HasCredential || !got[i].ValidCredential || got[i].Credential != w.cred {
+			t.Fatalf("index %d: got %+v, want key=%s cred=%s", i, got[i], w.key, w.cred)
+		}
+	}
+	if !got[0].Spoke.AllowHTTP || got[0].Spoke.CAPEM != "synthetic-ca" {
+		t.Fatalf("spoke-a metadata mismatch: %+v", got[0].Spoke)
+	}
+
+	// Explicit key subset filters to matching rows and ignores unknown keys.
+	subset, err := s.FleetSpokesWithCredentials([]string{"spoke-c", "spoke-a", "unknown"})
+	if err != nil || len(subset) != 2 {
+		t.Fatalf("subset: got %+v, err=%v", subset, err)
+	}
+	if subset[0].Spoke.Key != "spoke-a" || subset[0].Credential != "cred-a" || subset[1].Spoke.Key != "spoke-c" || subset[1].Credential != "cred-c" {
+		t.Fatalf("subset order/values: %+v", subset)
+	}
+
+	// Missing secret row and corrupt ciphertext are reported per row without failing the batch.
+	if _, err = s.db.Exec("DELETE FROM secrets WHERE scope='fleet-spoke' AND owner='spoke-b' AND field='credential'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE secrets SET ciphertext=? WHERE scope='fleet-spoke' AND owner='spoke-c' AND field='credential'", []byte("corrupt-ciphertext")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.FleetSpokesWithCredentials(nil)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("after missing/corrupt: got %d, err=%v", len(got), err)
+	}
+	if !got[0].Spoke.HasCredential || !got[0].ValidCredential || got[0].Credential != "cred-a" {
+		t.Fatalf("spoke-a should stay valid: %+v", got[0])
+	}
+	if got[1].Spoke.HasCredential || got[1].ValidCredential || got[1].Credential != "" {
+		t.Fatalf("spoke-b missing secret mismatch: %+v", got[1])
+	}
+	if !got[2].Spoke.HasCredential || got[2].ValidCredential || got[2].Credential != "" {
+		t.Fatalf("spoke-c corrupt secret mismatch: %+v", got[2])
+	}
+
+	// Repair corrupt secret, rotate master key, and confirm batched decryption still works.
+	if err = s.SetFleetSpoke("owner", FleetSpoke{Key: "spoke-c", Name: "Charlie", URL: "https://c.example.test"}, "cred-c-rotated", false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RotateKey("owner"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.FleetSpokesWithCredentials([]string{"spoke-a", "spoke-c"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("after RotateKey: got %+v, err=%v", got, err)
+	}
+	if !got[0].ValidCredential || got[0].Credential != "cred-a" || !got[1].ValidCredential || got[1].Credential != "cred-c-rotated" {
+		t.Fatalf("credentials after RotateKey: %+v", got)
+	}
+}

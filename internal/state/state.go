@@ -90,7 +90,7 @@ func OpenDriver(dir, seedPort, driver string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build read-only dsn: %w", err)
 	}
-	readDB, err := sql.Open("sqlite", readDSN)
+	readDB, err := sql.Open(driver, readDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open read-only state: %w", err)
 	}
