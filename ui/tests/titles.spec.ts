@@ -80,6 +80,7 @@ test("resolveRouteTitle formats all sections, nested views, remote context, and 
 
   for (const [sub, label] of [
     ["rules", "Security rules"],
+    ["waf", "WAF"],
     ["pages", "Error pages"],
     ["analytics", "Analytics"],
     ["live", "Live traffic"],

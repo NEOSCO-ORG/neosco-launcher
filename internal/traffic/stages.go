@@ -27,6 +27,7 @@ func validOrder(order []string) bool {
 type evaluation struct {
 	ip           netip.Addr
 	method, path string
+	query, body  string
 	event        *Event
 	country      string
 	req          *http.Request
@@ -82,10 +83,10 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				}
 			}
 		case "waf":
-			if p.WAF == "off" || slices.Contains(p.Exclude, v.path) {
+			if p.WAF == "off" || p.isPathExcluded(v.path) {
 				continue
 			}
-			query, body := "", ""
+			query, body := v.query, v.body
 			var bodyErr error
 			if v.req != nil {
 				query = v.req.URL.RawQuery

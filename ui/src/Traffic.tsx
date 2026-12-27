@@ -10,6 +10,7 @@ import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
+import { WafEditor, wafKeys, type TrafficView } from "./WafEditor";
 import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -19,7 +20,6 @@ import { Feedback, JumpTo, QueryState } from "./shared";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
-type Route = Scope & { alias: string; domain: string; port: number };
 const fields = {
   stages: [
     "Evaluation order",
@@ -45,13 +45,17 @@ const fields = {
     "WAF threshold",
     "Combined score from 1 to 100. Each rule contributes once.",
   ],
+  disabledRules: [
+    "Disabled curated rules",
+    "Built-in curated rules disabled at this scope.",
+  ],
   rules: [
     "Custom WAF rules",
     "Each matching expression contributes its score once. Use unique lowercase names.",
   ],
   exclude: [
     "WAF exclusions",
-    "Exact application paths, one per line. Other access checks still apply.",
+    "Exact application paths or rule-id:/path exclusions, one per line. Other access checks still apply.",
   ],
   trusted: [
     "Trusted proxies",
@@ -164,10 +168,6 @@ const groups: { title: string; keys: Key[] }[] = [
     ],
   },
   {
-    title: "Web application firewall (WAF)",
-    keys: ["waf", "threshold", "rules", "exclude", "banAfter", "banMinutes"],
-  },
-  {
     title: "Browser and proxy settings",
     keys: [
       "browserHeaders",
@@ -199,25 +199,7 @@ function settingText(key: Key, value: Value) {
   return display(value);
 }
 type Value = string | string[] | number | boolean;
-type View = {
-  settings: Partial<Record<Key, Value>>;
-  inherited: Record<Key, Value>;
-  effective: Record<Key, Value>;
-  revision: string;
-  invalid: boolean;
-  warning: string;
-  decision: string;
-  matchedLimit?: string;
-  countryOptions?: string[];
-  country: {
-    networks: number;
-    failed: boolean;
-    updatedAt?: number;
-    error?: string;
-  };
-  countryMatch?: string;
-  routes: Route[];
-};
+type View = TrafficView;
 type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
@@ -294,7 +276,8 @@ function Editor({
     const form = new FormData(formRef.current);
     const settings: View["settings"] = {};
     for (const key of Object.keys(fields) as Key[]) {
-      if (!enabled[key]) continue;
+      if (wafKeys.includes(key as (typeof wafKeys)[number]) || !enabled[key])
+        continue;
       const raw = String(form.get(key) ?? "");
       const initial = current.effective[key];
       settings[key] = Array.isArray(initial)
@@ -384,8 +367,14 @@ function Editor({
       }
       if (!form) return;
       const settings: View["settings"] = {};
+      for (const wafKey of wafKeys) {
+        if (wafKey in current.settings) {
+          settings[wafKey] = current.settings[wafKey];
+        }
+      }
       for (const key of Object.keys(fields) as Key[]) {
-        if (!enabled[key]) continue;
+        if (wafKeys.includes(key as (typeof wafKeys)[number]) || !enabled[key])
+          continue;
         const raw = String(form.get(key) ?? "").trim();
         const initial = current.effective[key];
         settings[key] = Array.isArray(initial)
@@ -820,12 +809,14 @@ export function Traffic({ session, environments }: Props) {
   );
   const manage = allowed.length > 0 || session.global;
   const tabs = manage
-    ? ["rules", "pages", "analytics", "live", "bans"]
+    ? ["rules", "waf", "pages", "analytics", "live", "bans"]
     : ["analytics", "live"];
   const tab = tabs.includes(route.sub) ? route.sub : manage ? "rules" : "live";
   const show = (next: string) =>
     navigateRoute({ section: "SecOps", sub: next });
   const rules = tab === "rules";
+  const wafTab = tab === "waf";
+  const policyTab = rules || wafTab;
   const missingEnvironment =
     !!route.scopeEnv && !allowed.some((e) => e.key === route.scopeEnv);
   const scopeEnvironment =
@@ -844,14 +835,14 @@ export function Traffic({ session, environments }: Props) {
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
-    enabled: !missingEnvironment && (rules || tab === "pages"),
+    enabled: !missingEnvironment && (policyTab || tab === "pages"),
     refetchOnWindowFocus: false,
   });
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
     enabled:
-      rules &&
+      policyTab &&
       !!scope.app &&
       !missingEnvironment &&
       !!traffic.data?.routes.some((r) => r.app === scope.app),
@@ -862,7 +853,7 @@ export function Traffic({ session, environments }: Props) {
   const missingApp =
     !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
   const activeQuery =
-    rules && scope.app && !traffic.error && data ? target : traffic;
+    policyTab && scope.app && !traffic.error && data ? target : traffic;
   return (
     <>
       <h1>SecOps</h1>
@@ -874,6 +865,11 @@ export function Traffic({ session, environments }: Props) {
         {manage && (
           <button aria-pressed={rules} onClick={() => show("rules")}>
             Security rules
+          </button>
+        )}
+        {manage && (
+          <button aria-pressed={wafTab} onClick={() => show("waf")}>
+            WAF
           </button>
         )}
         {manage && (
@@ -901,7 +897,7 @@ export function Traffic({ session, environments }: Props) {
       ) : tab === "bans" ? (
         <Blocklist session={session} />
       ) : tab === "live" ? (
-        <LiveTraffic />
+        <LiveTraffic session={session} environments={environments} />
       ) : missingEnvironment || missingApp ? (
         <section className="site">
           <p role="alert">
@@ -975,7 +971,9 @@ export function Traffic({ session, environments }: Props) {
             loadingLabel={
               tab === "pages"
                 ? "Loading error page scopes…"
-                : "Loading security rules…"
+                : wafTab
+                  ? "Loading WAF rules…"
+                  : "Loading security rules…"
             }
           >
             {(current) =>
@@ -984,6 +982,24 @@ export function Traffic({ session, environments }: Props) {
                   key={scope.environment + "/" + scope.app}
                   session={session}
                   scope={scope}
+                />
+              ) : wafTab ? (
+                <WafEditor
+                  key={"waf-" + scope.environment + "/" + scope.app}
+                  session={session}
+                  scope={scope}
+                  current={current}
+                  update={(view) =>
+                    queries.setQueryData(
+                      [
+                        "traffic",
+                        session.username,
+                        scope.environment,
+                        ...(scope.app ? [scope.app] : []),
+                      ],
+                      view,
+                    )
+                  }
                 />
               ) : (
                 <Editor

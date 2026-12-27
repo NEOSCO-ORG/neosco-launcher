@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Session, type Environment } from "./api";
+import { useDraft } from "./drafts";
+import type { LiveFilterDraft } from "./LiveTraffic";
+import { navigateRoute } from "./navigation";
 import { LiveUpdateControl, QueryState } from "./shared";
 
 type Counts = { allowed: number; detected: number; blocked: number };
@@ -92,9 +95,11 @@ function Timeline({ report }: { report: Report }) {
 function Breakdown({
   title,
   rows,
+  renderLabel,
 }: {
   title: string;
   rows: [string, Counts][];
+  renderLabel?: (label: string) => ReactNode;
 }) {
   return (
     <div
@@ -116,7 +121,7 @@ function Breakdown({
         <tbody>
           {rows.map(([label, row]) => (
             <tr key={label}>
-              <th scope="row">{label}</th>
+              <th scope="row">{renderLabel ? renderLabel(label) : label}</th>
               <td data-label="Allowed">{row.allowed}</td>
               <td data-label="Detected">{row.detected}</td>
               <td data-label="Blocked">{row.blocked}</td>
@@ -131,9 +136,11 @@ function Breakdown({
 function Ranking({
   title,
   counts,
+  onSelect,
 }: {
   title: string;
   counts: Record<string, number>;
+  onSelect?: (name: string) => void;
 }) {
   const rows = Object.entries(counts)
     .sort((a, b) => b[1] - a[1])
@@ -146,7 +153,17 @@ function Ranking({
       ) : (
         rows.map(([name, n]) => (
           <div className="traffic-rank" key={name}>
-            <span>{name}</span>
+            {onSelect ? (
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => onSelect(name)}
+              >
+                {name}
+              </button>
+            ) : (
+              <span>{name}</span>
+            )}
             <strong>{n}</strong>
           </div>
         ))
@@ -163,6 +180,7 @@ export function Analytics({
 }) {
   const [env, choose] = useState("");
   const [paused, setPaused] = useState(false);
+  const liveFilter = useDraft<LiveFilterDraft>("live-filter");
   const analytics = useQuery({
     queryKey: ["analytics", session.username, env],
     queryFn: () =>
@@ -175,6 +193,26 @@ export function Analytics({
     (env
       ? ["operator", "admin"].includes(session.roles[env])
       : Object.values(session.roles).some((r) => r !== "viewer"));
+
+  const openLive = (filter: LiveFilterDraft) => {
+    liveFilter.write(filter);
+    navigateRoute({
+      section: "SecOps",
+      sub: "live",
+      scopeEnv: filter.environment ?? "",
+      scopeApp: filter.app ?? "",
+    });
+  };
+
+  const openWaf = (scopeEnv: string, scopeApp: string) => {
+    navigateRoute({
+      section: "SecOps",
+      sub: "waf",
+      scopeEnv,
+      scopeApp,
+    });
+  };
+
   return (
     <section className="site">
       <div className="titlebar">
@@ -222,16 +260,73 @@ export function Analytics({
                 (a, b) =>
                   b[1].blocked - a[1].blocked || total(b[1]) - total(a[1]),
               )}
+              renderLabel={(label) => {
+                const slash = label.indexOf("/");
+                if (slash < 0) return label;
+                const appEnv = label.slice(0, slash);
+                const appKey = label.slice(slash + 1);
+                const role = session.global ? "admin" : session.roles[appEnv];
+                const canLive = role === "operator" || role === "admin";
+                const canWaf = role === "admin";
+                return (
+                  <div className="app-links">
+                    <span>{label}</span>
+                    {canLive && (
+                      <button
+                        type="button"
+                        className="link-button"
+                        aria-label={`Live traffic for ${label}`}
+                        onClick={() =>
+                          openLive({ environment: appEnv, app: appKey })
+                        }
+                      >
+                        Live
+                      </button>
+                    )}
+                    {canWaf && (
+                      <button
+                        type="button"
+                        className="link-button"
+                        aria-label={`WAF rules for ${label}`}
+                        onClick={() => openWaf(appEnv, appKey)}
+                      >
+                        WAF
+                      </button>
+                    )}
+                  </div>
+                );
+              }}
             />
             {details && (
               <>
                 <div className="policy-fields">
-                  <Ranking title="Top blocking reasons" counts={data.reasons} />
-                  <Ranking title="Top WAF matches" counts={data.matches} />
+                  <Ranking
+                    title="Top blocking reasons"
+                    counts={data.reasons}
+                    onSelect={(reason) =>
+                      openLive({
+                        environment: env,
+                        action: "blocked",
+                        rule: reason,
+                      })
+                    }
+                  />
+                  <Ranking
+                    title="Top WAF matches"
+                    counts={data.matches}
+                    onSelect={(ruleId) =>
+                      openLive({
+                        environment: env,
+                        stage: "waf",
+                        rule: ruleId,
+                      })
+                    }
+                  />
                 </div>
                 <p className="hint">
-                  Rankings cover your operator and administrator scopes. One
-                  request can match several WAF rules.
+                  Rankings cover your operator and administrator scopes. Select
+                  any reason, rule, or application to inspect matching live
+                  events or configure WAF rules.
                 </p>
               </>
             )}

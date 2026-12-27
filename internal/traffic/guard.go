@@ -72,7 +72,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	if headerSize(r) > p.HeaderBytes {
 		decision = "header limit"
 	}
-	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
+	event := Event{Environment: env, App: app, Path: stripPathQuery("/" + rest), Action: "blocked", Reason: decision}
 	defer func() { e.history.record(event, ip, time.Now()) }()
 	reject := func(code int, reason string) *Admission {
 		event.Reason = reason

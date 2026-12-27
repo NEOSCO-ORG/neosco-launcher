@@ -19,9 +19,10 @@ const sectionPaths: Record<string, string> = {
 const pathSections = Object.fromEntries(
   Object.entries(sectionPaths).map(([section, path]) => [path, section]),
 );
-const secopsTabs = ["rules", "pages", "analytics", "live", "bans"];
+const secopsTabs = ["rules", "waf", "pages", "analytics", "live", "bans"];
 const secopsTabLabels: Record<string, string> = {
   rules: "Security rules",
+  waf: "WAF",
   pages: "Error pages",
   analytics: "Analytics",
   live: "Live traffic",
