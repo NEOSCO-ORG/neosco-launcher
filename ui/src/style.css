@@ -305,6 +305,7 @@ form .primary {
   padding: 7px 10px;
   margin: 0;
 }
+.workspace-content,
 .workspace main,
 .site section,
 .site form,
@@ -312,6 +313,7 @@ form .primary {
 .env > * {
   min-width: 0;
 }
+.workspace-content,
 .workspace main {
   overflow-wrap: anywhere;
 }
@@ -337,18 +339,18 @@ form .primary {
 .compact-menu {
   display: none;
 }
-nav {
+.side nav {
   margin: 20px 0 12px;
   display: grid;
   gap: 2px;
 }
-nav button {
+.side nav button {
   justify-content: flex-start;
   gap: 9px;
   padding: 6px 10px;
   min-height: 33px;
 }
-button[aria-current] {
+.side nav button[aria-current] {
   color: var(--accent-active);
   background: var(--surface-active);
   font-weight: 630;
@@ -634,7 +636,7 @@ dialog .actions button:not(.primary) {
     gap: 7px;
     border-bottom: 1px solid var(--line);
   }
-  nav {
+  .side nav {
     margin: 0;
     display: flex;
     flex-wrap: nowrap;
@@ -644,7 +646,7 @@ dialog .actions button:not(.primary) {
     grid-row: 2;
     grid-column: 1/-1;
   }
-  nav button {
+  .side nav button {
     font-size: 12px;
     padding: 5px 8px;
   }
@@ -1125,7 +1127,8 @@ details summary {
 
 @media (pointer: coarse) {
   button,
-  nav button,
+  .side nav button,
+  .section-nav a,
   input:not([type="checkbox"], [type="radio"]),
   select {
     min-height: 40px;
@@ -1153,6 +1156,8 @@ details summary {
   margin-top: 0;
 }
 .breadcrumbs,
+.breadcrumbs ol,
+.breadcrumbs li,
 .workspace-search,
 .app-directory,
 .app-directory a,
@@ -1164,6 +1169,16 @@ details summary {
   gap: 6px;
 }
 .breadcrumbs {
+  min-width: 0;
+}
+.breadcrumbs ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.breadcrumbs li {
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .crumb {
@@ -1309,13 +1324,15 @@ details summary {
   .launcher-controls {
     gap: 5px;
   }
-  .breadcrumbs {
+  .breadcrumbs,
+  .breadcrumbs ol {
     gap: 3px;
   }
 }
 
 /* Forms share a clear separation between choices, explanatory text and effects. */
 .actions,
+.section-nav,
 .selected-tags,
 .custom-method {
   display: flex;
@@ -1323,10 +1340,29 @@ details summary {
   flex-wrap: wrap;
   gap: 6px;
 }
-.actions {
+.actions,
+.section-nav {
   margin-block: 10px;
 }
-.actions button[aria-pressed="true"] {
+.section-nav a {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--muted);
+  min-height: 30px;
+  text-decoration: none;
+}
+.section-nav a:hover {
+  background: var(--surface-hover);
+  color: var(--blue);
+}
+.actions button[aria-pressed="true"],
+.section-nav a[aria-current="page"] {
   color: var(--blue);
   background: var(--surface-active);
 }

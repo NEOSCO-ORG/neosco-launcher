@@ -421,7 +421,7 @@ test("LiveTraffic distinguishes closed stream from empty filter and offers Recon
   try {
     await page.goto(fixture.url);
     await page.getByRole("button", { name: "SecOps" }).click();
-    await page.getByRole("button", { name: "Live traffic" }).click();
+    await page.getByRole("link", { name: "Live traffic" }).click();
     await expect(
       page.getByText(
         "Live traffic stream closed. Reconnect to resume real-time admission events.",

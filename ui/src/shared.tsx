@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { ChevronRight } from "lucide-react";
 import logo from "./assets/logo.png";
 import { formatDocumentTitle } from "./navigation";
 
@@ -140,10 +141,12 @@ export function SkipLink({ targetId = "main-content" }: { targetId?: string }) {
 export function StatusRegion({
   children,
   visuallyHidden = false,
+  busy = false,
   className,
 }: {
   children?: ReactNode;
   visuallyHidden?: boolean;
+  busy?: boolean;
   className?: string;
 }) {
   const empty =
@@ -159,10 +162,168 @@ export function StatusRegion({
       role="status"
       aria-live="polite"
       aria-atomic="true"
+      aria-busy={busy || undefined}
       className={classes || undefined}
     >
       {children}
     </div>
+  );
+}
+
+export type SectionNavItem = {
+  key: string;
+  label: string;
+  href: string;
+  current: boolean;
+  onSelect: () => void;
+};
+
+export function SectionNav({
+  label,
+  items,
+  className,
+}: {
+  label: string;
+  items: SectionNavItem[];
+  className?: string;
+}) {
+  const classes = ["section-nav", className].filter(Boolean).join(" ");
+  return (
+    <nav aria-label={label} className={classes}>
+      {items.map((item) => (
+        <a
+          key={item.key}
+          href={item.href}
+          aria-current={item.current ? "page" : undefined}
+          onClick={(e) => {
+            if (
+              e.defaultPrevented ||
+              e.button !== 0 ||
+              e.metaKey ||
+              e.ctrlKey ||
+              e.shiftKey ||
+              e.altKey
+            ) {
+              return;
+            }
+            e.preventDefault();
+            item.onSelect();
+          }}
+        >
+          {item.label}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+export type BreadcrumbItem = {
+  key: string;
+  label: string;
+  ariaLabel?: string;
+  onClick?: () => void;
+  current?: boolean;
+  emphasis?: boolean;
+  icon?: ReactNode;
+};
+
+export function Breadcrumbs({
+  items,
+  label = "Breadcrumb",
+  className,
+}: {
+  items: BreadcrumbItem[];
+  label?: string;
+  className?: string;
+}) {
+  const classes = ["breadcrumbs", className].filter(Boolean).join(" ");
+  return (
+    <nav aria-label={label} className={classes}>
+      <ol>
+        {items.map((item, index) => (
+          <li key={item.key}>
+            {index > 0 && <ChevronRight size={14} aria-hidden="true" />}
+            {item.icon}
+            {item.onClick && !item.current ? (
+              <button
+                type="button"
+                aria-label={item.ariaLabel}
+                className="crumb"
+                onClick={item.onClick}
+              >
+                {item.label}
+              </button>
+            ) : item.emphasis ? (
+              <strong aria-current={item.current ? "page" : undefined}>
+                {item.label}
+              </strong>
+            ) : (
+              <span aria-current={item.current ? "page" : undefined}>
+                {item.label}
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+export function StateView({
+  as = "section",
+  title,
+  tone = "default",
+  status,
+  busy = false,
+  actions,
+  className,
+  id,
+  tabIndex,
+  children,
+}: {
+  as?: "main" | "section";
+  title: string;
+  tone?: "default" | "error";
+  status?: ReactNode;
+  busy?: boolean;
+  actions?: ReactNode;
+  className?: string;
+  id?: string;
+  tabIndex?: number;
+  children?: ReactNode;
+}) {
+  const classes = [
+    tone === "error" && as === "section" ? "error" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const content = (
+    <>
+      <h1>{title}</h1>
+      {status !== undefined && (
+        <StatusRegion busy={busy}>{status}</StatusRegion>
+      )}
+      {children}
+      {actions && <div className="actions">{actions}</div>}
+    </>
+  );
+  if (as === "main") {
+    return (
+      <main className={classes || undefined} id={id} tabIndex={tabIndex}>
+        {content}
+      </main>
+    );
+  }
+  return (
+    <section
+      className={classes || undefined}
+      role={tone === "error" ? "alert" : undefined}
+      id={id}
+      tabIndex={tabIndex}
+    >
+      {content}
+    </section>
   );
 }
 
