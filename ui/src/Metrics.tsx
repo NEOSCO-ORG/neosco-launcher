@@ -4,7 +4,13 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { api, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo, LiveUpdateControl, QueryState } from "./shared";
+import {
+  DataTable,
+  Feedback,
+  JumpTo,
+  LiveUpdateControl,
+  QueryState,
+} from "./shared";
 
 type AppMetrics = {
   environment: string;
@@ -129,67 +135,58 @@ export function Metrics({ session }: { session: Session }) {
                 {data.apps.length === 0 ? (
                   <p>No applications in your environments.</p>
                 ) : (
-                  <div
-                    className="results summary-table"
-                    tabIndex={0}
-                    role="region"
-                    aria-label="Application metrics"
-                  >
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Application</th>
-                          <th>State</th>
-                          <th>In flight</th>
-                          <th>Requests</th>
-                          <th>4xx</th>
-                          <th>5xx</th>
-                          <th>Mean time</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.apps.map((a) => (
-                          <tr key={a.environment + "/" + a.app}>
-                            <th scope="row">
-                              <button
-                                type="button"
-                                className="app-link"
-                                onClick={() =>
-                                  navigateRoute({
-                                    section: "Environments",
-                                    environment: a.environment,
-                                    application: a.app,
-                                    view: "",
-                                  })
-                                }
-                              >
-                                {a.environment}/{a.app}
-                              </button>
-                            </th>
-                            <td data-label="State">
-                              {a.maintenance
-                                ? "Maintenance"
-                                : !a.active
-                                  ? "Stopped"
-                                  : a.processAlive === false
-                                    ? "Process missing"
-                                    : "Active"}
-                            </td>
-                            <td data-label="In flight">{a.inFlight}</td>
-                            <td data-label="Requests">{a.requests}</td>
-                            <td data-label="4xx">{a.clientErrors}</td>
-                            <td data-label="5xx">{a.serverErrors}</td>
-                            <td data-label="Mean time">
-                              {a.requests
-                                ? ((a.seconds * 1000) / a.requests).toFixed(1) +
-                                  " ms"
-                                : "—"}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    summary
+                    regionLabel="Application metrics"
+                    caption="Application metrics"
+                    rows={data.apps}
+                    rowKey={(a) => a.environment + "/" + a.app}
+                    columns={[
+                      {
+                        header: "Application",
+                        rowHeader: true,
+                        render: (a) => (
+                          <button
+                            type="button"
+                            className="app-link"
+                            onClick={() =>
+                              navigateRoute({
+                                section: "Environments",
+                                environment: a.environment,
+                                application: a.app,
+                                view: "",
+                              })
+                            }
+                          >
+                            {a.environment}/{a.app}
+                          </button>
+                        ),
+                      },
+                      {
+                        header: "State",
+                        render: (a) =>
+                          a.maintenance
+                            ? "Maintenance"
+                            : !a.active
+                              ? "Stopped"
+                              : a.processAlive === false
+                                ? "Process missing"
+                                : "Active",
+                      },
+                      { header: "In flight", render: (a) => a.inFlight },
+                      { header: "Requests", render: (a) => a.requests },
+                      { header: "4xx", render: (a) => a.clientErrors },
+                      { header: "5xx", render: (a) => a.serverErrors },
+                      {
+                        header: "Mean time",
+                        render: (a) =>
+                          a.requests
+                            ? ((a.seconds * 1000) / a.requests).toFixed(1) +
+                              " ms"
+                            : "—",
+                      },
+                    ]}
+                  />
                 )}
                 <p className="hint">
                   Mean time covers completed requests, including streamed

@@ -7,6 +7,7 @@ import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import {
   ConfirmDialog,
+  DataTable,
   Feedback,
   QueryState,
   StatusRegion,
@@ -493,26 +494,16 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         )}
       </div>
       {result && result.affected === undefined && (
-        <div className="results" tabIndex={0}>
-          <table>
-            <thead>
-              <tr>
-                {result.columns.map((name, i) => (
-                  <th key={i}>{name}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {result.rows.map((row, i) => (
-                <tr key={i}>
-                  {row.map((v, j) => (
-                    <td key={j}>{v ?? <em>NULL</em>}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          regionLabel={`SQL query results for ${profile.key}`}
+          caption={`SQL query results for ${profile.key}`}
+          rows={result.rows}
+          columns={result.columns.map((name, j) => ({
+            key: `${j}-${name}`,
+            header: name,
+            render: (row: (string | null)[]) => row[j] ?? <em>NULL</em>,
+          }))}
+        />
       )}
     </section>
   );

@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  type Key,
   type ReactNode,
 } from "react";
 import logo from "./assets/logo.png";
@@ -162,6 +163,88 @@ export function StatusRegion({
       className={classes || undefined}
     >
       {children}
+    </div>
+  );
+}
+
+export type DataTableColumn<T> = {
+  key?: string;
+  header: string;
+  rowHeader?: boolean;
+  dataLabel?: string;
+  render: (row: T, rowIndex: number) => ReactNode;
+};
+
+export type DataTableProps<T> = {
+  regionLabel: string;
+  caption: string;
+  columns: readonly DataTableColumn<NoInfer<T>>[];
+  rows: readonly T[];
+  rowKey?: (row: NoInfer<T>, index: number) => Key;
+  summary?: boolean;
+  className?: string;
+};
+
+export function DataTable<T>({
+  regionLabel,
+  caption,
+  columns,
+  rows,
+  rowKey,
+  summary = false,
+  className,
+}: DataTableProps<T>) {
+  const containerClass = [
+    "results",
+    summary ? "summary-table" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div
+      className={containerClass}
+      tabIndex={0}
+      role="region"
+      aria-label={regionLabel}
+    >
+      <table>
+        <caption className="sr-only">{caption}</caption>
+        <thead>
+          <tr>
+            {columns.map((column, columnIndex) => (
+              <th key={column.key ?? columnIndex} scope="col">
+                {column.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, rowIndex) => (
+            <tr key={rowKey ? rowKey(row, rowIndex) : rowIndex}>
+              {columns.map((column, columnIndex) => {
+                const cellKey = column.key ?? columnIndex;
+                const content = column.render(row, rowIndex);
+                if (column.rowHeader) {
+                  return (
+                    <th key={cellKey} scope="row">
+                      {content}
+                    </th>
+                  );
+                }
+                const label =
+                  column.dataLabel ?? (summary ? column.header : undefined);
+                return (
+                  <td key={cellKey} data-label={label}>
+                    {content}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
