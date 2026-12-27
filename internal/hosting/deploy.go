@@ -368,8 +368,13 @@ func (h *Host) deploy(ctx context.Context, actor state.Identity, env string, req
 			}
 		}
 		h.routesMu.Lock()
+		prev, hadPrev := h.routes[a.Prefix()]
 		h.routes[a.Prefix()] = a
 		h.routesMu.Unlock()
+		h.versionedAssets.invalidate(a.Prefix())
+		if hadPrev && prev.Active != nil && prev.Active.Kind == "static" && prev.Active.Path != a.Active.Path {
+			h.rootCache.evict(rootKey(*prev.Active), false)
+		}
 	}
 	protect := map[string]bool{}
 	for _, current := range []*state.Config{&a.Desired, a.Active} {
@@ -403,6 +408,7 @@ func (h *Host) removeArtifact(c state.Config, protect map[string]bool) {
 	if c.Release == nil || name == "" || protect[name] || !filepath.IsLocal(name) || filepath.Base(name) != name || !strings.HasPrefix(name, "release-") {
 		return
 	}
+	h.rootCache.evict(rootCacheKey{release: true, path: name}, true)
 	if err := os.RemoveAll(filepath.Join(h.db.DataDir(), "packages", name)); err != nil {
 		h.db.RecordOutcome("launcher", "deployment.cleanup-failed", name, state.OutcomeFailure)
 	}
@@ -420,6 +426,7 @@ func (h *Host) SetRetention(actor, env, key string, retain int) error {
 	if err != nil {
 		return err
 	}
+	h.versionedAssets.invalidate("/" + env + "/" + key + "/")
 	if len(removed) == 0 {
 		return nil
 	}
