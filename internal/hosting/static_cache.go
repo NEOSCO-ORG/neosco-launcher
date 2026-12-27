@@ -64,15 +64,61 @@ func (l *rootLease) Release() {
 
 type staticRootCache struct {
 	mu       sync.Mutex
+	cond     *sync.Cond
 	entries  map[rootCacheKey]*cachedRoot
 	draining map[rootCacheKey][]*cachedRoot
+	opening  map[rootCacheKey]int
+	removing map[rootCacheKey]int
 	closed   bool
+}
+
+func (c *staticRootCache) ensureCondLocked() {
+	if c.cond == nil {
+		c.cond = sync.NewCond(&c.mu)
+	}
+}
+
+func (c *staticRootCache) signalLocked() {
+	if c.cond != nil {
+		c.cond.Broadcast()
+	}
+}
+
+func (c *staticRootCache) decOpeningLocked(k rootCacheKey) {
+	if n := c.opening[k]; n > 1 {
+		c.opening[k] = n - 1
+	} else {
+		delete(c.opening, k)
+		c.signalLocked()
+	}
+}
+
+func (c *staticRootCache) removeDrainingLocked(entry *cachedRoot) {
+	list := c.draining[entry.key]
+	if len(list) == 0 {
+		return
+	}
+	for i, item := range list {
+		if item == entry {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(c.draining, entry.key)
+	} else {
+		c.draining[entry.key] = list
+	}
 }
 
 func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error) {
 	k := rootKey(cfg)
 
 	c.mu.Lock()
+	if c.removing[k] > 0 {
+		c.mu.Unlock()
+		return nil, fs.ErrNotExist
+	}
 	if !c.closed {
 		if entry, ok := c.entries[k]; ok {
 			entry.refs++
@@ -80,15 +126,31 @@ func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error)
 			return &rootLease{cache: c, entry: entry}, nil
 		}
 	}
+	if c.opening == nil {
+		c.opening = make(map[rootCacheKey]int)
+	}
+	c.opening[k]++
 	c.mu.Unlock()
 
 	root, err := h.siteRoot(cfg)
 	if err != nil {
+		c.mu.Lock()
+		c.decOpeningLocked(k)
+		c.mu.Unlock()
 		return nil, err
 	}
 
 	c.mu.Lock()
+	if c.removing[k] > 0 {
+		c.mu.Unlock()
+		_ = root.Close()
+		c.mu.Lock()
+		c.decOpeningLocked(k)
+		c.mu.Unlock()
+		return nil, fs.ErrNotExist
+	}
 	if c.closed {
+		c.decOpeningLocked(k)
 		c.mu.Unlock()
 		return &rootLease{root: root}, nil
 	}
@@ -96,6 +158,9 @@ func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error)
 		existing.refs++
 		c.mu.Unlock()
 		_ = root.Close()
+		c.mu.Lock()
+		c.decOpeningLocked(k)
+		c.mu.Unlock()
 		return &rootLease{cache: c, entry: existing}, nil
 	}
 	if c.entries == nil {
@@ -103,6 +168,61 @@ func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error)
 	}
 	entry := &cachedRoot{key: k, root: root, refs: 1}
 	c.entries[k] = entry
+	c.decOpeningLocked(k)
+	c.mu.Unlock()
+	return &rootLease{cache: c, entry: entry}, nil
+}
+
+func (c *staticRootCache) acquireForScan(h *Host, cfg state.Config) (*rootLease, error) {
+	k := rootKey(cfg)
+
+	c.mu.Lock()
+	if c.removing[k] > 0 {
+		c.mu.Unlock()
+		return nil, fs.ErrNotExist
+	}
+	if !c.closed {
+		if entry, ok := c.entries[k]; ok {
+			entry.refs++
+			c.mu.Unlock()
+			return &rootLease{cache: c, entry: entry}, nil
+		}
+	}
+	if c.opening == nil {
+		c.opening = make(map[rootCacheKey]int)
+	}
+	c.opening[k]++
+	c.mu.Unlock()
+
+	root, err := h.siteRoot(cfg)
+	if err != nil {
+		c.mu.Lock()
+		c.decOpeningLocked(k)
+		c.mu.Unlock()
+		return nil, err
+	}
+
+	c.mu.Lock()
+	if c.removing[k] > 0 {
+		c.mu.Unlock()
+		_ = root.Close()
+		c.mu.Lock()
+		c.decOpeningLocked(k)
+		c.mu.Unlock()
+		return nil, fs.ErrNotExist
+	}
+	entry := &cachedRoot{
+		key:     k,
+		root:    root,
+		refs:    1,
+		evicted: true,
+		done:    make(chan struct{}),
+	}
+	if c.draining == nil {
+		c.draining = make(map[rootCacheKey][]*cachedRoot)
+	}
+	c.draining[k] = append(c.draining[k], entry)
+	c.decOpeningLocked(k)
 	c.mu.Unlock()
 	return &rootLease{cache: c, entry: entry}, nil
 }
@@ -117,24 +237,15 @@ func (c *staticRootCache) release(entry *cachedRoot) {
 		entry.closed = true
 		toClose = entry.root
 		done = entry.done
-		if list := c.draining[entry.key]; len(list) > 0 {
-			for i, item := range list {
-				if item == entry {
-					list = append(list[:i], list[i+1:]...)
-					break
-				}
-			}
-			if len(list) == 0 {
-				delete(c.draining, entry.key)
-			} else {
-				c.draining[entry.key] = list
-			}
-		}
 	}
 	c.mu.Unlock()
 
 	if toClose != nil {
 		_ = toClose.Close()
+		c.mu.Lock()
+		c.removeDrainingLocked(entry)
+		c.signalLocked()
+		c.mu.Unlock()
 	}
 	if done != nil {
 		close(done)
@@ -177,6 +288,57 @@ func (c *staticRootCache) evict(k rootCacheKey, wait bool) {
 	}
 	for _, ch := range waits {
 		<-ch
+	}
+}
+
+func (c *staticRootCache) beginRemove(k rootCacheKey) func() {
+	var toClose *os.Root
+
+	c.mu.Lock()
+	if c.removing == nil {
+		c.removing = make(map[rootCacheKey]int)
+	}
+	c.removing[k]++
+	if entry, ok := c.entries[k]; ok {
+		delete(c.entries, k)
+		entry.evicted = true
+		if entry.refs == 0 && !entry.closed {
+			entry.closed = true
+			toClose = entry.root
+		} else if entry.refs > 0 {
+			if entry.done == nil {
+				entry.done = make(chan struct{})
+			}
+			if c.draining == nil {
+				c.draining = make(map[rootCacheKey][]*cachedRoot)
+			}
+			c.draining[k] = append(c.draining[k], entry)
+		}
+	}
+	c.mu.Unlock()
+
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+
+	c.mu.Lock()
+	c.ensureCondLocked()
+	for c.opening[k] > 0 || len(c.draining[k]) > 0 {
+		c.cond.Wait()
+	}
+	c.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if n := c.removing[k]; n > 1 {
+				c.removing[k] = n - 1
+			} else {
+				delete(c.removing, k)
+			}
+			c.mu.Unlock()
+		})
 	}
 }
 
@@ -342,12 +504,12 @@ func (h *Host) buildRetainedAssetIndex(a state.Application) (*retainedAssetIndex
 			continue
 		}
 		seen[d.Config.Path] = true
-		old, err := h.siteRoot(d.Config)
+		lease, err := h.rootCache.acquireForScan(h, d.Config)
 		if err != nil {
 			continue
 		}
-		indexReleaseVersionedAssets(old, d.Config.Path, assets)
-		_ = old.Close()
+		indexReleaseVersionedAssets(lease.Root(), d.Config.Path, assets)
+		lease.Release()
 	}
 	return &retainedAssetIndex{
 		activePath: a.Active.Path,

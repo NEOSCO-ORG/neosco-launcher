@@ -698,3 +698,106 @@ func TestHostReadyRemainsUncached(t *testing.T) {
 		t.Fatal("expected Healthy to return false after index.html removed")
 	}
 }
+
+func TestStaticCacheClosedOnStoreClose(t *testing.T) {
+	root := t.TempDir()
+	db, err := state.Open(filepath.Join(root, "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	host, err := New(db, "example.test")
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	siteDir := filepath.Join(root, "site")
+	if err := os.MkdirAll(siteDir, 0700); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(siteDir, "index.html"), []byte("hello"), 0600); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := host.Configure("owner", "lab", "site", state.Config{Kind: "static", Path: siteDir, SPA: true}, true); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := host.Change("owner", "lab", "site", "start"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	host.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.test/lab/site/", nil))
+	if w.Code != http.StatusOK {
+		_ = db.Close()
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+
+	// Simulate existing tests that call db.Close() without calling host.ClosePorts().
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	host.rootCache.mu.Lock()
+	openEntries := len(host.rootCache.entries)
+	drainingEntries := len(host.rootCache.draining)
+	host.rootCache.mu.Unlock()
+	if openEntries != 0 || drainingEntries != 0 {
+		t.Fatalf("expected all cached *os.Root handles closed on db.Close(), got entries=%d draining=%d", openEntries, drainingEntries)
+	}
+}
+
+func TestRemoveArtifactBlocksConcurrentAcquireAndScan(t *testing.T) {
+	host, _, _, relNames := setupReleaseFixture(t, []map[string]string{
+		{"index.html": "site 1"},
+		{"index.html": "site 2"},
+	})
+	rel1Cfg := state.Config{
+		Kind:    "static",
+		Path:    relNames[0],
+		Release: &state.Release{Version: "1.0.1"},
+	}
+
+	// Acquire a scan lease and verify beginRemove waits until it is released.
+	scanLease, err := host.rootCache.acquireForScan(host, rel1Cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan func(), 1)
+	go func() {
+		removed <- host.rootCache.beginRemove(rootKey(rel1Cfg))
+	}()
+
+	select {
+	case <-removed:
+		t.Fatal("beginRemove returned while scan lease was still held")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// While removal is pending, concurrent acquire and acquireForScan must be rejected.
+	if _, err := host.acquireSiteRoot(rel1Cfg); !os.IsNotExist(err) {
+		t.Fatalf("expected ErrNotExist from acquireSiteRoot during removal, got %v", err)
+	}
+	if _, err := host.rootCache.acquireForScan(host, rel1Cfg); !os.IsNotExist(err) {
+		t.Fatalf("expected ErrNotExist from acquireForScan during removal, got %v", err)
+	}
+
+	scanLease.Release()
+	var endRemove func()
+	select {
+	case endRemove = <-removed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("beginRemove did not return after scan lease released")
+	}
+
+	// While removal is active (before endRemove), acquire must remain blocked.
+	if _, err := host.acquireSiteRoot(rel1Cfg); !os.IsNotExist(err) {
+		t.Fatalf("expected ErrNotExist while removal active, got %v", err)
+	}
+	endRemove()
+}

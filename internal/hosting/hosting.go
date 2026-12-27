@@ -70,6 +70,10 @@ func New(db *state.Store, addr string) (*Host, error) {
 			h.stateDir = resolved
 		}
 	}
+	db.OnClose(func() {
+		h.rootCache.closeAll()
+		h.versionedAssets.clear()
+	})
 	policy, err := traffic.New(db)
 	if err != nil {
 		return nil, err

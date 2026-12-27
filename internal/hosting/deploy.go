@@ -408,7 +408,8 @@ func (h *Host) removeArtifact(c state.Config, protect map[string]bool) {
 	if c.Release == nil || name == "" || protect[name] || !filepath.IsLocal(name) || filepath.Base(name) != name || !strings.HasPrefix(name, "release-") {
 		return
 	}
-	h.rootCache.evict(rootCacheKey{release: true, path: name}, true)
+	done := h.rootCache.beginRemove(rootCacheKey{release: true, path: name})
+	defer done()
 	if err := os.RemoveAll(filepath.Join(h.db.DataDir(), "packages", name)); err != nil {
 		h.db.RecordOutcome("launcher", "deployment.cleanup-failed", name, state.OutcomeFailure)
 	}

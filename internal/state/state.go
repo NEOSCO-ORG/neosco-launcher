@@ -32,6 +32,9 @@ type Store struct {
 	pruneMu   sync.Mutex
 	onArchive func()
 	lock      *flock.Flock
+	closeMu   sync.Mutex
+	closed    bool
+	onClose   []func()
 }
 
 func Open(dir, seedPort string) (*Store, error) {
@@ -124,7 +127,29 @@ func readOnlyDSN(path string) (string, error) {
 	}).String(), nil
 }
 
+func (s *Store) OnClose(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		fn()
+		return
+	}
+	s.onClose = append(s.onClose, fn)
+	s.closeMu.Unlock()
+}
+
 func (s *Store) Close() error {
+	s.closeMu.Lock()
+	s.closed = true
+	callbacks := s.onClose
+	s.onClose = nil
+	s.closeMu.Unlock()
+	for _, fn := range callbacks {
+		fn()
+	}
 	var readErr, writeErr error
 	if s.readDB != nil {
 		readErr = s.readDB.Close()
