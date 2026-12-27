@@ -206,9 +206,9 @@ export function LiveTraffic() {
                 .map(
                   (m) =>
                     m.id +
-                    (m.target ? " (" + m.target + ")" : "") +
                     " +" +
-                    m.score,
+                    m.score +
+                    (m.target ? " (" + m.target + ")" : ""),
                 )
                 .join(", ")}
             </span>
