@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { api, queries, type Session } from "./api";
-import { Feedback, QueryState } from "./shared";
+import { Feedback, QueryState, StatusRegion } from "./shared";
 
 type Scope = { environment: string; app: string };
 type Props = { session: Session; scope: Scope };
@@ -102,6 +102,8 @@ function Editor({
   update: (view: View) => void;
   reload: () => Promise<View | undefined>;
 }) {
+  const hintId = useId();
+  const sizeErrorId = useId();
   const [draft, change] = useState(current.saved);
   const edit = useMutation({
     mutationFn: (action: "preview" | "save") =>
@@ -122,6 +124,7 @@ function Editor({
   });
   const view = edit.variables === "preview" && edit.data ? edit.data : current;
   const bytes = new TextEncoder().encode(draft.template).length;
+  const oversized = bytes > 8192;
   const dirty =
     draft.template !== current.saved.template ||
     draft.intercept !== current.saved.intercept;
@@ -133,7 +136,8 @@ function Editor({
             HTML template
             <textarea
               rows={7}
-              aria-invalid={bytes > 8192}
+              aria-invalid={oversized}
+              aria-describedby={`${hintId} ${sizeErrorId}`}
               placeholder="Leave blank to inherit"
               disabled={edit.isPending}
               value={draft.template}
@@ -143,16 +147,20 @@ function Editor({
               }}
             />
           </label>
-          <p className="hint">
+          <p id={hintId} className="hint">
             Use {"{{status}}, {{title}} and {{message}}"} with h1, h2, p,
             strong, em and br. Tags cannot have attributes. {bytes} / 8192 UTF-8
             bytes.
           </p>
-          {bytes > 8192 && (
-            <p role="alert">
-              Shorten the template by at least {bytes - 8192} bytes.
-            </p>
-          )}
+          <p
+            id={sizeErrorId}
+            role="alert"
+            className={oversized ? undefined : "sr-only"}
+          >
+            {oversized
+              ? `Shorten the template by at least ${bytes - 8192} bytes.`
+              : null}
+          </p>
           {status === 503 && (
             <p>
               During maintenance, {"{{title}}"} reads “Maintenance in progress”.
@@ -223,9 +231,11 @@ function Editor({
         )}
       </div>
       <Feedback error={edit.error} />
-      {edit.isSuccess && edit.variables === "save" && (
-        <p role="status">Error page saved</p>
-      )}
+      <StatusRegion as="p">
+        {edit.isSuccess && edit.variables === "save"
+          ? "Error page saved"
+          : null}
+      </StatusRegion>
       <h3>Built-in template</h3>
       <pre className="output">{current.builtin}</pre>
       <h3>Saved template</h3>

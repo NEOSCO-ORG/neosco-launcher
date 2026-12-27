@@ -2,12 +2,16 @@ package state
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func openAlertTestStore(t *testing.T) *Store {
+func openAlertTestStore(t testing.TB) *Store {
 	t.Helper()
 	s, err := Open(filepath.Join(t.TempDir(), "data"), "")
 	if err != nil {
@@ -146,5 +150,429 @@ func TestNextDeliveriesExclusionAndFIFO(t *testing.T) {
 	}
 	if _, err = s.NextDelivery(t2); err != sql.ErrNoRows {
 		t.Fatalf("expected sql.ErrNoRows when queue drained, got %v", err)
+	}
+}
+
+func TestNextDeliveriesMissingSecret(t *testing.T) {
+	s := openAlertTestStore(t)
+	if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: "alpha", Kind: "slack"}, []byte(`{"url":"https://alpha.example.test/hook"}`)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	if err := s.Report(Incident{Reason: "Low disk space", Critical: true}, true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM secrets WHERE scope='alert' AND owner='launcher' AND field='alpha'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NextDeliveries(now, nil, 8); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows from NextDeliveries when secret missing, got %v", err)
+	}
+	if _, err := s.NextDelivery(now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows from NextDelivery when secret missing, got %v", err)
+	}
+}
+
+func explainPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN failed for %q: %v", query, err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestNextDeliveriesQueryPlan(t *testing.T) {
+	s := openAlertTestStore(t)
+	now := time.Now().Unix()
+
+	for _, tc := range []struct {
+		name  string
+		db    *sql.DB
+		query string
+		args  []any
+		want  string
+	}{
+		{
+			name:  "NextDeliveries without exclude",
+			db:    s.readDB,
+			query: nextDeliveriesQuery(nil),
+			args:  []any{now, 8},
+			want:  "deliveries_target_id",
+		},
+		{
+			name:  "NextDeliveries with exclude",
+			db:    s.readDB,
+			query: nextDeliveriesQuery([]string{"alpha"}),
+			args:  []any{now, "alpha", 8},
+			want:  "deliveries_target_id",
+		},
+		{
+			name:  "Delete deliveries by target",
+			db:    s.db,
+			query: "DELETE FROM deliveries WHERE target=?",
+			args:  []any{"alpha"},
+			want:  "deliveries_target_id",
+		},
+		{
+			name:  "Delete reminder deliveries by incident",
+			db:    s.db,
+			query: "DELETE FROM deliveries WHERE incident=? AND event='reminder'",
+			args:  []any{1},
+			want:  "deliveries_incident_event",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := explainPlan(t, tc.db, tc.query, tc.args...)
+			if !strings.Contains(plan, tc.want) {
+				t.Fatalf("expected query plan to use %s, got:\n%s", tc.want, plan)
+			}
+			for _, forbidden := range []string{"SCAN deliveries", "SCAN d ", "SCAN p "} {
+				if strings.Contains(plan, forbidden) {
+					t.Fatalf("unexpected full table scan (%q) in query plan:\n%s", forbidden, plan)
+				}
+			}
+		})
+	}
+}
+
+func TestNextDeliveriesConcurrentWithWriteTx(t *testing.T) {
+	s := openAlertTestStore(t)
+	secret := `{"url":"https://alpha.example.test/hook"}`
+	if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: "alpha", Kind: "slack"}, []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	if err := s.Report(Incident{Reason: "Low disk space", Critical: true}, true, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the single write connection in an active write transaction.
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO audit(actor,action,target) VALUES('owner','test','lock')"); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		list []Delivery
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		list, err := s.NextDeliveries(now, nil, 8)
+		ch <- result{list: list, err: err}
+	}()
+
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			t.Fatalf("NextDeliveries failed while write tx held: %v", res.err)
+		}
+		if len(res.list) != 1 || res.list[0].Name != "alpha" || string(res.list[0].Secret) != secret {
+			t.Fatalf("unexpected deliveries while write tx held: %+v", res.list)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("NextDeliveries blocked on active write transaction on s.db")
+	}
+}
+
+func BenchmarkNextDeliveries(b *testing.B) {
+	s := openAlertTestStore(b)
+	targets := []string{"alpha", "beta"}
+	for _, name := range targets {
+		if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: name, Kind: "slack"}, []byte(`{"url":"https://`+name+`.example.test/hook"}`)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	now := time.Now().Truncate(time.Second)
+	backedOff := now.Add(time.Minute).Unix()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	stmt, err := tx.Prepare("INSERT INTO deliveries(target,event,due) VALUES(?,?,?)")
+	if err != nil {
+		tx.Rollback()
+		b.Fatal(err)
+	}
+	for i := 0; i < 10000; i++ {
+		target := targets[i%len(targets)]
+		due := int64(0)
+		if i < len(targets) {
+			due = backedOff
+		}
+		if _, err := stmt.Exec(target, "opened", due); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			b.Fatal(err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		b.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		list, err := s.NextDeliveries(now, nil, 8)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(list) != 0 {
+			b.Fatalf("expected 0 due deliveries while both targets are backed off, got %d", len(list))
+		}
+	}
+}
+
+func TestReportAndRemindNoOpBypassWriteLock(t *testing.T) {
+	s := openAlertTestStore(t)
+	now := time.Now().Truncate(time.Second)
+
+	runUnderWriteLock := func(t *testing.T, fn func() error) {
+		t.Helper()
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES('owner','tx.hold','alerts')"); err != nil {
+			t.Fatal(err)
+		}
+		beforeWaits := s.db.Stats().WaitCount
+		done := make(chan error, 1)
+		go func() {
+			done <- fn()
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no-op call blocked behind active s.db write transaction")
+		}
+		if got := s.db.Stats().WaitCount - beforeWaits; got != 0 {
+			t.Fatalf("expected 0 write-pool waits for no-op call, got %d", got)
+		}
+	}
+
+	// Healthy Report and Remind with no open incidents bypass s.db.
+	runUnderWriteLock(t, func() error {
+		if err := s.Report(Incident{Environment: "prod", App: "api", Reason: "Application health check failed", Critical: true}, false, now); err != nil {
+			return fmt.Errorf("healthy Report: %w", err)
+		}
+		if err := s.Remind(now); err != nil {
+			return fmt.Errorf("empty Remind: %w", err)
+		}
+		return nil
+	})
+
+	// Open an incident so we can test already-open Report and not-yet-due Remind.
+	inc := Incident{Environment: "prod", App: "api", Reason: "Application health check failed", Critical: true}
+	if err := s.Report(inc, true, now); err != nil {
+		t.Fatal(err)
+	}
+
+	runUnderWriteLock(t, func() error {
+		if err := s.Report(inc, true, now.Add(time.Minute)); err != nil {
+			return fmt.Errorf("already-open Report: %w", err)
+		}
+		if err := s.Remind(now.Add(30 * time.Minute)); err != nil {
+			return fmt.Errorf("not-yet-due Remind: %w", err)
+		}
+		return nil
+	})
+
+	// Resolve that incident, then open two past-due incidents: one acknowledged and one silenced.
+	if err := s.Report(inc, false, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	past := now.Add(-2 * time.Hour)
+	ackInc := Incident{Environment: "prod", App: "worker", Reason: "Low disk space", Critical: true}
+	muteInc := Incident{Environment: "prod", App: "web", Reason: "WAF detection burst"}
+	if err := s.Report(ackInc, true, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Report(muteInc, true, past); err != nil {
+		t.Fatal(err)
+	}
+	owner := Identity{Username: "owner", Global: true}
+	list, err := s.Incidents(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range list {
+		if item.Resolved != 0 {
+			continue
+		}
+		switch item.App {
+		case "worker":
+			if err := s.ActOnIncident(owner, item.Environment, item.ID, "acknowledge"); err != nil {
+				t.Fatal(err)
+			}
+		case "web":
+			if err := s.ActOnIncident(owner, item.Environment, item.ID, "silence"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Remind must still bypass s.db when past-due open incidents are acknowledged or muted.
+	runUnderWriteLock(t, func() error {
+		if err := s.Remind(now); err != nil {
+			return fmt.Errorf("acknowledged/muted Remind: %w", err)
+		}
+		return nil
+	})
+}
+
+func TestReportAndRemindTransitionSemantics(t *testing.T) {
+	s := openAlertTestStore(t)
+	if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: "ops", Kind: "slack"}, []byte(`{"url":"https://ops.example.test/hook"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().Truncate(time.Second)
+	inc := Incident{Environment: "prod", App: "api", Reason: "Low disk space", Critical: true}
+	owner := Identity{Username: "owner", Global: true}
+
+	drainEvents := func(t *testing.T, at time.Time) []string {
+		t.Helper()
+		var events []string
+		for {
+			d, err := s.NextDelivery(at)
+			if err == sql.ErrNoRows {
+				return events
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			events = append(events, d.Event)
+			if err := s.FinishDelivery(d, true, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Open incident -> exactly one open incident and one opened delivery.
+	if err := s.Report(inc, true, now); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate failure -> no-op.
+	if err := s.Report(inc, true, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Incidents(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Resolved != 0 || list[0].Opened != now.Unix() {
+		t.Fatalf("unexpected incidents after open+dedup: %+v", list)
+	}
+	if got := drainEvents(t, now); len(got) != 1 || got[0] != "opened" {
+		t.Fatalf("expected [opened], got %v", got)
+	}
+
+	// Remind before 1 hour -> no-op.
+	if err := s.Remind(now.Add(59 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := drainEvents(t, now.Add(59*time.Minute)); len(got) != 0 {
+		t.Fatalf("expected no reminder before due time, got %v", got)
+	}
+
+	// Remind at 1 hour -> enqueues reminder and advances reminder deadline by 1 hour.
+	t1 := now.Add(time.Hour)
+	if err := s.Remind(t1); err != nil {
+		t.Fatal(err)
+	}
+	// Immediate second Remind -> no-op because reminder was advanced.
+	if err := s.Remind(t1.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// Leave the reminder delivery queued so we can verify resolution deletes pending reminders.
+	var reminderCount int
+	if err := s.readDB.QueryRow("SELECT COUNT(*) FROM deliveries WHERE event='reminder'").Scan(&reminderCount); err != nil {
+		t.Fatal(err)
+	}
+	if reminderCount != 1 {
+		t.Fatalf("expected 1 queued reminder delivery, got %d", reminderCount)
+	}
+
+	// Resolve incident -> sets resolved, clears pending reminder, enqueues recovered.
+	t2 := t1.Add(2 * time.Minute)
+	if err := s.Report(inc, false, t2); err != nil {
+		t.Fatal(err)
+	}
+	// Repeated healthy report -> no-op.
+	if err := s.Report(inc, false, t2.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.Incidents(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Resolved != t2.Unix() {
+		t.Fatalf("expected resolved incident at %d, got %+v", t2.Unix(), list)
+	}
+	if got := drainEvents(t, t2); len(got) != 1 || got[0] != "recovered" {
+		t.Fatalf("expected [recovered] with pending reminder removed, got %v", got)
+	}
+
+	// Concurrent callers racing to open and resolve the same incident must deduplicate cleanly.
+	raceInc := Incident{Environment: "prod", App: "race", Reason: "Temporary traffic ban", Critical: true}
+	const workers = 8
+	runConcurrent := func(failed bool, at time.Time) {
+		var wg sync.WaitGroup
+		errs := make(chan error, workers)
+		start := make(chan struct{})
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if err := s.Report(raceInc, failed, at); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("concurrent Report(failed=%v) failed: %v", failed, err)
+		}
+	}
+
+	t3 := t2.Add(time.Minute)
+	runConcurrent(true, t3)
+	if got := drainEvents(t, t3); len(got) != 1 || got[0] != "opened" {
+		t.Fatalf("expected single [opened] from concurrent open race, got %v", got)
+	}
+	t4 := t3.Add(time.Minute)
+	runConcurrent(false, t4)
+	if got := drainEvents(t, t4); len(got) != 1 || got[0] != "recovered" {
+		t.Fatalf("expected single [recovered] from concurrent resolve race, got %v", got)
 	}
 }

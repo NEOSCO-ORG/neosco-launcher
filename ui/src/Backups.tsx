@@ -1,8 +1,7 @@
-import { useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { ConfirmDialog, Feedback, QueryState, RowActionButton } from "./shared";
 
 type Snapshot = {
   scheduled: boolean;
@@ -57,7 +56,7 @@ function Action({
   entry?: Snapshot;
   network: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const [encrypt, set] = useState(false);
   const restore = !!entry;
   const title = restore ? "Restore database" : "Create backup";
@@ -75,44 +74,53 @@ function Action({
         session.csrf,
       ),
     onSuccess: async () => {
-      dialog.current?.close();
+      setOpen(false);
       await queries.invalidateQueries({ queryKey: ["backups", path] });
     },
   });
+  const snapshotContext = entry
+    ? entry.digest
+      ? `${new Date(entry.created).toLocaleString()} (${entry.digest.slice(0, 12)})`
+      : new Date(entry.created).toLocaleString()
+    : "";
   return (
     <>
-      <button
-        disabled={save.isPending}
-        onClick={() => {
-          save.reset();
-          set(false);
-          dialog.current?.showModal();
-        }}
-      >
-        {title}
-      </button>
+      {entry ? (
+        <RowActionButton
+          context={snapshotContext}
+          disabled={save.isPending}
+          onClick={() => {
+            save.reset();
+            set(false);
+            setOpen(true);
+          }}
+        >
+          {title}
+        </RowActionButton>
+      ) : (
+        <button
+          disabled={save.isPending}
+          onClick={() => {
+            save.reset();
+            set(false);
+            setOpen(true);
+          }}
+        >
+          {title}
+        </button>
+      )}
       {save.isSuccess && (
         <span role="status">
           {restore ? "Database restored" : "Backup created"}
         </span>
       )}
       <ConfirmDialog
-        dialogRef={dialog}
+        open={open}
         ariaLabel={title}
         title={title}
-        pending={save.isPending}
-        error={save.error}
-        submitLabel={restore ? "Confirm replacement" : "Save backup"}
-        pendingLabel="Working…"
-        onInput={(form) => matchingPassphrases(form)}
-        onSubmit={(form) => {
-          if (!matchingPassphrases(form)) return void form.reportValidity();
-          save.mutate(new FormData(form));
-        }}
-      >
-        {entry ? (
-          <>
-            <p>
+        message={
+          entry ? (
+            <>
               {network
                 ? "Restore to the original empty database"
                 : "Replace all data"}{" "}
@@ -121,7 +129,26 @@ function Action({
               and take a current backup first.{" "}
               {network &&
                 "Network imports may leave partial data if an import fails."}
-            </p>
+            </>
+          ) : undefined
+        }
+        isPending={save.isPending}
+        error={save.error}
+        confirmLabel={restore ? "Confirm replacement" : "Save backup"}
+        pendingLabel="Working…"
+        danger={restore}
+        onClose={() => {
+          setOpen(false);
+          set(false);
+        }}
+        onInput={(form) => matchingPassphrases(form)}
+        onSubmit={(form) => {
+          if (!matchingPassphrases(form)) return void form.reportValidity();
+          save.mutate(new FormData(form));
+        }}
+      >
+        {entry ? (
+          <>
             <label>
               Type {target} to confirm
               <input
@@ -236,6 +263,7 @@ type Plan = {
   encrypted: boolean;
 };
 function Schedule({ session, path }: Pick<Props, "session" | "path">) {
+  const summaryRef = useRef<HTMLElement>(null);
   const schedule = useQuery({
     queryKey: ["schedule", path, session.username],
     queryFn: () => api<Plan>(path + "/schedule"),
@@ -243,7 +271,7 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
   });
   return (
     <details>
-      <summary>Backup schedule</summary>
+      <summary ref={summaryRef}>Backup schedule</summary>
       <QueryState
         isPending={schedule.isPending}
         isFetching={schedule.isFetching}
@@ -268,6 +296,7 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
               session={session}
               path={path}
               plan={data}
+              fallbackFocusRef={summaryRef}
               key={JSON.stringify([
                 path,
                 data.hours,
@@ -285,7 +314,11 @@ function ScheduleForm({
   session,
   path,
   plan,
-}: Pick<Props, "session" | "path"> & { plan: Plan }) {
+  fallbackFocusRef,
+}: Pick<Props, "session" | "path"> & {
+  plan: Plan;
+  fallbackFocusRef: RefObject<HTMLElement | null>;
+}) {
   const [encrypt, set] = useState(plan.encrypted);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const password = useRef<HTMLInputElement>(null);
@@ -400,9 +433,10 @@ function ScheduleForm({
           </button>
         )}
       </form>
-      <ConfirmActionDialog
+      <ConfirmDialog
         open={confirmDisable}
         title="Disable backup schedule?"
+        fallbackFocusRef={fallbackFocusRef}
         impact={
           <p>
             Automatic backups (currently every {plan.hours} hours) will stop
@@ -412,7 +446,7 @@ function ScheduleForm({
         confirmLabel="Disable schedule"
         isPending={change.isPending}
         error={change.error}
-        onCancel={() => {
+        onClose={() => {
           change.reset();
           setConfirmDisable(false);
         }}

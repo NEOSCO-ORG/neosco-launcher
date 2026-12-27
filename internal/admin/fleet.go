@@ -42,7 +42,36 @@ type fleetUpdateSummary struct {
 	Complete bool                      `json:"complete"`
 }
 
+const maxFleetFanout = 8
+
 var errNoFleetTargets = errors.New("select at least one linked launcher")
+
+func runFleetWorkers(n int, fn func(i int)) {
+	if n <= 0 {
+		return
+	}
+	if n == 1 {
+		fn(0)
+		return
+	}
+	workers := min(maxFleetFanout, n)
+	jobs := make(chan int, n)
+	for i := range n {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				fn(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
 
 type relayError struct {
 	status  int
@@ -423,35 +452,25 @@ func (s *Server) fleetRevokeLink(w http.ResponseWriter, r *http.Request, v sessi
 }
 
 func (s *Server) fleetOverview(w http.ResponseWriter, r *http.Request, v session) {
-	spokes, err := s.db.FleetSpokes()
+	spokes, err := s.db.FleetSpokesWithCredentials(nil)
 	if err != nil {
 		fail(w, 500, "state", "Cannot read linked launcher settings.")
 		return
 	}
-	type target struct {
-		sp         state.FleetSpoke
-		credential string
-	}
-	targets := make([]target, 0, len(spokes))
-	for _, sp := range spokes {
-		_, credential, err := s.db.FleetSpoke(sp.Key)
-		if err != nil {
+	targets := make([]state.FleetSpokeCredential, 0, len(spokes))
+	for _, item := range spokes {
+		if !item.ValidCredential {
 			continue
 		}
-		targets = append(targets, target{sp: sp, credential: credential})
+		targets = append(targets, item)
 	}
 	results := make([]fleet.SpokeStatus, len(targets))
-	var wg sync.WaitGroup
-	for i, t := range targets {
-		wg.Add(1)
-		go func(i int, t target) {
-			defer wg.Done()
-			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-			defer cancel()
-			results[i] = s.fleetSpokeStatus(ctx, v.user, t.sp, t.credential)
-		}(i, t)
-	}
-	wg.Wait()
+	runFleetWorkers(len(targets), func(i int) {
+		t := targets[i]
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		results[i] = s.fleetSpokeStatus(ctx, v.user, t.Spoke, t.Credential)
+	})
 	respond(w, 200, results)
 }
 
@@ -660,42 +679,48 @@ type fleetTarget struct {
 }
 
 func (s *Server) fleetTargets(keys []string) ([]fleetTarget, error) {
-	spokes, err := s.db.FleetSpokes()
-	if err != nil {
-		return nil, err
-	}
 	if len(keys) == 0 {
+		spokes, err := s.db.FleetSpokesWithCredentials(nil)
+		if err != nil {
+			return nil, err
+		}
 		if len(spokes) == 0 {
 			return nil, errNoFleetTargets
 		}
 		targets := make([]fleetTarget, 0, len(spokes))
-		for _, sp := range spokes {
-			_, credential, err := s.db.FleetSpoke(sp.Key)
-			if err != nil {
-				return nil, err
+		for _, item := range spokes {
+			if !item.ValidCredential {
+				return nil, state.ErrMissing
 			}
-			targets = append(targets, fleetTarget{sp: sp, credential: credential})
+			targets = append(targets, fleetTarget{sp: item.Spoke, credential: item.Credential})
 		}
 		return targets, nil
 	}
 	if len(keys) > 100 {
 		return nil, state.ErrInvalid
 	}
-	seen := map[string]bool{}
-	targets := make([]fleetTarget, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		if seen[key] || !envPattern.MatchString(key) {
 			return nil, state.ErrInvalid
 		}
 		seen[key] = true
-		sp, credential, err := s.db.FleetSpoke(key)
-		if err != nil {
-			return nil, err
-		}
-		targets = append(targets, fleetTarget{sp: sp, credential: credential})
 	}
-	if len(targets) == 0 {
-		return nil, errNoFleetTargets
+	spokes, err := s.db.FleetSpokesWithCredentials(keys)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]state.FleetSpokeCredential, len(spokes))
+	for _, item := range spokes {
+		byKey[item.Spoke.Key] = item
+	}
+	targets := make([]fleetTarget, 0, len(keys))
+	for _, key := range keys {
+		item, ok := byKey[key]
+		if !ok || !item.ValidCredential {
+			return nil, state.ErrMissing
+		}
+		targets = append(targets, fleetTarget{sp: item.Spoke, credential: item.Credential})
 	}
 	return targets, nil
 }
@@ -720,28 +745,23 @@ func (s *Server) fleetUpdateCheck(w http.ResponseWriter, r *http.Request, v sess
 		return
 	}
 	results := make([]fleetUpdateCheck, len(targets))
-	var wg sync.WaitGroup
-	for i, t := range targets {
-		wg.Add(1)
-		go func(i int, t fleetTarget) {
-			defer wg.Done()
-			row := fleetUpdateCheck{Key: t.sp.Key, Name: t.sp.Name}
-			client, err := s.fleetClient(t.sp, t.credential, v.user)
-			if err != nil {
-				row.Result.Error = fleetCallMessage(err)
-				results[i] = row
-				return
-			}
-			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-			defer cancel()
-			err = relayCall(ctx, client, "POST", "updates/check", struct{}{}, &row.Result)
-			if err != nil {
-				row.Result.Error = fleetCallMessage(err)
-			}
+	runFleetWorkers(len(targets), func(i int) {
+		t := targets[i]
+		row := fleetUpdateCheck{Key: t.sp.Key, Name: t.sp.Name}
+		client, err := s.fleetClient(t.sp, t.credential, v.user)
+		if err != nil {
+			row.Result.Error = fleetCallMessage(err)
 			results[i] = row
-		}(i, t)
-	}
-	wg.Wait()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		err = relayCall(ctx, client, "POST", "updates/check", struct{}{}, &row.Result)
+		if err != nil {
+			row.Result.Error = fleetCallMessage(err)
+		}
+		results[i] = row
+	})
 	respond(w, 200, results)
 }
 
@@ -905,34 +925,28 @@ func (s *Server) fleetUpdateApply(w http.ResponseWriter, r *http.Request, v sess
 }
 
 func (s *Server) fleetChecks(ctx context.Context, actor string) []diagnostic {
-	spokes, err := s.db.FleetSpokes()
+	spokes, err := s.db.FleetSpokesWithCredentials(nil)
 	if err != nil {
 		return []diagnostic{inventoryFailure("Linked launchers")}
 	}
 	checks := make([]diagnostic, len(spokes))
-	var wg sync.WaitGroup
-	for i, sp := range spokes {
-		wg.Add(1)
-		go func(idx int, sp state.FleetSpoke) {
-			defer wg.Done()
-			name := "Linked launcher · " + sp.Name
-			_, credential, err := s.db.FleetSpoke(sp.Key)
-			if err != nil {
-				checks[idx] = check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist.")
-				return
-			}
-			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			status := s.fleetSpokeStatus(callCtx, actor, sp, credential)
-			cancel()
-			if status.Online && status.Status != nil {
-				ok := status.Status.Health == "ready"
-				detail := fmt.Sprintf("Online · version %s · %d applications · %d environments.", status.Status.Version, status.Status.Applications, status.Status.Environments)
-				checks[idx] = check(name, ok, detail, "Inspect the linked launcher status and health before retrying.")
-			} else {
-				checks[idx] = check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist.")
-			}
-		}(i, sp)
-	}
-	wg.Wait()
+	runFleetWorkers(len(spokes), func(idx int) {
+		item := spokes[idx]
+		name := "Linked launcher · " + item.Spoke.Name
+		if !item.ValidCredential {
+			checks[idx] = check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist.")
+			return
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		status := s.fleetSpokeStatus(callCtx, actor, item.Spoke, item.Credential)
+		cancel()
+		if status.Online && status.Status != nil {
+			ok := status.Status.Health == "ready"
+			detail := fmt.Sprintf("Online · version %s · %d applications · %d environments.", status.Status.Version, status.Status.Applications, status.Status.Environments)
+			checks[idx] = check(name, ok, detail, "Inspect the linked launcher status and health before retrying.")
+		} else {
+			checks[idx] = check(name, false, "", "Check the linked launcher URL, relay listener TLS certificate, credential and IP allowlist.")
+		}
+	})
 	return checks
 }

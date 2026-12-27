@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queries, api, ApiError, type Session } from "./api";
 import { SignIn } from "./SignIn";
-import { ErrorBoundary, Feedback, useDocumentTitle } from "./shared";
+import { ErrorBoundary, Feedback, StateView, useDocumentTitle } from "./shared";
 import { formatDocumentTitle } from "./navigation";
 import "./style.css";
 import { applyTheme } from "./WorkspaceTools";
@@ -29,54 +29,92 @@ window.addEventListener("vite:preloadError", (event) => {
 
 applyTheme();
 function App() {
-  const { data, error } = useQuery({
+  const { data, error, refetch, isFetching } = useQuery({
     queryKey: ["session"],
     queryFn: ({ signal }) => api<Session>("session", undefined, "", signal),
   });
   useDocumentTitle(
-    error
+    error && !data
       ? formatDocumentTitle("Connection error")
       : !data
         ? formatDocumentTitle("Connecting")
         : null,
   );
-  if (error)
+  const addressRecovery = error instanceof ApiError &&
+    error.code === "address" && (
+      <p>
+        On this machine, open Neosco Launcher → Desktop Status and Service →
+        Restore loopback admin access. You can also run{" "}
+        <code>neosco-launcher reset-admin-allowlist</code> locally, then retry.
+      </p>
+    );
+  if (error && !data)
     return (
-      <main className="panel">
+      <StateView
+        as="main"
+        className="panel"
+        title="Connection error"
+        actions={
+          <button
+            type="button"
+            className="primary"
+            onClick={() => location.reload()}
+          >
+            Retry
+          </button>
+        }
+      >
         <Feedback error={error} />
-        {error instanceof ApiError && error.code === "address" && (
-          <p>
-            On this machine, open Neosco Launcher → Desktop Status and Service →
-            Restore loopback admin access. You can also run{" "}
-            <code>neosco-launcher reset-admin-allowlist</code> locally, then
-            retry.
-          </p>
-        )}
-        <button className="primary" onClick={() => location.reload()}>
-          Retry
-        </button>
-      </main>
+        {addressRecovery}
+      </StateView>
     );
   if (!data)
     return (
-      <main role="status" className="panel">
-        Connecting to the local launcher…
-      </main>
+      <StateView
+        as="main"
+        className="panel"
+        title="Connecting to the local launcher"
+        status="Connecting to the local launcher…"
+        busy
+      />
     );
-  return data.username ? (
-    <SessionDrafts key={data.csrf}>
-      <Suspense
-        fallback={
-          <main role="status" className="panel">
-            Loading workspace…
-          </main>
-        }
-      >
-        <Workspace session={data} />
-      </Suspense>
-    </SessionDrafts>
-  ) : (
-    <SignIn session={data} />
+  return (
+    <>
+      {error && (
+        <div className="error query-error" role="alert">
+          <div>
+            <p>{error.message}</p>
+            {addressRecovery}
+          </div>
+          <button
+            type="button"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+          >
+            {isFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      )}
+      {data.username ? (
+        <SessionDrafts key={data.csrf}>
+          <Suspense
+            fallback={
+              <StateView
+                as="main"
+                className="panel"
+                title="Loading workspace"
+                status="Loading workspace…"
+                busy
+              />
+            }
+          >
+            <Workspace session={data} />
+          </Suspense>
+        </SessionDrafts>
+      ) : (
+        <SignIn session={data} />
+      )}
+    </>
   );
 }
 createRoot(document.getElementById("root")!).render(

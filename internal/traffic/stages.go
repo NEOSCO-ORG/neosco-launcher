@@ -168,13 +168,13 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			if p.WAF == "off" || slices.Contains(p.Exclude, v.path) {
 				continue
 			}
-			query, body := "", ""
+			query, rawBody, decodedBody := "", "", ""
 			var bodyErr error
 			if v.req != nil {
 				query = v.req.URL.RawQuery
-				body, bodyErr = bodyPrefix(v.req)
+				rawBody, decodedBody, bodyErr = bodyPrefix(v.req)
 			}
-			wafMatches, wafScore := p.inspect(v.path, query, body)
+			wafMatches, wafScore := p.inspect(v.path, query, rawBody, decodedBody)
 			if bodyErr != nil {
 				wafMatches = append(wafMatches, Match{ID: "unsupported-encoding", Score: p.Threshold})
 				wafScore += p.Threshold
