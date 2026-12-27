@@ -27,19 +27,11 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     NEOSCO_COUNTRY_DATA_URLS: "off",
   };
 
-  await page.addInitScript(() => {
-    const NativeEventSource = window.EventSource;
-    const host = window as unknown as { __trafficStreamCount?: number };
-    host.__trafficStreamCount = 0;
-    class TrackedEventSource extends NativeEventSource {
-      constructor(url: string | URL, init?: EventSourceInit) {
-        super(url, init);
-        if (String(url).includes("traffic/events")) {
-          host.__trafficStreamCount = (host.__trafficStreamCount ?? 0) + 1;
-        }
-      }
+  let trafficStreamRequests = 0;
+  page.on("request", (req) => {
+    if (req.url().includes("/api/v1/traffic/events")) {
+      trafficStreamRequests += 1;
     }
-    window.EventSource = TrackedEventSource;
   });
 
   const engine = spawn(binary, ["serve"], {
@@ -91,7 +83,9 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     await page.getByLabel("Site directory").fill(site);
     await page.getByRole("button", { name: "Create application" }).click();
     await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Start site", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Start site for portal", exact: true })
+      .click();
     const publicLink = page.getByRole("link", { name: "Open site" });
     await expect(publicLink).toBeVisible();
     const appUrl = (await publicLink.getAttribute("href"))!;
@@ -101,7 +95,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
 
     // 1. LiveTraffic: pause, buffer incoming SSE events, Refresh, Resume, keyboard & focus.
     await page.getByRole("button", { name: "SecOps", exact: true }).click();
-    await page.getByRole("button", { name: "Live traffic" }).click();
+    await page.getByRole("link", { name: "Live traffic" }).click();
 
     const liveControl = page.locator(".live-updates");
     const livePause = liveControl.getByRole("button", {
@@ -111,13 +105,9 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     const liveStatus = liveControl.getByRole("status");
 
     await expect(livePause).toHaveAttribute("aria-pressed", "false");
+    await expect(liveRefresh).toBeDisabled();
     await expect(page.locator("article.release")).toHaveCount(1);
-    const streamCountInitial = await page.evaluate(
-      () =>
-        (window as unknown as { __trafficStreamCount: number })
-          .__trafficStreamCount,
-    );
-    expect(streamCountInitial).toBe(1);
+    expect(trafficStreamRequests).toBe(1);
 
     // Activate Pause via keyboard (Space) and verify focus stays on button.
     await livePause.focus();
@@ -150,6 +140,11 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     await expect(page.locator("article.release")).toHaveCount(3);
     await expect(liveStatus).toContainText("Refreshed. 2 buffered events");
 
+    // Pressing Refresh again while paused with zero buffered events must not announce a false refresh.
+    await page.keyboard.press("Enter");
+    await expect(liveRefresh).toBeFocused();
+    await expect(liveStatus).toHaveText("No buffered events to show.");
+
     // Send 1 more request while still paused, then Resume via Pause button.
     expect((await page.request.get(appUrl)).status()).toBe(200);
     await expect(liveControl.locator(".live-status")).toContainText(
@@ -160,16 +155,25 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     await livePause.click();
     await expect(livePause).toHaveAttribute("aria-pressed", "false");
     await expect(livePause).toBeFocused();
+    await expect(liveRefresh).toBeDisabled();
     await expect(page.locator("article.release")).toHaveCount(4);
     await expect(liveStatus).toContainText("Updates resumed. 1 buffered event");
 
-    // Verify EventSource was never recreated across pause/refresh/resume.
-    const streamCountAfter = await page.evaluate(
-      () =>
-        (window as unknown as { __trafficStreamCount: number })
-          .__trafficStreamCount,
+    // Verify fetch SSE stream was never recreated across pause/refresh/resume.
+    expect(trafficStreamRequests).toBe(1);
+
+    // Filtering to blocked hides allowed rows and offers Clear filter.
+    await page.getByRole("button", { name: /^blocked ·/ }).click();
+    await expect(page.locator("article.release")).toHaveCount(0);
+    await expect(
+      page.getByText(/No blocked events in the current window\./),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Clear filter" }).click();
+    await expect(page.getByRole("button", { name: /^All ·/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
-    expect(streamCountAfter).toBe(1);
+    await expect(page.locator("article.release")).toHaveCount(4);
 
     // 2. Analytics: pause stops 5s polling, Refresh triggers one fetch.
     let analyticsRequests = 0;
@@ -182,7 +186,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
       }
     });
 
-    await page.getByRole("button", { name: "Analytics" }).click();
+    await page.getByRole("link", { name: "Analytics" }).click();
     await expect(
       page.getByRole("img", { name: "Admission decisions per minute" }),
     ).toBeVisible();

@@ -74,7 +74,7 @@ function GuidedInput({
           onBlur?.(event);
         }}
       />
-      <small className="field-tip" id={id} role="alert">
+      <small className={invalid ? "field-tip" : "field-tip sr-only"} id={id}>
         {invalid ? title : null}
       </small>
     </>

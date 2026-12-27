@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState } from "./shared";
+import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Check = {
   current: string;
@@ -44,7 +44,6 @@ const statusLabels: Record<Status["state"], string> = {
   failed: "Failed",
 };
 export function Updates({ session }: { session: Session }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<{
     version: string;
     sha256: string;
@@ -82,7 +81,7 @@ export function Updates({ session }: { session: Session }) {
     mutationFn: (body: { version: string; sha256: string; confirm: boolean }) =>
       api("updates/apply", body, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setSelected(null);
       await refetch();
     },
   });
@@ -117,7 +116,6 @@ export function Updates({ session }: { session: Session }) {
       candidate.version !== selected.version ||
       candidate.sha256 !== selected.sha256
     ) {
-      dialog.current?.close();
       setSelected(null);
     }
   }, [selected, apply.isPending, error, data, portable, candidate]);
@@ -231,14 +229,20 @@ export function Updates({ session }: { session: Session }) {
                   {check.isPending ? "Checking…" : "Check for updates"}
                 </button>
               </div>
-              {save.isSuccess && (
-                <small role="status">Update settings saved</small>
-              )}
+              <StatusRegion as="small">
+                {save.isSuccess ? "Update settings saved" : null}
+              </StatusRegion>
             </form>
-            {!data.keyConfigured ? null : !check.isPending && failure ? (
-              <Feedback error={failure} />
-            ) : (
+            <Feedback
+              error={
+                data.keyConfigured && !check.isPending
+                  ? (failure ?? null)
+                  : null
+              }
+            />
+            {data.keyConfigured &&
               !check.isPending &&
+              !failure &&
               data.check && (
                 <div className="release">
                   {data.check.error ? (
@@ -292,15 +296,13 @@ export function Updates({ session }: { session: Session }) {
                       onClick={() => {
                         apply.reset();
                         setSelected(candidate);
-                        dialog.current?.showModal();
                       }}
                     >
                       Apply update
                     </button>
                   )}
                 </div>
-              )
-            )}
+              )}
             {data.status && (
               <div className="release">
                 <strong>
@@ -322,18 +324,34 @@ export function Updates({ session }: { session: Session }) {
               </div>
             )}
             <ConfirmDialog
-              dialogRef={dialog}
+              open={Boolean(selected)}
               ariaLabel="Apply launcher update"
               title={selected ? `Apply ${selected.version}` : "Apply update"}
-              pending={apply.isPending}
+              message={
+                selected ? (
+                  <>
+                    <p>
+                      The signed metadata and artifact will be verified, the
+                      staged launcher will run a self-check, and the running
+                      engine will restart. If the new launcher is not ready
+                      within the watchdog window, the previous binary is
+                      restored automatically. Running applications are left
+                      running for adoption.
+                    </p>
+                    <code>SHA-256 {selected.sha256}</code>
+                    {selected.notes && <p>{selected.notes}</p>}
+                  </>
+                ) : undefined
+              }
+              isPending={apply.isPending}
               error={apply.error}
-              submitLabel="Confirm update"
+              confirmLabel="Confirm update"
               pendingLabel="Preparing…"
-              submitAriaLabel="Confirm update"
+              confirmAriaLabel="Confirm update"
+              danger
               formKey={
                 selected ? `${selected.version}:${selected.sha256}` : undefined
               }
-              empty={!selected}
               onClose={() => {
                 if (!apply.isPending) setSelected(null);
               }}
@@ -347,23 +365,10 @@ export function Updates({ session }: { session: Session }) {
               }}
             >
               {selected && (
-                <>
-                  <p>
-                    The signed metadata and artifact will be verified, the
-                    staged launcher will run a self-check, and the running
-                    engine will restart. If the new launcher is not ready within
-                    the watchdog window, the previous binary is restored
-                    automatically. Running applications are left running for
-                    adoption.
-                  </p>
-                  <code>SHA-256 {selected.sha256}</code>
-                  {selected.notes && <p>{selected.notes}</p>}
-                  <label className="toggle">
-                    <input type="checkbox" name="confirm" required />I
-                    understand that the launcher will restart to install this
-                    update
-                  </label>
-                </>
+                <label className="toggle">
+                  <input type="checkbox" name="confirm" required />I understand
+                  that the launcher will restart to install this update
+                </label>
               )}
             </ConfirmDialog>
           </>

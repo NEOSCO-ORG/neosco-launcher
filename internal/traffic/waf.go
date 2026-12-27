@@ -23,10 +23,12 @@ const (
 	maxSecLangRules     = 64
 	maxSecLangLineBytes = 4096
 
-	curatedRuleBaseID   = 990001
-	processorRuleBaseID = 990090
-	processorRuleEndID  = 990099
-	legacyRuleBaseID    = 990101
+	curatedRuleBaseID    = 990001
+	curatedRawRuleBaseID = 990051
+	processorRuleBaseID  = 990090
+	processorRuleEndID   = 990099
+	legacyRuleBaseID     = 990101
+	legacyRawRuleBaseID  = 990201
 )
 
 var errUnsupportedEncoding = errors.New("unsupported content encoding")
@@ -226,17 +228,24 @@ func (p *policy) compileWAF() error {
 	fmt.Fprintf(&b, `SecRule REQUEST_HEADERS:Content-Type "^(?i)(?:application/xml|text/xml|application/[^;\s]+\+xml)(?:\s*;|$)" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=XML"`+"\n", processorRuleBaseID+2)
 	fmt.Fprintf(&b, `SecRule REQUEST_HEADERS:Content-Type "^(?i)multipart/" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyAccess=Off"`+"\n", processorRuleBaseID+3)
 
-	p.ruleMeta = make(map[int]wafRuleMeta, len(p.rules))
+	p.ruleMeta = make(map[int]wafRuleMeta, len(p.rules)*2)
 	for i, r := range p.rules {
-		var numID int
+		var numID, rawNumID int
 		if i < len(curated) {
 			numID = curatedRuleBaseID + i
+			rawNumID = curatedRawRuleBaseID + i
 		} else {
 			numID = legacyRuleBaseID + (i - len(curated))
+			rawNumID = legacyRawRuleBaseID + (i - len(curated))
 		}
-		p.ruleMeta[numID] = wafRuleMeta{id: r.id, score: r.score, action: "pass"}
+		meta := wafRuleMeta{id: r.id, score: r.score, action: "pass"}
+		p.ruleMeta[numID] = meta
+		p.ruleMeta[rawNumID] = meta
+		pattern := escapeSecLangQuoted(r.pattern.String())
 		fmt.Fprintf(&b, `SecRule REQUEST_FILENAME|QUERY_STRING|REQUEST_BODY|ARGS_POST|TX:json_request_body|XML:/* "@rx %s" "id:%d,phase:2,pass,log,t:none,t:urlDecodeUni"`+"\n",
-			escapeSecLangQuoted(r.pattern.String()), numID)
+			pattern, numID)
+		fmt.Fprintf(&b, `SecRule REQUEST_FILENAME|QUERY_STRING|REQUEST_BODY|ARGS_POST|TX:json_request_body|XML:/* "@rx %s" "id:%d,phase:2,pass,log,t:none"`+"\n",
+			pattern, rawNumID)
 	}
 	for _, line := range secLangLines {
 		b.WriteString(line)
@@ -345,6 +354,47 @@ func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
 		return nil, errUnsupportedEncoding
 	}
 	return out, nil
+}
+
+func hexDigit(b byte) (byte, bool) {
+	switch {
+	case '0' <= b && b <= '9':
+		return b - '0', true
+	case 'a' <= b && b <= 'f':
+		return b - 'a' + 10, true
+	case 'A' <= b && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func tolerantQueryUnescape(s string) string {
+	if !strings.ContainsAny(s, "%+") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				hi, okHi := hexDigit(s[i+1])
+				lo, okLo := hexDigit(s[i+2])
+				if okHi && okLo {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 func bodyPrefixBytes(r *http.Request) ([]byte, bool, error) {
@@ -507,6 +557,7 @@ func (p *policy) inspectParts(method, path, query, proto string, headers http.He
 	}
 
 	seen := map[int]bool{}
+	seenMeta := map[string]bool{}
 	var matches []Match
 	score := 0
 	for _, mr := range tx.MatchedRules() {
@@ -520,6 +571,10 @@ func (p *policy) inspectParts(method, path, query, proto string, headers http.He
 		seen[ruleID] = true
 
 		if meta, ok := p.ruleMeta[ruleID]; ok {
+			if seenMeta[meta.id] {
+				continue
+			}
+			seenMeta[meta.id] = true
 			matches = append(matches, Match{ID: meta.id, Score: meta.score, Action: meta.action})
 			score += meta.score
 			continue

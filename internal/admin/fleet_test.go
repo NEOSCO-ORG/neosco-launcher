@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -866,6 +867,320 @@ func TestFleetTransportLifecycleEviction(t *testing.T) {
 	waitClosed("CloseEvents shutdown", closed1)
 }
 
+func TestFleetBoundedFanoutAndBatchedQueries(t *testing.T) {
+	const spokeCount = 24
+	var inFlight, maxInFlight atomic.Int64
+	recordConcurrency := func() func() {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		return func() { inFlight.Add(-1) }
+	}
+
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		done := recordConcurrency()
+		defer done()
+		if r.Header.Get(fleet.HeaderKey) != "fanout-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/node-status"):
+			w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":2,"running":2,"checkedAt":1}`))
+		case strings.HasSuffix(r.URL.Path, "/updates/check"):
+			w.Write([]byte(`{"available":false,"version":"0.9.0"}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer relay.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.Certificate().Raw}))
+
+	db, _ := openCountingStore(t)
+	hub, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hub.CloseEvents)
+
+	for i := 0; i < spokeCount; i++ {
+		sp := state.FleetSpoke{
+			Key:   fmt.Sprintf("spoke-%02d", i),
+			Name:  fmt.Sprintf("Spoke %02d", i),
+			URL:   relay.URL,
+			CAPEM: caPEM,
+		}
+		if err := db.SetFleetSpoke("owner", sp, "fanout-token", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sess := session{user: "owner", identity: state.Identity{Global: true}}
+
+	t.Run("fleetOverview", func(t *testing.T) {
+		maxInFlight.Store(0)
+		queryCounter.Store(0)
+		r := httptest.NewRequest("GET", "http://"+host+api+"fleet/overview", nil)
+		w := httptest.NewRecorder()
+		hub.fleetOverview(w, r, sess)
+		queries := queryCounter.Load()
+		peak := maxInFlight.Load()
+		if w.Code != 200 {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if queries != 1 {
+			t.Fatalf("fleetOverview executed %d SQL queries, want 1", queries)
+		}
+		if peak < 2 || peak > maxFleetFanout {
+			t.Fatalf("fleetOverview peak in-flight=%d, want in [2, %d]", peak, maxFleetFanout)
+		}
+		var statuses []fleet.SpokeStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &statuses); err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != spokeCount {
+			t.Fatalf("got %d statuses, want %d", len(statuses), spokeCount)
+		}
+		for i, st := range statuses {
+			wantKey := fmt.Sprintf("spoke-%02d", i)
+			if st.Key != wantKey || !st.Online || st.Status == nil {
+				t.Fatalf("status[%d] = %+v, want online %s", i, st, wantKey)
+			}
+		}
+	})
+
+	t.Run("fleetUpdateCheck", func(t *testing.T) {
+		reverseKeys := make([]string, spokeCount)
+		for i := 0; i < spokeCount; i++ {
+			reverseKeys[i] = fmt.Sprintf("spoke-%02d", spokeCount-1-i)
+		}
+		payload, err := json.Marshal(map[string]any{"keys": reverseKeys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		maxInFlight.Store(0)
+		queryCounter.Store(0)
+		r := httptest.NewRequest("POST", "http://"+host+api+"fleet/updates/check", strings.NewReader(string(payload)))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		hub.fleetUpdateCheck(w, r, sess)
+		queries := queryCounter.Load()
+		peak := maxInFlight.Load()
+		if w.Code != 200 {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if queries != 1 {
+			t.Fatalf("fleetUpdateCheck executed %d SQL queries, want 1", queries)
+		}
+		if peak < 2 || peak > maxFleetFanout {
+			t.Fatalf("fleetUpdateCheck peak in-flight=%d, want in [2, %d]", peak, maxFleetFanout)
+		}
+		var results []fleetUpdateCheck
+		if err := json.Unmarshal(w.Body.Bytes(), &results); err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != spokeCount {
+			t.Fatalf("got %d results, want %d", len(results), spokeCount)
+		}
+		for i, res := range results {
+			if res.Key != reverseKeys[i] || res.Result.Error != "" || res.Result.Version != "0.9.0" {
+				t.Fatalf("result[%d] = %+v, want key=%s version=0.9.0", i, res, reverseKeys[i])
+			}
+		}
+	})
+
+	t.Run("fleetChecks", func(t *testing.T) {
+		maxInFlight.Store(0)
+		queryCounter.Store(0)
+		checks := hub.fleetChecks(context.Background(), "owner")
+		queries := queryCounter.Load()
+		peak := maxInFlight.Load()
+		if queries != 1 {
+			t.Fatalf("fleetChecks executed %d SQL queries, want 1", queries)
+		}
+		if peak < 2 || peak > maxFleetFanout {
+			t.Fatalf("fleetChecks peak in-flight=%d, want in [2, %d]", peak, maxFleetFanout)
+		}
+		if len(checks) != spokeCount {
+			t.Fatalf("got %d checks, want %d", len(checks), spokeCount)
+		}
+		for i, c := range checks {
+			wantName := fmt.Sprintf("Linked launcher · Spoke %02d", i)
+			if c.Name != wantName || c.Status != "passed" {
+				t.Fatalf("check[%d] = %+v, want passed %q", i, c, wantName)
+			}
+		}
+	})
+}
+
+func TestFleetMissingCredentialAndCanceledContext(t *testing.T) {
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(fleet.HeaderKey) != "valid-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/node-status") {
+			w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`))
+			return
+		}
+		w.Write([]byte(`{"available":false,"version":"0.9.0"}`))
+	}))
+	defer relay.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.Certificate().Raw}))
+
+	db, dir := openCountingStore(t)
+	hub, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hub.CloseEvents)
+
+	for _, sp := range []state.FleetSpoke{
+		{Key: "spoke-a", Name: "Spoke A", URL: relay.URL, CAPEM: caPEM},
+		{Key: "spoke-b", Name: "Spoke B", URL: relay.URL, CAPEM: caPEM},
+		{Key: "spoke-c", Name: "Spoke C", URL: relay.URL, CAPEM: caPEM},
+	} {
+		if err := db.SetFleetSpoke("owner", sp, "valid-token", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rawDB, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("DELETE FROM secrets WHERE scope='fleet-spoke' AND owner='spoke-b' AND field='credential'"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("UPDATE secrets SET ciphertext=? WHERE scope='fleet-spoke' AND owner='spoke-c' AND field='credential'", []byte("corrupt")); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	sess := session{user: "owner", identity: state.Identity{Global: true}}
+
+	// fleetOverview skips spokes without a valid credential.
+	r := httptest.NewRequest("GET", "http://"+host+api+"fleet/overview", nil)
+	w := httptest.NewRecorder()
+	hub.fleetOverview(w, r, sess)
+	if w.Code != 200 {
+		t.Fatalf("overview status %d: %s", w.Code, w.Body.String())
+	}
+	var statuses []fleet.SpokeStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 1 || statuses[0].Key != "spoke-a" || !statuses[0].Online {
+		t.Fatalf("overview should only include valid spoke-a, got %+v", statuses)
+	}
+
+	// fleetChecks emits a failed diagnostic check for spokes without a valid credential.
+	checks := hub.fleetChecks(context.Background(), "owner")
+	if len(checks) != 3 {
+		t.Fatalf("got %d checks, want 3", len(checks))
+	}
+	if checks[0].Name != "Linked launcher · Spoke A" || checks[0].Status != "passed" {
+		t.Fatalf("check[0] = %+v, want passed", checks[0])
+	}
+	if checks[1].Name != "Linked launcher · Spoke B" || checks[1].Status != "failed" {
+		t.Fatalf("check[1] = %+v, want failed", checks[1])
+	}
+	if checks[2].Name != "Linked launcher · Spoke C" || checks[2].Status != "failed" {
+		t.Fatalf("check[2] = %+v, want failed", checks[2])
+	}
+
+	// fleetTargets returns state.ErrMissing (HTTP 404) for missing/corrupt credentials or unknown keys.
+	for _, body := range []string{
+		`{"keys":[]}`,
+		`{"keys":["spoke-b"]}`,
+		`{"keys":["spoke-c"]}`,
+		`{"keys":["spoke-unknown"]}`,
+	} {
+		req := httptest.NewRequest("POST", "http://"+host+api+"fleet/updates/check", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		hub.fleetUpdateCheck(rec, req, sess)
+		if rec.Code != 404 {
+			t.Fatalf("body %s: status %d, want 404 (%s)", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// fleetTargets validates keys length, duplicates, and envPattern before querying.
+	tooMany := make([]string, 101)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("s-%03d", i)
+	}
+	tooManyJSON, _ := json.Marshal(map[string]any{"keys": tooMany})
+	for _, body := range []string{
+		`{"keys":["spoke-a","spoke-a"]}`,
+		`{"keys":["BAD KEY"]}`,
+		string(tooManyJSON),
+	} {
+		queryCounter.Store(0)
+		req := httptest.NewRequest("POST", "http://"+host+api+"fleet/updates/check", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		hub.fleetUpdateCheck(rec, req, sess)
+		if rec.Code != 400 {
+			t.Fatalf("invalid body %s: status %d, want 400 (%s)", body, rec.Code, rec.Body.String())
+		}
+		if got := queryCounter.Load(); got != 0 {
+			t.Fatalf("invalid keys should fail before querying DB, executed %d queries", got)
+		}
+	}
+
+	// Canceled request context must still populate every result/check entry (no zero-value structs).
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	ovReq := httptest.NewRequest("GET", "http://"+host+api+"fleet/overview", nil).WithContext(canceledCtx)
+	ovRec := httptest.NewRecorder()
+	hub.fleetOverview(ovRec, ovReq, sess)
+	if ovRec.Code != 200 {
+		t.Fatalf("canceled overview status %d: %s", ovRec.Code, ovRec.Body.String())
+	}
+	statuses = nil
+	if err := json.Unmarshal(ovRec.Body.Bytes(), &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 1 || statuses[0].Key != "spoke-a" || statuses[0].Name != "Spoke A" || statuses[0].Online || statuses[0].Error == "" {
+		t.Fatalf("canceled overview returned zero/invalid entry: %+v", statuses)
+	}
+
+	ucReq := httptest.NewRequest("POST", "http://"+host+api+"fleet/updates/check", strings.NewReader(`{"keys":["spoke-a"]}`)).WithContext(canceledCtx)
+	ucReq.Header.Set("Content-Type", "application/json")
+	ucRec := httptest.NewRecorder()
+	hub.fleetUpdateCheck(ucRec, ucReq, sess)
+	if ucRec.Code != 200 {
+		t.Fatalf("canceled updateCheck status %d: %s", ucRec.Code, ucRec.Body.String())
+	}
+	var ucResults []fleetUpdateCheck
+	if err := json.Unmarshal(ucRec.Body.Bytes(), &ucResults); err != nil {
+		t.Fatal(err)
+	}
+	if len(ucResults) != 1 || ucResults[0].Key != "spoke-a" || ucResults[0].Name != "Spoke A" || ucResults[0].Result.Error == "" {
+		t.Fatalf("canceled updateCheck returned zero/invalid entry: %+v", ucResults)
+	}
+
+	canceledChecks := hub.fleetChecks(canceledCtx, "owner")
+	if len(canceledChecks) != 3 {
+		t.Fatalf("canceled fleetChecks len=%d, want 3", len(canceledChecks))
+	}
+	for i, c := range canceledChecks {
+		if c.Name == "" || c.Status != "failed" {
+			t.Fatalf("canceled check[%d] = %+v, want non-empty failed check", i, c)
+		}
+	}
+}
+
 func BenchmarkFleetCustomCA(b *testing.B) {
 	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(fleet.HeaderKey) != "bench-token" {
@@ -934,4 +1249,87 @@ func BenchmarkFleetCustomCA(b *testing.B) {
 			runProxy()
 		}
 	})
+}
+
+func setupFleetBench(b *testing.B, count int) (*Server, session) {
+	b.Helper()
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(fleet.HeaderKey) != "bench-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"version":"0.9.0","schema":42,"health":"ready","environments":1,"applications":1,"running":1,"checkedAt":1}`))
+	}))
+	b.Cleanup(relay.Close)
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relay.Certificate().Raw}))
+
+	db, _ := openCountingStore(b)
+	hub, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(hub.CloseEvents)
+
+	for i := 0; i < count; i++ {
+		sp := state.FleetSpoke{
+			Key:   fmt.Sprintf("spoke-%02d", i),
+			Name:  fmt.Sprintf("Spoke %02d", i),
+			URL:   relay.URL,
+			CAPEM: caPEM,
+		}
+		if err := db.SetFleetSpoke("owner", sp, "bench-token", true); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return hub, session{user: "owner", identity: state.Identity{Global: true}}
+}
+
+func BenchmarkFleetOverview(b *testing.B) {
+	for _, count := range []int{25, 50} {
+		b.Run(fmt.Sprintf("spokes=%d", count), func(b *testing.B) {
+			hub, sess := setupFleetBench(b, count)
+			runOverview := func() {
+				r := httptest.NewRequest("GET", "http://"+host+api+"fleet/overview", nil)
+				w := httptest.NewRecorder()
+				hub.fleetOverview(w, r, sess)
+				if w.Code != 200 {
+					b.Fatalf("overview status %d: %s", w.Code, w.Body.String())
+				}
+			}
+			// Warm spoke transports once before measuring steady-state polls.
+			runOverview()
+			queryCounter.Store(0)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				runOverview()
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(queryCounter.Load())/float64(b.N), "queries/op")
+		})
+	}
+}
+
+func BenchmarkFleetChecks(b *testing.B) {
+	for _, count := range []int{25, 50} {
+		b.Run(fmt.Sprintf("spokes=%d", count), func(b *testing.B) {
+			hub, _ := setupFleetBench(b, count)
+			// Warm spoke transports once before measuring steady-state diagnostics.
+			if checks := hub.fleetChecks(context.Background(), "owner"); len(checks) != count {
+				b.Fatalf("got %d checks, want %d", len(checks), count)
+			}
+			queryCounter.Store(0)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				checks := hub.fleetChecks(context.Background(), "owner")
+				if len(checks) != count {
+					b.Fatalf("got %d checks, want %d", len(checks), count)
+				}
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(queryCounter.Load())/float64(b.N), "queries/op")
+		})
+	}
 }
