@@ -20,34 +20,35 @@ import (
 )
 
 type Settings struct {
-	Stages         []string `json:"stages"`
-	AlwaysAllow    []string `json:"alwaysAllow"`
-	AllowedPaths   []string `json:"allowedPaths"`
-	AllowCountries []string `json:"allowCountries"`
-	DenyCountries  []string `json:"denyCountries"`
-	PathLimits     []string `json:"pathLimits"`
-	Bypass         []string `json:"maintenanceBypass"`
-	InFlight       int      `json:"inFlight"`
-	HeaderBytes    int      `json:"headerBytes"`
-	ReadSeconds    int      `json:"readSeconds"`
-	BrowserHeaders bool     `json:"browserHeaders"`
-	ManageCORS     bool     `json:"manageCors"`
-	Origins        []string `json:"origins"`
-	BanAfter       int      `json:"banAfter"`
-	BanMinutes     int      `json:"banMinutes"`
-	WAF            string   `json:"waf"`
-	Threshold      int      `json:"threshold"`
-	Rules          []string `json:"rules"`
-	Exclude        []string `json:"exclude"`
-	Trusted        []string `json:"trusted"`
-	RequireProxy   bool     `json:"requireProxy"`
-	Allow          []string `json:"allow"`
-	Deny           []string `json:"deny"`
-	Methods        []string `json:"methods"`
-	Paths          []string `json:"paths"`
-	URLBytes       int      `json:"urlBytes"`
-	BodyBytes      int64    `json:"bodyBytes"`
-	PerMinute      int      `json:"perMinute"`
+	Stages         []string   `json:"stages"`
+	AlwaysAllow    []string   `json:"alwaysAllow"`
+	AllowedPaths   []string   `json:"allowedPaths"`
+	AllowCountries []string   `json:"allowCountries"`
+	DenyCountries  []string   `json:"denyCountries"`
+	PathLimits     []string   `json:"pathLimits"`
+	RateRules      []RateRule `json:"rateRules"`
+	Bypass         []string   `json:"maintenanceBypass"`
+	InFlight       int        `json:"inFlight"`
+	HeaderBytes    int        `json:"headerBytes"`
+	ReadSeconds    int        `json:"readSeconds"`
+	BrowserHeaders bool       `json:"browserHeaders"`
+	ManageCORS     bool       `json:"manageCors"`
+	Origins        []string   `json:"origins"`
+	BanAfter       int        `json:"banAfter"`
+	BanMinutes     int        `json:"banMinutes"`
+	WAF            string     `json:"waf"`
+	Threshold      int        `json:"threshold"`
+	Rules          []string   `json:"rules"`
+	Exclude        []string   `json:"exclude"`
+	Trusted        []string   `json:"trusted"`
+	RequireProxy   bool       `json:"requireProxy"`
+	Allow          []string   `json:"allow"`
+	Deny           []string   `json:"deny"`
+	Methods        []string   `json:"methods"`
+	Paths          []string   `json:"paths"`
+	URLBytes       int        `json:"urlBytes"`
+	BodyBytes      int64      `json:"bodyBytes"`
+	PerMinute      int        `json:"perMinute"`
 }
 type Patch map[string]json.RawMessage
 type Input struct {
@@ -95,12 +96,14 @@ type Engine struct {
 	layers           map[string]string
 	cache            map[string]*policy
 	rates            limiter
+	challenge        challengeManager
 }
 type policy struct {
-	origins map[string]string
-	exempt  []netip.Prefix
-	limits  []pathLimit
-	rules   []rule
+	origins   map[string]string
+	exempt    []netip.Prefix
+	limits    []pathLimit
+	rateRules []compiledRateRule
+	rules     []rule
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -114,7 +117,7 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -286,7 +289,7 @@ func weaker(old, next Settings) bool {
 	if len(old.AllowedPaths) > 0 && !slices.Equal(old.AllowedPaths, next.AllowedPaths) || len(old.AllowCountries) > 0 && !slices.Equal(old.AllowCountries, next.AllowCountries) {
 		return true
 	}
-	if !slices.Equal(old.Bypass, next.Bypass) || len(old.PathLimits) > 0 && !slices.Equal(old.PathLimits, next.PathLimits) {
+	if !slices.Equal(old.Bypass, next.Bypass) || len(old.PathLimits) > 0 && !slices.Equal(old.PathLimits, next.PathLimits) || len(old.RateRules) > 0 && !slices.EqualFunc(old.RateRules, next.RateRules, rateRuleEqual) {
 		return true
 	}
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
@@ -442,6 +445,9 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	if sample := input.Sample; sample != nil {
 		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
+		} else if matched := p.matchRateRules(sample.Method, sample.Path); len(matched) > 0 {
+			r := matched[0]
+			v.MatchedLimit = fmt.Sprintf("%s · %d per %ds (burst %d, %s)", r.pathPrefix, r.limit, r.windowSeconds, r.burst, r.action)
 		}
 		ip, decision := p.fixed(sample.Address, sample.Forwarded, len(sample.Path), 0)
 		v.Decision = decision

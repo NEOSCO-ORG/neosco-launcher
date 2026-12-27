@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -88,15 +89,47 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
 	}
-	admission := &Admission{engine: e, key: key, policy: p}
+	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p}
 	keep := false
 	defer func() {
 		if !keep {
 			admission.Close()
 		}
 	}()
+	if p.hasChallengeRule() && isChallengeSubmission(r) {
+		now := time.Now()
+		if !contains(p.exempt, ip) {
+			if left := e.blocked(banKey{env, app, ip.String()}, now); left > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
+				event.Stage, event.Source = "blocklist", key
+				return reject(403, "temporary ban")
+			}
+			if contains(p.deny, ip) || (len(p.allow) > 0 && !contains(p.allow, ip)) {
+				event.Stage, event.Source = "address", p.source("deny")
+				return reject(403, "address restriction")
+			}
+		}
+		clientHash := e.rates.clientKeyHash(key, ip, now)
+		if e.challenge.handleSubmission(w, r, key, clientHash, now) {
+			event.Action = "allowed"
+			event.Stage = "rate"
+			event.Source = p.source("rateRules")
+			event.Reason = "challenge passed"
+			return nil
+		}
+		event.Stage = "rate"
+		event.Source = p.source("rateRules")
+		return reject(403, "challenge failed")
+	}
 	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if result := e.evaluate(p, &eval); result != "allowed" {
+		if result == "rate challenge" {
+			now := time.Now()
+			event.Reason = result
+			clientHash := e.rates.clientKeyHash(key, ip, now)
+			e.challenge.writeInterstitial(w, r, key, clientHash, now)
+			return nil
+		}
 		return reject(refusalCode(w, p, result), result)
 	}
 	if p.preflight(r) {
@@ -109,9 +142,10 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		return nil
 	}
 	event.Action = "allowed"
-	if event.Score >= p.Threshold {
+	if event.Score >= p.Threshold || eval.detected {
 		event.Action = "detected"
 	}
+	admission.rateTargets = eval.rateTargets
 	r.RemoteAddr = net.JoinHostPort(ip.String(), port)
 	for _, name := range []string{"Forwarded", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"} {
 		r.Header.Del(name)
