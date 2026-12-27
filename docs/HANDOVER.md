@@ -1921,3 +1921,35 @@ Merged all 28 follow-up Stitch pull requests (`#35`–`#62`) onto `main` with `-
   - Verified `grep -rn "<dialog" ui/src/` matches only `ui/src/ModalDialog.tsx` and zero `ConfirmActionDialog` references remain.
 
 Verified on Linux x86_64: public-source/secret checks, `gofmt`, `python3 -B -m unittest discover -s packaging` (2/2), `npm --prefix ui run check` (Prettier + `check-tokens.mjs`), `lint` (0 warnings/errors across 67 files / 97 rules), `build` (`tsc --noEmit`, Vite, licenses, `check-bundle.mjs`; entry `20.82 kB`), Playwright (`63/63` passing), `go mod verify`, cross-OS `go vet` (Linux, Windows, Darwin `amd64`/`arm64`), Go `-race` tests across all packages, and Rust `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (50/50 passing).
+
+## Release v0.7.6 stabilization and preparation
+
+Following `6d2b199` CI verification, two follow-up fixes landed on `main`:
+
+- **`c2f8368` (UI dialog/error races)**: Restricted `Applications.tsx`'s
+  initial-load `StateView` to the environment list view (`!application && error && !data`)
+  so focused-app views keep their back button and `QueryState` retry banner;
+  guarded `ModalDialog.tsx` and `WorkspaceTools.tsx` `onClose` handlers with
+  `event.currentTarget.open` to ignore stale async native `<dialog>` close
+  events after rapid reopen; waited for the read-only query to settle before
+  filling the write SQL statement in `ui/tests/confirm-action-dialog.spec.ts`.
+  Verified with `npm --prefix ui run check`/`lint`/`build`, Go rebuild, and
+  Playwright (`63/63` passing).
+- **`5f59e70` (concurrent static root retry)**: Updated `Host.static` in
+  `internal/hosting/hosting.go` to retry acquiring the active static root
+  against the latest `h.routes` snapshot (up to 5 attempts, re-checking pause,
+  stopping, maintenance, and linked API state) if a concurrent deploy and
+  retention prune deleted the previously snapshotted release directory. Added
+  unexpected-status diagnostics to `TestStaticCacheLifecycleInvalidationAndConcurrency`
+  and the deterministic `TestStaticRetriesOnSupersededPrunedRelease` regression
+  test. Verified with `gofmt`, `go vet ./internal/hosting/...`,
+  `go test -race -count=20` on targeted tests, and full
+  `go test -race ./internal/hosting/...`.
+
+CI on `main` passed green: `Desktop package acceptance` (`52059713546`, 3/3 on
+`6d2b199`), `Launcher acceptance` (`52063046865`, 5/5 on `5f59e70`), and
+`Launcher checks` (`52063046858`, 4/4 on `5f59e70`). Version bumped from
+`0.7.5` to `0.7.6` in `desktop/src-tauri/Cargo.toml`,
+`desktop/src-tauri/tauri.conf.json`, and `desktop/src-tauri/Cargo.lock`, with
+release notes at `docs/releases/v0.7.6.md`.
+

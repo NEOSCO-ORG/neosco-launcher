@@ -277,6 +277,7 @@ export function ModalDialog({
         onCancel?.(event);
       }}
       onClose={(event) => {
+        if (event.currentTarget.open) return;
         if (previousFocus.current !== null || restoreFrame.current === null) {
           scheduleFocusRestore();
         }

@@ -1074,9 +1074,12 @@ test("Databases SQL writes use danger-action and require modal confirmation whil
       path: "environments/prod/databases/main/query",
       body: { sql: "SELECT 1", write: false, limit: 500, timeout: 30 },
     });
+  await expect(page.getByText("1 rows")).toBeVisible();
 
   // Enabling writes switches button to danger-action and gates execution behind ConfirmActionDialog
-  await page.getByLabel("SQL statement").fill("DELETE FROM items WHERE id = 1");
+  const sqlInput = page.getByLabel("SQL statement");
+  await sqlInput.fill("DELETE FROM items WHERE id = 1");
+  await expect(sqlInput).toHaveValue("DELETE FROM items WHERE id = 1");
   await page.getByLabel("Enable writes for one statement").check();
 
   const runWriteBtn = page.getByRole("button", { name: "Run and commit" });
