@@ -288,7 +288,14 @@ def windows(root, data, previous, expected):
         old_engine = Path(package.extract("neosco-launcher.exe", root / "old"))
     verify_upgrade(shell, engine, old_engine, data, previous, expected)
     subprocess.run([install / "Uninstall.exe", "/S"], check=True, timeout=90)
-    wait("uninstaller", lambda: not install.exists() and not shortcut.exists() and registered_version() is None)
+    try:
+        wait("uninstaller", lambda: not install.exists() and not shortcut.exists() and registered_version() is None)
+    except RuntimeError as exc:
+        remaining = sorted(p.name for p in install.iterdir()) if install.exists() else []
+        raise RuntimeError(
+            f"{exc} (install_exists={install.exists()}, remaining={remaining}, "
+            f"shortcut_exists={shortcut.exists()}, registered_version={registered_version()!r})"
+        ) from exc
 
 
 def verify_mac_service(root, app, previous, expected):

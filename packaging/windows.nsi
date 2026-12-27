@@ -14,9 +14,18 @@ UninstPage instfiles
 # OPEN_EXISTING with exclusive write access never truncates the image.
 !macro CheckImage name
   ${If} ${FileExists} "$INSTDIR\${name}"
-    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${name}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+    StrCpy $0 -1
+    ${For} $1 1 5
+      System::Call 'kernel32::CreateFileW(w "$INSTDIR\${name}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+      ${If} $0 != -1
+        System::Call 'kernel32::CloseHandle(p r0)'
+        ${ExitFor}
+      ${EndIf}
+      ${If} $1 < 5
+        Sleep 200
+      ${EndIf}
+    ${Next}
     StrCmp $0 -1 busy
-    System::Call 'kernel32::CloseHandle(p r0)'
   ${EndIf}
 !macroend
 
@@ -62,7 +71,16 @@ Section "Uninstall"
   IfErrors busy
   Delete "$SMPROGRAMS\Neosco Launcher.lnk"
   Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\Uninstall.exe"
-  RMDir "$INSTDIR"
+  ${For} $1 1 25
+    ClearErrors
+    Delete "$INSTDIR\Uninstall.exe"
+    RMDir "$INSTDIR"
+    ${IfNot} ${Errors}
+      ${ExitFor}
+    ${EndIf}
+    ${If} $1 < 25
+      Sleep 200
+    ${EndIf}
+  ${Next}
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NeoscoLauncher"
 SectionEnd
