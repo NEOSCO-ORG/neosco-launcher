@@ -756,9 +756,9 @@ function Editor({
               ))}
             <details>
               <summary>Proposed effective settings</summary>
-              {Object.entries(draft.view.effective).map(([k, v]) => (
+              {(Object.keys(fields) as Key[]).map((k) => (
                 <p key={k}>
-                  {fields[k as Key][0]} · {settingText(k as Key, v)}
+                  {fields[k][0]} · {settingText(k, draft.view.effective[k])}
                 </p>
               ))}
             </details>
