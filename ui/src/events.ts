@@ -17,6 +17,74 @@ export function setLauncherEventsPaused(value: boolean) {
   paused = value;
 }
 
+export type PendingScope = {
+  scope: string;
+  env?: string;
+};
+
+type ChangeEventFrame = {
+  type?: string;
+  scopes?: unknown;
+  env?: unknown;
+  reset?: unknown;
+};
+
+export function matchesEventScope(
+  queryKey: readonly unknown[],
+  pending: PendingScope,
+): boolean {
+  const head = queryKey[0];
+  if (typeof head !== "string") return false;
+  const { scope, env } = pending;
+  switch (scope) {
+    case "rum":
+      return head === "rum-config";
+    case "apps":
+    case "logs":
+      return head === scope && (!env || queryKey[1] === env);
+    case "databases":
+      return (
+        head === "databases" &&
+        (!env || queryKey[1] === `environments/${env}/databases`)
+      );
+    case "backups":
+    case "schedule":
+      return (
+        head === scope &&
+        (!env ||
+          (typeof queryKey[1] === "string" &&
+            queryKey[1].startsWith(`environments/${env}/databases/`)))
+      );
+    case "sources":
+      return (
+        (head === "sources" || head === "catalog") &&
+        (!env || queryKey[1] === `environments/${env}/sources`)
+      );
+    case "shared":
+      return (
+        head === "shared" &&
+        (!env || (queryKey[1] === "env" && queryKey[2] === env))
+      );
+    case "traffic":
+    case "error-pages":
+      return head === scope && (!env || queryKey[2] === env);
+    case "analytics":
+      return (
+        head === "analytics" &&
+        (!env || queryKey[2] === env || queryKey[2] === "")
+      );
+    default:
+      return head === scope;
+  }
+}
+
+export function matchesAnyScope(
+  queryKey: readonly unknown[],
+  pending: readonly PendingScope[],
+): boolean {
+  return pending.some((item) => matchesEventScope(queryKey, item));
+}
+
 // The engine sends one invalidation event after each successful mutation.
 // Read the SSE stream through fetch so cleanup can abort it without browser
 // auto-reconnect console errors, and reconnect for the active launcher with the
@@ -37,6 +105,8 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
     let stopped = false;
     let retry: number | undefined;
     let refreshTimer: number | undefined;
+    let pendingFullRefresh = false;
+    let pendingScopes: PendingScope[] = [];
     let lastEventId = "";
     let interrupted = false;
     let backoffMs = 1500;
@@ -52,12 +122,39 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
       lastConnectedAt: null,
     });
 
-    const refresh = () => {
+    const scheduleFlush = () => {
       if (paused || refreshTimer !== undefined) return;
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
-        if (!paused) void queries.invalidateQueries();
+        if (paused) return;
+        const full = pendingFullRefresh;
+        const batch = pendingScopes;
+        pendingFullRefresh = false;
+        pendingScopes = [];
+        if (full) {
+          void queries.invalidateQueries();
+          return;
+        }
+        if (batch.length === 0) return;
+        void queries.invalidateQueries({
+          predicate: (query) => matchesAnyScope(query.queryKey, batch),
+        });
       }, 60);
+    };
+    const refreshAll = () => {
+      if (paused) return;
+      pendingFullRefresh = true;
+      pendingScopes = [];
+      scheduleFlush();
+    };
+    const refreshScoped = (scopes: string[], env?: string) => {
+      if (paused) return;
+      if (!pendingFullRefresh) {
+        for (const scope of scopes) {
+          pendingScopes.push(env ? { scope, env } : { scope });
+        }
+      }
+      scheduleFlush();
     };
     const scheduleReconnect = (delayMs: number) => {
       if (stopped) return;
@@ -151,7 +248,7 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
         });
         if (interrupted) {
           interrupted = false;
-          refresh();
+          refreshAll();
         }
         reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -172,8 +269,37 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
                 else if (line.startsWith("data:")) data += line.slice(5).trim();
               }
               if (id) lastEventId = id;
-              if (data.includes('"type":"change"')) refresh();
-              if (data.includes('"type":"rollover"')) rolledOver = true;
+              if (data) {
+                let parsed: ChangeEventFrame | undefined;
+                try {
+                  parsed = JSON.parse(data) as ChangeEventFrame;
+                } catch {
+                  // Fall back to substring checks for non-JSON legacy frames.
+                }
+                if (parsed?.type === "rollover") {
+                  rolledOver = true;
+                } else if (parsed?.type === "change") {
+                  const scopes = Array.isArray(parsed.scopes)
+                    ? parsed.scopes.filter(
+                        (s): s is string =>
+                          typeof s === "string" && s.length > 0,
+                      )
+                    : [];
+                  const env =
+                    typeof parsed.env === "string" && parsed.env.length > 0
+                      ? parsed.env
+                      : undefined;
+                  if (parsed.reset === true || scopes.length === 0) {
+                    refreshAll();
+                  } else {
+                    refreshScoped(scopes, env);
+                  }
+                } else if (!parsed && data.includes('"type":"change"')) {
+                  refreshAll();
+                } else if (!parsed && data.includes('"type":"rollover"')) {
+                  rolledOver = true;
+                }
+              }
             }
           }
           if (done) {

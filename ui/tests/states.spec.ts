@@ -625,3 +625,131 @@ test("Applications and Fleet apply semantic severity classes with distinct color
     await fixture.close();
   }
 });
+
+test("scoped SSE frames isolate environments and untyped or reset frames trigger full invalidation", async ({
+  page,
+}) => {
+  const counts: Record<string, number> = {
+    session: 0,
+    rum: 0,
+    "fleet/spokes": 0,
+    overview: 0,
+    "environments/prod/apps": 0,
+  };
+  let recording = false;
+
+  const fixture = await startFixtureServer((path, req, res) => {
+    if (recording && req.method === "GET" && path in counts) {
+      counts[path]++;
+    }
+    if (path === "rum") {
+      sendJson(res, 200, { enabled: false });
+      return true;
+    }
+    if (path === "environments/prod/apps") {
+      sendJson(res, 200, {
+        paused: false,
+        address: "127.0.0.1:20016",
+        route: {
+          port: 20016,
+          environment: "prod",
+          app: "",
+          alias: "",
+          domain: "",
+          default: false,
+        },
+        windows: [],
+        tls: null,
+        apps: [makeApp({})],
+      });
+      return true;
+    }
+    return false;
+  });
+
+  const broadcast = (frame: string) => {
+    for (const stream of fixture.openStreams) {
+      stream.write(frame);
+    }
+  };
+
+  try {
+    await page.goto(fixture.url);
+    await page.getByRole("button", { name: "Applications" }).click();
+    await expect(page.locator("article strong.healthy").first()).toBeVisible();
+    await expect.poll(() => fixture.openStreams.size).toBeGreaterThan(0);
+    await page.waitForTimeout(200);
+
+    recording = true;
+
+    // Scoped frame for a different environment must not invalidate prod apps or shell queries.
+    broadcast(
+      'id: 2\ndata: {"type":"change","scopes":["apps"],"env":"other"}\n\n',
+    );
+    await page.waitForTimeout(250);
+    expect(counts).toEqual({
+      session: 0,
+      rum: 0,
+      "fleet/spokes": 0,
+      overview: 0,
+      "environments/prod/apps": 0,
+    });
+
+    // Scoped frame for prod invalidates only prod apps, not unrelated persistent queries.
+    broadcast(
+      'id: 3\ndata: {"type":"change","scopes":["apps"],"env":"prod"}\n\n',
+    );
+    await expect
+      .poll(() => counts["environments/prod/apps"])
+      .toBeGreaterThanOrEqual(1);
+    await page.waitForTimeout(150);
+    expect(counts.session).toBe(0);
+    expect(counts.rum).toBe(0);
+    expect(counts["fleet/spokes"]).toBe(0);
+    expect(counts.overview).toBe(0);
+
+    // Untyped legacy frame (e.g. older fleet spoke) falls back to full invalidation.
+    const beforeUntyped = { ...counts };
+    broadcast('id: 4\ndata: {"type":"change"}\n\n');
+    await expect
+      .poll(() => ({
+        session: counts.session > beforeUntyped.session,
+        rum: counts.rum > beforeUntyped.rum,
+        spokes: counts["fleet/spokes"] > beforeUntyped["fleet/spokes"],
+        overview: counts.overview > beforeUntyped.overview,
+        apps:
+          counts["environments/prod/apps"] >
+          beforeUntyped["environments/prod/apps"],
+      }))
+      .toEqual({
+        session: true,
+        rum: true,
+        spokes: true,
+        overview: true,
+        apps: true,
+      });
+
+    // Explicit reset frame also falls back to full invalidation.
+    const beforeReset = { ...counts };
+    broadcast('id: 5\ndata: {"type":"change","reset":true}\n\n');
+    await expect
+      .poll(() => ({
+        session: counts.session > beforeReset.session,
+        rum: counts.rum > beforeReset.rum,
+        spokes: counts["fleet/spokes"] > beforeReset["fleet/spokes"],
+        overview: counts.overview > beforeReset.overview,
+        apps:
+          counts["environments/prod/apps"] >
+          beforeReset["environments/prod/apps"],
+      }))
+      .toEqual({
+        session: true,
+        rum: true,
+        spokes: true,
+        overview: true,
+        apps: true,
+      });
+  } finally {
+    await fixture.close();
+  }
+});
