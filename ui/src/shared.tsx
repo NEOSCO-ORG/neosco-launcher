@@ -113,11 +113,9 @@ export function Local() {
 }
 export function Feedback({ error }: { error: Error | null }) {
   return (
-    error && (
-      <p className="error" role="alert">
-        {error.message}
-      </p>
-    )
+    <p className={error ? "error" : "sr-only"} role="alert">
+      {error?.message}
+    </p>
   );
 }
 
@@ -140,11 +138,13 @@ export function SkipLink({ targetId = "main-content" }: { targetId?: string }) {
 }
 
 export function StatusRegion({
+  as: Tag = "div",
   children,
   visuallyHidden = false,
   busy = false,
   className,
 }: {
+  as?: "div" | "p" | "small" | "span";
   children?: ReactNode;
   visuallyHidden?: boolean;
   busy?: boolean;
@@ -159,7 +159,7 @@ export function StatusRegion({
     .filter(Boolean)
     .join(" ");
   return (
-    <div
+    <Tag
       role="status"
       aria-live="polite"
       aria-atomic="true"
@@ -167,7 +167,7 @@ export function StatusRegion({
       className={classes || undefined}
     >
       {children}
-    </div>
+    </Tag>
   );
 }
 

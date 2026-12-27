@@ -6,7 +6,12 @@ import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ModalDialog } from "./ModalDialog";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 type Destination = {
   name: string;
@@ -260,12 +265,11 @@ function Destinations(props: Props) {
         <Editor {...props} />
       </div>
       <Feedback error={action.error} />
-      {action.isSuccess && action.variables.action === "test" && (
-        <p role="status">
-          Test queued for {action.variables.name}. Check the latest delivery
-          status below.
-        </p>
-      )}
+      <StatusRegion as="p">
+        {action.isSuccess && action.variables.action === "test"
+          ? `Test queued for ${action.variables.name}. Check the latest delivery status below.`
+          : null}
+      </StatusRegion>
       <QueryState
         isPending={destinations.isPending}
         isFetching={destinations.isFetching}

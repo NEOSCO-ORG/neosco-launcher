@@ -325,7 +325,9 @@ function AuditRetention({
         </p>
         <Feedback error={save.error} />
         <button disabled={save.isPending}>Save audit retention</button>
-        {save.isSuccess && <small role="status">Retention policy saved</small>}
+        <StatusRegion as="small">
+          {save.isSuccess ? "Retention policy saved" : null}
+        </StatusRegion>
       </form>
     </section>
   );

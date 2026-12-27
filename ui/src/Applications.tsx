@@ -19,8 +19,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState, TargetNodeBadge } from "./shared";
 import { ModalDialog } from "./ModalDialog";
+import {
+  ConfirmDialog,
+  Feedback,
+  QueryState,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
@@ -568,9 +574,13 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                     : "Changes take effect on reload."
                   : "This application stays stopped until you start it."}
             </p>
-            {!(
-              save.error instanceof ApiError && save.error.code === "site-path"
-            ) && <Feedback error={save.error} />}
+            <Feedback
+              error={
+                save.error instanceof ApiError && save.error.code === "site-path"
+                  ? null
+                  : save.error
+              }
+            />
             <button className="primary" disabled={save.isPending}>
               {app ? "Save settings" : "Create application"}
             </button>
@@ -826,9 +836,9 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
         </p>
         <Feedback error={save.error} />
         <button disabled={save.isPending}>Save log settings</button>
-        {save.isSuccess && (
-          <small role="status">Saved for the next start</small>
-        )}
+        <StatusRegion as="small">
+          {save.isSuccess ? "Saved for the next start" : null}
+        </StatusRegion>
       </form>
     </details>
   );
@@ -913,7 +923,9 @@ function DisplayName({ env, app, session }: Props & { app: App }) {
         </p>
         <Feedback error={save.error} />
         <button disabled={save.isPending}>Save display name</button>
-        {save.isSuccess && <small role="status">Display name saved</small>}
+        <StatusRegion as="small">
+          {save.isSuccess ? "Display name saved" : null}
+        </StatusRegion>
       </form>
     </details>
   );
@@ -969,7 +981,9 @@ function Retention({ env, app, session }: Props & { app: App }) {
         </p>
         <Feedback error={pendingKeep !== null ? null : save.error} />
         <button disabled={save.isPending}>Save version retention</button>
-        {save.isSuccess && <small role="status">Version retention saved</small>}
+        <StatusRegion as="small">
+          {save.isSuccess ? "Version retention saved" : null}
+        </StatusRegion>
       </form>
       <ConfirmDialog
         open={pendingKeep !== null}

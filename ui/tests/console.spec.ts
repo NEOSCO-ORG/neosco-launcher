@@ -562,7 +562,9 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByLabel("Display name")
         .fill("Integration Lab");
       await page.getByRole("button", { name: "Create environment" }).click();
-      await expect(page.getByRole("alert")).toContainText("already in use");
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+        "already in use",
+      );
       await page.keyboard.press("Escape");
       await page
         .getByRole("button", { name: "Shared secrets", exact: true })
@@ -731,9 +733,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "New application" }).click();
       const appDialog = page.locator("dialog[open]");
       const appKeyInput = appDialog.getByLabel("Application key");
-      const appKeyAlert = appDialog.locator("input[name=key] + .field-tip");
-      await expect(appKeyAlert).toHaveAttribute("role", "alert");
-      await expect(appKeyAlert).toHaveText("");
+      const appKeyTip = appDialog.locator("input[name=key] + .field-tip");
+      await expect(appKeyTip).not.toHaveAttribute("role", "alert");
+      await expect(appKeyTip).toHaveClass(/sr-only/);
+      await expect(appKeyTip).toHaveText("");
       await expect(appKeyInput).not.toHaveAttribute("aria-invalid");
       await expect(appKeyInput).not.toHaveAttribute("aria-describedby");
       await appDialog
@@ -741,20 +744,22 @@ test("embedded console runs offline, protects setup and persists the environment
         .click();
       await expect(appKeyInput).toBeFocused();
       await expect(appKeyInput).toHaveAttribute("aria-invalid", "true");
-      const appKeyTipId = await appKeyAlert.getAttribute("id");
+      const appKeyTipId = await appKeyTip.getAttribute("id");
       expect(appKeyTipId).toBeTruthy();
       await expect(appKeyInput).toHaveAttribute(
         "aria-describedby",
         appKeyTipId!,
       );
-      await expect(appKeyAlert).toBeVisible();
-      await expect(appKeyAlert).toContainText(/Start with a lowercase letter/);
+      await expect(appKeyTip).not.toHaveClass(/sr-only/);
+      await expect(appKeyTip).toBeVisible();
+      await expect(appKeyTip).toContainText(/Start with a lowercase letter/);
       await appDialog.locator("form").evaluate((el) => {
         (el as HTMLFormElement).reset();
       });
       await expect(appKeyInput).not.toHaveAttribute("aria-invalid");
       await expect(appKeyInput).not.toHaveAttribute("aria-describedby");
-      await expect(appKeyAlert).toHaveText("");
+      await expect(appKeyTip).toHaveClass(/sr-only/);
+      await expect(appKeyTip).toHaveText("");
       await page.getByLabel("Application key").fill("Bad Name");
       await expect(appKeyInput).toHaveAttribute("aria-invalid", "true");
       await expect(
@@ -770,7 +775,8 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Application key").fill("site");
       await expect(appKeyInput).not.toHaveAttribute("aria-invalid");
       await expect(appKeyInput).not.toHaveAttribute("aria-describedby");
-      await expect(appKeyAlert).toHaveText("");
+      await expect(appKeyTip).toHaveClass(/sr-only/);
+      await expect(appKeyTip).toHaveText("");
       await page.getByLabel("Site directory").fill("relative");
       const siteDirInput = appDialog.getByLabel("Site directory");
       const siteDirError = appDialog.locator("p.error[role=alert]");
@@ -858,7 +864,7 @@ test("embedded console runs offline, protects setup and persists the environment
         name: "Environment controls",
       });
       const envStatus = envControls.locator(
-        '[role="status"][aria-live="polite"][aria-atomic="true"]',
+        '> [role="status"][aria-live="polite"][aria-atomic="true"]',
       );
       await expect(envStatus).toHaveAttribute("aria-live", "polite");
       await expect(envStatus).toHaveAttribute("aria-atomic", "true");
@@ -1119,7 +1125,7 @@ test("embedded console runs offline, protects setup and persists the environment
       const catalogPanel = page.locator("#source-catalog-builds");
       await expect(catalogPanel).toBeVisible();
       const catalogStatus = catalogPanel.locator(
-        '[role="status"][aria-live="polite"][aria-atomic="true"]',
+        'div[role="status"][aria-live="polite"][aria-atomic="true"]',
       );
       await expect(catalogStatus).toHaveCount(1);
       await page.getByRole("button", { name: "stable", exact: true }).click();

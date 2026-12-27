@@ -1587,21 +1587,18 @@ h2[id],
 }
 
 .field-tip {
-  display: none;
+  display: block;
+  color: var(--status-invalid-text);
+  font-weight: 450;
+  font-size: 12px;
+}
+.field-tip:not(.sr-only) {
+  margin-top: 3px;
 }
 :is(input, select, textarea):user-invalid,
 :is(input, select, textarea)[aria-invalid="true"],
 input:not(:placeholder-shown):invalid:has(+ .field-tip) {
   border-color: var(--status-invalid-border);
-}
-input[aria-invalid="true"] + .field-tip,
-input:user-invalid + .field-tip,
-input:not(:placeholder-shown):invalid + .field-tip {
-  display: block;
-  color: var(--status-invalid-text);
-  font-weight: 450;
-  font-size: 12px;
-  margin-top: 3px;
 }
 .field-group {
   min-width: 0;

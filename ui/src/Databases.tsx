@@ -496,11 +496,18 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
           );
         }}
       />
-      {run.error?.name === "AbortError" ? (
-        <p role="status">Request cancelled. Verify the outcome of any write.</p>
-      ) : (
-        <Feedback error={pendingWrite !== null ? null : run.error} />
-      )}
+      <Feedback
+        error={
+          pendingWrite !== null || run.error?.name === "AbortError"
+            ? null
+            : run.error
+        }
+      />
+      <StatusRegion as="p">
+        {run.error?.name === "AbortError"
+          ? "Request cancelled. Verify the outcome of any write."
+          : null}
+      </StatusRegion>
       {run.isSuccess && !result && <p role="status">Connection verified</p>}
       {result && result.affected !== undefined && (
         <p role="status">{result.affected} rows affected</p>

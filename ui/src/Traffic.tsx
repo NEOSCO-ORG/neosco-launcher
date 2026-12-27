@@ -20,6 +20,7 @@ import {
   JumpTo,
   QueryState,
   SectionNav,
+  StatusRegion,
   type SectionNavItem,
 } from "./shared";
 import { navigateRoute, routeURL, useLauncherRoute } from "./navigation";
@@ -718,7 +719,7 @@ function Editor({
           Preview rules
         </button>
         <Feedback error={edit.error} />
-        {saved && <p role="status">Policy saved</p>}
+        <StatusRegion as="p">{saved ? "Policy saved" : null}</StatusRegion>
         {draft && !stale && (
           <section className="release">
             <strong role="status">

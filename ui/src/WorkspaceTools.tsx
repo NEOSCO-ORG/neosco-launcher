@@ -3,6 +3,7 @@ import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment, Session } from "./api";
 import { TargetNodeBadge, useLauncherContext } from "./LauncherContext";
 import { ModalDialog } from "./ModalDialog";
+import { StatusRegion } from "./shared";
 
 const storageKey = "neosco.theme";
 type ThemePreference = "light" | "dark" | "system";
@@ -382,7 +383,10 @@ export function WorkspaceTools({
             </button>
           ))}
         </div>
-        {!choices.length && <p role="status">No matching destinations</p>}
+        <StatusRegion as="p">
+          {!choices.length ? "No matching destinations" : null}
+        </StatusRegion>
+      </dialog>
       </ModalDialog>
     </>
   );

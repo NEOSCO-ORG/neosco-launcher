@@ -1,7 +1,7 @@
 import { type RefObject, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState } from "./shared";
+import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Snapshot = {
   scheduled: boolean;
@@ -90,11 +90,13 @@ function Action({
       >
         {title}
       </button>
-      {save.isSuccess && (
-        <span role="status">
-          {restore ? "Database restored" : "Backup created"}
-        </span>
-      )}
+      <StatusRegion as="span">
+        {save.isSuccess
+          ? restore
+            ? "Database restored"
+            : "Backup created"
+          : null}
+      </StatusRegion>
       <ConfirmDialog
         open={open}
         ariaLabel={title}

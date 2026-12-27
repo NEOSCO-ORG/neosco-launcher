@@ -5,7 +5,12 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
 import { ModalDialog } from "./ModalDialog";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 export type Approval = {
   required?: string[];
@@ -361,12 +366,11 @@ export function Deployment({
       >
         {action}
       </button>
-      {deploy.data?.sha === release.sha256 && (
-        <p role="status">
-          Installed {deploy.data.version} on {deploy.data.key} ·{" "}
-          {new Date(deploy.submittedAt).toLocaleTimeString()}
-        </p>
-      )}
+      <StatusRegion as="p">
+        {deploy.data?.sha === release.sha256
+          ? `Installed ${deploy.data.version} on ${deploy.data.key} · ${new Date(deploy.submittedAt).toLocaleTimeString()}`
+          : null}
+      </StatusRegion>
       {live?.map((a) => (
         <section key={a.key} className="release">
           <strong>Currently live on {name(a)}</strong>

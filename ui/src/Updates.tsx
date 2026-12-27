@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState } from "./shared";
+import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Check = {
   current: string;
@@ -229,14 +229,20 @@ export function Updates({ session }: { session: Session }) {
                   {check.isPending ? "Checking…" : "Check for updates"}
                 </button>
               </div>
-              {save.isSuccess && (
-                <small role="status">Update settings saved</small>
-              )}
+              <StatusRegion as="small">
+                {save.isSuccess ? "Update settings saved" : null}
+              </StatusRegion>
             </form>
-            {!data.keyConfigured ? null : !check.isPending && failure ? (
-              <Feedback error={failure} />
-            ) : (
+            <Feedback
+              error={
+                data.keyConfigured && !check.isPending
+                  ? (failure ?? null)
+                  : null
+              }
+            />
+            {data.keyConfigured &&
               !check.isPending &&
+              !failure &&
               data.check && (
                 <div className="release">
                   {data.check.error ? (
@@ -296,8 +302,7 @@ export function Updates({ session }: { session: Session }) {
                     </button>
                   )}
                 </div>
-              )
-            )}
+              )}
             {data.status && (
               <div className="release">
                 <strong>
