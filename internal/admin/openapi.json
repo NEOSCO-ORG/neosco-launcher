@@ -4604,6 +4604,21 @@
                       },
                       "path": {
                         "type": "string"
+                      },
+                      "query": {
+                        "type": "string"
+                      },
+                      "headers": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "cookies": {
+                        "type": "string"
+                      },
+                      "body": {
+                        "type": "string"
                       }
                     }
                   }
@@ -7735,6 +7750,14 @@
               "type": "string"
             },
             "maxItems": 16
+          },
+          "secLangRules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Allowlisted ModSecurity/Coraza SecLang directives (SecRule, SecRuleRemoveById, SecRuleUpdateTargetById)."
           },
           "exclude": {
             "type": "array",

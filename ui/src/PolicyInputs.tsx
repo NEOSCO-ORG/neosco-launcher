@@ -385,3 +385,96 @@ export function PolicyRows({
     </>
   );
 }
+
+const allowedSecLangDirectives = new Set([
+  "secrule",
+  "secruleremovebyid",
+  "secruleupdatetargetbyid",
+]);
+const forbiddenSecLangOperators =
+  /(?:^|[\s"!])@(?:inspectfile|pmfromfile|pmf|ipmatchfromfile|geolookup|rbl|fuzzyhash)(?:[\s"']|$)/i;
+const forbiddenSecLangActions =
+  /(?:^|[\s,"'])(?:ctl\s*:\s*(?:ruleengine|auditengine|auditlogparts|debugloglevel)|exec\s*:|setenv\s*:|pause\s*:)/i;
+
+function parseSecLangInput(raw: string): { lines: string[]; issues: string[] } {
+  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
+  const lines: string[] = [];
+  const issues: string[] = [];
+  let buf = "";
+  let continuing = false;
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!continuing && (!trimmed || trimmed.startsWith("#"))) continue;
+    if (trimmed.endsWith("\\")) {
+      const part = trimmed.slice(0, -1).trim();
+      buf = buf && part ? buf + " " + part : buf + part;
+      continuing = true;
+      continue;
+    }
+    buf = buf && trimmed ? buf + " " + trimmed : buf + trimmed;
+    continuing = false;
+    if (buf) {
+      lines.push(buf);
+      buf = "";
+    }
+  }
+  if (continuing) {
+    issues.push("Unterminated line continuation (\\) in SecLang directive.");
+  }
+  if (lines.length > 64) {
+    issues.push("At most 64 SecLang directives are allowed.");
+  }
+  for (const line of lines) {
+    const directive = line.split(/\s+/, 1)[0] ?? "";
+    if (!allowedSecLangDirectives.has(directive.toLowerCase())) {
+      issues.push(
+        `Directive "${directive}" is not allowed. Use SecRule, SecRuleRemoveById, or SecRuleUpdateTargetById.`,
+      );
+      break;
+    }
+    if (forbiddenSecLangOperators.test(line)) {
+      issues.push(
+        "File or external lookup operators (such as @inspectFile) are not allowed.",
+      );
+      break;
+    }
+    if (forbiddenSecLangActions.test(line)) {
+      issues.push(
+        "Engine override or external execution actions (such as ctl:ruleEngine) are not allowed.",
+      );
+      break;
+    }
+  }
+  return { lines, issues };
+}
+
+export function SecLangEditor({ name, title, initial, changed }: Choices) {
+  const [text, setText] = useState(() => initial.join("\n"));
+  const summaryDescription = useAccessibleDescription();
+  const parsed = parseSecLangInput(text);
+  return (
+    <div className="seclang-editor">
+      <input type="hidden" name={name} value={parsed.lines.join("\n")} />
+      <textarea
+        aria-label={title + " override"}
+        {...summaryDescription.controlProps}
+        rows={5}
+        spellCheck={false}
+        style={{ fontFamily: "monospace" }}
+        placeholder={
+          'SecRule REQUEST_HEADERS:User-Agent "@contains bad-bot" "id:10001,phase:1,deny,status:403,t:none,t:lowercase"'
+        }
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          changed();
+        }}
+      />
+      <small {...summaryDescription.descriptionProps}>
+        {parsed.lines.length} of 64 directives · Click Preview rules to run full
+        Coraza compile validation.
+      </small>
+      {parsed.issues.length > 0 && <p role="alert">{parsed.issues[0]}</p>}
+    </div>
+  );
+}

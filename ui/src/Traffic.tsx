@@ -3,6 +3,7 @@ import {
   MethodChoices,
   MethodOptions,
   PolicyRows,
+  SecLangEditor,
   countryList,
 } from "./PolicyInputs";
 import { NetworkList } from "./NetworkList";
@@ -48,6 +49,10 @@ const fields = {
   rules: [
     "Custom WAF rules",
     "Each matching expression contributes its score once. Use unique lowercase names.",
+  ],
+  secLangRules: [
+    "SecLang WAF rules",
+    "Up to 64 ModSecurity/Coraza directives (SecRule, SecRuleRemoveById, SecRuleUpdateTargetById). File access and engine-mode directives are blocked.",
   ],
   exclude: [
     "WAF exclusions",
@@ -165,7 +170,15 @@ const groups: { title: string; keys: Key[] }[] = [
   },
   {
     title: "Web application firewall (WAF)",
-    keys: ["waf", "threshold", "rules", "exclude", "banAfter", "banMinutes"],
+    keys: [
+      "waf",
+      "threshold",
+      "rules",
+      "secLangRules",
+      "exclude",
+      "banAfter",
+      "banMinutes",
+    ],
   },
   {
     title: "Browser and proxy settings",
@@ -207,6 +220,8 @@ type View = {
   invalid: boolean;
   warning: string;
   decision: string;
+  matches?: { id: string; score: number; action?: string }[];
+  score?: number;
   matchedLimit?: string;
   countryOptions?: string[];
   country: {
@@ -308,10 +323,16 @@ function Editor({
             : raw;
     }
     const sample = Object.fromEntries(
-      ["method", "path", "address", "forwarded"].map((k) => [
-        k,
-        String(form.get(k) ?? ""),
-      ]),
+      [
+        "method",
+        "path",
+        "query",
+        "headers",
+        "cookies",
+        "body",
+        "address",
+        "forwarded",
+      ].map((k) => [k, String(form.get(k) ?? "")]),
     );
     cache.write({ revision: baseRevision, settings, sample });
     const allow = enabled.allowCountries
@@ -399,12 +420,40 @@ function Editor({
               ? raw
               : form.has(key);
       }
-      const sample = Object.fromEntries(
-        ["method", "path", "address", "forwarded"].map((key) => [
-          key,
-          String(form.get(key) ?? "").trim(),
-        ]),
+      const sampleForm = Object.fromEntries(
+        [
+          "method",
+          "path",
+          "query",
+          "headers",
+          "cookies",
+          "body",
+          "address",
+          "forwarded",
+        ].map((key) => [key, String(form.get(key) ?? "")]),
       );
+      const parsedHeaders: Record<string, string> = {};
+      for (const line of sampleForm.headers.split("\n")) {
+        const idx = line.indexOf(":");
+        if (idx <= 0) continue;
+        const name = line.slice(0, idx).trim();
+        const val = line.slice(idx + 1).trim();
+        if (name) parsedHeaders[name] = val;
+      }
+      const samplePayload = {
+        address: sampleForm.address.trim(),
+        forwarded: sampleForm.forwarded.trim(),
+        method: sampleForm.method.trim(),
+        path: sampleForm.path.trim(),
+        ...(sampleForm.query.trim() ? { query: sampleForm.query.trim() } : {}),
+        ...(Object.keys(parsedHeaders).length > 0
+          ? { headers: parsedHeaders }
+          : {}),
+        ...(sampleForm.cookies.trim()
+          ? { cookies: sampleForm.cookies.trim() }
+          : {}),
+        ...(sampleForm.body ? { body: sampleForm.body } : {}),
+      };
       const view = await api<View>(
         "traffic",
         {
@@ -412,12 +461,12 @@ function Editor({
           ...scope,
           settings,
           revision: baseRevision,
-          sample,
+          sample: samplePayload,
         },
         session.csrf,
       );
       confirmBlock(false);
-      stage({ settings, sample, view });
+      stage({ settings, sample: sampleForm, view });
     },
   });
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -589,6 +638,13 @@ function Editor({
                               initial={value}
                               changed={changed}
                             />
+                          ) : key === "secLangRules" && Array.isArray(value) ? (
+                            <SecLangEditor
+                              name={key}
+                              title={title}
+                              initial={value}
+                              changed={changed}
+                            />
                           ) : (key === "paths" ||
                               key === "allowedPaths" ||
                               key === "pathLimits" ||
@@ -706,6 +762,42 @@ function Editor({
               required
             />
           </label>
+          <label>
+            Query string
+            <input
+              name="query"
+              defaultValue={restored?.sample.query}
+              placeholder="Optional, e.g. q=test"
+            />
+          </label>
+          <label>
+            Cookies
+            <input
+              name="cookies"
+              defaultValue={restored?.sample.cookies}
+              placeholder="Optional, e.g. session=abc"
+            />
+          </label>
+          <label>
+            Request headers
+            <textarea
+              name="headers"
+              rows={2}
+              defaultValue={restored?.sample.headers}
+              placeholder={
+                "Optional, one Name: Value per line\nContent-Type: application/json"
+              }
+            />
+          </label>
+          <label>
+            Request body
+            <textarea
+              name="body"
+              rows={3}
+              defaultValue={restored?.sample.body}
+              placeholder="Optional request body (up to 128 KB inspected)"
+            />
+          </label>
         </fieldset>
         <button type="submit" disabled={edit.isPending || stale}>
           Preview rules
@@ -717,6 +809,19 @@ function Editor({
             <strong role="status">
               Sample decision · {draft.view.decision}
             </strong>
+            {draft.view.matches && draft.view.matches.length > 0 && (
+              <span>
+                WAF matches · Score {draft.view.score ?? 0} ·{" "}
+                {draft.view.matches
+                  .map(
+                    (m) =>
+                      m.id +
+                      (m.action ? " (" + m.action + ")" : "") +
+                      (m.score ? " +" + m.score : ""),
+                  )
+                  .join(", ")}
+              </span>
+            )}
             {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
             {draft.view.matchedLimit && (
               <span>Path limit · {draft.view.matchedLimit}</span>

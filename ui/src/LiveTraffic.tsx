@@ -12,7 +12,7 @@ type Entry = {
   reason: string;
   client?: string;
   address?: string;
-  matches?: { id: string; score: number }[];
+  matches?: { id: string; score: number; action?: string }[];
   score?: number;
   threshold?: number;
 };
@@ -188,7 +188,15 @@ export function LiveTraffic() {
           {row.matches ? (
             <span>
               {row.reason} · Score {row.score} of {row.threshold} ·{" "}
-              {row.matches.map((m) => m.id + " +" + m.score).join(", ")}
+              {row.matches
+                .map(
+                  (m) =>
+                    m.id +
+                    " +" +
+                    m.score +
+                    (m.action ? " (" + m.action + ")" : ""),
+                )
+                .join(", ")}
             </span>
           ) : (
             row.reason !== "allowed" && <span>{row.reason}</span>

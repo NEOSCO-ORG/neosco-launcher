@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/corazawaf/coraza/v3"
 )
 
 type Settings struct {
@@ -38,6 +39,7 @@ type Settings struct {
 	WAF            string   `json:"waf"`
 	Threshold      int      `json:"threshold"`
 	Rules          []string `json:"rules"`
+	SecLangRules   []string `json:"secLangRules"`
 	Exclude        []string `json:"exclude"`
 	Trusted        []string `json:"trusted"`
 	RequireProxy   bool     `json:"requireProxy"`
@@ -59,10 +61,14 @@ type Input struct {
 	Sample      *Sample `json:"sample"`
 }
 type Sample struct {
-	Address   string `json:"address"`
-	Forwarded string `json:"forwarded"`
-	Method    string `json:"method"`
-	Path      string `json:"path"`
+	Address   string            `json:"address"`
+	Forwarded string            `json:"forwarded"`
+	Method    string            `json:"method"`
+	Path      string            `json:"path"`
+	Query     string            `json:"query,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Cookies   string            `json:"cookies,omitempty"`
+	Body      string            `json:"body,omitempty"`
 }
 type View struct {
 	CountryOptions []string      `json:"countryOptions"`
@@ -76,6 +82,8 @@ type View struct {
 	Warning        string        `json:"warning"`
 	Invalid        bool          `json:"invalid"`
 	Decision       string        `json:"decision"`
+	Matches        []Match       `json:"matches,omitempty"`
+	Score          int           `json:"score,omitempty"`
 	Routes         []state.Route `json:"routes"`
 }
 
@@ -97,10 +105,12 @@ type Engine struct {
 	rates            limiter
 }
 type policy struct {
-	origins map[string]string
-	exempt  []netip.Prefix
-	limits  []pathLimit
-	rules   []rule
+	origins  map[string]string
+	exempt   []netip.Prefix
+	limits   []pathLimit
+	rules    []rule
+	waf      coraza.WAF
+	ruleMeta map[int]wafRuleMeta
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -114,7 +124,7 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, SecLangRules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -235,7 +245,7 @@ func merge(parent Settings, key, raw string) (Settings, Patch, error) {
 		return parent, nil, ErrPolicy
 	}
 	if _, err := compile(next); err != nil {
-		return parent, nil, ErrPolicy
+		return parent, nil, err
 	}
 	return next, changes, nil
 }
@@ -292,8 +302,13 @@ func weaker(old, next Settings) bool {
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}
-	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) {
+	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
+	}
+	for _, directive := range next.SecLangRules {
+		if !slices.Contains(old.SecLangRules, directive) && secLangWeakens(directive) {
+			return true
+		}
 	}
 	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
 		return true
@@ -440,16 +455,23 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	v.Country = e.CountryStatus()
 	v.CountryOptions = countryOptions()
 	if sample := input.Sample; sample != nil {
-		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
+		samplePath, sampleQuery := splitSampleTarget(sample.Path, sample.Query)
+		if rule := p.matchLimit(samplePath); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
 		}
-		ip, decision := p.fixed(sample.Address, sample.Forwarded, len(sample.Path), 0)
+		urlSize := len(samplePath)
+		if sampleQuery != "" {
+			urlSize += 1 + len(sampleQuery)
+		}
+		ip, decision := p.fixed(sample.Address, sample.Forwarded, urlSize, int64(len(sample.Body)))
 		v.Decision = decision
 		if decision == "allowed" {
 			ev := Event{Environment: input.Environment, App: input.App}
-			eval := evaluation{ip: ip, method: sample.Method, path: sample.Path, event: &ev}
+			eval := evaluation{ip: ip, method: sample.Method, path: samplePath, event: &ev, sample: sample}
 			v.Decision = e.evaluate(p, &eval)
 			v.CountryMatch = eval.country
+			v.Matches = ev.Matches
+			v.Score = ev.Score
 			if v.Decision == "allowed" && ev.Score >= p.Threshold {
 				v.Decision = "allowed with WAF detection"
 			}

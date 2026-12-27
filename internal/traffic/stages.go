@@ -23,13 +23,14 @@ func validOrder(order []string) bool {
 }
 
 // A preview supplies neither a live request nor a writer. It runs the same
-// stage selection without charging a quota, inspecting a body or issuing a ban.
+// stage selection without charging a quota or issuing a ban.
 type evaluation struct {
 	ip           netip.Addr
 	method, path string
 	event        *Event
 	country      string
 	req          *http.Request
+	sample       *Sample
 	writer       http.ResponseWriter
 }
 
@@ -85,25 +86,29 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			if p.WAF == "off" || slices.Contains(p.Exclude, v.path) {
 				continue
 			}
-			query, body := "", ""
-			var bodyErr error
+			var (
+				interrupted bool
+				bodyErr     error
+			)
 			if v.req != nil {
-				query = v.req.URL.RawQuery
-				body, bodyErr = bodyPrefix(v.req)
+				event.Matches, event.Score, interrupted, bodyErr = p.inspectRequest(v.method, v.path, v.req)
+			} else if v.sample != nil {
+				event.Matches, event.Score, interrupted = p.inspectSample(v.method, v.path, v.sample)
+			} else {
+				event.Matches, event.Score, interrupted = p.inspectParts("GET", v.path, "", "HTTP/1.1", nil, nil, false)
 			}
-			event.Matches, event.Score = p.inspect(v.path, query, body)
 			if bodyErr != nil {
-				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
+				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold, Action: "deny"})
 				event.Score += p.Threshold
 			}
-			if event.Score > 0 {
+			if len(event.Matches) > 0 || event.Score > 0 || interrupted {
 				event.Threshold = p.Threshold
 				event.Stage, event.Source, event.Reason = stage, p.source("waf"), "WAF match"
 				if bodyErr != nil && len(event.Matches) == 1 {
 					event.Reason = "unsupported content encoding"
 				}
-				if event.Score >= p.Threshold && p.WAF == "block" {
-					if bodyErr != nil && event.Score == p.Threshold {
+				if (event.Score >= p.Threshold || interrupted) && p.WAF == "block" {
+					if bodyErr != nil && event.Score == p.Threshold && !interrupted {
 						field, reason = "waf", "unsupported content encoding"
 					} else {
 						field, reason = "waf", "WAF block"
