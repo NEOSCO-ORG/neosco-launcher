@@ -62,6 +62,11 @@ export function formatDocumentTitle(
   return [...segments, appTitle].join(" - ");
 }
 
+export function formatRouteAnnouncement(title: string): string {
+  const suffix = ` - ${appTitle}`;
+  return title.endsWith(suffix) ? title.slice(0, -suffix.length) : title;
+}
+
 export function resolveRouteTitle(
   route: LauncherRoute,
   options: RouteTitleOptions = {},

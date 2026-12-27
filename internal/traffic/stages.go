@@ -86,13 +86,13 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			if p.WAF == "off" || p.isPathExcluded(v.path) {
 				continue
 			}
-			query, body := v.query, v.body
+			query, rawBody, decodedBody := v.query, v.body, ""
 			var bodyErr error
 			if v.req != nil {
 				query = v.req.URL.RawQuery
-				body, bodyErr = bodyPrefix(v.req)
+				rawBody, decodedBody, bodyErr = bodyPrefix(v.req)
 			}
-			event.Matches, event.Score = p.inspect(v.path, query, body)
+			event.Matches, event.Score = p.inspect(v.path, query, rawBody, decodedBody)
 			if bodyErr != nil {
 				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
 				event.Score += p.Threshold

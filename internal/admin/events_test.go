@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -57,32 +58,48 @@ func (w *streamRecorder) text() string {
 	return w.body.String()
 }
 
+func parseSSEPayloads(t *testing.T, body string) []sseChangePayload {
+	t.Helper()
+	var payloads []sseChangePayload
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var payload sseChangePayload
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); err != nil {
+			t.Fatalf("invalid SSE JSON %q: %v", line, err)
+		}
+		payloads = append(payloads, payload)
+	}
+	return payloads
+}
+
 func TestEventHubReplayAndReset(t *testing.T) {
 	var hub eventHub
-	ch, replay, reset, latest := hub.subscribe(0, false)
+	sub, replay, reset, latest := hub.subscribe(0, false)
 	if len(replay) != 0 || reset || latest != 0 {
 		t.Fatal("unexpected initial subscription", replay, reset, latest)
 	}
-	first := hub.publish()
-	if first.ID != 1 {
-		t.Fatal("event id", first)
+	first := hub.publish([]string{"overview", "audit"}, "")
+	if first.ID != 1 || !slices.Equal(first.Scopes, []string{"overview", "audit"}) {
+		t.Fatal("event mismatch", first)
 	}
 	select {
-	case got := <-ch:
-		if got != first {
+	case got := <-sub.ch:
+		if got.ID != first.ID || !slices.Equal(got.Scopes, first.Scopes) || got.Env != first.Env {
 			t.Fatal("event not delivered", got)
 		}
 	default:
 		t.Fatal("event was not broadcast")
 	}
-	hub.unsubscribe(ch)
+	hub.unsubscribe(sub)
 	_, replay, reset, latest = hub.subscribe(0, true)
-	if reset || latest != 1 || len(replay) != 1 || replay[0].ID != 1 {
+	if reset || latest != 1 || len(replay) != 1 || replay[0].ID != 1 || !slices.Equal(replay[0].Scopes, []string{"overview", "audit"}) {
 		t.Fatal("cursor zero replay mismatch", replay, reset, latest)
 	}
-	hub.publish()
+	hub.publish([]string{"apps", "overview"}, "lab")
 	_, replay, reset, latest = hub.subscribe(1, true)
-	if reset || latest != 2 || len(replay) != 1 || replay[0].ID != 2 {
+	if reset || latest != 2 || len(replay) != 1 || replay[0].ID != 2 || replay[0].Env != "lab" {
 		t.Fatal("replay mismatch", replay, reset, latest)
 	}
 	_, replay, reset, latest = hub.subscribe(99, true)
@@ -90,7 +107,7 @@ func TestEventHubReplayAndReset(t *testing.T) {
 		t.Fatal("future cursor not reset", replay, reset, latest)
 	}
 	for i := 0; i < eventHistoryLimit+2; i++ {
-		hub.publish()
+		hub.publish([]string{"overview"}, "")
 	}
 	_, replay, reset, latest = hub.subscribe(0, true)
 	if !reset || latest != uint64(eventHistoryLimit+4) {
@@ -102,9 +119,55 @@ func TestEventHubReplayAndReset(t *testing.T) {
 	}
 }
 
+func TestEventHubSlowSubscriberOverflowResetsWithoutBlocking(t *testing.T) {
+	var hub eventHub
+	sub, _, _, _ := hub.subscribe(0, false)
+	defer hub.unsubscribe(sub)
+
+	// Fill the subscriber buffer and overflow it without reading.
+	total := cap(sub.ch) + 5
+	for i := 0; i < total; i++ {
+		hub.publish([]string{"apps"}, "lab")
+	}
+	// Reading the next event from the channel and resolving must collapse into a reset frame.
+	raw := <-sub.ch
+	resolved := hub.resolve(sub, raw)
+	if !resolved.Reset || resolved.ID != uint64(total) {
+		t.Fatalf("expected reset with latest id %d, got %+v", total, resolved)
+	}
+	// Subsequent events deliver normally with their scopes.
+	next := hub.publish([]string{"runtimes"}, "")
+	got := hub.resolve(sub, <-sub.ch)
+	if got.Reset || got.ID != next.ID || !slices.Equal(got.Scopes, []string{"runtimes"}) {
+		t.Fatalf("expected normal scoped event after reset, got %+v", got)
+	}
+}
+
+func TestAllMutatingRoutesHaveEventScopes(t *testing.T) {
+	s, _ := newServer(t)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	for _, pattern := range s.operations {
+		if !strings.HasPrefix(pattern, "POST ") || deferredMutation(pattern) {
+			continue
+		}
+		if scopes := eventScopes(pattern); len(scopes) == 0 {
+			t.Errorf("mutating route %q has no event scopes", pattern)
+		}
+	}
+}
+
 func TestLauncherEventStreamSyncsMutation(t *testing.T) {
 	s, code := newServer(t)
 	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	hostSvc, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(hostSvc)
 	request(t, s, "events", "", "", "", 401)
 	stream := newStreamRecorder()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -135,32 +198,48 @@ func TestLauncherEventStreamSyncsMutation(t *testing.T) {
 	if stream.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatal("missing event stream content type", stream.Header())
 	}
+
+	// Environment creation emits scoped overview change without env.
 	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, csrf, 201)
-	waitFor(`data: {"type":"change"}`)
+	waitFor(`"scopes":["overview","audit"]`)
 	if !strings.Contains(stream.text(), "id: ") {
 		t.Fatal("event id missing", stream.text())
 	}
+
+	// Environment-scoped mutation includes env key.
+	request(t, s, "environments/lab/rename", `{"name":"Lab Renamed"}`, owner, csrf, 204)
+	waitFor(`"env":"lab"`)
+
+	// Read-only inspection actions must not publish mutation events.
+	before := s.events.next
+	trafficInspect := request(t, s, "traffic", `{"action":"inspect","environment":"lab"}`, owner, csrf, 200)
+	if s.events.next != before {
+		t.Fatal("read-only traffic inspect published an event")
+	}
+	var trafficView struct{ Revision string }
+	if err := json.Unmarshal(trafficInspect.Body.Bytes(), &trafficView); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "traffic", `{"action":"save","environment":"lab","revision":"`+trafficView.Revision+`","settings":{}}`, owner, csrf, 200)
+	waitFor(`"scopes":["traffic","audit"],"env":"lab"`)
+
+	before = s.events.next
+	pageInspect := request(t, s, "error-pages", `{"action":"inspect","environment":"lab","status":404}`, owner, csrf, 200)
+	if s.events.next != before {
+		t.Fatal("read-only error page inspect published an event")
+	}
+	var pageView struct{ Revision string }
+	if err := json.Unmarshal(pageInspect.Body.Bytes(), &pageView); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "error-pages", `{"action":"save","environment":"lab","status":404,"revision":"`+pageView.Revision+`","settings":{"template":"Not found"}}`, owner, csrf, 200)
+	waitFor(`"scopes":["error-pages","audit"],"env":"lab"`)
+
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("event stream did not stop")
-	}
-
-	// Read-only inspection actions must not publish mutation events.
-	host, err := hosting.New(s.db, "example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.WithHost(host)
-	before := s.events.next
-	request(t, s, "traffic", `{"action":"inspect"}`, owner, csrf, 200)
-	if s.events.next != before {
-		t.Fatal("read-only traffic inspect published an event")
-	}
-	request(t, s, "error-pages", `{"action":"inspect","status":404}`, owner, csrf, 200)
-	if s.events.next != before {
-		t.Fatal("read-only error page inspect published an event")
 	}
 }
 
@@ -168,7 +247,7 @@ func TestLauncherEventStreamReplayHeader(t *testing.T) {
 	s, code := newServer(t)
 	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
 	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, csrf, 201)
-	request(t, s, "environments", `{"name":"Other","key":"other"}`, owner, csrf, 201)
+	request(t, s, "environments/lab/rename", `{"name":"Lab Two"}`, owner, csrf, 204)
 	stream := newStreamRecorder()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -182,7 +261,7 @@ func TestLauncherEventStreamReplayHeader(t *testing.T) {
 		s.ServeHTTP(stream, r)
 	}()
 	deadline := time.After(3 * time.Second)
-	for !strings.Contains(stream.text(), "id: 2") {
+	for !strings.Contains(stream.text(), "id: 3") {
 		select {
 		case <-stream.writable:
 		case <-deadline:
@@ -192,18 +271,41 @@ func TestLauncherEventStreamReplayHeader(t *testing.T) {
 	if strings.Contains(stream.text(), "id: 1") {
 		t.Fatal("replayed an event at or before the cursor")
 	}
-	// The replay stream must encode the event as valid SSE JSON.
-	lines := strings.Split(stream.text(), "\n")
-	for _, line := range lines {
-		if strings.HasPrefix(line, "data: ") {
-			var payload map[string]string
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); err != nil || payload["type"] != "change" {
-				t.Fatal("invalid event payload", line, err)
-			}
-		}
+	payloads := parseSSEPayloads(t, stream.text())
+	if len(payloads) != 2 ||
+		payloads[0].Type != "change" || payloads[0].Env != "" || !slices.Equal(payloads[0].Scopes, []string{"overview", "audit"}) ||
+		payloads[1].Type != "change" || payloads[1].Env != "lab" || !slices.Equal(payloads[1].Scopes, []string{"overview", "audit"}) {
+		t.Fatalf("unexpected replayed payloads: %+v", payloads)
 	}
 	cancel()
 	<-done
+}
+
+func TestLauncherEventStreamCursorReset(t *testing.T) {
+	s, code := newServer(t)
+	s.eventWindow = 50 * time.Millisecond
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"name":"Lab","key":"lab"}`, owner, csrf, 201)
+
+	stream := newStreamRecorder()
+	r := httptest.NewRequest("GET", "http://"+host+api+"events", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Cookie", owner)
+	r.Header.Set("Last-Event-ID", "999")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.ServeHTTP(stream, r)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reset event stream did not roll over")
+	}
+	payloads := parseSSEPayloads(t, stream.text())
+	if len(payloads) < 1 || payloads[0].Type != "change" || !payloads[0].Reset || len(payloads[0].Scopes) != 0 {
+		t.Fatalf("expected reset change payload on invalid cursor, got %+v (%s)", payloads, stream.text())
+	}
 }
 
 func TestLauncherEventStreamInitialCursorZeroReplayAndRollover(t *testing.T) {
@@ -259,8 +361,8 @@ func TestLauncherEventStreamInitialCursorZeroReplayAndRollover(t *testing.T) {
 		t.Fatal("replayed event stream did not roll over")
 	}
 	replayBody := replayStream.text()
-	if !strings.Contains(replayBody, "id: 1\ndata: {\"type\":\"change\"}\n\n") {
-		t.Fatal("Last-Event-ID: 0 did not replay event 1", replayBody)
+	if !strings.Contains(replayBody, "id: 1\ndata: {\"type\":\"change\",\"scopes\":[\"overview\",\"audit\"]}\n\n") {
+		t.Fatal("Last-Event-ID: 0 did not replay scoped event 1", replayBody)
 	}
 	if !strings.Contains(replayBody, "data: {\"type\":\"rollover\"}\n\n") {
 		t.Fatal("rollover frame missing after replay", replayBody)

@@ -22,7 +22,7 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 	switch err {
 	case nil:
 		if req.Action == "save" {
-			s.publishChange()
+			s.publishChange([]string{"traffic", "audit"}, req.Environment)
 		}
 		respond(w, 200, view)
 	case traffic.ErrPolicy:
@@ -116,7 +116,7 @@ func (s *Server) errorPages(w http.ResponseWriter, r *http.Request, v session) {
 	switch err {
 	case nil:
 		if req.Action == "save" {
-			s.publishChange()
+			s.publishChange([]string{"error-pages", "audit"}, req.Environment)
 		}
 		respond(w, 200, view)
 	case traffic.ErrPage:
@@ -173,7 +173,7 @@ func (s *Server) trafficAcknowledgments(w http.ResponseWriter, r *http.Request, 
 		err := s.host.Traffic.Unacknowledge(v.user, req)
 		switch err {
 		case nil:
-			s.publishChange()
+			s.publishChange([]string{"traffic", "audit"}, req.Environment)
 			w.WriteHeader(204)
 		case traffic.ErrAck:
 			fail(w, 400, "acknowledgment", err.Error())
@@ -189,7 +189,7 @@ func (s *Server) trafficAcknowledgments(w http.ResponseWriter, r *http.Request, 
 	ack, err := s.host.Traffic.Acknowledge(v.user, req, time.Now())
 	switch err {
 	case nil:
-		s.publishChange()
+		s.publishChange([]string{"traffic", "audit"}, req.Environment)
 		respond(w, 200, ack)
 	case traffic.ErrAck:
 		fail(w, 400, "acknowledgment", err.Error())

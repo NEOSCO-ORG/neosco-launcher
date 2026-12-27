@@ -13,15 +13,6 @@
   background: var(--surface-canvas);
   font-size: 13px;
   --gutter: clamp(14px, 2.2vw, 32px);
-  --line: light-dark(#dfe5ef, #394963);
-  --control-border: light-dark(#717e96, #6f84a8);
-  --placeholder: light-dark(#59677e, #b1c0da);
-  --muted: light-dark(#56647a, #bbc8dd);
-  --blue: light-dark(#2456d8, #9bbaff);
-  --focus: light-dark(#2456d8, #9bbaff);
-  --chart-allowed: light-dark(#087755, #65dfb1);
-  --chart-detected: light-dark(#ba6300, #ffd198);
-  --chart-blocked: light-dark(#bc324d, #ffadb9);
   line-height: 1.45;
 }
 button {
@@ -45,7 +36,7 @@ button:disabled {
   cursor: not-allowed;
 }
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 3px solid var(--focus-ring);
   outline-offset: 3px;
 }
 .skip-link {
@@ -57,14 +48,14 @@ button:disabled {
   border-radius: 8px;
   font-weight: 600;
   text-decoration: none;
-  color: light-dark(#ffffff, #0e1729);
-  background: light-dark(#2456d8, #9bbaff);
-  border: 1px solid light-dark(#1645b9, #dbeafe);
+  color: var(--skip-link-text);
+  background: var(--blue);
+  border: 1px solid var(--skip-link-border);
   transform: translateY(calc(-100% - 32px));
 }
 .skip-link:focus {
   transform: translateY(0);
-  box-shadow: 0 4px 14px light-dark(#0d1e4533, #00000080);
+  box-shadow: 0 4px 14px var(--shadow-skip-link);
 }
 #main-content:focus:not(:focus-visible) {
   outline: none;
@@ -239,8 +230,8 @@ input {
   font-weight: 400;
   color: var(--text-primary);
   padding: 6px 9px;
-  border: 1px solid var(--control-border);
-  box-shadow: 0 1px 3px #13254709;
+  border: 1px solid var(--border-control);
+  box-shadow: 0 1px 3px var(--shadow-control);
   border-radius: 6px;
   background: var(--surface-card);
   width: 100%;
@@ -248,11 +239,11 @@ input {
 }
 input::placeholder,
 textarea::placeholder {
-  color: var(--placeholder);
+  color: var(--text-placeholder);
   opacity: 1;
 }
 input:focus {
-  border-color: var(--focus);
+  border-color: var(--focus-ring);
 }
 .command {
   font-size: 13px;
@@ -305,6 +296,7 @@ form .primary {
   padding: 7px 10px;
   margin: 0;
 }
+.workspace-content,
 .workspace main,
 .site section,
 .site form,
@@ -312,6 +304,7 @@ form .primary {
 .env > * {
   min-width: 0;
 }
+.workspace-content,
 .workspace main {
   overflow-wrap: anywhere;
 }
@@ -337,18 +330,18 @@ form .primary {
 .compact-menu {
   display: none;
 }
-nav {
+.side nav {
   margin: 20px 0 12px;
   display: grid;
   gap: 2px;
 }
-nav button {
+.side nav button {
   justify-content: flex-start;
   gap: 9px;
   padding: 6px 10px;
   min-height: 33px;
 }
-button[aria-current] {
+.side nav button[aria-current] {
   color: var(--accent-active);
   background: var(--surface-active);
   font-weight: 630;
@@ -536,6 +529,9 @@ dialog .actions button:not(.primary) {
 .confirm-body .actions {
   margin-block: 0;
 }
+.confirm-body .actions .primary {
+  margin-top: 0;
+}
 .dialog-header {
   display: grid;
   gap: 6px;
@@ -571,28 +567,28 @@ dialog .actions button:not(.primary) {
   flex-shrink: 0;
 }
 .target-node-badge.remote {
-  background: light-dark(#fef3c7, #3b2106);
-  color: light-dark(#78350f, #fde68a);
-  border-color: light-dark(#d97706, #f59e0b);
+  background: var(--badge-remote-bg);
+  color: var(--badge-remote-text);
+  border-color: var(--status-remote-dot);
 }
 .target-node-badge.remote i {
-  background: light-dark(#d97706, #f59e0b);
+  background: var(--status-remote-dot);
 }
 .target-node-badge.local-target {
-  background: light-dark(#ecfdf5, #0d2f26);
-  color: light-dark(#065f46, #a7f3d0);
-  border-color: light-dark(#17a474, #34d399);
+  background: var(--badge-local-target-bg);
+  color: var(--badge-local-target-text);
+  border-color: var(--status-local-dot);
 }
 .target-node-badge.local-target i {
-  background: light-dark(#17a474, #34d399);
+  background: var(--status-local-dot);
 }
 .target-node-badge.local-hub {
-  background: light-dark(#eff6ff, #172554);
-  color: light-dark(#1e3a8a, #dbeafe);
-  border-color: light-dark(#2563eb, #60a5fa);
+  background: var(--badge-local-hub-bg);
+  color: var(--badge-local-hub-text);
+  border-color: var(--badge-local-hub-accent);
 }
 .target-node-badge.local-hub i {
-  background: light-dark(#2563eb, #60a5fa);
+  background: var(--badge-local-hub-accent);
 }
 .hub-only-banner {
   display: grid;
@@ -600,10 +596,10 @@ dialog .actions button:not(.primary) {
   padding: 10px 14px;
   margin: 12px 0;
   border-radius: 10px;
-  border: 1px solid light-dark(#93c5fd, #3b82f6);
-  border-left: 4px solid light-dark(#1d4ed8, #60a5fa);
-  background: light-dark(#eff6ff, #172554);
-  color: light-dark(#1e3a8a, #eff6ff);
+  border: 1px solid var(--hub-banner-border);
+  border-left: 4px solid var(--hub-banner-accent);
+  background: var(--hub-banner-bg);
+  color: var(--hub-banner-text);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -634,7 +630,7 @@ dialog .actions button:not(.primary) {
     gap: 7px;
     border-bottom: 1px solid var(--line);
   }
-  nav {
+  .side nav {
     margin: 0;
     display: flex;
     flex-wrap: nowrap;
@@ -644,7 +640,7 @@ dialog .actions button:not(.primary) {
     grid-row: 2;
     grid-column: 1/-1;
   }
-  nav button {
+  .side nav button {
     font-size: 12px;
     padding: 5px 8px;
   }
@@ -703,7 +699,7 @@ fieldset:where(:has(> .toggle)) {
 }
 select {
   padding: 6px 8px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   background: var(--surface-card);
   max-width: 100%;
@@ -749,7 +745,7 @@ select {
   margin-bottom: 10px;
 }
 .site button:not(.primary) {
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   padding: 5px 9px;
 }
@@ -784,7 +780,7 @@ span.error {
 }
 textarea {
   padding: 7px 9px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   background: var(--surface-card);
   color: var(--text-primary);
@@ -1001,7 +997,7 @@ details summary {
 }
 .launcher-switch select {
   padding: 4px 8px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   background: var(--surface-card);
   color: var(--text-primary);
@@ -1050,16 +1046,16 @@ details summary {
   font-size: 13px;
 }
 .connection-banner.warning {
-  background: light-dark(#fff7ed, #3b2407);
-  color: light-dark(#7c2d12, #ffedd5);
-  border-bottom: 2px solid #f59e0b;
+  background: var(--connection-warn-bg);
+  color: var(--connection-warn-text);
+  border-bottom: 2px solid var(--remote-banner-border);
 }
 .connection-banner.error {
-  background: light-dark(#fff1f2, #441f30);
-  color: light-dark(#881337, #ffe4e6);
+  background: var(--connection-error-bg);
+  color: var(--connection-error-text);
   border: none;
   border-radius: 0;
-  border-bottom: 2px solid light-dark(#e11d48, #fb7185);
+  border-bottom: 2px solid var(--connection-error-border);
 }
 .connection-banner span {
   flex: 1;
@@ -1072,6 +1068,33 @@ details summary {
   padding: 4px 10px;
   background: transparent;
   color: inherit;
+}
+.site .connection-banner {
+  margin: 10px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+}
+.site .connection-banner button:not(.primary) {
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: transparent;
+  color: inherit;
+}
+.filtered-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.filtered-empty p {
+  margin: 0;
+}
+.filtered-empty button {
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  padding: 5px 9px;
 }
 .fleet-targets {
   border: 1px solid var(--line);
@@ -1125,7 +1148,8 @@ details summary {
 
 @media (pointer: coarse) {
   button,
-  nav button,
+  .side nav button,
+  .section-nav a,
   input:not([type="checkbox"], [type="radio"]),
   select {
     min-height: 40px;
@@ -1153,6 +1177,8 @@ details summary {
   margin-top: 0;
 }
 .breadcrumbs,
+.breadcrumbs ol,
+.breadcrumbs li,
 .workspace-search,
 .app-directory,
 .app-directory a,
@@ -1166,13 +1192,23 @@ details summary {
 .breadcrumbs {
   min-width: 0;
 }
+.breadcrumbs ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.breadcrumbs li {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
 .crumb {
   padding: 2px 3px;
   color: var(--blue);
 }
 .workspace-search {
-  border: 1px solid var(--control-border);
-  background: light-dark(#f8f9fc, #111c31);
+  border: 1px solid var(--border-control);
+  background: var(--surface-search);
   font-weight: 450;
   padding: 4px 8px;
   gap: 4px;
@@ -1186,7 +1222,7 @@ details summary {
   font: inherit;
   font-size: 11px;
   border-radius: 4px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border-control);
 }
 .palette [role="option"] {
   overflow-wrap: anywhere;
@@ -1309,13 +1345,15 @@ details summary {
   .launcher-controls {
     gap: 5px;
   }
-  .breadcrumbs {
+  .breadcrumbs,
+  .breadcrumbs ol {
     gap: 3px;
   }
 }
 
 /* Forms share a clear separation between choices, explanatory text and effects. */
 .actions,
+.section-nav,
 .selected-tags,
 .custom-method {
   display: flex;
@@ -1323,10 +1361,29 @@ details summary {
   flex-wrap: wrap;
   gap: 6px;
 }
-.actions {
+.actions,
+.section-nav {
   margin-block: 10px;
 }
-.actions button[aria-pressed="true"] {
+.section-nav a {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--muted);
+  min-height: 30px;
+  text-decoration: none;
+}
+.section-nav a:hover {
+  background: var(--surface-hover);
+  color: var(--blue);
+}
+.actions button[aria-pressed="true"],
+.section-nav a[aria-current="page"] {
   color: var(--blue);
   background: var(--surface-active);
 }
@@ -1530,21 +1587,18 @@ h2[id],
 }
 
 .field-tip {
-  display: none;
+  display: block;
+  color: var(--status-invalid-text);
+  font-weight: 450;
+  font-size: 12px;
+}
+.field-tip:not(.sr-only) {
+  margin-top: 3px;
 }
 :is(input, select, textarea):user-invalid,
 :is(input, select, textarea)[aria-invalid="true"],
 input:not(:placeholder-shown):invalid:has(+ .field-tip) {
   border-color: var(--status-invalid-border);
-}
-input[aria-invalid="true"] + .field-tip,
-input:user-invalid + .field-tip,
-input:not(:placeholder-shown):invalid + .field-tip {
-  display: block;
-  color: var(--status-invalid-text);
-  font-weight: 450;
-  font-size: 12px;
-  margin-top: 3px;
 }
 .field-group {
   min-width: 0;
@@ -1670,8 +1724,8 @@ input:not(:placeholder-shown):invalid + .field-tip {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 560;
-  background: var(--surface-chip);
-  color: light-dark(#065f46, #a7f3d0);
+  background: var(--status-ok-bg);
+  color: var(--status-ok-text);
 }
 .event-actions {
   display: flex;

@@ -4,7 +4,7 @@ import { api, type Session, type Environment } from "./api";
 import { useDraft } from "./drafts";
 import type { LiveFilterDraft } from "./LiveTraffic";
 import { navigateRoute } from "./navigation";
-import { LiveUpdateControl, QueryState } from "./shared";
+import { DataTable, LiveUpdateControl, QueryState } from "./shared";
 
 type Counts = { allowed: number; detected: number; blocked: number };
 type Report = {
@@ -102,35 +102,24 @@ function Breakdown({
   renderLabel?: (label: string) => ReactNode;
 }) {
   return (
-    <div
-      className="results summary-table"
-      tabIndex={0}
-      role="region"
-      aria-label={title + " counts"}
-    >
-      <table>
-        <thead>
-          <tr>
-            <th>{title}</th>
-            <th>Allowed</th>
-            <th>Detected</th>
-            <th>Blocked</th>
-            <th>Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(([label, row]) => (
-            <tr key={label}>
-              <th scope="row">{renderLabel ? renderLabel(label) : label}</th>
-              <td data-label="Allowed">{row.allowed}</td>
-              <td data-label="Detected">{row.detected}</td>
-              <td data-label="Blocked">{row.blocked}</td>
-              <td data-label="Total">{total(row)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      summary
+      regionLabel={`${title} counts`}
+      caption={`${title} counts`}
+      rows={rows}
+      rowKey={([label]) => label}
+      columns={[
+        {
+          header: title,
+          rowHeader: true,
+          render: ([label]) => (renderLabel ? renderLabel(label) : label),
+        },
+        { header: "Allowed", render: ([, row]) => row.allowed },
+        { header: "Detected", render: ([, row]) => row.detected },
+        { header: "Blocked", render: ([, row]) => row.blocked },
+        { header: "Total", render: ([, row]) => total(row) },
+      ]}
+    />
   );
 }
 function Ranking({
