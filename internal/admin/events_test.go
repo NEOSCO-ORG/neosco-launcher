@@ -235,6 +235,13 @@ func TestLauncherEventStreamSyncsMutation(t *testing.T) {
 	request(t, s, "error-pages", `{"action":"save","environment":"lab","status":404,"revision":"`+pageView.Revision+`","settings":{"template":"Not found"}}`, owner, csrf, 200)
 	waitFor(`"scopes":["error-pages","audit"],"env":"lab"`)
 
+	before = s.events.next
+	request(t, s, "traffic/acknowledgments", `{"action":"acknowledge","environment":"lab","app":"app","rule":"script-element","path":"/search"}`, owner, csrf, 200)
+	if s.events.next != before+1 {
+		t.Fatalf("expected 1 event for traffic acknowledgment, got %d", s.events.next-before)
+	}
+	waitFor(`"scopes":["traffic","audit"],"env":"lab"`)
+
 	cancel()
 	select {
 	case <-done:
