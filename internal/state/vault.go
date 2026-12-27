@@ -142,7 +142,10 @@ func (v *vault) get(tx *sql.Tx, r ref) ([]byte, error) {
 	if err := tx.QueryRow("SELECT ciphertext FROM secrets WHERE scope=? AND owner=? AND field=?", r.Scope, r.Owner, r.Field).Scan(&b); err != nil {
 		return nil, err
 	}
-	return v.cipher.Open(nil, nil, b, r.aad())
+	return v.open(r, b)
+}
+func (v *vault) open(r ref, ciphertext []byte) ([]byte, error) {
+	return v.cipher.Open(nil, nil, ciphertext, r.aad())
 }
 
 func (s *Store) ExternalKey() bool {
