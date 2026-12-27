@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog, Feedback, QueryState } from "./shared";
@@ -98,8 +98,21 @@ function Action({
       )}
       <ConfirmDialog
         dialogRef={dialog}
-        ariaLabel={title}
         title={title}
+        description={
+          entry ? (
+            <p>
+              {network
+                ? "Restore to the original empty database"
+                : "Replace all data"}{" "}
+              in <strong>{target}</strong> using the snapshot from{" "}
+              {new Date(entry.created).toLocaleString()}. Pause external writers
+              and take a current backup first.{" "}
+              {network &&
+                "Network imports may leave partial data if an import fails."}
+            </p>
+          ) : undefined
+        }
         pending={save.isPending}
         error={save.error}
         submitLabel={restore ? "Confirm replacement" : "Save backup"}
@@ -112,16 +125,6 @@ function Action({
       >
         {entry ? (
           <>
-            <p>
-              {network
-                ? "Restore to the original empty database"
-                : "Replace all data"}{" "}
-              in <strong>{target}</strong> using the snapshot from{" "}
-              {new Date(entry.created).toLocaleString()}. Pause external writers
-              and take a current backup first.{" "}
-              {network &&
-                "Network imports may leave partial data if an import fails."}
-            </p>
             <label>
               Type {target} to confirm
               <input
@@ -236,6 +239,7 @@ type Plan = {
   encrypted: boolean;
 };
 function Schedule({ session, path }: Pick<Props, "session" | "path">) {
+  const summaryRef = useRef<HTMLElement>(null);
   const schedule = useQuery({
     queryKey: ["schedule", path, session.username],
     queryFn: () => api<Plan>(path + "/schedule"),
@@ -243,7 +247,7 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
   });
   return (
     <details>
-      <summary>Backup schedule</summary>
+      <summary ref={summaryRef}>Backup schedule</summary>
       <QueryState
         isPending={schedule.isPending}
         isFetching={schedule.isFetching}
@@ -268,6 +272,7 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
               session={session}
               path={path}
               plan={data}
+              fallbackFocusRef={summaryRef}
               key={JSON.stringify([
                 path,
                 data.hours,
@@ -285,7 +290,11 @@ function ScheduleForm({
   session,
   path,
   plan,
-}: Pick<Props, "session" | "path"> & { plan: Plan }) {
+  fallbackFocusRef,
+}: Pick<Props, "session" | "path"> & {
+  plan: Plan;
+  fallbackFocusRef: RefObject<HTMLElement | null>;
+}) {
   const [encrypt, set] = useState(plan.encrypted);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const password = useRef<HTMLInputElement>(null);
@@ -403,6 +412,7 @@ function ScheduleForm({
       <ConfirmActionDialog
         open={confirmDisable}
         title="Disable backup schedule?"
+        fallbackFocusRef={fallbackFocusRef}
         impact={
           <p>
             Automatic backups (currently every {plan.hours} hours) will stop

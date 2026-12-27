@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useState } from "react";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback } from "./shared";
 
 export type ConfirmActionDialogProps = {
@@ -10,6 +11,7 @@ export type ConfirmActionDialogProps = {
   isPending: boolean;
   error: Error | null;
   checkboxLabel?: string;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -85,40 +87,15 @@ export function ConfirmActionDialog({
   isPending,
   error,
   checkboxLabel,
+  fallbackFocusRef,
   onConfirm,
   onCancel,
 }: ConfirmActionDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const previousFocus = useRef<HTMLElement | null>(null);
-  const titleId = useId();
-  const impactId = useId();
-
-  useEffect(() => {
-    const el = dialog.current;
-    if (!el) return;
-    if (open) {
-      if (!el.open) {
-        previousFocus.current =
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null;
-        el.showModal();
-      }
-    } else if (el.open) {
-      el.close();
-      const target = previousFocus.current;
-      previousFocus.current = null;
-      if (target && target.isConnected) {
-        target.focus();
-      }
-    }
-  }, [open]);
-
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      aria-describedby={impactId}
+    <ModalDialog
+      open={open}
+      described={open}
+      fallbackFocusRef={fallbackFocusRef}
       onCancel={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -128,21 +105,23 @@ export function ConfirmActionDialog({
         e.stopPropagation();
       }}
     >
-      {open && (
-        <ConfirmActionDialogBody
-          titleId={titleId}
-          impactId={impactId}
-          title={title}
-          impact={impact}
-          confirmLabel={confirmLabel}
-          cancelLabel={cancelLabel}
-          isPending={isPending}
-          error={error}
-          checkboxLabel={checkboxLabel}
-          onConfirm={onConfirm}
-          onCancel={onCancel}
-        />
-      )}
-    </dialog>
+      {({ titleId, descriptionId }) =>
+        open && (
+          <ConfirmActionDialogBody
+            titleId={titleId}
+            impactId={descriptionId}
+            title={title}
+            impact={impact}
+            confirmLabel={confirmLabel}
+            cancelLabel={cancelLabel}
+            isPending={isPending}
+            error={error}
+            checkboxLabel={checkboxLabel}
+            onConfirm={onConfirm}
+            onCancel={onCancel}
+          />
+        )
+      }
+    </ModalDialog>
   );
 }

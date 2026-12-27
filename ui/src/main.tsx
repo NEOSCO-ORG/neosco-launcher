@@ -42,7 +42,7 @@ function App() {
   );
   if (error)
     return (
-      <main className="panel">
+      <main className="panel" tabIndex={-1}>
         <Feedback error={error} />
         {error instanceof ApiError && error.code === "address" && (
           <p>

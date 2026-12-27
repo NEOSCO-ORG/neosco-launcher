@@ -117,8 +117,15 @@ export function HostService({ session }: { session: Session }) {
             </div>
             <ConfirmDialog
               dialogRef={dialog}
-              ariaLabel="Stop all applications"
               title="Stop all applications"
+              description={
+                <p>
+                  This explicitly stops every running managed process and static
+                  application across all environments. Launcher operation and
+                  the host service remain active. Applications configured to
+                  always start will start again only on the next launcher start.
+                </p>
+              }
               pending={stop.isPending}
               error={stop.error}
               submitLabel="Stop all applications"
@@ -128,12 +135,6 @@ export function HostService({ session }: { session: Session }) {
                 stop.mutate();
               }}
             >
-              <p>
-                This explicitly stops every running managed process and static
-                application across all environments. Launcher operation and the
-                host service remain active. Applications configured to always
-                start will start again only on the next launcher start.
-              </p>
               <label className="toggle">
                 <input type="checkbox" name="confirm" required />I understand
                 that all managed applications will be stopped

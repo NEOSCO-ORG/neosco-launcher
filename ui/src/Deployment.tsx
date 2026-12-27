@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, QueryState, TargetNodeBadge } from "./shared";
 
 export type Approval = {
@@ -399,327 +400,329 @@ export function Deployment({
           </details>
         </section>
       ))}
-      <dialog
-        ref={dialog}
-        aria-label={action}
-        onCancel={(e) => {
-          if (deploy.isPending || inspect.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        described
+        preventCancel={deploy.isPending || inspect.isPending}
         onClose={() => {
           toggle(false);
           dialog.current?.querySelector("form")?.reset();
         }}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            deploy.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{action}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={deploy.isPending || inspect.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <TargetNodeBadge />
-          </div>
-          <p>
-            {env.name} · {release.component} {release.variant} ·{" "}
-            {release.version}
-          </p>
-          <div className="release">
-            <strong>
-              {release.source} / {release.repository} / {release.channel}
-            </strong>
-            <code>Commit {release.commit}</code>
-            <code>SHA-256 {release.sha256}</code>
-            {compatibility?.api && <span>API · {compatibility.api}</span>}
-          </div>
-          {!app ? (
-            <label>
-              Destination
-              <select
-                required={processRelease}
-                value={existing}
-                onChange={(e) => {
-                  inspect.reset();
-                  select(e.target.value);
-                }}
-              >
-                <option value="">
-                  {processRelease ? "Select a configured process" : "New site"}
-                </option>
-                {targets.data?.apps
-                  .filter((a) => {
-                    const r = a.desired?.release;
-                    return (
-                      a.kind === kind &&
-                      (!r ||
-                        (r.source === release.source &&
-                          r.repository === release.repository &&
-                          r.channel === release.channel &&
-                          r.component === release.component &&
-                          r.variant === release.variant))
-                    );
-                  })
-                  .map((a) => (
-                    <option value={a.key} key={a.key}>
-                      {name(a)} · {address(a) || "No public URL"} ·{" "}
-                      {source(a.activeRelease ?? a.desired?.release)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ) : (
-            <p>Application · {app}</p>
-          )}
-          {target && (
-            <section className="release">
-              <strong>
-                {env.name} / {name(target)}
-              </strong>
-              <span>{address(target) || "No public URL"}</span>
-              <span>
-                Before ·{" "}
-                {source(target.activeRelease ?? target.desired?.release)}
-                {!target.running ? " (stopped)" : ""}
-              </span>
-              <span>After · {source(release)}</span>
-              {!processRelease && !target.desired?.release && (
-                <p>
-                  The package replaces the local site on this route. The
-                  original folder remains on disk.
-                </p>
-              )}
-            </section>
-          )}
-          {binding ? (
-            binding.required?.length ? (
-              <p>Also required · {binding.required.join(", ")}</p>
-            ) : null
-          ) : (
-            available.length > 0 && (
-              <fieldset>
-                <legend>Also require matching releases in</legend>
-                <p className="hint">
-                  Optional. A missing grant, version or checksum match will
-                  block deployment.
-                </p>
-                {available.map((repo) => (
-                  <label className="toggle" key={repo}>
-                    <input type="checkbox" name="required" value={repo} />
-                    {repo}
-                  </label>
-                ))}
-              </fieldset>
-            )
-          )}
-          {processRelease ? (
-            <fieldset key={existing}>
-              <legend>Process checks</legend>
-              {!existing ? (
-                <p>
-                  First add an HTTP process with a trusted executable and an
-                  argument such as <code>{"{release}/server.js"}</code>.
-                </p>
-              ) : (
-                <>
-                  <code>
-                    {target?.desired?.path} {target?.desired?.args?.join(" ")}
-                  </code>
-                  <p>Readiness path · {target?.desired?.health}</p>
-                  {session.global && !rollback && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={inspect.isPending || deploy.isPending}
-                        onClick={(event) => {
-                          const form = event.currentTarget.form;
-                          if (form) inspect.mutate(new FormData(form));
-                        }}
-                      >
-                        {inspect.isPending
-                          ? "Verifying package…"
-                          : "Inspect package defaults"}
-                      </button>
-                      <Feedback error={inspect.error} />
-                      {defaults === null && (
-                        <p>This package has no application defaults.</p>
-                      )}
-                      {defaults && (
-                        <fieldset>
-                          <legend>Use selected package settings</legend>
-                          <p className="hint">
-                            Unchecked settings keep the current values. Verify
-                            the program and arguments before deploying.
-                          </p>
-                          {fields.map(
-                            ([key, label, current, next]) =>
-                              next !== undefined && (
-                                <label key={key}>
-                                  <span>
-                                    <input
-                                      type="checkbox"
-                                      name="useDefaults"
-                                      value={key}
-                                    />{" "}
-                                    {label}
-                                  </span>
-                                  <code>Current · {current}</code>
-                                  <code>Package · {next}</code>
-                                </label>
-                              ),
-                          )}
-                          {defaults.port && (
-                            <p>Port · assigned by the launcher</p>
-                          )}
-                          {defaults.requiredVariables?.length ? (
-                            <p>
-                              Required variables ·{" "}
-                              {defaults.requiredVariables.join(", ")}
-                            </p>
-                          ) : null}
-                        </fieldset>
-                      )}
-                    </>
-                  )}
-                  {!compatibility?.standalone && (
-                    <>
-                      <label>
-                        Current database schema version
-                        <input
-                          type="number"
-                          name="schema"
-                          min={compatibility?.minimumSchema || 1}
-                          max={compatibility?.maximumSchema || undefined}
-                          required={!!compatibility}
-                        />
-                      </label>
-                      {compatibility ? (
-                        compatibility.minimumSchema ||
-                        compatibility.maximumSchema ? (
-                          <p>
-                            Supported versions ·{" "}
-                            {compatibility.minimumSchema &&
-                            compatibility.maximumSchema
-                              ? `${compatibility.minimumSchema} to ${compatibility.maximumSchema}`
-                              : compatibility.minimumSchema
-                                ? `${compatibility.minimumSchema} or newer`
-                                : `up to ${compatibility.maximumSchema}`}
-                          </p>
-                        ) : null
-                      ) : (
-                        <p>Leave blank for standalone releases.</p>
-                      )}
-                      <label className="toggle">
-                        <input
-                          type="checkbox"
-                          name="databaseReady"
-                          required={!!compatibility}
-                        />
-                        I verified the connection and schema for this
-                        environment
-                      </label>
-                    </>
-                  )}
-                  {target?.running &&
-                    (!target.parallel ||
-                      !compatibility?.parallel ||
-                      !!defaults) && (
-                      <label className="toggle">
-                        <input type="checkbox" name="downtime" />
-                        Allow downtime if this update needs a maintenance swap
-                      </label>
-                    )}
-                </>
-              )}
-              <p className="hint">
-                Only deploy trusted code. It runs as the launcher user with
-                assigned secrets. The launcher does not inspect the database.
-              </p>
-            </fieldset>
-          ) : !existing ? (
-            <>
-              <label>
-                Application key
-                <KeyField name="app" placeholder="site" />
-              </label>
-              {!compatibility?.api && (
-                <label>
-                  Public API URL (optional)
-                  <PublicAPI />
-                </label>
-              )}
-              <label className="toggle">
-                <input type="checkbox" name="spa" />
-                Serve index.html for deep links
-              </label>
-            </>
-          ) : (
-            <p>This switches the selected site after verification.</p>
-          )}
-          {open &&
-            !processRelease &&
-            session.global &&
-            !rollback &&
-            compatibility?.api && (
-              <APIEndpoint
-                key={existing}
-                targets={targets.data?.apps ?? []}
-                site={target}
-                version={compatibility.api}
-              />
-            )}
-          {!processRelease && (
-            <p className="hint">
-              Only deploy trusted standalone sites. This action publishes the
-              selected files and leaves databases unchanged.
-            </p>
-          )}
-          {open && (
-            <QueryState
-              isPending={targets.isPending}
-              isFetching={targets.isFetching}
-              error={targets.error}
-              data={targets.data}
-              refetch={targets.refetch}
-              loadingLabel="Loading deployment targets…"
-            >
-              {() => null}
-            </QueryState>
-          )}
-          <Feedback error={deploy.error} />
-          <button
-            className="primary"
-            disabled={
-              deploy.isPending ||
-              inspect.isPending ||
-              !!targets.error ||
-              (!!existing && !target) ||
-              (processRelease && !target)
-            }
+        {({ titleId, descriptionId }) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              deploy.mutate(new FormData(e.currentTarget));
+            }}
           >
-            {deploy.isPending
-              ? "Verifying package…"
-              : rollback
-                ? "Confirm rollback"
-                : processRelease
-                  ? existing
-                    ? "Deploy process to " + existing
-                    : "Deploy process"
-                  : target
-                    ? "Replace site " + name(target)
-                    : "Deploy site"}
-          </button>
-        </form>
-      </dialog>
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>{action}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={deploy.isPending || inspect.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <TargetNodeBadge />
+            </div>
+            <p id={descriptionId}>
+              {env.name} · {release.component} {release.variant} ·{" "}
+              {release.version}
+            </p>
+            <div className="release">
+              <strong>
+                {release.source} / {release.repository} / {release.channel}
+              </strong>
+              <code>Commit {release.commit}</code>
+              <code>SHA-256 {release.sha256}</code>
+              {compatibility?.api && <span>API · {compatibility.api}</span>}
+            </div>
+            {!app ? (
+              <label>
+                Destination
+                <select
+                  required={processRelease}
+                  value={existing}
+                  onChange={(e) => {
+                    inspect.reset();
+                    select(e.target.value);
+                  }}
+                >
+                  <option value="">
+                    {processRelease
+                      ? "Select a configured process"
+                      : "New site"}
+                  </option>
+                  {targets.data?.apps
+                    .filter((a) => {
+                      const r = a.desired?.release;
+                      return (
+                        a.kind === kind &&
+                        (!r ||
+                          (r.source === release.source &&
+                            r.repository === release.repository &&
+                            r.channel === release.channel &&
+                            r.component === release.component &&
+                            r.variant === release.variant))
+                      );
+                    })
+                    .map((a) => (
+                      <option value={a.key} key={a.key}>
+                        {name(a)} · {address(a) || "No public URL"} ·{" "}
+                        {source(a.activeRelease ?? a.desired?.release)}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            ) : (
+              <p>Application · {app}</p>
+            )}
+            {target && (
+              <section className="release">
+                <strong>
+                  {env.name} / {name(target)}
+                </strong>
+                <span>{address(target) || "No public URL"}</span>
+                <span>
+                  Before ·{" "}
+                  {source(target.activeRelease ?? target.desired?.release)}
+                  {!target.running ? " (stopped)" : ""}
+                </span>
+                <span>After · {source(release)}</span>
+                {!processRelease && !target.desired?.release && (
+                  <p>
+                    The package replaces the local site on this route. The
+                    original folder remains on disk.
+                  </p>
+                )}
+              </section>
+            )}
+            {binding ? (
+              binding.required?.length ? (
+                <p>Also required · {binding.required.join(", ")}</p>
+              ) : null
+            ) : (
+              available.length > 0 && (
+                <fieldset>
+                  <legend>Also require matching releases in</legend>
+                  <p className="hint">
+                    Optional. A missing grant, version or checksum match will
+                    block deployment.
+                  </p>
+                  {available.map((repo) => (
+                    <label className="toggle" key={repo}>
+                      <input type="checkbox" name="required" value={repo} />
+                      {repo}
+                    </label>
+                  ))}
+                </fieldset>
+              )
+            )}
+            {processRelease ? (
+              <fieldset key={existing}>
+                <legend>Process checks</legend>
+                {!existing ? (
+                  <p>
+                    First add an HTTP process with a trusted executable and an
+                    argument such as <code>{"{release}/server.js"}</code>.
+                  </p>
+                ) : (
+                  <>
+                    <code>
+                      {target?.desired?.path} {target?.desired?.args?.join(" ")}
+                    </code>
+                    <p>Readiness path · {target?.desired?.health}</p>
+                    {session.global && !rollback && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={inspect.isPending || deploy.isPending}
+                          onClick={(event) => {
+                            const form = event.currentTarget.form;
+                            if (form) inspect.mutate(new FormData(form));
+                          }}
+                        >
+                          {inspect.isPending
+                            ? "Verifying package…"
+                            : "Inspect package defaults"}
+                        </button>
+                        <Feedback error={inspect.error} />
+                        {defaults === null && (
+                          <p>This package has no application defaults.</p>
+                        )}
+                        {defaults && (
+                          <fieldset>
+                            <legend>Use selected package settings</legend>
+                            <p className="hint">
+                              Unchecked settings keep the current values. Verify
+                              the program and arguments before deploying.
+                            </p>
+                            {fields.map(
+                              ([key, label, current, next]) =>
+                                next !== undefined && (
+                                  <label key={key}>
+                                    <span>
+                                      <input
+                                        type="checkbox"
+                                        name="useDefaults"
+                                        value={key}
+                                      />{" "}
+                                      {label}
+                                    </span>
+                                    <code>Current · {current}</code>
+                                    <code>Package · {next}</code>
+                                  </label>
+                                ),
+                            )}
+                            {defaults.port && (
+                              <p>Port · assigned by the launcher</p>
+                            )}
+                            {defaults.requiredVariables?.length ? (
+                              <p>
+                                Required variables ·{" "}
+                                {defaults.requiredVariables.join(", ")}
+                              </p>
+                            ) : null}
+                          </fieldset>
+                        )}
+                      </>
+                    )}
+                    {!compatibility?.standalone && (
+                      <>
+                        <label>
+                          Current database schema version
+                          <input
+                            type="number"
+                            name="schema"
+                            min={compatibility?.minimumSchema || 1}
+                            max={compatibility?.maximumSchema || undefined}
+                            required={!!compatibility}
+                          />
+                        </label>
+                        {compatibility ? (
+                          compatibility.minimumSchema ||
+                          compatibility.maximumSchema ? (
+                            <p>
+                              Supported versions ·{" "}
+                              {compatibility.minimumSchema &&
+                              compatibility.maximumSchema
+                                ? `${compatibility.minimumSchema} to ${compatibility.maximumSchema}`
+                                : compatibility.minimumSchema
+                                  ? `${compatibility.minimumSchema} or newer`
+                                  : `up to ${compatibility.maximumSchema}`}
+                            </p>
+                          ) : null
+                        ) : (
+                          <p>Leave blank for standalone releases.</p>
+                        )}
+                        <label className="toggle">
+                          <input
+                            type="checkbox"
+                            name="databaseReady"
+                            required={!!compatibility}
+                          />
+                          I verified the connection and schema for this
+                          environment
+                        </label>
+                      </>
+                    )}
+                    {target?.running &&
+                      (!target.parallel ||
+                        !compatibility?.parallel ||
+                        !!defaults) && (
+                        <label className="toggle">
+                          <input type="checkbox" name="downtime" />
+                          Allow downtime if this update needs a maintenance swap
+                        </label>
+                      )}
+                  </>
+                )}
+                <p className="hint">
+                  Only deploy trusted code. It runs as the launcher user with
+                  assigned secrets. The launcher does not inspect the database.
+                </p>
+              </fieldset>
+            ) : !existing ? (
+              <>
+                <label>
+                  Application key
+                  <KeyField name="app" placeholder="site" />
+                </label>
+                {!compatibility?.api && (
+                  <label>
+                    Public API URL (optional)
+                    <PublicAPI />
+                  </label>
+                )}
+                <label className="toggle">
+                  <input type="checkbox" name="spa" />
+                  Serve index.html for deep links
+                </label>
+              </>
+            ) : (
+              <p>This switches the selected site after verification.</p>
+            )}
+            {open &&
+              !processRelease &&
+              session.global &&
+              !rollback &&
+              compatibility?.api && (
+                <APIEndpoint
+                  key={existing}
+                  targets={targets.data?.apps ?? []}
+                  site={target}
+                  version={compatibility.api}
+                />
+              )}
+            {!processRelease && (
+              <p className="hint">
+                Only deploy trusted standalone sites. This action publishes the
+                selected files and leaves databases unchanged.
+              </p>
+            )}
+            {open && (
+              <QueryState
+                isPending={targets.isPending}
+                isFetching={targets.isFetching}
+                error={targets.error}
+                data={targets.data}
+                refetch={targets.refetch}
+                loadingLabel="Loading deployment targets…"
+              >
+                {() => null}
+              </QueryState>
+            )}
+            <Feedback error={deploy.error} />
+            <button
+              className="primary"
+              disabled={
+                deploy.isPending ||
+                inspect.isPending ||
+                !!targets.error ||
+                (!!existing && !target) ||
+                (processRelease && !target)
+              }
+            >
+              {deploy.isPending
+                ? "Verifying package…"
+                : rollback
+                  ? "Confirm rollback"
+                  : processRelease
+                    ? existing
+                      ? "Deploy process to " + existing
+                      : "Deploy process"
+                    : target
+                      ? "Replace site " + name(target)
+                      : "Deploy site"}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }

@@ -1896,3 +1896,8 @@ untouched.
   `QueryState`, and bubbled synthetic `visibilitychange` in `console.spec.ts`.
 
 Verified on Linux x86_64: public-source and secret checks, `python3 -B -m unittest discover -s packaging` (2/2), `gofmt`, `go mod verify`, cross-OS `go vet` (Linux, Windows, Darwin `amd64`/`arm64`), Go `-race` tests across merged packages (`internal/database`, `internal/traffic`, `internal/releases`, `internal/alerts`, `internal/hosting`, `internal/admin`, `internal/fleet`, `internal/state`, `cmd/...`), `npm --prefix ui run check`, `lint` (0 warnings/errors across 59 files), `build` (entry 20.28 kB, all 15 lazy chunks), Playwright (`35/35` passing), and Rust `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (47/47 passing).
+
+## Shared ModalDialog primitive
+
+All 26 modal dialogs in `ui/src/` (the three shared confirmation wrappers in `ConfirmDialog.tsx`, `ConfirmActionDialog.tsx`, and `LauncherContext.tsx`, plus all 23 inline `<dialog>` instances across 16 feature files) now render through `ui/src/ModalDialog.tsx`. `ModalDialog` builds on the native HTML `<dialog>` element, generates unique `useId()` IDs for `aria-labelledby` and `aria-describedby` (allowing `aria-label` only for headingless dialogs such as the command palette in `WorkspaceTools.tsx`), preserves pending-mutation Escape guards, captures `document.activeElement` before `showModal()`, and restores focus on close through a deterministic fallback chain (`fallbackFocusRef` → nearest visible section heading or list container with `tabIndex={-1}` → `<main tabIndex={-1}>`) when the trigger is disconnected, disabled, or hidden.
+

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, QueryState, StatusRegion, TargetNodeBadge } from "./shared";
 
 type Source = {
@@ -72,149 +73,153 @@ function Connect({
       >
         {source ? "Replace credential" : "Add release source"}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label={source ? "Replace credential" : "Add release source"}
-        onCancel={(e) => {
-          if (connect.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={connect.isPending}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
           if (!connect.isPending) connect.reset();
         }}
       >
-        <form
-          key={openKey}
-          onSubmit={(e) => {
-            e.preventDefault();
-            connect.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>
-                {source
-                  ? "Replace credential for " + source.name
-                  : "Add release source"}
-              </h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={connect.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
+        {({ titleId }) => (
+          <form
+            key={openKey}
+            onSubmit={(e) => {
+              e.preventDefault();
+              connect.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>
+                  {source
+                    ? "Replace credential for " + source.name
+                    : "Add release source"}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={connect.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          <label>
-            Source type
-            <select
-              value={direct ? "direct" : "keeper"}
-              disabled={!!source}
-              onChange={(e) => {
-                setDirect(e.target.value === "direct");
-                setInteractive(false);
-              }}
-            >
-              <option value="keeper">Artifact Keeper</option>
-              <option value="direct">Direct HTTPS catalog</option>
-            </select>
-          </label>
-          <label>
-            Source key
-            <KeyField
-              name="name"
-              readOnly={!!source}
-              defaultValue={source?.name}
-              placeholder="builds"
-            />
-          </label>
-          <label>
-            Base URL
-            <BaseURL
-              name="url"
-              readOnly={!!source}
-              defaultValue={source?.url}
-              placeholder={
-                direct
-                  ? "https://releases.example.test/catalog"
-                  : "https://artifacts.example.test"
-              }
-            />
-          </label>
-          {direct && (
             <label>
-              Repository key
-              <input
-                required
-                name="repository"
-                maxLength={128}
-                pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
-                title="Use a repository key starting with a letter or digit."
-                defaultValue={source?.repository}
+              Source type
+              <select
+                value={direct ? "direct" : "keeper"}
+                disabled={!!source}
+                onChange={(e) => {
+                  setDirect(e.target.value === "direct");
+                  setInteractive(false);
+                }}
+              >
+                <option value="keeper">Artifact Keeper</option>
+                <option value="direct">Direct HTTPS catalog</option>
+              </select>
+            </label>
+            <label>
+              Source key
+              <KeyField
+                name="name"
                 readOnly={!!source}
+                defaultValue={source?.name}
+                placeholder="builds"
               />
             </label>
-          )}
-          <label className="toggle">
-            <input
-              type="checkbox"
-              name="preferred"
-              defaultChecked={source?.preferred}
-              disabled={source?.preferred}
-            />
-            Use as default source
-          </label>
-          <p className="hint">
-            {direct
-              ? "Enter the catalog root, its repository key and a read-only token."
-              : "Enter the Artifact Keeper server address. Use a read token or sign in with an account allowed to browse releases."}
-          </p>
-          <label>
-            Credential
-            <select
-              disabled={direct}
-              value={interactive ? "login" : "token"}
-              onChange={(e) => setInteractive(e.target.value === "login")}
-            >
-              <option value="token">Read token</option>
-              <option value="login">Username and password</option>
-            </select>
-          </label>
-          {interactive ? (
-            <>
+            <label>
+              Base URL
+              <BaseURL
+                name="url"
+                readOnly={!!source}
+                defaultValue={source?.url}
+                placeholder={
+                  direct
+                    ? "https://releases.example.test/catalog"
+                    : "https://artifacts.example.test"
+                }
+              />
+            </label>
+            {direct && (
               <label>
-                Username
-                <input name="username" required autoComplete="off" />
-              </label>
-              <label>
-                Password
+                Repository key
                 <input
-                  name="password"
-                  type="password"
                   required
+                  name="repository"
+                  maxLength={128}
+                  pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
+                  title="Use a repository key starting with a letter or digit."
+                  defaultValue={source?.repository}
+                  readOnly={!!source}
+                />
+              </label>
+            )}
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="preferred"
+                defaultChecked={source?.preferred}
+                disabled={source?.preferred}
+              />
+              Use as default source
+            </label>
+            <p className="hint">
+              {direct
+                ? "Enter the catalog root, its repository key and a read-only token."
+                : "Enter the Artifact Keeper server address. Use a read token or sign in with an account allowed to browse releases."}
+            </p>
+            <label>
+              Credential
+              <select
+                disabled={direct}
+                value={interactive ? "login" : "token"}
+                onChange={(e) => setInteractive(e.target.value === "login")}
+              >
+                <option value="token">Read token</option>
+                <option value="login">Username and password</option>
+              </select>
+            </label>
+            {interactive ? (
+              <>
+                <label>
+                  Username
+                  <input name="username" required autoComplete="off" />
+                </label>
+                <label>
+                  Password
+                  <input
+                    name="password"
+                    type="password"
+                    required
+                    autoComplete="off"
+                  />
+                </label>
+              </>
+            ) : (
+              <label>
+                Read token
+                <input
+                  required
+                  name="token"
+                  type="password"
                   autoComplete="off"
                 />
               </label>
-            </>
-          ) : (
-            <label>
-              Read token
-              <input required name="token" type="password" autoComplete="off" />
-            </label>
-          )}
-          <p className="hint">
-            Only the token is stored, encrypted. Replace it here when access
-            expires.
-          </p>
-          <Feedback error={connect.error} />
-          <button className="primary" disabled={connect.isPending}>
-            {connect.isPending ? "Checking access…" : "Test and save"}
-          </button>
-        </form>
-      </dialog>
+            )}
+            <p className="hint">
+              Only the token is stored, encrypted. Replace it here when access
+              expires.
+            </p>
+            <Feedback error={connect.error} />
+            <button className="primary" disabled={connect.isPending}>
+              {connect.isPending ? "Checking access…" : "Test and save"}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }

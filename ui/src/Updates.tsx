@@ -323,8 +323,23 @@ export function Updates({ session }: { session: Session }) {
             )}
             <ConfirmDialog
               dialogRef={dialog}
-              ariaLabel="Apply launcher update"
               title={selected ? `Apply ${selected.version}` : "Apply update"}
+              description={
+                selected ? (
+                  <>
+                    <p>
+                      The signed metadata and artifact will be verified, the
+                      staged launcher will run a self-check, and the running
+                      engine will restart. If the new launcher is not ready
+                      within the watchdog window, the previous binary is
+                      restored automatically. Running applications are left
+                      running for adoption.
+                    </p>
+                    <code>SHA-256 {selected.sha256}</code>
+                    {selected.notes && <p>{selected.notes}</p>}
+                  </>
+                ) : undefined
+              }
               pending={apply.isPending}
               error={apply.error}
               submitLabel="Confirm update"
@@ -347,23 +362,10 @@ export function Updates({ session }: { session: Session }) {
               }}
             >
               {selected && (
-                <>
-                  <p>
-                    The signed metadata and artifact will be verified, the
-                    staged launcher will run a self-check, and the running
-                    engine will restart. If the new launcher is not ready within
-                    the watchdog window, the previous binary is restored
-                    automatically. Running applications are left running for
-                    adoption.
-                  </p>
-                  <code>SHA-256 {selected.sha256}</code>
-                  {selected.notes && <p>{selected.notes}</p>}
-                  <label className="toggle">
-                    <input type="checkbox" name="confirm" required />I
-                    understand that the launcher will restart to install this
-                    update
-                  </label>
-                </>
+                <label className="toggle">
+                  <input type="checkbox" name="confirm" required />I understand
+                  that the launcher will restart to install this update
+                </label>
               )}
             </ConfirmDialog>
           </>

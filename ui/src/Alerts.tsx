@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, QueryState, TargetNodeBadge } from "./shared";
 
 type Destination = {
@@ -92,147 +93,150 @@ function Editor({
       >
         {item ? "Replace" : "Add destination"}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Alert destination"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={save.isPending}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
           if (!save.isPending) save.reset();
         }}
       >
-        <form
-          key={openKey}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{item ? "Replace " + item.name : "New destination"}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
+        {({ titleId }) => (
+          <form
+            key={openKey}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>
+                  {item ? "Replace " + item.name : "New destination"}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          {!item && (
+            {!item && (
+              <label>
+                Destination key
+                <KeyField name="name" />
+              </label>
+            )}
             <label>
-              Destination key
-              <KeyField name="name" />
+              Delivery method
+              <select value={kind} onChange={(e) => choose(e.target.value)}>
+                {Object.entries(names).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </label>
-          )}
-          <label>
-            Delivery method
-            <select value={kind} onChange={(e) => choose(e.target.value)}>
-              {Object.entries(names).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Alert scope
-            <select name="environment" defaultValue={item?.environment ?? ""}>
-              <option value="">All environments and launcher</option>
-              {environments.map((e) => (
-                <option key={e.key} value={e.key}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              name="critical"
-              defaultChecked={item?.critical}
-            />
-            Critical only
-          </label>
-          <div key={kind}>
-            {kind === "email" ? (
-              <MailFields />
-            ) : kind === "telegram" ? (
-              <>
-                <p className="hint">
-                  Create a bot with @BotFather in Telegram. Start a chat with
-                  the bot or add it to your group and send a message. Use the
-                  numeric chat ID from that conversation’s bot update. Keep the
-                  minus sign for groups, for example −100••••1234. Save first,
-                  then use the test action to verify delivery.
-                </p>
-                <label>
-                  Telegram bot token
-                  <input
-                    pattern="[0-9]+:[A-Za-z0-9_\-]{20,128}"
-                    title="Paste the full bot token including its numeric prefix."
-                    type="password"
-                    required
-                    autoComplete="new-password"
-                    name="token"
-                  />
-                </label>
-                <label>
-                  Numeric chat ID
-                  <input
-                    name="chat"
-                    pattern="-?[1-9][0-9]{0,18}"
-                    title="Use the numeric chat ID, including the minus sign for a group."
-                    required
-                    autoComplete="off"
-                  />
-                </label>
-              </>
-            ) : (
-              <>
-                <label>
-                  HTTPS webhook URL
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    name="url"
-                    pattern="https://[^\s#]+"
-                    title="Paste the HTTPS webhook address."
-                    required
-                  />
-                </label>
-                {kind === "webhook" && (
+            <label>
+              Alert scope
+              <select name="environment" defaultValue={item?.environment ?? ""}>
+                <option value="">All environments and launcher</option>
+                {environments.map((e) => (
+                  <option key={e.key} value={e.key}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="critical"
+                defaultChecked={item?.critical}
+              />
+              Critical only
+            </label>
+            <div key={kind}>
+              {kind === "email" ? (
+                <MailFields />
+              ) : kind === "telegram" ? (
+                <>
+                  <p className="hint">
+                    Create a bot with @BotFather in Telegram. Start a chat with
+                    the bot or add it to your group and send a message. Use the
+                    numeric chat ID from that conversation’s bot update. Keep
+                    the minus sign for groups, for example −100••••1234. Save
+                    first, then use the test action to verify delivery.
+                  </p>
                   <label>
-                    Signing secret
+                    Telegram bot token
+                    <input
+                      pattern="[0-9]+:[A-Za-z0-9_\-]{20,128}"
+                      title="Paste the full bot token including its numeric prefix."
+                      type="password"
+                      required
+                      autoComplete="new-password"
+                      name="token"
+                    />
+                  </label>
+                  <label>
+                    Numeric chat ID
+                    <input
+                      name="chat"
+                      pattern="-?[1-9][0-9]{0,18}"
+                      title="Use the numeric chat ID, including the minus sign for a group."
+                      required
+                      autoComplete="off"
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label>
+                    HTTPS webhook URL
                     <input
                       type="password"
                       autoComplete="new-password"
-                      name="token"
-                      minLength={32}
+                      name="url"
+                      pattern="https://[^\s#]+"
+                      title="Paste the HTTPS webhook address."
                       required
                     />
                   </label>
-                )}
-              </>
+                  {kind === "webhook" && (
+                    <label>
+                      Signing secret
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        name="token"
+                        minLength={32}
+                        required
+                      />
+                    </label>
+                  )}
+                </>
+              )}
+            </div>
+            <p className="hint">
+              This destination receives incident numbers, environment and
+              application keys, severity, event and reason. Credentials are
+              encrypted and cannot be viewed after saving.
+            </p>
+            {item && (
+              <p>Replacing a destination cancels its queued messages.</p>
             )}
-          </div>
-          <p className="hint">
-            This destination receives incident numbers, environment and
-            application keys, severity, event and reason. Credentials are
-            encrypted and cannot be viewed after saving.
-          </p>
-          {item && <p>Replacing a destination cancels its queued messages.</p>}
-          <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
-            Save destination
-          </button>
-        </form>
-      </dialog>
+            <Feedback error={save.error} />
+            <button className="primary" disabled={save.isPending}>
+              Save destination
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }

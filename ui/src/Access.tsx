@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, QueryState, StatusRegion, TargetNodeBadge } from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
@@ -63,116 +64,115 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
           </>
         )}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label={user ? "Manage user" : "New user"}
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={save.isPending}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
-        <form
-          key={openKey}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{user ? user.username : "New user"}</h2>
-              <button
-                aria-label="Close"
-                type="button"
-                disabled={save.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <TargetNodeBadge />
-          </div>
-          {!user && (
-            <label>
-              Username
-              <UsernameField name="username" autoComplete="off" />
-            </label>
-          )}
-          <label>
-            {user ? "Reset password (optional)" : "Password"}
-            <input
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              minLength={12}
-              required={!user}
-              placeholder="At least 12 characters"
-            />
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={global}
-              aria-describedby={global ? globalHintId : undefined}
-              onChange={(e) => setGlobal(e.target.checked)}
-            />
-            Global administrator
-          </label>
-          {!global && (
-            <p className="hint" id={rolesHintId}>
-              Viewers can check status. Operators can also start and stop
-              applications. Admins can change environment settings and access
-              rules.
-            </p>
-          )}
-          {global && (
-            <p className="hint" id={globalHintId}>
-              Full control of this launcher and all environments.
-            </p>
-          )}
-          <fieldset
-            className="role-list"
-            hidden={global}
-            aria-describedby={!global ? rolesHintId : undefined}
+        {({ titleId }) => (
+          <form
+            key={openKey}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
           >
-            <legend>Environment roles</legend>
-            {environments.map((e) => (
-              <label key={e.key}>
-                {e.name}
-                <select
-                  name={"env-" + e.key}
-                  defaultValue={user?.roles[e.key] ?? ""}
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>{user ? user.username : "New user"}</h2>
+                <button
+                  aria-label="Close"
+                  type="button"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
                 >
-                  <option value="">No access</option>
-                  <option value="viewer">Viewer</option>
-                  <option value="operator">Operator</option>
-                  <option value="admin">Admin</option>
-                </select>
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
+            </div>
+            {!user && (
+              <label>
+                Username
+                <UsernameField name="username" autoComplete="off" />
               </label>
-            ))}
-          </fieldset>
-          {user && (
-            <>
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  name="disabled"
-                  defaultChecked={user.disabled}
-                  aria-describedby={disableHintId}
-                />
-                Disable this account
-              </label>
-              <p className="hint" id={disableHintId}>
-                Saving signs this user out of all sessions.
+            )}
+            <label>
+              {user ? "Reset password (optional)" : "Password"}
+              <input
+                name="password"
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                required={!user}
+                placeholder="At least 12 characters"
+              />
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={global}
+                aria-describedby={global ? globalHintId : undefined}
+                onChange={(e) => setGlobal(e.target.checked)}
+              />
+              Global administrator
+            </label>
+            {!global && (
+              <p className="hint" id={rolesHintId}>
+                Viewers can check status. Operators can also start and stop
+                applications. Admins can change environment settings and access
+                rules.
               </p>
-            </>
-          )}
-          <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
-            {user ? "Save access" : "Create user"}
-          </button>
-        </form>
-      </dialog>
+            )}
+            {global && (
+              <p className="hint" id={globalHintId}>
+                Full control of this launcher and all environments.
+              </p>
+            )}
+            <fieldset
+              className="role-list"
+              hidden={global}
+              aria-describedby={!global ? rolesHintId : undefined}
+            >
+              <legend>Environment roles</legend>
+              {environments.map((e) => (
+                <label key={e.key}>
+                  {e.name}
+                  <select
+                    name={"env-" + e.key}
+                    defaultValue={user?.roles[e.key] ?? ""}
+                  >
+                    <option value="">No access</option>
+                    <option value="viewer">Viewer</option>
+                    <option value="operator">Operator</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+            {user && (
+              <>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    name="disabled"
+                    defaultChecked={user.disabled}
+                    aria-describedby={disableHintId}
+                  />
+                  Disable this account
+                </label>
+                <p className="hint" id={disableHintId}>
+                  Saving signs this user out of all sessions.
+                </p>
+              </>
+            )}
+            <Feedback error={save.error} />
+            <button className="primary" disabled={save.isPending}>
+              {user ? "Save access" : "Create user"}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }

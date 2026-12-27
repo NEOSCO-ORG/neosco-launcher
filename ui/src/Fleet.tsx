@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ModalDialog } from "./ModalDialog";
 import {
   ConfirmDialog as TargetConfirmDialog,
   Feedback,
@@ -129,111 +130,108 @@ function SpokeEditor({
       >
         {editing ? "Edit" : "Add linked launcher"}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label={
-          editing
-            ? "Edit linked launcher " + editing.name
-            : "Add linked launcher"
-        }
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={save.isPending}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
-        <form
-          key={openKey}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{editing ? editing.name : "Add linked launcher"}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                ×
-              </button>
+        {({ titleId }) => (
+          <form
+            key={openKey}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>
+                  {editing ? editing.name : "Add linked launcher"}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  ×
+                </button>
+              </div>
+              <TargetNodeBadge scope="local" />
             </div>
-            <TargetNodeBadge scope="local" />
-          </div>
-          <label>
-            Launcher key
-            <KeyField
-              name="key"
-              disabled={Boolean(editing)}
-              defaultValue={editing?.key}
-              placeholder="spoke-one"
-            />
-          </label>
-          <label>
-            Display name
-            <input
-              name="name"
-              required
-              maxLength={80}
-              defaultValue={editing?.name}
-              placeholder="Remote launcher"
-            />
-          </label>
-          <label>
-            Spoke URL
-            <input
-              name="url"
-              type="url"
-              required
-              maxLength={2048}
-              defaultValue={editing?.url}
-              placeholder="https://spoke.example.test:9443"
-            />
-          </label>
-          <label>
-            Link credential
-            <input
-              name="credential"
-              type="password"
-              autoComplete="off"
-              required={!editing}
-              placeholder={
-                editing
-                  ? "Leave empty to keep the stored credential"
-                  : "Paste the one-time credential from the spoke"
-              }
-            />
-          </label>
-          <p className="hint">
-            The credential is encrypted at rest and never shown again after
-            saving. HTTPS is required unless the explicit HTTP exception below
-            is checked for this linked launcher.
-          </p>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              name="allowHttp"
-              defaultChecked={editing?.allowHttp}
-            />
-            Allow plain HTTP for this linked launcher
-          </label>
-          <label>
-            Custom CA certificates (PEM, optional)
-            <textarea
-              name="caPem"
-              rows={4}
-              defaultValue={editing?.caPem}
-              placeholder="-----BEGIN CERTIFICATE-----"
-            />
-          </label>
-          <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
-            Save linked launcher
-          </button>
-        </form>
-      </dialog>
+            <label>
+              Launcher key
+              <KeyField
+                name="key"
+                disabled={Boolean(editing)}
+                defaultValue={editing?.key}
+                placeholder="spoke-one"
+              />
+            </label>
+            <label>
+              Display name
+              <input
+                name="name"
+                required
+                maxLength={80}
+                defaultValue={editing?.name}
+                placeholder="Remote launcher"
+              />
+            </label>
+            <label>
+              Spoke URL
+              <input
+                name="url"
+                type="url"
+                required
+                maxLength={2048}
+                defaultValue={editing?.url}
+                placeholder="https://spoke.example.test:9443"
+              />
+            </label>
+            <label>
+              Link credential
+              <input
+                name="credential"
+                type="password"
+                autoComplete="off"
+                required={!editing}
+                placeholder={
+                  editing
+                    ? "Leave empty to keep the stored credential"
+                    : "Paste the one-time credential from the spoke"
+                }
+              />
+            </label>
+            <p className="hint">
+              The credential is encrypted at rest and never shown again after
+              saving. HTTPS is required unless the explicit HTTP exception below
+              is checked for this linked launcher.
+            </p>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="allowHttp"
+                defaultChecked={editing?.allowHttp}
+              />
+              Allow plain HTTP for this linked launcher
+            </label>
+            <label>
+              Custom CA certificates (PEM, optional)
+              <textarea
+                name="caPem"
+                rows={4}
+                defaultValue={editing?.caPem}
+                placeholder="-----BEGIN CERTIFICATE-----"
+              />
+            </label>
+            <Feedback error={save.error} />
+            <button className="primary" disabled={save.isPending}>
+              Save linked launcher
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }
@@ -279,77 +277,82 @@ function LinkEditor({ session }: { session: Session }) {
       >
         New link credential
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="New link credential"
-        onCancel={(e) => {
-          if (create.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        described
+        preventCancel={create.isPending}
         onClose={() => dialog.current?.querySelector("form")?.reset()}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            create.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>New link credential</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={create.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                ×
-              </button>
+        {({ titleId, descriptionId }) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              create.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>New link credential</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={create.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  ×
+                </button>
+              </div>
+              <TargetNodeBadge scope="local" />
             </div>
-            <TargetNodeBadge scope="local" />
-          </div>
-          <label>
-            Credential name
-            <input name="name" required maxLength={60} placeholder="Hub one" />
-          </label>
-          <label>
-            Maximum relay role
-            <select
-              name="role"
-              value={role}
-              onChange={(e) => chooseRole(e.target.value)}
-            >
-              <option value="admin">Administrator</option>
-              <option value="operator">Operator</option>
-              <option value="viewer">Viewer</option>
-            </select>
-          </label>
-          <label>
-            Allowed hub addresses (optional, one per line)
-            <NetworkList
-              separateCommas
-              name="ipAllow"
-              value={addresses}
-              onChange={(e) => setAddresses(e.target.value)}
-              rows={3}
-              placeholder="192.0.2.10&#10;198.51.100.0/24"
-            />
-          </label>
-          <p className="hint">
-            An empty allowlist permits any address that has the credential. The
-            token is shown once and can be rotated or revoked later.
-          </p>
-          {unrestricted && (
-            <label className="toggle">
-              <input required type="checkbox" />
-              Allow administration from any address with this credential
+            <label>
+              Credential name
+              <input
+                name="name"
+                required
+                maxLength={60}
+                placeholder="Hub one"
+              />
             </label>
-          )}
-          <Feedback error={create.error} />
-          <button className="primary" disabled={create.isPending}>
-            Create credential
-          </button>
-        </form>
-      </dialog>
+            <label>
+              Maximum relay role
+              <select
+                name="role"
+                value={role}
+                onChange={(e) => chooseRole(e.target.value)}
+              >
+                <option value="admin">Administrator</option>
+                <option value="operator">Operator</option>
+                <option value="viewer">Viewer</option>
+              </select>
+            </label>
+            <label>
+              Allowed hub addresses (optional, one per line)
+              <NetworkList
+                separateCommas
+                name="ipAllow"
+                value={addresses}
+                onChange={(e) => setAddresses(e.target.value)}
+                rows={3}
+                placeholder="192.0.2.10&#10;198.51.100.0/24"
+              />
+            </label>
+            <p className="hint" id={descriptionId}>
+              An empty allowlist permits any address that has the credential.
+              The token is shown once and can be rotated or revoked later.
+            </p>
+            {unrestricted && (
+              <label className="toggle">
+                <input required type="checkbox" />
+                Allow administration from any address with this credential
+              </label>
+            )}
+            <Feedback error={create.error} />
+            <button className="primary" disabled={create.isPending}>
+              Create credential
+            </button>
+          </form>
+        )}
+      </ModalDialog>
       {created && (
         <div className="release" role="status">
           <strong>Link credential · {created.link.name}</strong>
@@ -582,8 +585,16 @@ function BulkUpdates({
           )}
           <TargetConfirmDialog
             dialogRef={dialog}
-            ariaLabel="Bulk launcher update"
             title={`Apply launcher ${version}`}
+            description={
+              <p>
+                Apply launcher version {version} to {selected.length} linked
+                launcher{selected.length === 1 ? "" : "s"} one at a time. Each
+                target downloads, verifies and self-checks independently, then
+                restarts through its own host service if configured. Remaining
+                targets pause after a failure.
+              </p>
+            }
             pending={apply.isPending}
             error={apply.error}
             submitLabel="Confirm bulk update"
@@ -595,13 +606,6 @@ function BulkUpdates({
               if (canReview && !apply.isPending) apply.mutate();
             }}
           >
-            <p>
-              Apply launcher version {version} to {selected.length} linked
-              launcher{selected.length === 1 ? "" : "s"} one at a time. Each
-              target downloads, verifies and self-checks independently, then
-              restarts through its own host service if configured. Remaining
-              targets pause after a failure.
-            </p>
             {reviewed.map(({ key, name, sha256 }) => (
               <p key={key}>
                 {name} ({key}) · SHA-256{" "}

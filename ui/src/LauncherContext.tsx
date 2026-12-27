@@ -5,6 +5,7 @@ import {
   type RefObject,
 } from "react";
 import { X } from "lucide-react";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback } from "./shared";
 
 export type LauncherContextValue = {
@@ -76,8 +77,8 @@ export function TargetNodeBadge({
 
 export function ConfirmDialog({
   dialogRef,
-  ariaLabel,
   title,
+  description,
   pending,
   error,
   submitLabel,
@@ -87,14 +88,16 @@ export function ConfirmDialog({
   scope = "active",
   formKey,
   empty = false,
+  fallbackFocusRef,
   onSubmit,
   onInput,
   onClose,
   children,
 }: {
   dialogRef: RefObject<HTMLDialogElement | null>;
-  ariaLabel: string;
+  ariaLabel?: string;
   title: ReactNode;
+  description?: ReactNode;
   pending: boolean;
   error?: Error | null;
   submitLabel: string;
@@ -104,57 +107,60 @@ export function ConfirmDialog({
   scope?: "active" | "local";
   formKey?: string | number;
   empty?: boolean;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   onSubmit: (form: HTMLFormElement) => void;
   onInput?: (form: HTMLFormElement) => void;
   onClose?: () => void;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
-    <dialog
-      ref={dialogRef}
-      aria-label={ariaLabel}
-      onCancel={(e) => {
-        if (pending) e.preventDefault();
-      }}
+    <ModalDialog
+      dialogRef={dialogRef}
+      described={!empty && Boolean(description)}
+      preventCancel={pending}
+      fallbackFocusRef={fallbackFocusRef}
       onClose={() => {
         dialogRef.current?.querySelector("form")?.reset();
         onClose?.();
       }}
     >
-      {!empty && (
-        <form
-          key={formKey}
-          onInput={onInput ? (e) => onInput(e.currentTarget) : undefined}
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSubmit(e.currentTarget);
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{title}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={pending}
-                onClick={() => dialogRef.current?.close()}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <TargetNodeBadge scope={scope} />
-          </div>
-          {children}
-          <Feedback error={error ?? null} />
-          <button
-            className="primary"
-            disabled={pending || submitDisabled}
-            aria-label={submitAriaLabel}
+      {({ titleId, descriptionId }) =>
+        !empty && (
+          <form
+            key={formKey}
+            onInput={onInput ? (e) => onInput(e.currentTarget) : undefined}
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSubmit(e.currentTarget);
+            }}
           >
-            {pending ? (pendingLabel ?? submitLabel) : submitLabel}
-          </button>
-        </form>
-      )}
-    </dialog>
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>{title}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={pending}
+                  onClick={() => dialogRef.current?.close()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <TargetNodeBadge scope={scope} />
+            </div>
+            {description && <div id={descriptionId}>{description}</div>}
+            {children}
+            <Feedback error={error ?? null} />
+            <button
+              className="primary"
+              disabled={pending || submitDisabled}
+              aria-label={submitAriaLabel}
+            >
+              {pending ? (pendingLabel ?? submitLabel) : submitLabel}
+            </button>
+          </form>
+        )
+      }
+    </ModalDialog>
   );
 }

@@ -500,7 +500,7 @@ test("Nested ConfirmActionDialog stacks cleanly above Secrets and Shared grants 
 
   // 4. Shared grants -> Revoke APP_SHARED vs single-click Grant APP_SHARED
   await page.getByRole("button", { name: "Shared grants" }).click();
-  const grantsDialog = page.getByRole("dialog", { name: "Shared grants" });
+  const grantsDialog = page.getByRole("dialog", { name: "prod / api" });
   await expect(grantsDialog).toBeVisible();
   await grantsDialog.getByRole("button", { name: "Revoke APP_SHARED" }).click();
 

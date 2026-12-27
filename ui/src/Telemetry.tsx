@@ -25,6 +25,7 @@ type Status = {
 
 export function Telemetry({ session }: { session: Session }) {
   const form = useRef<HTMLFormElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [confirming, setConfirming] = useState<
     { kind: "replace"; formData: FormData } | { kind: "disable" } | null
   >(null);
@@ -81,7 +82,7 @@ export function Telemetry({ session }: { session: Session }) {
   return (
     <section className="site">
       <div className="titlebar">
-        <h2 id="telemetry" tabIndex={-1}>
+        <h2 id="telemetry" ref={headingRef} tabIndex={-1}>
           OpenTelemetry
         </h2>
         <strong>{data?.state}</strong>
@@ -326,6 +327,7 @@ export function Telemetry({ session }: { session: Session }) {
             </form>
             <ConfirmDialog
               open={Boolean(confirming)}
+              fallbackFocusRef={headingRef}
               title={
                 confirming?.kind === "replace"
                   ? "Replace collector settings"
@@ -372,6 +374,7 @@ export function Telemetry({ session }: { session: Session }) {
       <ConfirmActionDialog
         open={confirmPause}
         title="Pause OpenTelemetry export?"
+        fallbackFocusRef={headingRef}
         impact={
           <p>
             Pausing cancels delivery
