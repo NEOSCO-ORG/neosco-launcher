@@ -34,6 +34,7 @@ export function Supervision({
   policy: Policy;
   stopSignals: boolean;
 }) {
+  const [open, setOpen] = useState(false);
   const [memory, setMemory] = useState(policy.memoryMiB > 0);
   const dialog = useRef<HTMLDialogElement>(null);
   const save = useMutation({
@@ -68,7 +69,7 @@ export function Supervision({
         onClick={() => {
           save.reset();
           setMemory(policy.memoryMiB > 0);
-          dialog.current?.querySelector("form")?.reset();
+          setOpen(true);
           dialog.current?.showModal();
         }}
       >
@@ -80,198 +81,205 @@ export function Supervision({
         onCancel={(e) => {
           if (save.isPending) e.preventDefault();
         }}
+        onClose={() => setOpen(false)}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>Recovery for {app}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <TargetNodeBadge />
-          </div>
-          <p>
-            Restart the active version on its current port. Maintenance, pending
-            changes and unverified process identity pause recovery.
-          </p>
-          <label>
-            Startup behavior
-            <select name="startup" defaultValue={policy.startup || "restore"}>
-              <option value="restore">Restore previous state</option>
-              <option value="always">Always start</option>
-              <option value="manual">Manual</option>
-            </select>
-          </label>
-          <small>
-            Controls what happens to this process when the launcher starts.
-            Surviving verified processes are always adopted without duplicates;
-            pending edits, maintenance, an environment stop and manual mode
-            prevent automatic startup.
-          </small>
-          <label>
-            Startup readiness timeout (seconds)
-            <input
-              type="number"
-              min={1}
-              max={120}
-              name="startSeconds"
-              required
-              defaultValue={policy.startSeconds || 8}
-            />
-          </label>
-          <label>
-            Request drain timeout (seconds)
-            <input
-              type="number"
-              min={1}
-              max={120}
-              name="drainSeconds"
-              required
-              defaultValue={policy.drainSeconds || 3}
-            />
-          </label>
-          {stopSignals ? (
-            <>
-              <label>
-                Stop signal
-                <select
-                  name="stopSignal"
-                  defaultValue={policy.stopSignal || "TERM"}
+        {open && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2>Recovery for {app}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
                 >
-                  <option value="TERM">SIGTERM</option>
-                  <option value="INT">SIGINT</option>
-                </select>
-              </label>
-              <label>
-                Graceful stop timeout (seconds)
-                <input
-                  name="stopSeconds"
-                  type="number"
-                  min={1}
-                  max={120}
-                  defaultValue={policy.stopSeconds || 3}
-                  required
-                />
-              </label>
-              <small>
-                Applies to manual stops, replacements and recovery. A process
-                still running after the timeout is stopped forcibly.
-              </small>
-            </>
-          ) : (
-            <small>Windows stops the verified process job directly.</small>
-          )}
-          <label className="toggle">
-            <input type="checkbox" name="crash" defaultChecked={policy.crash} />
-            Restart after a confirmed exit
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              name="unhealthy"
-              defaultChecked={policy.unhealthy}
-            />
-            Stop and restart after repeated failed checks
-          </label>
-          <label>
-            Consecutive failed checks
-            <input
-              type="number"
-              name="failures"
-              min={2}
-              max={30}
-              defaultValue={policy.failures}
-              required
-            />
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={memory}
-              onChange={(e) => setMemory(e.target.checked)}
-            />
-            Monitor resident memory
-          </label>
-          {memory && (
-            <>
-              <label>
-                Memory threshold (MiB)
-                <input
-                  name="memoryMiB"
-                  type="number"
-                  min={1}
-                  max={1048576}
-                  required
-                  defaultValue={policy.memoryMiB || 512}
-                />
-              </label>
-              <label>
-                Time above threshold (seconds)
-                <input
-                  name="memorySeconds"
-                  type="number"
-                  min={10}
-                  max={3600}
-                  required
-                  defaultValue={policy.memorySeconds || 60}
-                />
-              </label>
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  name="memoryRestart"
-                  defaultChecked={policy.memoryRestart}
-                />
-                Restart on sustained high memory
-              </label>
-              <small>
-                Alert on the main process only. Child processes are excluded.
-                Restarts share the attempt limit below.
-              </small>
-            </>
-          )}
-          <label>
-            Initial delay (seconds)
-            <input
-              type="number"
-              name="backoff"
-              min={5}
-              max={300}
-              defaultValue={policy.backoff}
-              required
-            />
-          </label>
-          <label>
-            Maximum attempts
-            <input
-              type="number"
-              name="limit"
-              min={1}
-              max={10}
-              defaultValue={policy.limit}
-              required
-            />
-          </label>
-          <small>
-            Checks run every five seconds. The delay doubles up to five minutes.
-            Five healthy minutes reset the attempt count.
-          </small>
-          <Feedback error={save.error} />
-          <button disabled={save.isPending} className="primary">
-            Save and reset attempts
-          </button>
-        </form>
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
+            </div>
+            <p>
+              Restart the active version on its current port. Maintenance,
+              pending changes and unverified process identity pause recovery.
+            </p>
+            <label>
+              Startup behavior
+              <select name="startup" defaultValue={policy.startup || "restore"}>
+                <option value="restore">Restore previous state</option>
+                <option value="always">Always start</option>
+                <option value="manual">Manual</option>
+              </select>
+            </label>
+            <small>
+              Controls what happens to this process when the launcher starts.
+              Surviving verified processes are always adopted without
+              duplicates; pending edits, maintenance, an environment stop and
+              manual mode prevent automatic startup.
+            </small>
+            <label>
+              Startup readiness timeout (seconds)
+              <input
+                type="number"
+                min={1}
+                max={120}
+                name="startSeconds"
+                required
+                defaultValue={policy.startSeconds || 8}
+              />
+            </label>
+            <label>
+              Request drain timeout (seconds)
+              <input
+                type="number"
+                min={1}
+                max={120}
+                name="drainSeconds"
+                required
+                defaultValue={policy.drainSeconds || 3}
+              />
+            </label>
+            {stopSignals ? (
+              <>
+                <label>
+                  Stop signal
+                  <select
+                    name="stopSignal"
+                    defaultValue={policy.stopSignal || "TERM"}
+                  >
+                    <option value="TERM">SIGTERM</option>
+                    <option value="INT">SIGINT</option>
+                  </select>
+                </label>
+                <label>
+                  Graceful stop timeout (seconds)
+                  <input
+                    name="stopSeconds"
+                    type="number"
+                    min={1}
+                    max={120}
+                    defaultValue={policy.stopSeconds || 3}
+                    required
+                  />
+                </label>
+                <small>
+                  Applies to manual stops, replacements and recovery. A process
+                  still running after the timeout is stopped forcibly.
+                </small>
+              </>
+            ) : (
+              <small>Windows stops the verified process job directly.</small>
+            )}
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="crash"
+                defaultChecked={policy.crash}
+              />
+              Restart after a confirmed exit
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                name="unhealthy"
+                defaultChecked={policy.unhealthy}
+              />
+              Stop and restart after repeated failed checks
+            </label>
+            <label>
+              Consecutive failed checks
+              <input
+                type="number"
+                name="failures"
+                min={2}
+                max={30}
+                defaultValue={policy.failures}
+                required
+              />
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={memory}
+                onChange={(e) => setMemory(e.target.checked)}
+              />
+              Monitor resident memory
+            </label>
+            {memory && (
+              <>
+                <label>
+                  Memory threshold (MiB)
+                  <input
+                    name="memoryMiB"
+                    type="number"
+                    min={1}
+                    max={1048576}
+                    required
+                    defaultValue={policy.memoryMiB || 512}
+                  />
+                </label>
+                <label>
+                  Time above threshold (seconds)
+                  <input
+                    name="memorySeconds"
+                    type="number"
+                    min={10}
+                    max={3600}
+                    required
+                    defaultValue={policy.memorySeconds || 60}
+                  />
+                </label>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    name="memoryRestart"
+                    defaultChecked={policy.memoryRestart}
+                  />
+                  Restart on sustained high memory
+                </label>
+                <small>
+                  Alert on the main process only. Child processes are excluded.
+                  Restarts share the attempt limit below.
+                </small>
+              </>
+            )}
+            <label>
+              Initial delay (seconds)
+              <input
+                type="number"
+                name="backoff"
+                min={5}
+                max={300}
+                defaultValue={policy.backoff}
+                required
+              />
+            </label>
+            <label>
+              Maximum attempts
+              <input
+                type="number"
+                name="limit"
+                min={1}
+                max={10}
+                defaultValue={policy.limit}
+                required
+              />
+            </label>
+            <small>
+              Checks run every five seconds. The delay doubles up to five
+              minutes. Five healthy minutes reset the attempt count.
+            </small>
+            <Feedback error={save.error} />
+            <button disabled={save.isPending} className="primary">
+              Save and reset attempts
+            </button>
+          </form>
+        )}
       </dialog>
     </>
   );
