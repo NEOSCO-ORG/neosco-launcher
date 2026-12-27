@@ -15,8 +15,15 @@ import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo, QueryState } from "./shared";
-import { navigateRoute, useLauncherRoute } from "./navigation";
+import {
+  Feedback,
+  JumpTo,
+  QueryState,
+  SectionNav,
+  StatusRegion,
+  type SectionNavItem,
+} from "./shared";
+import { navigateRoute, routeURL, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
 type Route = Scope & { alias: string; domain: string; port: number };
@@ -770,6 +777,7 @@ function Editor({
           className="policy-fields"
           disabled={edit.isPending || stale}
         >
+          <legend className="sr-only">Sample request</legend>
           <label>
             Peer IP
             <input
@@ -960,7 +968,7 @@ function Editor({
             </ol>
           </section>
         )}
-        {saved && <p role="status">Policy saved</p>}
+        <StatusRegion as="p">{saved ? "Policy saved" : null}</StatusRegion>
         {draft && !stale && (
           <section className="release">
             <strong role="status">
@@ -1112,6 +1120,51 @@ export function Traffic({ session, environments }: Props) {
     !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
   const activeQuery =
     rules && scope.app && !traffic.error && data ? target : traffic;
+  const sectionNavItems: SectionNavItem[] = [
+    ...(manage
+      ? [
+          {
+            key: "rules",
+            label: "Security rules",
+            href: routeURL({ ...route, section: "SecOps", sub: "rules" }),
+            current: rules,
+            onSelect: () => show("rules"),
+          },
+          {
+            key: "pages",
+            label: "Error pages",
+            href: routeURL({ ...route, section: "SecOps", sub: "pages" }),
+            current: tab === "pages",
+            onSelect: () => show("pages"),
+          },
+        ]
+      : []),
+    {
+      key: "analytics",
+      label: "Analytics",
+      href: routeURL({ ...route, section: "SecOps", sub: "analytics" }),
+      current: tab === "analytics",
+      onSelect: () => show("analytics"),
+    },
+    {
+      key: "live",
+      label: "Live traffic",
+      href: routeURL({ ...route, section: "SecOps", sub: "live" }),
+      current: tab === "live",
+      onSelect: () => show("live"),
+    },
+    ...(manage
+      ? [
+          {
+            key: "bans",
+            label: "Blocklist",
+            href: routeURL({ ...route, section: "SecOps", sub: "bans" }),
+            current: tab === "bans",
+            onSelect: () => show("bans"),
+          },
+        ]
+      : []),
+  ];
   return (
     <>
       <h1>SecOps</h1>
@@ -1119,32 +1172,7 @@ export function Traffic({ session, environments }: Props) {
         Protect public applications and inspect incoming traffic. These rules do
         not affect console access.
       </p>
-      <div className="actions">
-        {manage && (
-          <button aria-pressed={rules} onClick={() => show("rules")}>
-            Security rules
-          </button>
-        )}
-        {manage && (
-          <button aria-pressed={tab === "pages"} onClick={() => show("pages")}>
-            Error pages
-          </button>
-        )}
-        <button
-          aria-pressed={tab === "analytics"}
-          onClick={() => show("analytics")}
-        >
-          Analytics
-        </button>
-        <button aria-pressed={tab === "live"} onClick={() => show("live")}>
-          Live traffic
-        </button>
-        {manage && (
-          <button aria-pressed={tab === "bans"} onClick={() => show("bans")}>
-            Blocklist
-          </button>
-        )}
-      </div>
+      <SectionNav label="SecOps sections" items={sectionNavItems} />
       {tab === "analytics" ? (
         <Analytics session={session} environments={environments} />
       ) : tab === "bans" ? (

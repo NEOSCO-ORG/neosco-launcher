@@ -22,7 +22,7 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 	switch err {
 	case nil:
 		if req.Action == "save" {
-			s.publishChange()
+			s.publishChange([]string{"traffic", "audit"}, req.Environment)
 		}
 		respond(w, 200, view)
 	case traffic.ErrPolicy:
@@ -138,7 +138,7 @@ func (s *Server) errorPages(w http.ResponseWriter, r *http.Request, v session) {
 	switch err {
 	case nil:
 		if req.Action == "save" {
-			s.publishChange()
+			s.publishChange([]string{"error-pages", "audit"}, req.Environment)
 		}
 		respond(w, 200, view)
 	case traffic.ErrPage:

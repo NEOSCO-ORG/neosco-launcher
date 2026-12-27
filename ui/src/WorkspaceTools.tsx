@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment, Session } from "./api";
 import { TargetNodeBadge, useLauncherContext } from "./LauncherContext";
+import { ModalDialog } from "./ModalDialog";
+import { StatusRegion } from "./shared";
 
 const storageKey = "neosco.theme";
 type ThemePreference = "light" | "dark" | "system";
@@ -54,6 +56,7 @@ export function WorkspaceTools({
   const [text, setText] = useState("");
   const [active, highlight] = useState(0);
   const [destination, jumpTo] = useState<string>();
+  const [isOpen, setIsOpen] = useState(false);
   useEffect(() => {
     if (!destination) return;
     const panel = document.querySelector(".panel");
@@ -222,11 +225,13 @@ export function WorkspaceTools({
     return words.every((word) => match.includes(word));
   });
   const selected = Math.min(active, choices.length - 1);
+  const isExpanded = isOpen && choices.length > 0;
   function open() {
-    if (document.querySelector("dialog[open]")) return;
+    if (!dialog.current || document.querySelector("dialog[open]")) return;
     setText("");
     highlight(0);
-    dialog.current?.showModal();
+    dialog.current.showModal();
+    setIsOpen(true);
     input.current?.focus();
   }
   useEffect(() => {
@@ -284,7 +289,12 @@ export function WorkspaceTools({
           <option value="dark">Dark</option>
         </select>
       </label>
-      <dialog ref={dialog} className="palette" aria-label="Search workspace">
+      <ModalDialog
+        dialogRef={dialog}
+        className="palette"
+        ariaLabel="Search workspace"
+        onClose={() => setIsOpen(false)}
+      >
         <div className="palette-header">
           <TargetNodeBadge />
           {launcher.isRemote && (
@@ -297,9 +307,9 @@ export function WorkspaceTools({
             role="combobox"
             aria-label="Find a section, environment or application"
             aria-controls="choices"
-            aria-expanded="true"
+            aria-expanded={isExpanded}
             aria-activedescendant={
-              choices.length ? "choice-" + selected : undefined
+              isExpanded ? "choice-" + selected : undefined
             }
             placeholder="Search apps, environments and settings"
             value={text}
@@ -333,7 +343,12 @@ export function WorkspaceTools({
             <X size={16} />
           </button>
         </div>
-        <div id="choices" role="listbox" aria-label="Destinations">
+        <div
+          id="choices"
+          role="listbox"
+          aria-label="Destinations"
+          hidden={!isExpanded}
+        >
           {choices.map((item, i) => (
             <button
               role="option"
@@ -368,8 +383,10 @@ export function WorkspaceTools({
             </button>
           ))}
         </div>
-        {!choices.length && <p role="status">No matching destinations</p>}
-      </dialog>
+        <StatusRegion as="p">
+          {!choices.length ? "No matching destinations" : null}
+        </StatusRegion>
+      </ModalDialog>
     </>
   );
 }

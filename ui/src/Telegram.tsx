@@ -3,7 +3,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback, QueryState } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
   status: string;
@@ -256,7 +255,7 @@ export function Telegram({ session }: { session: Session }) {
                 )}
               </>
             )}
-            <ConfirmActionDialog
+            <ConfirmDialog
               open={!!confirmUnlink}
               title={
                 confirmUnlink === "unlink"
@@ -275,7 +274,7 @@ export function Telegram({ session }: { session: Session }) {
               }
               isPending={unlink.isPending}
               error={unlink.error}
-              onCancel={() => {
+              onClose={() => {
                 unlink.reset();
                 setConfirmUnlink(null);
               }}

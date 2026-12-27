@@ -4,8 +4,11 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentPropsWithRef,
+  type Key,
   type ReactNode,
 } from "react";
+import { ChevronRight } from "lucide-react";
 import logo from "./assets/logo.png";
 import { formatDocumentTitle } from "./navigation";
 
@@ -62,6 +65,34 @@ export function useAccessibleDescription(active = true) {
   };
 }
 
+export type RowActionButtonProps = ComponentPropsWithRef<"button"> & {
+  context: string;
+  connector?: string;
+};
+
+export function RowActionButton({
+  context,
+  connector = "for",
+  type = "button",
+  children,
+  ...props
+}: RowActionButtonProps) {
+  const target = context.trim();
+  return (
+    <button type={type} {...props}>
+      {children}
+      {target && (
+        <>
+          {" "}
+          <span className="sr-only">
+            {connector} {target}
+          </span>
+        </>
+      )}
+    </button>
+  );
+}
+
 type BoundaryProps = {
   children: ReactNode;
   resetKey?: string;
@@ -96,7 +127,7 @@ export class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
 export function Brand() {
   return (
     <div className="brand">
-      <img src={logo} alt="Neosco Launcher logo" width={27} height={27} />
+      <img src={logo} alt="" width={27} height={27} />
       Neosco <span>Launcher</span>
     </div>
   );
@@ -111,11 +142,9 @@ export function Local() {
 }
 export function Feedback({ error }: { error: Error | null }) {
   return (
-    error && (
-      <p className="error" role="alert">
-        {error.message}
-      </p>
-    )
+    <p className={error ? "error" : "sr-only"} role="alert">
+      {error?.message}
+    </p>
   );
 }
 
@@ -138,12 +167,16 @@ export function SkipLink({ targetId = "main-content" }: { targetId?: string }) {
 }
 
 export function StatusRegion({
+  as: Tag = "div",
   children,
   visuallyHidden = false,
+  busy = false,
   className,
 }: {
+  as?: "div" | "p" | "small" | "span";
   children?: ReactNode;
   visuallyHidden?: boolean;
+  busy?: boolean;
   className?: string;
 }) {
   const empty =
@@ -155,19 +188,259 @@ export function StatusRegion({
     .filter(Boolean)
     .join(" ");
   return (
-    <div
+    <Tag
       role="status"
       aria-live="polite"
       aria-atomic="true"
+      aria-busy={busy || undefined}
       className={classes || undefined}
     >
       {children}
+    </Tag>
+  );
+}
+
+export type DataTableColumn<T> = {
+  key?: string;
+  header: string;
+  rowHeader?: boolean;
+  dataLabel?: string;
+  render: (row: T, rowIndex: number) => ReactNode;
+};
+
+export type DataTableProps<T> = {
+  regionLabel: string;
+  caption: string;
+  columns: readonly DataTableColumn<NoInfer<T>>[];
+  rows: readonly T[];
+  rowKey?: (row: NoInfer<T>, index: number) => Key;
+  summary?: boolean;
+  className?: string;
+};
+
+export function DataTable<T>({
+  regionLabel,
+  caption,
+  columns,
+  rows,
+  rowKey,
+  summary = false,
+  className,
+}: DataTableProps<T>) {
+  const containerClass = [
+    "results",
+    summary ? "summary-table" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div
+      className={containerClass}
+      tabIndex={0}
+      role="region"
+      aria-label={regionLabel}
+    >
+      <table>
+        <caption className="sr-only">{caption}</caption>
+        <thead>
+          <tr>
+            {columns.map((column, columnIndex) => (
+              <th key={column.key ?? columnIndex} scope="col">
+                {column.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, rowIndex) => (
+            <tr key={rowKey ? rowKey(row, rowIndex) : rowIndex}>
+              {columns.map((column, columnIndex) => {
+                const cellKey = column.key ?? columnIndex;
+                const content = column.render(row, rowIndex);
+                if (column.rowHeader) {
+                  return (
+                    <th key={cellKey} scope="row">
+                      {content}
+                    </th>
+                  );
+                }
+                const label =
+                  column.dataLabel ?? (summary ? column.header : undefined);
+                return (
+                  <td key={cellKey} data-label={label}>
+                    {content}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
 
+export type SectionNavItem = {
+  key: string;
+  label: string;
+  href: string;
+  current: boolean;
+  onSelect: () => void;
+};
+
+export function SectionNav({
+  label,
+  items,
+  className,
+}: {
+  label: string;
+  items: SectionNavItem[];
+  className?: string;
+}) {
+  const classes = ["section-nav", className].filter(Boolean).join(" ");
+  return (
+    <nav aria-label={label} className={classes}>
+      {items.map((item) => (
+        <a
+          key={item.key}
+          href={item.href}
+          aria-current={item.current ? "page" : undefined}
+          onClick={(e) => {
+            if (
+              e.defaultPrevented ||
+              e.button !== 0 ||
+              e.metaKey ||
+              e.ctrlKey ||
+              e.shiftKey ||
+              e.altKey
+            ) {
+              return;
+            }
+            e.preventDefault();
+            item.onSelect();
+          }}
+        >
+          {item.label}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+export type BreadcrumbItem = {
+  key: string;
+  label: string;
+  ariaLabel?: string;
+  onClick?: () => void;
+  current?: boolean;
+  emphasis?: boolean;
+  icon?: ReactNode;
+};
+
+export function Breadcrumbs({
+  items,
+  label = "Breadcrumb",
+  className,
+}: {
+  items: BreadcrumbItem[];
+  label?: string;
+  className?: string;
+}) {
+  const classes = ["breadcrumbs", className].filter(Boolean).join(" ");
+  return (
+    <nav aria-label={label} className={classes}>
+      <ol>
+        {items.map((item, index) => (
+          <li key={item.key}>
+            {index > 0 && <ChevronRight size={14} aria-hidden="true" />}
+            {item.icon}
+            {item.onClick && !item.current ? (
+              <button
+                type="button"
+                aria-label={item.ariaLabel}
+                className="crumb"
+                onClick={item.onClick}
+              >
+                {item.label}
+              </button>
+            ) : item.emphasis ? (
+              <strong aria-current={item.current ? "page" : undefined}>
+                {item.label}
+              </strong>
+            ) : (
+              <span aria-current={item.current ? "page" : undefined}>
+                {item.label}
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+export function StateView({
+  as = "section",
+  title,
+  tone = "default",
+  status,
+  busy = false,
+  actions,
+  className,
+  id,
+  tabIndex,
+  children,
+}: {
+  as?: "main" | "section";
+  title: string;
+  tone?: "default" | "error";
+  status?: ReactNode;
+  busy?: boolean;
+  actions?: ReactNode;
+  className?: string;
+  id?: string;
+  tabIndex?: number;
+  children?: ReactNode;
+}) {
+  const classes = [
+    tone === "error" && as === "section" ? "error" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const content = (
+    <>
+      <h1>{title}</h1>
+      {status !== undefined && (
+        <StatusRegion busy={busy}>{status}</StatusRegion>
+      )}
+      {children}
+      {actions && <div className="actions">{actions}</div>}
+    </>
+  );
+  if (as === "main") {
+    return (
+      <main className={classes || undefined} id={id} tabIndex={tabIndex}>
+        {content}
+      </main>
+    );
+  }
+  return (
+    <section
+      className={classes || undefined}
+      role={tone === "error" ? "alert" : undefined}
+      id={id}
+      tabIndex={tabIndex}
+    >
+      {content}
+    </section>
+  );
+}
+
+export { ConfirmDialog, type ConfirmDialogProps } from "./ConfirmDialog";
 export {
-  ConfirmDialog,
   LauncherContext,
   LauncherProvider,
   TargetNodeBadge,
@@ -224,15 +497,12 @@ export function QueryState<T>({
     empty !== undefined &&
     (isEmpty ? isEmpty(data) : Array.isArray(data) && data.length === 0);
   const content = isDataEmpty ? empty : children(data);
-  if (errorBanner) {
-    return (
-      <>
-        {errorBanner}
-        {content}
-      </>
-    );
-  }
-  return <>{content}</>;
+  return (
+    <>
+      {errorBanner}
+      {content}
+    </>
+  );
 }
 // Keep long pages navigable without hiding sections or resetting a form.
 export function JumpTo({ sections }: { sections: Record<string, string> }) {
@@ -260,6 +530,7 @@ type LiveUpdateControlProps = {
   paused: boolean;
   onToggle: () => void;
   onRefresh: () => void | Promise<unknown>;
+  mode?: "poll" | "stream";
   refreshing?: boolean;
   pending?: number;
   updatedAt?: number;
@@ -269,6 +540,7 @@ export function LiveUpdateControl({
   paused,
   onToggle,
   onRefresh,
+  mode = "poll",
   refreshing = false,
   pending = 0,
   updatedAt,
@@ -284,6 +556,9 @@ export function LiveUpdateControl({
 
   const formatTime = (timestamp: number) =>
     new Date(timestamp).toLocaleTimeString();
+
+  const refreshDisabled =
+    refreshing || (mode === "stream" && !paused && pending === 0);
 
   const statusParts = [paused ? "Paused" : "Live"];
   if (paused && pending > 0) {
@@ -311,14 +586,19 @@ export function LiveUpdateControl({
   };
 
   const handleRefresh = () => {
+    if (refreshDisabled) return;
     const flushed = pending;
     const announceRefreshed = () => {
       if (!mounted.current) return;
-      setAnnouncement(
-        flushed > 0
-          ? `Refreshed. ${flushed} buffered ${flushed === 1 ? "event" : "events"} shown.`
-          : `Updates refreshed at ${formatTime(Date.now())}.`,
-      );
+      if (flushed > 0) {
+        setAnnouncement(
+          `Refreshed. ${flushed} buffered ${flushed === 1 ? "event" : "events"} shown.`,
+        );
+      } else if (mode === "stream") {
+        setAnnouncement("No buffered events to show.");
+      } else {
+        setAnnouncement(`Updates refreshed at ${formatTime(Date.now())}.`);
+      }
     };
     const result = onRefresh();
     if (result && typeof (result as Promise<unknown>).then === "function") {
@@ -333,7 +613,7 @@ export function LiveUpdateControl({
       <button type="button" aria-pressed={paused} onClick={handleToggle}>
         Pause updates
       </button>
-      <button type="button" disabled={refreshing} onClick={handleRefresh}>
+      <button type="button" disabled={refreshDisabled} onClick={handleRefresh}>
         Refresh
       </button>
       <span className="live-status">{statusParts.join(" · ")}</span>
@@ -342,4 +622,34 @@ export function LiveUpdateControl({
       </span>
     </div>
   );
+}
+
+type FilteredEmptyStateProps = {
+  totalCount: number;
+  hasActiveFilter: boolean;
+  emptyMessage: string;
+  filteredMessage: string;
+  onClear: () => void;
+  clearLabel?: string;
+};
+
+export function FilteredEmptyState({
+  totalCount,
+  hasActiveFilter,
+  emptyMessage,
+  filteredMessage,
+  onClear,
+  clearLabel = "Clear filters",
+}: FilteredEmptyStateProps) {
+  if (totalCount > 0 && hasActiveFilter) {
+    return (
+      <div className="filtered-empty">
+        <p>{filteredMessage}</p>
+        <button type="button" onClick={onClear}>
+          {clearLabel}
+        </button>
+      </div>
+    );
+  }
+  return <p>{emptyMessage}</p>;
 }

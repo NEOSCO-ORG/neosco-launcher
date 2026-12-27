@@ -89,13 +89,13 @@ func (p *policy) evalWAF(requestPath string, req *http.Request) wafOutcome {
 	if slices.Contains(p.Exclude, requestPath) {
 		return wafOutcome{skipped: true, skipField: "exclude", skipNote: "path excluded from WAF", threshold: p.Threshold}
 	}
-	query, body := "", ""
+	query, rawBody, decodedBody := "", "", ""
 	var bodyErr error
 	if req != nil {
 		query = req.URL.RawQuery
-		body, bodyErr = bodyPrefix(req)
+		rawBody, decodedBody, bodyErr = bodyPrefix(req)
 	}
-	matched, score := p.inspect(requestPath, query, body)
+	matched, score := p.inspect(requestPath, query, rawBody, decodedBody)
 	if bodyErr != nil {
 		matched = append(matched, Match{ID: "unsupported-encoding", Score: p.Threshold})
 		score += p.Threshold

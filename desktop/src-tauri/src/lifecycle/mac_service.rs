@@ -30,13 +30,23 @@ pub(super) fn read_status(
     expected: &str,
     login: bool,
 ) -> Result<PreparedOutcome, String> {
+    let pid = host.launchd_pid()?;
+    read_status_with_pid(host, paths, expected, login, pid)
+}
+
+fn read_status_with_pid(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    expected: &str,
+    login: bool,
+    pid: Option<u32>,
+) -> Result<PreparedOutcome, String> {
     let mut state = Prepared::base(paths, true);
     state.expected_version = expected.into();
     state.service_mode = true;
     state.desktop_managed = true;
     state.owner = Some("desktop".into());
     state.service_manager = Some("launchd".into());
-    let pid = host.launchd_pid()?;
     state.engine_pid = pid;
     let discovery = host.read_discovery(&paths.runtime_path)?;
     if let Some(d) = &discovery {
@@ -149,27 +159,31 @@ pub fn control_service(
         paths.timeouts.startup
     };
     loop {
-        let pid = host.launchd_pid();
-        let changed = if action == ServiceAction::Stop {
-            matches!(pid, Ok(None))
-        } else {
-            matches!(pid,Ok(Some(p)) if Some(p) != old_pid)
-        };
-        if changed && host.launchd_manages(paths)? {
-            if let Ok(after) = read_status(host, paths, &reviewed.expected_version, false) {
-                if action == ServiceAction::Stop
-                    && after.state.phase == DesktopPhase::ServiceStopped
+        if let Ok(pid) = host.launchd_pid() {
+            let changed = if action == ServiceAction::Stop {
+                pid.is_none()
+            } else {
+                pid.is_some() && pid != old_pid
+            };
+            if changed {
+                if let Ok(after) =
+                    read_status_with_pid(host, paths, &reviewed.expected_version, false, pid)
                 {
-                    return Ok(after);
-                }
-                if action != ServiceAction::Stop
-                    && after.state.engine_pid == pid.ok().flatten()
-                    && after.discovery.is_some()
-                {
-                    if after.state.phase != DesktopPhase::Ready || !after.state.match_ok {
-                        return Err("The service started a different build. Check the registered app and logs.".into());
+                    if action == ServiceAction::Stop
+                        && after.state.phase == DesktopPhase::ServiceStopped
+                        && host.launchd_manages(paths)?
+                    {
+                        return Ok(after);
                     }
-                    return Ok(after);
+                    if action != ServiceAction::Stop
+                        && after.discovery.is_some()
+                        && host.launchd_manages(paths)?
+                    {
+                        if after.state.phase != DesktopPhase::Ready || !after.state.match_ok {
+                            return Err("The service started a different build. Check the registered app and logs.".into());
+                        }
+                        return Ok(after);
+                    }
                 }
             }
         }

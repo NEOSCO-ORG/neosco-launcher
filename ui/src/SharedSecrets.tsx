@@ -4,8 +4,14 @@ import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
-import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { ModalDialog } from "./ModalDialog";
 
 type Shared = {
   name: string;
@@ -51,118 +57,138 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={item ? "" : "primary"}
-        onClick={() => {
-          remove(false);
-          save.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {item ? "Manage" : "New shared secret"}
-      </button>
-      <dialog
-        ref={dialog}
-        aria-label="Shared secret"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
-      >
-        <form
-          key={openKey}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
+      {item ? (
+        <RowActionButton
+          context={item.name}
+          onClick={() => {
+            remove(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
           }}
         >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{item?.name ?? "New shared secret"}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
+          Manage
+        </RowActionButton>
+      ) : (
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            remove(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          New shared secret
+        </button>
+      )}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={save.isPending}
+        onClose={() => dialog.current?.querySelector("form")?.reset()}
+      >
+        {({ titleId }) => (
+          <form
+            key={openKey}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>{item?.name ?? "New shared secret"}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          {!item && (
-            <label>
-              Variable name
-              <VariableName name="name" placeholder="APP_TOKEN" />
-            </label>
-          )}
-          {!clear && (
-            <>
+            {!item && (
               <label>
-                {item ? "Replacement value" : "Secret value"}
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  name="value"
-                  required={!item}
-                  placeholder={
-                    item ? "Leave blank to keep the current value" : ""
-                  }
-                />
+                Variable name
+                <VariableName name="name" placeholder="APP_TOKEN" />
               </label>
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  name="file"
-                  defaultChecked={item?.file}
-                />
-                Pass a protected file path in this variable
-              </label>
-              <fieldset>
-                <legend>Delegate to environments</legend>
-                {environments.length === 0 && <p>No environments available.</p>}
-                {environments.map((env) => (
-                  <label key={env.key} className="toggle">
-                    <input
-                      name="env"
-                      type="checkbox"
-                      value={env.key}
-                      defaultChecked={
-                        item
-                          ? item.environments?.includes(env.key)
-                          : scopeEnv === env.key
-                      }
-                    />
-                    {env.name}
-                  </label>
-                ))}
-              </fieldset>
-            </>
-          )}
-          {item && (
-            <>
-              <p>Current consumers · {item.consumers.join(", ") || "None"}</p>
-              <p className="hint">
-                Removing an environment revokes all its grants. Running
-                processes keep their current values until reloaded or restarted.
-              </p>
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  checked={clear}
-                  onChange={(e) => remove(e.target.checked)}
-                />
-                Delete this secret and revoke all grants
-              </label>
-            </>
-          )}
-          <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
-            {clear ? "Confirm deletion" : "Save shared secret"}
-          </button>
-        </form>
-      </dialog>
+            )}
+            {!clear && (
+              <>
+                <label>
+                  {item ? "Replacement value" : "Secret value"}
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    name="value"
+                    required={!item}
+                    placeholder={
+                      item ? "Leave blank to keep the current value" : ""
+                    }
+                  />
+                </label>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    name="file"
+                    defaultChecked={item?.file}
+                  />
+                  Pass a protected file path in this variable
+                </label>
+                <fieldset>
+                  <legend>Delegate to environments</legend>
+                  {environments.length === 0 && (
+                    <p>No environments available.</p>
+                  )}
+                  {environments.map((env) => (
+                    <label key={env.key} className="toggle">
+                      <input
+                        name="env"
+                        type="checkbox"
+                        value={env.key}
+                        defaultChecked={
+                          item
+                            ? item.environments?.includes(env.key)
+                            : scopeEnv === env.key
+                        }
+                      />
+                      {env.name}
+                    </label>
+                  ))}
+                </fieldset>
+              </>
+            )}
+            {item && (
+              <>
+                <p>Current consumers · {item.consumers.join(", ") || "None"}</p>
+                <p className="hint">
+                  Removing an environment revokes all its grants. Running
+                  processes keep their current values until reloaded or
+                  restarted.
+                </p>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={clear}
+                    onChange={(e) => remove(e.target.checked)}
+                  />
+                  Delete this secret and revoke all grants
+                </label>
+              </>
+            )}
+            <Feedback error={save.error} />
+            <button
+              className={clear ? "danger-action" : "primary"}
+              disabled={save.isPending}
+            >
+              {clear ? "Confirm deletion" : "Save shared secret"}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }
@@ -235,12 +261,15 @@ export function Grants({
   session,
   env,
   app,
+  context,
 }: {
   session: Session;
   env: Environment;
   app: string;
+  context?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const grantsHeading = useRef<HTMLHeadingElement>(null);
   const [open, toggle] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const base = "environments/" + env.key;
@@ -260,7 +289,8 @@ export function Grants({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={context ?? app}
         onClick={() => {
           save.reset();
           toggle(true);
@@ -268,104 +298,107 @@ export function Grants({
         }}
       >
         Shared grants
-      </button>
-      <dialog
-        ref={dialog}
-        aria-label="Shared grants"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      </RowActionButton>
+      <ModalDialog
+        dialogRef={dialog}
+        described
+        preventCancel={save.isPending}
         onClose={() => {
           setRevokeTarget(null);
           toggle(false);
         }}
       >
-        <div className="dialog-header">
-          <div className="titlebar">
-            <h2>
-              {env.key} / {app}
-            </h2>
-            <button
-              type="button"
-              aria-label="Close"
-              disabled={save.isPending}
-              onClick={() => dialog.current?.close()}
-            >
-              <X size={18} />
-            </button>
-          </div>
-          <TargetNodeBadge />
-        </div>
-        <p>
-          Grant only the variables this process needs. Changes apply on reload
-          or restart.
-        </p>
-        <Feedback error={revokeTarget ? null : save.error} />
-        {open && (
-          <QueryState
-            isPending={grants.isPending}
-            isFetching={grants.isFetching}
-            error={grants.error}
-            data={grants.data}
-            refetch={grants.refetch}
-            loadingLabel="Loading shared secrets…"
-            empty={
-              <>
-                <p>No shared secrets delegated to this environment.</p>
-                {session.global ? (
-                  <button
-                    onClick={() =>
-                      navigateRoute({
-                        section: "Shared secrets",
-                        scopeEnv: env.key,
-                        scopeApp: app,
-                      })
-                    }
-                  >
-                    Manage shared secrets for {env.name}
-                  </button>
-                ) : (
-                  <p>
-                    Ask a global administrator to share a secret with {env.name}{" "}
-                    first.
-                  </p>
-                )}
-              </>
-            }
-          >
-            {(items) =>
-              items.map((item) => {
-                const clear = item.consumers.includes(app);
-                return (
-                  <div className="titlebar" key={item.name}>
-                    <code>
-                      {item.name}
-                      {item.file ? " · file path" : ""}
-                    </code>
-                    <button
-                      type="button"
-                      disabled={grants.isFetching || save.isPending}
-                      onClick={() => {
-                        if (clear) {
-                          save.reset();
-                          setRevokeTarget(item.name);
-                        } else {
-                          save.mutate({ name: item.name, clear: false });
+        {({ titleId, descriptionId }) => (
+          <>
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId} ref={grantsHeading} tabIndex={-1}>
+                  {env.key} / {app}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
+            </div>
+            <p id={descriptionId}>
+              Grant only the variables this process needs. Changes apply on
+              reload or restart.
+            </p>
+            <Feedback error={revokeTarget ? null : save.error} />
+            {open && (
+              <QueryState
+                isPending={grants.isPending}
+                isFetching={grants.isFetching}
+                error={grants.error}
+                data={grants.data}
+                refetch={grants.refetch}
+                loadingLabel="Loading shared secrets…"
+                empty={
+                  <>
+                    <p>No shared secrets delegated to this environment.</p>
+                    {session.global ? (
+                      <button
+                        onClick={() =>
+                          navigateRoute({
+                            section: "Shared secrets",
+                            scopeEnv: env.key,
+                            scopeApp: app,
+                          })
                         }
-                      }}
-                    >
-                      {clear ? "Revoke" : "Grant"} {item.name}
-                    </button>
-                  </div>
-                );
-              })
-            }
-          </QueryState>
+                      >
+                        Manage shared secrets for {env.name}
+                      </button>
+                    ) : (
+                      <p>
+                        Ask a global administrator to share a secret with{" "}
+                        {env.name} first.
+                      </p>
+                    )}
+                  </>
+                }
+              >
+                {(items) =>
+                  items.map((item) => {
+                    const clear = item.consumers.includes(app);
+                    return (
+                      <div className="titlebar" key={item.name}>
+                        <code>
+                          {item.name}
+                          {item.file ? " · file path" : ""}
+                        </code>
+                        <button
+                          type="button"
+                          disabled={grants.isFetching || save.isPending}
+                          onClick={() => {
+                            if (clear) {
+                              save.reset();
+                              setRevokeTarget(item.name);
+                            } else {
+                              save.mutate({ name: item.name, clear: false });
+                            }
+                          }}
+                        >
+                          {clear ? "Revoke" : "Grant"} {item.name}
+                        </button>
+                      </div>
+                    );
+                  })
+                }
+              </QueryState>
+            )}
+          </>
         )}
-      </dialog>
-      <ConfirmActionDialog
+      </ModalDialog>
+      <ConfirmDialog
         open={!!revokeTarget}
         title={`Revoke ${revokeTarget ?? ""}?`}
+        fallbackFocusRef={grantsHeading}
         impact={
           <p>
             Remove shared secret <code>{revokeTarget}</code> from{" "}
@@ -379,7 +412,7 @@ export function Grants({
         confirmLabel={revokeTarget ? `Revoke ${revokeTarget}` : "Revoke"}
         isPending={save.isPending}
         error={save.error}
-        onCancel={() => {
+        onClose={() => {
           save.reset();
           setRevokeTarget(null);
         }}
