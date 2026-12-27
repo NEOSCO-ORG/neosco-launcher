@@ -96,7 +96,7 @@ export class ErrorBoundary extends Component<BoundaryProps, BoundaryState> {
 export function Brand() {
   return (
     <div className="brand">
-      <img src={logo} alt="Neosco Launcher logo" width={27} height={27} />
+      <img src={logo} alt="" width={27} height={27} />
       Neosco <span>Launcher</span>
     </div>
   );

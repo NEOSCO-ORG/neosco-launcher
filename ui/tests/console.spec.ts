@@ -142,10 +142,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByRole("heading", { name: "Set up your launcher" }),
       ).toBeVisible();
-      const logo = page
-        .getByRole("img", { name: "Neosco Launcher logo" })
-        .first();
+      const logo = page.locator(".brand img").first();
       await expect(logo).toBeVisible();
+      await expect(logo).toHaveAttribute("alt", "");
       expect(
         await logo.evaluate(
           (image) => (image as HTMLImageElement).naturalWidth,
