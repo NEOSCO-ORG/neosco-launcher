@@ -468,15 +468,12 @@ export function QueryState<T>({
     empty !== undefined &&
     (isEmpty ? isEmpty(data) : Array.isArray(data) && data.length === 0);
   const content = isDataEmpty ? empty : children(data);
-  if (errorBanner) {
-    return (
-      <>
-        {errorBanner}
-        {content}
-      </>
-    );
-  }
-  return <>{content}</>;
+  return (
+    <>
+      {errorBanner}
+      {content}
+    </>
+  );
 }
 // Keep long pages navigable without hiding sections or resetting a form.
 export function JumpTo({ sections }: { sections: Record<string, string> }) {

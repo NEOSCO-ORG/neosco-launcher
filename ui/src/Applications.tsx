@@ -1604,8 +1604,7 @@ export function Applications({
       }>(endpoint(env)),
     refetchInterval: 10000,
   });
-  const { data, error, dataUpdatedAt, refetch, isFetching, isPending } =
-    appsQuery;
+  const { data, error, refetch, isFetching, isPending } = appsQuery;
   const canBrowse = session.global || session.roles[env.key] === "admin";
   const canInspect = canBrowse || session.roles[env.key] === "operator";
   if (view === "databases" && canInspect)
@@ -1614,30 +1613,6 @@ export function Applications({
     );
   if (view === "sources" && canBrowse)
     return <Sources session={session} env={env} back={() => viewChange("")} />;
-  if (error)
-    return (
-      <StateView
-        as="section"
-        tone="error"
-        title="Application status unavailable"
-        actions={
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-          >
-            Check connection
-          </button>
-        }
-      >
-        <p>
-          {error.message}{" "}
-          {dataUpdatedAt
-            ? "Last checked " + new Date(dataUpdatedAt).toLocaleString()
-            : ""}
-        </p>
-      </StateView>
-    );
   const focused = data?.apps.find((app) => app.key === application);
   const selectApp = (key: string) =>
     navigateRoute({ application: key, view: "" });
@@ -1668,60 +1643,74 @@ export function Applications({
             </label>
           )}
         </div>
-        {!data && <p role="status">Loading application…</p>}
-        {data && !focused && (
-          <p role="alert">
-            This application is no longer available in {env.name}. Choose
-            another app from the environment.
-          </p>
-        )}
-        {data && focused && (
-          <>
-            <p className="hint">
-              Environment · {env.name} ({env.key})
-            </p>
-            {!canInspect && (
-              <p role="status">
-                <strong>View only in {env.name}</strong> · Ask an administrator
-                for operator access to control this application.
-              </p>
-            )}
-            <Item
-              key={focused.key}
-              app={focused}
-              env={env}
-              session={session}
-              address={data.address}
-              secure={!!data.tls}
-              automatic={!!data.tls?.automatic}
-              paused={data.paused}
-              focused
-            />
-            <Maintenance
-              key={"maintenance/" + application}
-              session={session}
-              environment={env.key}
-              onlyApp={application}
-              apps={[focused]}
-              windows={data.windows.filter((w) => w.app === application)}
-            />
-            {canBrowse && (
-              <button
-                className="back"
-                onClick={() =>
-                  navigateRoute({
-                    section: "SecOps",
-                    sub: "rules",
-                    scopeEnv: env.key,
-                    scopeApp: application,
-                  })
-                }
-              >
-                Security rules for this app
-              </button>
-            )}
-          </>
-        )}
+        <QueryState
+          isPending={isPending}
+          isFetching={isFetching}
+          error={error}
+          data={data}
+          refetch={refetch}
+          loadingLabel="Loading application…"
+        >
+          {(loaded) => {
+            const app = loaded.apps.find((item) => item.key === application);
+            if (!app) {
+              return (
+                <p role="alert">
+                  This application is no longer available in {env.name}. Choose
+                  another app from the environment.
+                </p>
+              );
+            }
+            return (
+              <>
+                <p className="hint">
+                  Environment · {env.name} ({env.key})
+                </p>
+                {!canInspect && (
+                  <p role="status">
+                    <strong>View only in {env.name}</strong> · Ask an
+                    administrator for operator access to control this
+                    application.
+                  </p>
+                )}
+                <Item
+                  key={app.key}
+                  app={app}
+                  env={env}
+                  session={session}
+                  address={loaded.address}
+                  secure={!!loaded.tls}
+                  automatic={!!loaded.tls?.automatic}
+                  paused={loaded.paused}
+                  focused
+                />
+                <Maintenance
+                  key={"maintenance/" + application}
+                  session={session}
+                  environment={env.key}
+                  onlyApp={application}
+                  apps={[app]}
+                  windows={loaded.windows.filter((w) => w.app === application)}
+                />
+                {canBrowse && (
+                  <button
+                    className="back"
+                    onClick={() =>
+                      navigateRoute({
+                        section: "SecOps",
+                        sub: "rules",
+                        scopeEnv: env.key,
+                        scopeApp: application,
+                      })
+                    }
+                  >
+                    Security rules for this app
+                  </button>
+                )}
+              </>
+            );
+          }}
+        </QueryState>
       </>
     );
   return (

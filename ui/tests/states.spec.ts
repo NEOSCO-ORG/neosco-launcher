@@ -145,6 +145,12 @@ async function startFixtureServer(handler?: ApiHandler) {
       });
       res.end(data);
     } catch {
+      if (!extname(rel)) {
+        const index = await readFile(resolve(dist, "index.html"));
+        res.writeHead(200, { "Content-Type": mime[".html"] });
+        res.end(index);
+        return;
+      }
       res.writeHead(404);
       res.end("not found");
     }
@@ -983,6 +989,293 @@ test("scoped SSE frames isolate environments and untyped or reset frames trigger
         overview: true,
         apps: true,
       });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("background session refetch failure preserves Workspace, SessionDrafts, and retries without reload", async ({
+  page,
+}) => {
+  let sessionFail = false;
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "session" && sessionFail) {
+      sendJson(res, 403, {
+        code: "address",
+        message: "Loopback admin access required.",
+      });
+      return true;
+    }
+    if (path === "environments/prod/apps") {
+      sendJson(res, 200, {
+        paused: false,
+        address: "127.0.0.1:20016",
+        route: {
+          port: 20016,
+          environment: "prod",
+          app: "",
+          alias: "",
+          domain: "",
+          default: false,
+        },
+        windows: [],
+        tls: null,
+        apps: [makeApp({})],
+      });
+      return true;
+    }
+    if (path === "environments/prod/databases") {
+      sendJson(res, 200, [
+        {
+          key: "primary",
+          engine: "sqlite",
+          database: "app.db",
+        },
+      ]);
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(fixture.url);
+    await expect(
+      page.getByRole("heading", { name: "Environments" }),
+    ).toBeVisible();
+
+    // Mark window instance so we can assert Retry calls refetch() rather than location.reload().
+    await page.evaluate(() => {
+      (window as unknown as { __sessionMounted?: boolean }).__sessionMounted =
+        true;
+    });
+
+    // Navigate to Databases and type a SQL draft backed by SessionDrafts.
+    await page.getByRole("button", { name: "Applications" }).click();
+    await page.getByRole("button", { name: "Databases" }).click();
+    const sqlInput = page.getByLabel("SQL statement");
+    await expect(sqlInput).toBeVisible();
+    await sqlInput.fill("SELECT 42 AS keep_me;");
+
+    // Fail the next background ["session"] refetch via SSE change invalidation.
+    sessionFail = true;
+    for (const stream of fixture.openStreams) {
+      stream.write('id: 2\ndata: {"type":"change"}\n\n');
+    }
+
+    const sessionBanner = page.locator("#root > .query-error[role='alert']");
+    await expect(sessionBanner).toBeVisible();
+    await expect(sessionBanner).toContainText(
+      "Loopback admin access required.",
+    );
+    await expect(sessionBanner).toContainText(
+      "neosco-launcher reset-admin-allowlist",
+    );
+    await expect(page).not.toHaveTitle("Connection error - Neosco Launcher");
+    // Workspace and SQL input remain mounted with unsaved draft intact.
+    await expect(sqlInput).toHaveValue("SELECT 42 AS keep_me;");
+
+    // Recover via inline Retry button without reloading the page.
+    sessionFail = false;
+    await sessionBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(sessionBanner).toHaveCount(0);
+    await expect(sqlInput).toHaveValue("SELECT 42 AS keep_me;");
+    const stillMounted = await page.evaluate(
+      () =>
+        (window as unknown as { __sessionMounted?: boolean })
+          .__sessionMounted === true,
+    );
+    expect(stillMounted).toBe(true);
+
+    // Navigate away and back to confirm SessionDrafts store was never unmounted.
+    await page.getByRole("button", { name: "Applications" }).click();
+    await page.getByRole("button", { name: "Databases" }).click();
+    await expect(page.getByLabel("SQL statement")).toHaveValue(
+      "SELECT 42 AS keep_me;",
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("background overview refetch failure keeps workspace mounted and unresolved remote SSE banner uses launcherLabel", async ({
+  page,
+}) => {
+  let overviewFail = false;
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "overview" && overviewFail) {
+      sendJson(res, 502, { message: "Overview backend temporarily offline." });
+      return true;
+    }
+    if (path === "fleet/proxy/ghost-node/events") {
+      res.writeHead(502);
+      res.end("remote offline");
+      return true;
+    }
+    if (path === "fleet/proxy/ghost-node/overview") {
+      sendJson(res, 502, { message: "Remote launcher unreachable." });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(fixture.url);
+    await expect(
+      page.getByRole("heading", { name: "Environments" }),
+    ).toBeVisible();
+    await expect(page).toHaveTitle("Environments - Neosco Launcher");
+
+    // Fail background overview refetch via SSE change event.
+    overviewFail = true;
+    for (const stream of fixture.openStreams) {
+      stream.write('id: 2\ndata: {"type":"change"}\n\n');
+    }
+
+    const overviewBanner = page.locator(
+      "#main-content .query-error[role='alert']",
+    );
+    await expect(overviewBanner).toBeVisible();
+    await expect(overviewBanner).toContainText("Local launcher unavailable");
+    await expect(overviewBanner).toContainText(
+      "Overview backend temporarily offline.",
+    );
+    await expect(overviewBanner).toContainText(/Last connected/);
+    // Active view stays mounted and document title stays on the active route.
+    await expect(
+      page.getByRole("heading", { name: "Environments" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Production" }),
+    ).toBeVisible();
+    await expect(page).toHaveTitle("Environments - Neosco Launcher");
+
+    // Retry connection clears the stale-overview banner.
+    overviewFail = false;
+    await overviewBanner
+      .getByRole("button", { name: "Retry connection" })
+      .click();
+    await expect(overviewBanner).toHaveCount(0);
+
+    // Unresolved remote launcher SSE connection banner shows launcherLabel, not Local launcher.
+    await page.goto(`${fixture.url}environments?launcher=ghost-node`);
+    const sseBanner = page.locator(".connection-banner");
+    await expect(sseBanner).toBeVisible();
+    await expect(sseBanner).toContainText("ghost-node ·");
+    await expect(sseBanner).not.toContainText("Local launcher");
+    // Initial load failure on unreachable remote launcher still shows full-panel error + title.
+    await expect(
+      page.getByRole("heading", { name: "ghost-node unavailable" }),
+    ).toBeVisible();
+    await expect(page).toHaveTitle(
+      "Remote launcher unavailable - Neosco Launcher",
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("background apps refetch failures preserve environment and focused application views while initial failure shows retry", async ({
+  page,
+}) => {
+  let appsFail: string | null = "Initial apps load failed.";
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "environments/prod/apps") {
+      if (appsFail) {
+        sendJson(res, 502, { message: appsFail });
+        return true;
+      }
+      sendJson(res, 200, {
+        paused: false,
+        address: "127.0.0.1:20016",
+        route: {
+          port: 20016,
+          environment: "prod",
+          app: "",
+          alias: "",
+          domain: "",
+          default: false,
+        },
+        windows: [],
+        tls: null,
+        apps: [makeApp({})],
+      });
+      return true;
+    }
+    if (path === "environments/prod/apps/api/logs") {
+      sendJson(res, 200, { text: "ready on :20017" });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    // 1. Initial load failure on focused application view keeps back button and shows retryable error.
+    await page.goto(`${fixture.url}environments/prod/apps/api`);
+    await expect(
+      page.getByRole("button", { name: "All apps in Production" }),
+    ).toBeVisible();
+    const appsBanner = page.locator("#main-content .query-error[role='alert']");
+    await expect(appsBanner).toBeVisible();
+    await expect(appsBanner).toContainText("Initial apps load failed.");
+
+    // Recover initial load via Retry.
+    appsFail = null;
+    await appsBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(appsBanner).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "API Service" }),
+    ).toBeVisible();
+
+    // Open logs on focused view, then fail background apps refetch.
+    await page.getByRole("button", { name: "View logs" }).click();
+    await expect(page.getByText("ready on :20017")).toBeVisible();
+
+    appsFail = "Focused apps poll failed.";
+    for (const stream of fixture.openStreams) {
+      stream.write('id: 2\ndata: {"type":"change"}\n\n');
+    }
+    await expect(appsBanner).toBeVisible();
+    await expect(appsBanner).toContainText("Focused apps poll failed.");
+    // Focused app controls, open log viewer, and back navigation stay mounted.
+    await expect(page.getByText("ready on :20017")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "All apps in Production" }),
+    ).toBeVisible();
+
+    appsFail = null;
+    await appsBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(appsBanner).toHaveCount(0);
+    await expect(page.getByText("ready on :20017")).toBeVisible();
+
+    // 2. Navigate to environment list view, open logs, then fail background apps refetch.
+    await page.getByRole("button", { name: "All apps in Production" }).click();
+    await expect(
+      page.getByText("Applications · Stable only · 127.0.0.1:20016"),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "View logs" }).click();
+    await expect(page.getByText("ready on :20017")).toBeVisible();
+
+    appsFail = "Environment apps poll failed.";
+    for (const stream of fixture.openStreams) {
+      stream.write('id: 3\ndata: {"type":"change"}\n\n');
+    }
+    await expect(appsBanner).toBeVisible();
+    await expect(appsBanner).toContainText("Environment apps poll failed.");
+    await expect(
+      page.getByText("Applications · Stable only · 127.0.0.1:20016"),
+    ).toBeVisible();
+    await expect(page.getByText("ready on :20017")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "All environments" }),
+    ).toBeVisible();
+
+    appsFail = null;
+    await appsBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(appsBanner).toHaveCount(0);
+    await expect(page.getByText("ready on :20017")).toBeVisible();
   } finally {
     await fixture.close();
   }

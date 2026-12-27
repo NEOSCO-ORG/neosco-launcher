@@ -2578,10 +2578,10 @@ test("a local editor accepts the desktop folder choice and removes controls when
     await closed;
     await expect(page.getByText("Local launcher unavailable")).toBeVisible();
     await expect(page.getByText(/Last connected/)).toBeVisible();
-    await expect(page.getByText("Healthy", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Pause public traffic now" }),
-    ).toHaveCount(0);
+    ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Retry connection" }),
     ).toHaveCount(1);
