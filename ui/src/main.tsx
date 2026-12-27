@@ -29,29 +29,30 @@ window.addEventListener("vite:preloadError", (event) => {
 
 applyTheme();
 function App() {
-  const { data, error } = useQuery({
+  const { data, error, refetch, isFetching } = useQuery({
     queryKey: ["session"],
     queryFn: ({ signal }) => api<Session>("session", undefined, "", signal),
   });
   useDocumentTitle(
-    error
+    error && !data
       ? formatDocumentTitle("Connection error")
       : !data
         ? formatDocumentTitle("Connecting")
         : null,
   );
-  if (error)
+  const addressRecovery = error instanceof ApiError &&
+    error.code === "address" && (
+      <p>
+        On this machine, open Neosco Launcher → Desktop Status and Service →
+        Restore loopback admin access. You can also run{" "}
+        <code>neosco-launcher reset-admin-allowlist</code> locally, then retry.
+      </p>
+    );
+  if (error && !data)
     return (
       <main className="panel">
         <Feedback error={error} />
-        {error instanceof ApiError && error.code === "address" && (
-          <p>
-            On this machine, open Neosco Launcher → Desktop Status and Service →
-            Restore loopback admin access. You can also run{" "}
-            <code>neosco-launcher reset-admin-allowlist</code> locally, then
-            retry.
-          </p>
-        )}
+        {addressRecovery}
         <button className="primary" onClick={() => location.reload()}>
           Retry
         </button>
@@ -63,20 +64,39 @@ function App() {
         Connecting to the local launcher…
       </main>
     );
-  return data.username ? (
-    <SessionDrafts key={data.csrf}>
-      <Suspense
-        fallback={
-          <main role="status" className="panel">
-            Loading workspace…
-          </main>
-        }
-      >
-        <Workspace session={data} />
-      </Suspense>
-    </SessionDrafts>
-  ) : (
-    <SignIn session={data} />
+  return (
+    <>
+      {error && (
+        <div className="error query-error" role="alert">
+          <div>
+            <p>{error.message}</p>
+            {addressRecovery}
+          </div>
+          <button
+            type="button"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+          >
+            {isFetching ? "Retrying…" : "Retry"}
+          </button>
+        </div>
+      )}
+      {data.username ? (
+        <SessionDrafts key={data.csrf}>
+          <Suspense
+            fallback={
+              <main role="status" className="panel">
+                Loading workspace…
+              </main>
+            }
+          >
+            <Workspace session={data} />
+          </Suspense>
+        </SessionDrafts>
+      ) : (
+        <SignIn session={data} />
+      )}
+    </>
   );
 }
 createRoot(document.getElementById("root")!).render(

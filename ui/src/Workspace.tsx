@@ -598,7 +598,7 @@ export function Workspace({ session }: { session: Session }) {
       launcherName: linked?.name,
       unavailable: Boolean(route.unavailable || (data && unavailable)),
       switchingLauncher: !launcherReady,
-      connectionError: Boolean(launcherReady && error),
+      connectionError: Boolean(launcherReady && error && !data),
     }),
   );
   useLayoutEffect(() => {
@@ -782,7 +782,7 @@ export function Workspace({ session }: { session: Session }) {
                     : "Reconnecting"}
               </strong>
               <span>
-                {linked ? linked.name : "Local launcher"} ·{" "}
+                {launcherLabel} ·{" "}
                 {events.status === "unauthorized"
                   ? "Sign in again or retry to restore live updates."
                   : events.status === "offline"
@@ -826,7 +826,7 @@ export function Workspace({ session }: { session: Session }) {
                   Loading workspace…
                 </p>
               )}
-              {launcherReady && error && (
+              {launcherReady && error && !data && (
                 <section className="error" role="alert">
                   <h2>
                     {isRemote ? launcherLabel : "Local launcher"} unavailable
@@ -855,9 +855,40 @@ export function Workspace({ session }: { session: Session }) {
                   </div>
                 </section>
               )}
+              {launcherReady && data && error && (
+                <div className="error query-error" role="alert">
+                  <div>
+                    <strong>
+                      {isRemote ? launcherLabel : "Local launcher"} unavailable
+                    </strong>
+                    <p>{error.message}</p>
+                    <p>
+                      Check failed at{" "}
+                      {new Date(errorUpdatedAt).toLocaleTimeString()}
+                      {dataUpdatedAt
+                        ? " · Last connected " +
+                          new Date(dataUpdatedAt).toLocaleString()
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={isFetching}
+                      onClick={() => void refetch()}
+                    >
+                      {isFetching ? "Retrying…" : "Retry connection"}
+                    </button>
+                    {launcherKey && (
+                      <button type="button" onClick={() => changeLauncher("")}>
+                        Return to local launcher
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               {launcherReady &&
                 data &&
-                !error &&
                 (unavailable ? (
                   <section className="empty">
                     {invalidScope || invalidLauncher ? (
