@@ -663,13 +663,46 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
-	h.static(w, r, a, route.prefix, route.rest)
+	h.static(w, r, a, fixed, route.prefix, route.rest)
 }
 
 var versionedAsset = regexp.MustCompile(`(?i)[.-][a-z0-9_-]{8,64}\.(js|css|woff2|png|svg|webp)$`)
 
-func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, prefix, name string) {
-	lease, err := h.acquireSiteRoot(*a.Active)
+func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, fixed, prefix, name string) {
+	var lease *rootLease
+	var err error
+	for range 5 {
+		lease, err = h.acquireSiteRoot(*a.Active)
+		if err == nil {
+			break
+		}
+		h.routesMu.RLock()
+		cur, ok := h.routes[a.Prefix()]
+		paused := h.paused[a.Environment]
+		var endpoint string
+		validEndpoint := true
+		if ok && cur.Active != nil && cur.Active.APIApp != "" {
+			endpoint, validEndpoint = h.linkedEndpoint(cur, r, fixed)
+		}
+		h.routesMu.RUnlock()
+		if !ok || cur.Active == nil || cur.Active.Kind != "static" || cur.Active.Path == a.Active.Path {
+			break
+		}
+		if paused || cur.Stopping || cur.Maintenance {
+			h.Traffic.Pages.Write(w, r, cur.Environment, cur.Key, 503, true)
+			return
+		}
+		if cur.Active.APIApp != "" {
+			if !validEndpoint {
+				h.Traffic.Pages.Write(w, r, cur.Environment, cur.Key, 503, false)
+				return
+			}
+			copyCfg := *cur.Active
+			copyCfg.API = endpoint
+			cur.Active = &copyCfg
+		}
+		a = cur
+	}
 	if err != nil {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return

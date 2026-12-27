@@ -293,7 +293,11 @@ export function WorkspaceTools({
         dialogRef={dialog}
         className="palette"
         ariaLabel="Search workspace"
-        onClose={() => setIsOpen(false)}
+        onClose={(event) => {
+          if (!event.currentTarget.open) {
+            setIsOpen(false);
+          }
+        }}
       >
         <div className="palette-header">
           <TargetNodeBadge />
