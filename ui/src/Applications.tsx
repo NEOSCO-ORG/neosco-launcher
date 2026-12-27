@@ -939,6 +939,7 @@ function DisplayName({ env, app, session }: Props & { app: App }) {
 }
 function Retention({ env, app, session }: Props & { app: App }) {
   const retain = app.retainArtifacts ?? 3;
+  const [pendingKeep, setPendingKeep] = useState<number | null>(null);
   const save = useMutation({
     mutationFn: (keep: number) =>
       api(
@@ -946,8 +947,12 @@ function Retention({ env, app, session }: Props & { app: App }) {
         { retain: keep },
         session.csrf,
       ),
-    onSuccess: () => refresh(env),
+    onSuccess: () => {
+      setPendingKeep(null);
+      return refresh(env);
+    },
   });
+  const appLabel = app.displayName || app.key;
   return (
     <details>
       <summary>Version retention · {retain} versions</summary>
@@ -956,7 +961,13 @@ function Retention({ env, app, session }: Props & { app: App }) {
         onChange={() => save.reset()}
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate(Number(new FormData(e.currentTarget).get("retain")));
+          const keep = Number(new FormData(e.currentTarget).get("retain"));
+          if (keep < retain) {
+            save.reset();
+            setPendingKeep(keep);
+            return;
+          }
+          save.mutate(keep);
         }}
       >
         <label>
@@ -975,10 +986,44 @@ function Retention({ env, app, session }: Props & { app: App }) {
           directories. The active version always remains. Older versions beyond
           this count can no longer be selected for rollback.
         </p>
-        <Feedback error={save.error} />
+        <Feedback error={pendingKeep !== null ? null : save.error} />
         <button disabled={save.isPending}>Save version retention</button>
         {save.isSuccess && <small role="status">Version retention saved</small>}
       </form>
+      <ConfirmActionDialog
+        open={pendingKeep !== null}
+        title={`Reduce version retention for ${appLabel}?`}
+        targetContext={
+          <p className="hint">
+            Application:{" "}
+            <strong>
+              {env.name} / {appLabel}
+            </strong>{" "}
+            · {retain} → {pendingKeep} versions
+          </p>
+        }
+        impact={
+          <p>
+            Lowering version retention from <strong>{retain}</strong> to{" "}
+            <strong>{pendingKeep}</strong> applies immediately to installed
+            release directories and prunes older versions beyond this count.
+            Pruned versions can no longer be selected for rollback. The active
+            version always remains.
+          </p>
+        }
+        confirmLabel="Reduce retention"
+        isPending={save.isPending}
+        error={save.error}
+        onCancel={() => {
+          save.reset();
+          setPendingKeep(null);
+        }}
+        onConfirm={() => {
+          if (pendingKeep !== null) {
+            save.mutate(pendingKeep);
+          }
+        }}
+      />
     </details>
   );
 }
@@ -1790,6 +1835,9 @@ export function Applications({
                 retry={loaded.apps.some(
                   (app) => app.resumeRequested && !app.running,
                 )}
+                runningApps={loaded.apps
+                  .filter((app) => app.running)
+                  .map((app) => app.displayName || app.key)}
               />
             )}
             {loaded.paused && (

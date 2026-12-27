@@ -1,32 +1,64 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
-import { Feedback, StatusRegion, TargetNodeBadge } from "./shared";
+import { StatusRegion, TargetNodeBadge } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Result = { app: string; status: string };
 type Action = "start" | "stop" | "restart" | "reload";
+
+function actionTitle(action: Action, envName: string): string {
+  switch (action) {
+    case "start":
+      return `Start ${envName}`;
+    case "stop":
+      return `Stop ${envName}`;
+    case "restart":
+      return `Restart ${envName}`;
+    case "reload":
+      return `Reload pending changes in ${envName}`;
+  }
+}
+
+function actionImpact(action: Action, envName: string): string {
+  switch (action) {
+    case "start":
+      return "Only applications that were running will resume. Individually stopped applications stay stopped. No release is downloaded.";
+    case "stop":
+      return `Running applications in ${envName} will stop and public traffic, deployments and automatic recovery will pause until the environment starts again.`;
+    case "restart":
+      return `Running applications in ${envName} will restart and public traffic will pause briefly while processes cycle. Individually stopped applications stay stopped.`;
+    case "reload":
+      return "Reload changed local applications one at a time. Skip stopped applications, maintenance, release approvals and anything requiring downtime.";
+  }
+}
+
 export function EnvironmentControls({
   session,
   env,
   paused,
   retry,
+  runningApps = [],
 }: {
   session: Session;
   env: Environment;
   paused: boolean;
   retry: boolean;
+  runningApps?: string[];
 }) {
-  const [action, setAction] = useState<Action>("start");
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [pendingAction, setPendingAction] = useState<Action | null>(null);
+  const [completedAction, setCompletedAction] = useState<Action>("start");
   const change = useMutation({
-    mutationFn: (downtime: boolean) =>
+    mutationFn: ({ action, downtime }: { action: Action; downtime: boolean }) =>
       api<Result[]>(
         "environments/" + env.key + "/lifecycle",
         { action, downtime },
         session.csrf,
       ),
-    onSuccess: () => dialog.current?.close(),
+    onSuccess: (_data, variables) => {
+      setCompletedAction(variables.action);
+      setPendingAction(null);
+    },
     onSettled: async () => {
       await Promise.all([
         queries.invalidateQueries({ queryKey: ["apps", env.key] }),
@@ -38,14 +70,15 @@ export function EnvironmentControls({
     <button
       disabled={change.isPending}
       onClick={() => {
-        setAction(op);
         change.reset();
-        dialog.current?.showModal();
+        setPendingAction(op);
       }}
     >
       {label}
     </button>
   );
+  const activeAction = pendingAction ?? completedAction;
+  const disruptive = pendingAction === "stop" || pendingAction === "restart";
   return (
     <section aria-label="Environment controls">
       <div className="flex gap-2 flex-wrap">
@@ -58,69 +91,53 @@ export function EnvironmentControls({
         {!paused && button("restart", "Restart environment")}
         {!paused && button("reload", "Reload pending changes")}
       </div>
-      <dialog
-        ref={dialog}
-        aria-label="Environment action"
-        onCancel={(e) => {
-          if (change.isPending) e.preventDefault();
-        }}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            change.mutate(new FormData(e.currentTarget).has("downtime"));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>
-                {action === "start"
-                  ? "Start"
-                  : action === "stop"
-                    ? "Stop"
-                    : action === "reload"
-                      ? "Reload pending changes in"
-                      : "Restart"}{" "}
-                {env.name}
-              </h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={change.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
-            </div>
+      <ConfirmActionDialog
+        open={pendingAction !== null}
+        title={actionTitle(activeAction, env.name)}
+        targetContext={
+          <>
             <TargetNodeBadge />
-          </div>
-          <p>
-            {action === "reload"
-              ? "Reload changed local applications one at a time. Skip stopped applications, maintenance, release approvals and anything requiring downtime."
-              : "Only applications that were running will resume. Individually stopped applications stay stopped. No release is downloaded."}
-          </p>
-          {action !== "start" && action !== "reload" && (
-            <label className="toggle">
-              <input type="checkbox" required name="downtime" />I accept the
-              environment interruption
-            </label>
-          )}
-          <Feedback error={change.error} />
-          {change.isPending && (
-            <p role="status">Applying environment action…</p>
-          )}
-          <button className="primary" disabled={change.isPending}>
-            Confirm {action}
-          </button>
-        </form>
-      </dialog>
+            <p className="hint">
+              Environment: <strong>{env.name}</strong> ({env.key}) ·{" "}
+              {runningApps.length === 0
+                ? "No running applications"
+                : `${runningApps.length} running ${runningApps.length === 1 ? "application" : "applications"}: ${runningApps.join(", ")}`}
+            </p>
+          </>
+        }
+        impact={
+          <>
+            <p>{actionImpact(activeAction, env.name)}</p>
+            {change.isPending && (
+              <p role="status">Applying environment action…</p>
+            )}
+          </>
+        }
+        confirmLabel={`Confirm ${activeAction}`}
+        severity={disruptive ? "danger" : "primary"}
+        checkboxLabel={
+          disruptive ? "I accept the environment interruption" : undefined
+        }
+        isPending={change.isPending}
+        error={change.error}
+        onCancel={() => {
+          change.reset();
+          setPendingAction(null);
+        }}
+        onConfirm={() => {
+          if (!pendingAction) return;
+          change.mutate({
+            action: pendingAction,
+            downtime: disruptive,
+          });
+        }}
+      />
       <StatusRegion>
         {change.data && (
           <p>
-            {change.data.length === 0 && action === "reload"
+            {change.data.length === 0 && completedAction === "reload"
               ? "No pending changes on running applications."
-              : `${action.charAt(0).toUpperCase() + action.slice(1)} finished for ${change.data.length} ${change.data.length === 1 ? "application" : "applications"}.`}
+              : `${completedAction.charAt(0).toUpperCase() + completedAction.slice(1)} finished for ${change.data.length} ${change.data.length === 1 ? "application" : "applications"}.`}
           </p>
         )}
       </StatusRegion>

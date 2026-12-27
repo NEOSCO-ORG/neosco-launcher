@@ -4,9 +4,11 @@ import { Feedback } from "./shared";
 export type ConfirmActionDialogProps = {
   open: boolean;
   title: string;
+  targetContext?: ReactNode;
   impact: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
+  severity?: "danger" | "primary";
   isPending: boolean;
   error: Error | null;
   checkboxLabel?: string;
@@ -18,9 +20,11 @@ type BodyProps = {
   titleId: string;
   impactId: string;
   title: string;
+  targetContext?: ReactNode;
   impact: ReactNode;
   confirmLabel: string;
   cancelLabel: string;
+  severity: "danger" | "primary";
   isPending: boolean;
   error: Error | null;
   checkboxLabel?: string;
@@ -32,9 +36,11 @@ function ConfirmActionDialogBody({
   titleId,
   impactId,
   title,
+  targetContext,
   impact,
   confirmLabel,
   cancelLabel,
+  severity,
   isPending,
   error,
   checkboxLabel,
@@ -46,7 +52,10 @@ function ConfirmActionDialogBody({
   return (
     <>
       <h2 id={titleId}>{title}</h2>
-      <div id={impactId}>{impact}</div>
+      <div id={impactId}>
+        {targetContext}
+        {impact}
+      </div>
       {checkboxLabel && (
         <label className="toggle">
           <input
@@ -65,7 +74,7 @@ function ConfirmActionDialogBody({
         </button>
         <button
           type="button"
-          className="danger-action"
+          className={severity === "primary" ? "primary" : "danger-action"}
           disabled={isPending || (Boolean(checkboxLabel) && !checked)}
           onClick={onConfirm}
         >
@@ -79,9 +88,11 @@ function ConfirmActionDialogBody({
 export function ConfirmActionDialog({
   open,
   title,
+  targetContext,
   impact,
   confirmLabel,
   cancelLabel = "Cancel",
+  severity = "danger",
   isPending,
   error,
   checkboxLabel,
@@ -133,9 +144,11 @@ export function ConfirmActionDialog({
           titleId={titleId}
           impactId={impactId}
           title={title}
+          targetContext={targetContext}
           impact={impact}
           confirmLabel={confirmLabel}
           cancelLabel={cancelLabel}
+          severity={severity}
           isPending={isPending}
           error={error}
           checkboxLabel={checkboxLabel}

@@ -17,7 +17,17 @@ function defer(): Deferred {
 
 type MockState = {
   running: boolean;
+  paused: boolean;
+  version?: string;
+  retainArtifacts: number;
   secrets: string[];
+  sharedSecrets: {
+    name: string;
+    file: boolean;
+    revision: string;
+    environments: string[];
+    consumers: string[];
+  }[];
   sharedConsumers: string[];
   windows: {
     id: string;
@@ -39,7 +49,18 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
   const now = Math.floor(Date.now() / 1000);
   const state: MockState = {
     running: true,
+    paused: false,
+    retainArtifacts: 3,
     secrets: ["APP_SECRET"],
+    sharedSecrets: [
+      {
+        name: "GLOBAL_TOKEN",
+        file: false,
+        revision: "rev-1",
+        environments: ["prod"],
+        consumers: ["prod/api"],
+      },
+    ],
     sharedConsumers: ["api"],
     windows: [
       {
@@ -118,6 +139,55 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
       if (apiPath === "environments/prod/apps/api/start") {
         state.running = true;
         return json({});
+      }
+      if (apiPath === "environments/prod/lifecycle") {
+        const payload = body as { action: string; downtime?: boolean };
+        if (payload.action === "stop") {
+          state.paused = true;
+          state.running = false;
+          return json([{ app: "api", status: "stopped" }]);
+        }
+        if (payload.action === "start") {
+          state.paused = false;
+          state.running = true;
+          return json([{ app: "api", status: "started" }]);
+        }
+        if (payload.action === "restart") {
+          state.paused = false;
+          state.running = true;
+          return json([{ app: "api", status: "restarted" }]);
+        }
+        return json([]);
+      }
+      if (apiPath === "environments/prod/apps/api/retention") {
+        const payload = body as { retain: number };
+        state.retainArtifacts = payload.retain;
+        return json({});
+      }
+      if (apiPath === "shared-secrets") {
+        const payload = body as { name: string; clear?: boolean };
+        if (payload.clear) {
+          state.sharedSecrets = state.sharedSecrets.filter(
+            (s) => s.name !== payload.name,
+          );
+        }
+        return json({});
+      }
+      if (apiPath === "environments/prod/databases/main/query") {
+        const payload = body as { write?: boolean };
+        if (payload.write) {
+          return json({
+            columns: [],
+            rows: [],
+            truncated: false,
+            affected: 1,
+          });
+        }
+        return json({
+          columns: ["value"],
+          rows: [["1"]],
+          truncated: false,
+        });
       }
       if (apiPath === "environments/prod/apps/api/secrets") {
         const payload = body as { name: string; clear?: boolean };
@@ -228,7 +298,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
       return json({
         address: "127.0.0.1:8080",
         tls: null,
-        paused: false,
+        paused: state.paused,
         route: {
           port: 0,
           environment: "prod",
@@ -248,6 +318,8 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
             stopping: false,
             maintenance: false,
             scheduled: false,
+            ...(state.version ? { version: state.version } : {}),
+            retainArtifacts: state.retainArtifacts,
             waiting: false,
             pending: false,
             parallel: false,
@@ -273,6 +345,9 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
           },
         ],
       });
+    }
+    if (apiPath === "shared-secrets") {
+      return json(state.sharedSecrets);
     }
     if (apiPath === "environments/prod/shared-secrets") {
       return json([
@@ -751,4 +826,317 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
   } finally {
     await server.close();
   }
+});
+
+test("EnvironmentControls shows distinct impact copy, active app context, and danger styling for stop and restart", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  // 1. Stop environment: distinct downtime copy, active app context, checkbox gating, danger-action
+  const stopBtn = page.getByRole("button", {
+    name: "Stop environment",
+    exact: true,
+  });
+  await stopBtn.click();
+
+  const stopDialog = page.getByRole("dialog", { name: "Stop Production" });
+  await expect(stopDialog).toBeVisible();
+  await expect(stopDialog).toContainText("1 running application: api");
+  await expect(stopDialog).toContainText(
+    "Running applications in Production will stop",
+  );
+  await expect(stopDialog).not.toContainText(
+    "Only applications that were running will resume",
+  );
+
+  const confirmStop = stopDialog.getByRole("button", { name: "Confirm stop" });
+  await expect(confirmStop).toHaveClass(/danger-action/);
+  await expect(confirmStop).toBeDisabled();
+
+  // Cancel performs zero API calls and restores focus
+  await stopDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(stopDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+  await expect(stopBtn).toBeFocused();
+
+  // Escape performs zero API calls
+  await stopBtn.click();
+  await expect(stopDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(stopDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+
+  // Restart environment: distinct restart impact copy, checkbox gating, danger-action
+  const restartBtn = page.getByRole("button", {
+    name: "Restart environment",
+    exact: true,
+  });
+  await restartBtn.click();
+  const restartDialog = page.getByRole("dialog", {
+    name: "Restart Production",
+  });
+  await expect(restartDialog).toBeVisible();
+  await expect(restartDialog).toContainText("1 running application: api");
+  await expect(restartDialog).toContainText(
+    "Running applications in Production will restart",
+  );
+  await expect(restartDialog).not.toContainText(
+    "Only applications that were running will resume",
+  );
+  const confirmRestart = restartDialog.getByRole("button", {
+    name: "Confirm restart",
+  });
+  await expect(confirmRestart).toHaveClass(/danger-action/);
+  await expect(confirmRestart).toBeDisabled();
+
+  await restartDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(restartDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+  await expect(restartBtn).toBeFocused();
+
+  // Reload pending changes: non-destructive primary button, no checkbox
+  await page.getByRole("button", { name: "Reload pending changes" }).click();
+  const reloadDialog = page.getByRole("dialog", {
+    name: "Reload pending changes in Production",
+  });
+  await expect(reloadDialog).toBeVisible();
+  await expect(reloadDialog).toContainText(
+    "Reload changed local applications one at a time",
+  );
+  const confirmReload = reloadDialog.getByRole("button", {
+    name: "Confirm reload",
+  });
+  await expect(confirmReload).toHaveClass(/primary/);
+  await expect(confirmReload).toBeEnabled();
+  await reloadDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(reloadDialog).toBeHidden();
+
+  // Pending stop blocks Escape, then confirms and enables Start environment
+  const stopDeferred = defer();
+  state.pending["environments/prod/lifecycle"] = stopDeferred;
+  await stopBtn.click();
+  await stopDialog.getByLabel("I accept the environment interruption").check();
+  await expect(confirmStop).toBeEnabled();
+  await confirmStop.click();
+  await expect(confirmStop).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(stopDialog).toBeVisible();
+
+  stopDeferred.resolve();
+  await expect(stopDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/lifecycle",
+    body: { action: "stop", downtime: true },
+  });
+
+  // Start environment: shows resume copy and primary confirm button
+  const startBtn = page.getByRole("button", {
+    name: "Start environment",
+    exact: true,
+  });
+  await expect(startBtn).toBeVisible();
+  await startBtn.click();
+  const startDialog = page.getByRole("dialog", { name: "Start Production" });
+  await expect(startDialog).toBeVisible();
+  await expect(startDialog).toContainText(
+    "Only applications that were running will resume",
+  );
+  const confirmStart = startDialog.getByRole("button", {
+    name: "Confirm start",
+  });
+  await expect(confirmStart).toHaveClass(/primary/);
+  await expect(confirmStart).toBeEnabled();
+  await confirmStart.click();
+  await expect(startDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/lifecycle",
+    body: { action: "start", downtime: false },
+  });
+});
+
+test("Lowering version retention requires confirmation while increases remain single-step", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page, {
+    version: "1.0.0",
+    retainArtifacts: 3,
+  });
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  await page.getByText("Version retention · 3 versions").click();
+  const retentionInput = page.getByLabel("Installed versions to retain");
+  const saveBtn = page.getByRole("button", { name: "Save version retention" });
+
+  // Increasing retention stays single-step without modal
+  await retentionInput.fill("4");
+  await saveBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "environments/prod/apps/api/retention",
+      body: { retain: 4 },
+    });
+  await expect(page.getByText("Version retention · 4 versions")).toBeVisible();
+
+  // Lowering retention opens ConfirmActionDialog
+  const postsBeforeLower = state.posts.length;
+  await retentionInput.fill("2");
+  await saveBtn.click();
+
+  const dialog = page.getByRole("dialog", {
+    name: "Reduce version retention for api?",
+  });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("4 → 2 versions");
+  await expect(dialog).toContainText("prunes older versions");
+  await expect(dialog).toContainText("rollback");
+  const confirmBtn = dialog.getByRole("button", { name: "Reduce retention" });
+  await expect(confirmBtn).toHaveClass(/danger-action/);
+  expect(state.posts).toHaveLength(postsBeforeLower);
+
+  // Cancel performs zero API calls and restores focus
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeLower);
+  await expect(saveBtn).toBeFocused();
+
+  // Escape performs zero API calls
+  await saveBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeLower);
+
+  // Pending state blocks Escape and mutates on confirmation
+  const retentionDeferred = defer();
+  state.pending["environments/prod/apps/api/retention"] = retentionDeferred;
+  await saveBtn.click();
+  await confirmBtn.click();
+  await expect(confirmBtn).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+
+  retentionDeferred.resolve();
+  await expect(dialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/apps/api/retention",
+    body: { retain: 2 },
+  });
+  await expect(page.getByText("Version retention · 2 versions")).toBeVisible();
+});
+
+test("Databases SQL writes use danger-action and require modal confirmation while read-only queries stay single-step", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod/databases`);
+
+  // Read-only query stays single-step with primary styling
+  const runReadBtn = page.getByRole("button", { name: "Run query" });
+  await expect(runReadBtn).toHaveClass(/primary/);
+  await runReadBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "environments/prod/databases/main/query",
+      body: { sql: "SELECT 1", write: false, limit: 500, timeout: 30 },
+    });
+
+  // Enabling writes switches button to danger-action and gates execution behind ConfirmActionDialog
+  await page.getByLabel("SQL statement").fill("DELETE FROM items WHERE id = 1");
+  await page.getByLabel("Enable writes for one statement").check();
+
+  const runWriteBtn = page.getByRole("button", { name: "Run and commit" });
+  await expect(runWriteBtn).toHaveClass(/danger-action/);
+
+  const postsBeforeWrite = state.posts.length;
+  await runWriteBtn.click();
+
+  const writeDialog = page.getByRole("dialog", {
+    name: "Run write query on main?",
+  });
+  await expect(writeDialog).toBeVisible();
+  await expect(writeDialog).toContainText("Database: main");
+  await expect(writeDialog).toContainText("commit changes immediately");
+  const confirmWrite = writeDialog.getByRole("button", {
+    name: "Run and commit",
+  });
+  await expect(confirmWrite).toHaveClass(/danger-action/);
+  expect(state.posts).toHaveLength(postsBeforeWrite);
+
+  // Cancel performs zero API calls and restores focus
+  await writeDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(writeDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeWrite);
+  await expect(runWriteBtn).toBeFocused();
+
+  // Escape performs zero API calls
+  await runWriteBtn.click();
+  await expect(writeDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(writeDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeWrite);
+
+  // Pending write blocks Escape and executes only on confirm
+  const writeDeferred = defer();
+  state.pending["environments/prod/databases/main/query"] = writeDeferred;
+  await runWriteBtn.click();
+  await confirmWrite.click();
+  await expect(confirmWrite).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(writeDialog).toBeVisible();
+
+  writeDeferred.resolve();
+  await expect(writeDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/databases/main/query",
+    body: {
+      sql: "DELETE FROM items WHERE id = 1",
+      write: true,
+      limit: 500,
+      timeout: 30,
+    },
+  });
+  await expect(page.getByText("1 rows affected")).toBeVisible();
+});
+
+test("SharedSecrets deletion switches submit button class from primary to danger-action", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/shared-secrets`);
+
+  await page.getByRole("button", { name: "Manage" }).click();
+  const dialog = page.getByRole("dialog", { name: "Shared secret" });
+  await expect(dialog).toBeVisible();
+
+  const saveBtn = dialog.getByRole("button", { name: "Save shared secret" });
+  await expect(saveBtn).toHaveClass(/primary/);
+  await expect(saveBtn).not.toHaveClass(/danger-action/);
+
+  const deleteCheckbox = dialog.getByLabel(
+    "Delete this secret and revoke all grants",
+  );
+  await deleteCheckbox.check();
+
+  const deleteBtn = dialog.getByRole("button", { name: "Confirm deletion" });
+  await expect(deleteBtn).toHaveClass(/danger-action/);
+  await expect(deleteBtn).not.toHaveClass(/primary/);
+
+  // Unchecking reverts back to primary Save shared secret
+  await deleteCheckbox.uncheck();
+  await expect(
+    dialog.getByRole("button", { name: "Save shared secret" }),
+  ).toHaveClass(/primary/);
+
+  // Checking again and submitting revokes and deletes the secret
+  await deleteCheckbox.check();
+  await deleteBtn.click();
+  await expect(dialog).toBeHidden();
+  expect(state.posts.at(-1)).toMatchObject({
+    path: "shared-secrets",
+    body: { name: "GLOBAL_TOKEN", clear: true },
+  });
 });
