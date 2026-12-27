@@ -28,6 +28,11 @@ func TestPolicyAuthorization(t *testing.T) {
 	if json.Unmarshal(countries.Body.Bytes(), &status) != nil || status.Failed || status.Networks != 0 {
 		t.Fatal("country refresh response", countries.Body.String())
 	}
+	bots := request(t, s, "traffic/bots", "{}", owner, csrf, 200)
+	var botStatus traffic.BotFeedStatus
+	if json.Unmarshal(bots.Body.Bytes(), &botStatus) != nil || botStatus.Failed || botStatus.Networks != 0 {
+		t.Fatal("bot feed refresh response", bots.Body.String())
+	}
 	var view traffic.View
 	inspect := `{"action":"inspect"}`
 	body := request(t, s, "traffic", inspect, owner, csrf, 200)
@@ -42,6 +47,7 @@ func TestPolicyAuthorization(t *testing.T) {
 		request(t, s, "traffic/analytics?environment=other", "", user, token, 403)
 		request(t, s, "traffic/analytics?environment=lab", "", user, token, 200)
 		request(t, s, "traffic/countries", "{}", user, token, 403)
+		request(t, s, "traffic/bots", "{}", user, token, 403)
 		request(t, s, "traffic", inspect, user, token, 403)
 		request(t, s, "traffic", `{"action":"inspect","environment":"other"}`, user, token, 403)
 		want := 403

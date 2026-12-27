@@ -117,3 +117,42 @@ func (l *limiter) charge(w http.ResponseWriter, p *policy, ip netip.Addr, now ti
 	}
 	return ""
 }
+
+// chargeBot enforces the stricter per-IP minute quota for clients flagged by
+// the bot stage in throttle mode (or non-HTML fallback from challenge mode).
+func (l *limiter) chargeBot(w http.ResponseWriter, p *policy, ip netip.Addr, now time.Time, app string) bool {
+	if p.BotThrottlePerMinute <= 0 {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	minute := now.Unix() / 60
+	if l.counts == nil || minute != l.minute {
+		l.minute = minute
+		l.counts = map[bucket]int{}
+	}
+	key := bucket{"bot:" + app, ip}
+	used, exists := l.counts[key]
+	remaining := p.BotThrottlePerMinute - used
+	needed := 0
+	if !exists {
+		needed = 1
+	}
+	accept := remaining > 0 && len(l.counts)+needed <= 65536
+	if accept {
+		l.counts[key]++
+		remaining--
+	} else {
+		remaining = 0
+	}
+	seconds := strconv.FormatInt(60-now.Unix()%60, 10)
+	if w != nil {
+		w.Header().Set("RateLimit-Limit", strconv.Itoa(p.BotThrottlePerMinute))
+		w.Header().Set("RateLimit-Remaining", strconv.Itoa(remaining))
+		w.Header().Set("RateLimit-Reset", seconds)
+		if !accept {
+			w.Header().Set("Retry-After", seconds)
+		}
+	}
+	return !accept
+}

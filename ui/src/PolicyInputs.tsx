@@ -210,6 +210,52 @@ export function MethodOptions() {
   );
 }
 
+const botLabels: Record<string, string> = {
+  googlebot: "Googlebot",
+  bingbot: "Bingbot",
+  applebot: "Applebot",
+  duckduckbot: "DuckDuckBot",
+  uptimerobot: "UptimeRobot",
+};
+export function botList(values: string[]) {
+  return (
+    values.map((v) => botLabels[v] ?? v).join(", ") || "No crawlers selected"
+  );
+}
+export function BotChoices({
+  name,
+  initial,
+  options,
+  changed,
+}: Choices & { options: string[] }) {
+  const [selected, set] = useState(initial);
+  const choices = [...new Set([...options, ...initial])];
+  return (
+    <>
+      <input type="hidden" name={name} value={selected.join("\n")} />
+      <div className="method-choices">
+        {choices.map((cls) => (
+          <label className="toggle" key={cls}>
+            <input
+              type="checkbox"
+              checked={selected.includes(cls)}
+              onChange={(e) => {
+                set(
+                  e.target.checked
+                    ? [...selected, cls]
+                    : selected.filter((v) => v !== cls),
+                );
+                changed();
+              }}
+            />
+            {botLabels[cls] ?? cls}
+          </label>
+        ))}
+      </div>
+    </>
+  );
+}
+
 type RuleType = "paths" | "allowedPaths" | "pathLimits" | "rules";
 const description = {
   paths: "denied path",

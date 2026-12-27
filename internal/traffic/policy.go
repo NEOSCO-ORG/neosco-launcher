@@ -20,34 +20,41 @@ import (
 )
 
 type Settings struct {
-	Stages         []string `json:"stages"`
-	AlwaysAllow    []string `json:"alwaysAllow"`
-	AllowedPaths   []string `json:"allowedPaths"`
-	AllowCountries []string `json:"allowCountries"`
-	DenyCountries  []string `json:"denyCountries"`
-	PathLimits     []string `json:"pathLimits"`
-	Bypass         []string `json:"maintenanceBypass"`
-	InFlight       int      `json:"inFlight"`
-	HeaderBytes    int      `json:"headerBytes"`
-	ReadSeconds    int      `json:"readSeconds"`
-	BrowserHeaders bool     `json:"browserHeaders"`
-	ManageCORS     bool     `json:"manageCors"`
-	Origins        []string `json:"origins"`
-	BanAfter       int      `json:"banAfter"`
-	BanMinutes     int      `json:"banMinutes"`
-	WAF            string   `json:"waf"`
-	Threshold      int      `json:"threshold"`
-	Rules          []string `json:"rules"`
-	Exclude        []string `json:"exclude"`
-	Trusted        []string `json:"trusted"`
-	RequireProxy   bool     `json:"requireProxy"`
-	Allow          []string `json:"allow"`
-	Deny           []string `json:"deny"`
-	Methods        []string `json:"methods"`
-	Paths          []string `json:"paths"`
-	URLBytes       int      `json:"urlBytes"`
-	BodyBytes      int64    `json:"bodyBytes"`
-	PerMinute      int      `json:"perMinute"`
+	Stages               []string `json:"stages"`
+	AlwaysAllow          []string `json:"alwaysAllow"`
+	AllowedPaths         []string `json:"allowedPaths"`
+	AllowCountries       []string `json:"allowCountries"`
+	DenyCountries        []string `json:"denyCountries"`
+	PathLimits           []string `json:"pathLimits"`
+	Bypass               []string `json:"maintenanceBypass"`
+	InFlight             int      `json:"inFlight"`
+	HeaderBytes          int      `json:"headerBytes"`
+	ReadSeconds          int      `json:"readSeconds"`
+	BrowserHeaders       bool     `json:"browserHeaders"`
+	ManageCORS           bool     `json:"manageCors"`
+	Origins              []string `json:"origins"`
+	BanAfter             int      `json:"banAfter"`
+	BanMinutes           int      `json:"banMinutes"`
+	WAF                  string   `json:"waf"`
+	Threshold            int      `json:"threshold"`
+	Rules                []string `json:"rules"`
+	Exclude              []string `json:"exclude"`
+	BotMode              string   `json:"botMode"`
+	BotThreshold         int      `json:"botThreshold"`
+	BotExclude           []string `json:"botExclude"`
+	VerifiedBots         []string `json:"verifiedBots"`
+	BotThrottlePerMinute int      `json:"botThrottlePerMinute"`
+	BotBanAfter          int      `json:"botBanAfter"`
+	BotReverseDNS        bool     `json:"botReverseDns"`
+	Trusted              []string `json:"trusted"`
+	RequireProxy         bool     `json:"requireProxy"`
+	Allow                []string `json:"allow"`
+	Deny                 []string `json:"deny"`
+	Methods              []string `json:"methods"`
+	Paths                []string `json:"paths"`
+	URLBytes             int      `json:"urlBytes"`
+	BodyBytes            int64    `json:"bodyBytes"`
+	PerMinute            int      `json:"perMinute"`
 }
 type Patch map[string]json.RawMessage
 type Input struct {
@@ -63,11 +70,15 @@ type Sample struct {
 	Forwarded string `json:"forwarded"`
 	Method    string `json:"method"`
 	Path      string `json:"path"`
+	UserAgent string `json:"userAgent,omitempty"`
 }
 type View struct {
 	CountryOptions []string      `json:"countryOptions"`
 	Country        CountryStatus `json:"country"`
 	CountryMatch   string        `json:"countryMatch,omitempty"`
+	BotOptions     []string      `json:"botOptions"`
+	BotFeed        BotFeedStatus `json:"botFeed"`
+	BotMatch       string        `json:"botMatch,omitempty"`
 	MatchedLimit   string        `json:"matchedLimit,omitempty"`
 	Settings       Patch         `json:"settings"`
 	Inherited      Settings      `json:"inherited"`
@@ -85,6 +96,13 @@ type Engine struct {
 	sourceMu         sync.RWMutex
 	countrySources   []string
 	countryTransport http.RoundTripper
+	bots             botsStore
+	botRefresh       sync.Mutex
+	botSourceMu      sync.RWMutex
+	botSources       []BotSource
+	botTransport     http.RoundTripper
+	botRDNS          botRDNSCache
+	challenge        botChallengeState
 	Pages            Pages
 	concurrent       concurrency
 	bans             bans
@@ -114,7 +132,36 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{
+		Stages:               slices.Clone(stages),
+		AlwaysAllow:          []string{},
+		AllowedPaths:         []string{},
+		AllowCountries:       []string{},
+		DenyCountries:        []string{},
+		PathLimits:           []string{},
+		Bypass:               []string{},
+		HeaderBytes:          32768,
+		ReadSeconds:          120,
+		Origins:              []string{},
+		BanMinutes:           5,
+		WAF:                  "detect",
+		Threshold:            5,
+		Rules:                []string{},
+		Exclude:              []string{},
+		BotMode:              "detect",
+		BotThreshold:         50,
+		BotExclude:           []string{},
+		VerifiedBots:         []string{"googlebot", "bingbot"},
+		BotThrottlePerMinute: 10,
+		BotBanAfter:          0,
+		BotReverseDNS:        false,
+		Trusted:              []string{},
+		Allow:                []string{},
+		Deny:                 []string{},
+		Methods:              []string{},
+		Paths:                []string{},
+		URLBytes:             8192,
+	}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -126,6 +173,7 @@ func New(db *state.Store) (*Engine, error) {
 		return nil, err
 	}
 	e.loadCountries()
+	e.loadBots()
 	return e, e.loadBans(time.Now())
 }
 func scope(env, app string) string {
@@ -167,6 +215,9 @@ func compile(s Settings) (*policy, error) {
 		return nil, err
 	}
 	if err := p.compileWAF(); err != nil {
+		return nil, err
+	}
+	if err := p.compileBot(); err != nil {
 		return nil, err
 	}
 	if s.BanAfter < 0 || s.BanAfter > 10000 || s.BanMinutes < 1 || s.BanMinutes > 1440 || s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
@@ -234,6 +285,7 @@ func merge(parent Settings, key, raw string) (Settings, Patch, error) {
 	if decoder.Decode(&next) != nil || decoder.Decode(new(any)) != io.EOF {
 		return parent, nil, ErrPolicy
 	}
+	next.Stages = normalizeStages(next.Stages)
 	if _, err := compile(next); err != nil {
 		return parent, nil, ErrPolicy
 	}
@@ -294,6 +346,16 @@ func weaker(old, next Settings) bool {
 	}
 	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) {
 		return true
+	}
+	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS {
+		return true
+	}
+	for _, entry := range []struct{ a, b []string }{{next.BotExclude, old.BotExclude}, {next.VerifiedBots, old.VerifiedBots}} {
+		for _, v := range entry.a {
+			if !slices.Contains(entry.b, v) {
+				return true
+			}
+		}
 	}
 	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
 		return true
@@ -439,6 +501,8 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	v.Routes = affected
 	v.Country = e.CountryStatus()
 	v.CountryOptions = countryOptions()
+	v.BotFeed = e.BotFeedStatus()
+	v.BotOptions = botOptions()
 	if sample := input.Sample; sample != nil {
 		if rule := p.matchLimit(sample.Path); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
@@ -447,11 +511,16 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		v.Decision = decision
 		if decision == "allowed" {
 			ev := Event{Environment: input.Environment, App: input.App}
-			eval := evaluation{ip: ip, method: sample.Method, path: sample.Path, event: &ev}
+			eval := evaluation{ip: ip, method: sample.Method, path: sample.Path, userAgent: sample.UserAgent, event: &ev}
 			v.Decision = e.evaluate(p, &eval)
 			v.CountryMatch = eval.country
-			if v.Decision == "allowed" && ev.Score >= p.Threshold {
-				v.Decision = "allowed with WAF detection"
+			v.BotMatch = eval.botMatch
+			if v.Decision == "allowed" && ev.Threshold > 0 && ev.Score >= ev.Threshold {
+				if ev.Stage == "bot" {
+					v.Decision = "allowed with bot detection"
+				} else {
+					v.Decision = "allowed with WAF detection"
+				}
 			}
 			if ev.Stage == "exception" {
 				v.Decision = ev.Reason

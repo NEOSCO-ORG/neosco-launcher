@@ -67,6 +67,19 @@ func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time
 	if p.WAF != "block" || p.BanAfter == 0 || !ip.IsValid() {
 		return ""
 	}
+	return e.strikeWithLimit(env, app, ip, p.BanAfter, p.BanMinutes, now)
+}
+
+// strikeBot increments app-scoped strikes only when bot block mode is active
+// and the administrator explicitly enabled botBanAfter > 0.
+func (e *Engine) strikeBot(env, app string, ip netip.Addr, p *policy, now time.Time) string {
+	if p.BotMode != "block" || p.BotBanAfter == 0 || !ip.IsValid() {
+		return ""
+	}
+	return e.strikeWithLimit(env, app, ip, p.BotBanAfter, p.BanMinutes, now)
+}
+
+func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMinutes int, now time.Time) string {
 	k := banKey{env, app, ip.String()}
 	b := &e.bans
 	b.write.Lock()
@@ -82,7 +95,7 @@ func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time
 		return "ban capacity reached"
 	}
 	attempt = bump(attempt, now)
-	if attempt.count < p.BanAfter {
+	if attempt.count < banAfter {
 		b.attempts[k] = attempt
 		return ""
 	}
@@ -94,7 +107,7 @@ func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time
 	if prev.Expires > now.Add(-24*time.Hour).Unix() {
 		level = min(7, prev.Level+1)
 	}
-	duration := min(1440, p.BanMinutes<<(level-1))
+	duration := min(1440, banMinutes<<(level-1))
 	next := state.Ban{ID: rand.Text(), Environment: env, App: app, Address: k.address, Level: level, Expires: now.Add(time.Duration(duration) * time.Minute).Unix()}
 	b.mu.Unlock()
 	err := e.db.Ban(next)

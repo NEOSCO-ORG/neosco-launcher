@@ -331,6 +331,13 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err = host.Traffic.ConfigureCountrySources(countrySources, nil); err != nil {
 		return err
 	}
+	botSources, err := traffic.ParseBotSources(os.Getenv("NEOSCO_BOT_DATA_URLS"))
+	if err != nil {
+		return err
+	}
+	if err = host.Traffic.ConfigureBotSources(botSources, nil); err != nil {
+		return err
+	}
 	stopPublic := startPublic(runCtx, dir, host)
 	defer stopPublic()
 	rt.PublicAddress = host.Address
@@ -353,6 +360,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(updatesDone); handler.RunUpdates(jobs) }()
 	countriesDone := make(chan struct{})
 	go func() { defer close(countriesDone); host.Traffic.RunCountryRefresh(jobs) }()
+	botsDone := make(chan struct{})
+	go func() { defer close(botsDone); host.Traffic.RunBotRefresh(jobs) }()
 	startupDone := make(chan struct{})
 	go func() { defer close(startupDone); host.ReconcileStartup(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
@@ -365,6 +374,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-telemetryDone
 		<-updatesDone
 		<-countriesDone
+		<-botsDone
 		<-startupDone
 	}()
 	if err = rt.publish(path); err != nil {

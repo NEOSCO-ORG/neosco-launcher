@@ -32,6 +32,8 @@ All built-in checks must work locally without OS firewall or kernel changes.
 | Rate limits | Global, environment, application, route-prefix and authentication limits with standard response headers. |
 | Browser policy | Security headers and per-application CORS. |
 | Country rules | Optional country blocks downloaded automatically from IPDeny.com into a local cache, refreshed daily and manually. Report missing or failed data and skip only the unavailable country check. |
+| Bot mitigation | Local L7 heuristic scoring across `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding`, `Sec-Fetch-*`, `Sec-Ch-Ua`, and HTTP protocol coherence. Evaluates in the configurable `bot` stage (defaulting before `waf`, with legacy six-stage policies automatically upgraded). Starts in `detect` mode by default and supports `off`, `detect`, `throttle` (HTTP 429 per-IP quota), `challenge` (local JS proof-of-work interstitial with HMAC-signed short-lived clearance cookie for HTML routes; non-HTML API fallback to throttle), and `block` (HTTP 403 with opt-in app-scoped strikes when `botBanAfter > 0`). Records only signal IDs and scores, never raw headers or cookies. |
+| Verified-bot feeds | Published search and monitoring crawler CIDR ranges downloaded into a local cache (`verified-bots.csv`), refreshed daily and manually with size caps and graceful fallback retaining the previous cache on outage. Optional cached forward-confirmed reverse DNS (`botReverseDns`) is disabled by default. |
 | Response | Unified blocklist, configurable escalating temporary bans, expiry and audited manual unban. Behavioral bans are opt-in and app-scoped by default to limit impact on shared addresses. |
 
 ## Advanced WAF and optional connectors
@@ -76,6 +78,15 @@ Exclude secrets and query values. Retain administrative audit separately for
   untrusted forwarding headers, large bodies, streaming and client disconnects.
 - Replay the same fixture in detect and block modes. Confirm no ban in detect
   mode, expiry and manual unban in enforcement, and isolation of adjacent apps.
+- Replay a bot fixture in `detect`, `throttle`, `challenge`, and `block` modes.
+  Confirm detect logs signal IDs without blocking or banning, throttle returns
+  HTTP 429 with rate-limit headers, challenge serves a local JS interstitial
+  with signed clearance cookie verification on HTML routes while falling back
+  for non-HTML API requests, and block returns HTTP 403 with opt-in app-scoped
+  temporary bans when `botBanAfter > 0`.
+- Verify legacy six-stage stored policies load cleanly with `"bot"` inserted
+  before `"waf"`, verified-bot CIDR allowlisting skips bot penalties, and feed
+  download failures retain the previous cache with a console diagnostic.
 - Restart with a corrupt stored rule. Confirm diagnostics and authenticated
   local recovery. Reconnect the event stream without duplicates.
 - Verify zero external lookups with connectors disabled. Exercise provider
