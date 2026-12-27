@@ -1718,25 +1718,6 @@ export function Applications({
     );
   if (view === "sources" && canBrowse)
     return <Sources session={session} env={env} back={() => viewChange("")} />;
-  if (error && !data)
-    return (
-      <StateView
-        as="section"
-        tone="error"
-        title="Application status unavailable"
-        actions={
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-          >
-            Check connection
-          </button>
-        }
-      >
-        <p>{error.message}</p>
-      </StateView>
-    );
   const focused = data?.apps.find((app) => app.key === application);
   const selectApp = (key: string) =>
     navigateRoute({ application: key, view: "" });
@@ -1836,6 +1817,25 @@ export function Applications({
           }}
         </QueryState>
       </>
+    );
+  if (error && !data)
+    return (
+      <StateView
+        as="section"
+        tone="error"
+        title="Application status unavailable"
+        actions={
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+          >
+            Check connection
+          </button>
+        }
+      >
+        <p>{error.message}</p>
+      </StateView>
     );
   return (
     <>
