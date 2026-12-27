@@ -3,6 +3,7 @@ package hosting
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,5 +303,146 @@ func TestInterruptedCandidateCleanup(t *testing.T) {
 	current, err := db.Pending("lab", "api")
 	if err != nil || current.Port != 0 || alive(p) {
 		t.Fatal("interrupted candidate survived")
+	}
+}
+
+func TestProxyTransportIdlePoolConfig(t *testing.T) {
+	if transport.MaxIdleConnsPerHost < 64 {
+		t.Fatalf("MaxIdleConnsPerHost = %d, want >= 64", transport.MaxIdleConnsPerHost)
+	}
+	if transport.MaxIdleConns < transport.MaxIdleConnsPerHost {
+		t.Fatalf("MaxIdleConns = %d, want >= MaxIdleConnsPerHost (%d)", transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
+	}
+	if transport.ResponseHeaderTimeout != 30*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 30s", transport.ResponseHeaderTimeout)
+	}
+	if transport.IdleConnTimeout != 30*time.Second {
+		t.Fatalf("IdleConnTimeout = %v, want 30s", transport.IdleConnTimeout)
+	}
+	if !transport.DisableCompression {
+		t.Fatal("DisableCompression = false, want true")
+	}
+}
+
+func TestProxyTransportIdleConnReuse(t *testing.T) {
+	const (
+		concurrency    = 16
+		reqsPerWorker  = 25
+		totalRequests  = concurrency * reqsPerWorker
+		maxAllowedDial = concurrency + 4
+	)
+
+	var dials atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			dials.Add(1)
+		}
+	}
+	srv.Start()
+	defer func() {
+		transport.CloseIdleConnections()
+		srv.Close()
+	}()
+
+	client := &http.Client{Transport: transport}
+	var wg sync.WaitGroup
+	var firstErr atomic.Value
+	wg.Add(concurrency)
+	for range concurrency {
+		go func() {
+			defer wg.Done()
+			for range reqsPerWorker {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/ping", nil)
+				if err != nil {
+					firstErr.CompareAndSwap(nil, err)
+					return
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					firstErr.CompareAndSwap(nil, err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					firstErr.CompareAndSwap(nil, fmt.Errorf("unexpected status %d", resp.StatusCode))
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err, ok := firstErr.Load().(error); ok && err != nil {
+		t.Fatal(err)
+	}
+	gotDials := dials.Load()
+	if gotDials == 0 || gotDials > maxAllowedDial {
+		t.Fatalf("TCP dials = %d for %d requests at concurrency %d, want in [1, %d]", gotDials, totalRequests, concurrency, maxAllowedDial)
+	}
+}
+
+func BenchmarkProxyIdlePool(b *testing.B) {
+	for _, concurrency := range []int{8, 32, 64} {
+		b.Run(fmt.Sprintf("concurrency=%d", concurrency), func(b *testing.B) {
+			var dials atomic.Int64
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok"))
+			}))
+			srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					dials.Add(1)
+				}
+			}
+			srv.Start()
+			defer func() {
+				transport.CloseIdleConnections()
+				srv.Close()
+			}()
+
+			client := &http.Client{Transport: transport}
+			remaining := atomic.Int64{}
+			remaining.Store(int64(b.N))
+			var firstErr atomic.Value
+
+			b.ResetTimer()
+			var wg sync.WaitGroup
+			wg.Add(concurrency)
+			for range concurrency {
+				go func() {
+					defer wg.Done()
+					for remaining.Add(-1) >= 0 {
+						req, err := http.NewRequestWithContext(b.Context(), http.MethodGet, srv.URL+"/ping", nil)
+						if err != nil {
+							firstErr.CompareAndSwap(nil, err)
+							return
+						}
+						resp, err := client.Do(req)
+						if err != nil {
+							firstErr.CompareAndSwap(nil, err)
+							return
+						}
+						_, _ = io.Copy(io.Discard, resp.Body)
+						_ = resp.Body.Close()
+						if resp.StatusCode != http.StatusOK {
+							firstErr.CompareAndSwap(nil, fmt.Errorf("unexpected status %d", resp.StatusCode))
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			b.StopTimer()
+
+			if err, ok := firstErr.Load().(error); ok && err != nil {
+				b.Fatal(err)
+			}
+			b.ReportMetric(float64(dials.Load())*1000/float64(b.N), "dials/1k-req")
+		})
 	}
 }
