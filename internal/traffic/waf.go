@@ -25,8 +25,9 @@ type rule struct {
 	pattern *regexp.Regexp
 }
 type Match struct {
-	ID    string `json:"id"`
-	Score int    `json:"score"`
+	ID     string `json:"id"`
+	Score  int    `json:"score"`
+	Target string `json:"target,omitempty"`
 }
 
 var curated = []rule{
@@ -202,8 +203,17 @@ func (p *policy) inspect(path, query, body string) ([]Match, int) {
 	var matches []Match
 	score := 0
 	for _, rule := range p.rules {
-		if rule.pattern.MatchString(path) || rule.pattern.MatchString(decoded) || rule.pattern.MatchString(body) {
-			matches = append(matches, Match{rule.id, rule.score})
+		target := ""
+		switch {
+		case rule.pattern.MatchString(path):
+			target = "path"
+		case rule.pattern.MatchString(decoded):
+			target = "query"
+		case rule.pattern.MatchString(body):
+			target = "body"
+		}
+		if target != "" {
+			matches = append(matches, Match{ID: rule.id, Score: rule.score, Target: target})
 			score += rule.score
 		}
 	}

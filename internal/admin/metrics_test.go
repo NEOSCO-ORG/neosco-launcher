@@ -12,6 +12,7 @@ import (
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/telemetry"
 )
 
 func TestMetricsScopeAndRedaction(t *testing.T) {
@@ -92,5 +93,107 @@ func TestMetricsScopeAndRedaction(t *testing.T) {
 	audit := request(t, s, "audit", "", owner, csrf, 200).Body.String()
 	if strings.Contains(audit+report, first) || strings.Contains(audit+report, second) {
 		t.Fatal("token disclosed")
+	}
+}
+
+func TestSecOpsMetricsAndOTLPExport(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	if err = h.Configure("owner", "lab", "site", state.Config{Kind: "static", Path: dir}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Change("owner", "lab", "site", "start"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.SavePolicy("owner", "*", `{"trusted":["127.0.0.1"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.SavePolicy("owner", "lab/site", `{"waf":"block","banAfter":1,"banMinutes":5,"perMinute":2}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Traffic.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Enable Prometheus scrape and configure OTLP collector to unreachable endpoint for overflow test.
+	token := rand.Text() + rand.Text()
+	request(t, s, "metrics", fmt.Sprintf(`{"action":"enable","token":%q}`, token), owner, csrf, 204)
+	if err = h.Telemetry.Configure(s.db, "owner", &telemetry.Settings{
+		Endpoint: "https://127.0.0.1:1",
+		Level:    "error",
+		Sample:   0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sendReq := func(ip, rawURL string) int {
+		r := httptest.NewRequest("GET", "http://example.test"+rawURL, nil)
+		r.RemoteAddr = "127.0.0.1:50000"
+		r.Header.Set("X-Forwarded-For", ip)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	// 1. Allowed requests then rate-limit rejection for 192.0.2.10
+	if got := sendReq("192.0.2.10", "/lab/site/"); got != 200 {
+		t.Fatalf("expected 200, got %d", got)
+	}
+	if got := sendReq("192.0.2.10", "/lab/site/"); got != 200 {
+		t.Fatalf("expected 200, got %d", got)
+	}
+	if got := sendReq("192.0.2.10", "/lab/site/?secret=leak-me"); got != 429 {
+		t.Fatalf("expected 429 rate limit, got %d", got)
+	}
+	// 2. WAF block + auto-ban for 192.0.2.20
+	if got := sendReq("192.0.2.20", "/lab/site/?q=%3Cscript%3E&secret=leak-me"); got != 403 {
+		t.Fatalf("expected 403 WAF block, got %d", got)
+	}
+
+	// Scrape /metrics and check Prometheus SecOps counters and active bans gauge
+	r := httptest.NewRequest("GET", "http://"+host+Base+"metrics", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("scrape failed: %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`neosco_secops_decisions_total{environment="lab",application="site",action="allowed",stage="none"} 2`,
+		`neosco_secops_decisions_total{environment="lab",application="site",action="blocked",stage="rate"} 1`,
+		`neosco_secops_decisions_total{environment="lab",application="site",action="blocked",stage="waf"} 1`,
+		`neosco_secops_waf_rule_matches_total{rule_id="script-element"} 1`,
+		`neosco_secops_rate_limit_rejections_total{environment="lab",application="site"} 1`,
+		`neosco_secops_active_bans{environment="lab",application="site"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing metric %q in:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"192.0.2.10", "192.0.2.20", "leak-me"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("forbidden data %q leaked in /metrics", forbidden)
+		}
+	}
+
+	// Overflow test: >1,024 blocked requests while collector is unreachable never block Admit and increment Dropped.
+	for range 1050 {
+		if got := sendReq("192.0.2.20", "/lab/site/"); got != 403 {
+			t.Fatalf("expected 403 temporary ban, got %d", got)
+		}
+	}
+	if dropped := h.Telemetry.Status().Dropped; dropped == 0 {
+		t.Fatal("expected telemetry.Status.Dropped > 0 on security log queue overflow")
 	}
 }

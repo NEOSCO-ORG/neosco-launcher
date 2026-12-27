@@ -68,6 +68,32 @@ func New(db *state.Store, addr string) (*Host, error) {
 	}
 	h.Traffic = policy
 	h.Telemetry.Load(db)
+	h.Traffic.OnSecurityEvent(func(ev traffic.Event) {
+		var matches []telemetry.SecurityMatch
+		if len(ev.Matches) > 0 {
+			matches = make([]telemetry.SecurityMatch, len(ev.Matches))
+			for i, m := range ev.Matches {
+				matches[i] = telemetry.SecurityMatch{ID: m.ID, Score: m.Score, Target: m.Target}
+			}
+		}
+		h.Telemetry.RecordSecurity(telemetry.SecurityEvent{
+			At:          time.UnixMilli(ev.At),
+			Environment: ev.Environment,
+			App:         ev.App,
+			Action:      ev.Action,
+			Stage:       ev.Stage,
+			Reason:      ev.Reason,
+			ClientHash:  ev.Client,
+			Method:      ev.Method,
+			Path:        ev.Path,
+			Host:        ev.Host,
+			Status:      ev.Status,
+			Country:     ev.Country,
+			Score:       ev.Score,
+			Threshold:   ev.Threshold,
+			Matches:     matches,
+		})
+	})
 	environments, err := db.Environments()
 	if err != nil {
 		return nil, err

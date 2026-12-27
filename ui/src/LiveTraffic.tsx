@@ -7,12 +7,17 @@ type Entry = {
   environment: string;
   app: string;
   action: string;
+  method?: string;
+  path?: string;
+  host?: string;
+  status?: number;
+  country?: string;
   stage?: string;
   source?: string;
   reason: string;
   client?: string;
   address?: string;
-  matches?: { id: string; score: number }[];
+  matches?: { id: string; score: number; target?: string }[];
   score?: number;
   threshold?: number;
 };
@@ -175,10 +180,19 @@ export function LiveTraffic() {
         <article className="release" key={row.id}>
           <strong>
             {row.environment}/{row.app} · {row.action}
+            {row.status ? ` · ${row.status}` : ""}
           </strong>
+          {(row.method || row.path || row.host) && (
+            <span>
+              {[[row.method, row.path].filter(Boolean).join(" "), row.host]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          )}
           <span>
             {new Date(row.at).toLocaleString()} ·{" "}
             {row.address ?? row.client ?? "Unknown peer"}
+            {row.country ? ` · ${row.country}` : ""}
           </span>
           {row.stage && (
             <span>
@@ -188,7 +202,15 @@ export function LiveTraffic() {
           {row.matches ? (
             <span>
               {row.reason} · Score {row.score} of {row.threshold} ·{" "}
-              {row.matches.map((m) => m.id + " +" + m.score).join(", ")}
+              {row.matches
+                .map(
+                  (m) =>
+                    m.id +
+                    (m.target ? " (" + m.target + ")" : "") +
+                    " +" +
+                    m.score,
+                )
+                .join(", ")}
             </span>
           ) : (
             row.reason !== "allowed" && <span>{row.reason}</span>
