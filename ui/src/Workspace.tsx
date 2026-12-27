@@ -1,5 +1,6 @@
 import { KeyField } from "./FormFields";
 import { AppDirectory } from "./AppDirectory";
+import { ModalDialog } from "./ModalDialog";
 import { WorkspaceTools } from "./WorkspaceTools";
 import {
   lazy,
@@ -177,95 +178,93 @@ function NewEnvironment({
           </>
         )}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label={env ? "Environment settings" : "New environment"}
-        onCancel={(e) => {
-          if (create.isPending) e.preventDefault();
-        }}
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            create.mutate();
-          }}
-        >
-          <div className="dialog-header">
-            <div className="flex items-center justify-between">
-              <h2>{env ? "Environment settings" : "New environment"}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={create.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={18} />
-              </button>
+      <ModalDialog dialogRef={dialog} preventCancel={create.isPending}>
+        {({ titleId }) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              create.mutate();
+            }}
+          >
+            <div className="dialog-header">
+              <div className="flex items-center justify-between">
+                <h2 id={titleId}>
+                  {env ? "Environment settings" : "New environment"}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={create.isPending}
+                  onClick={() => dialog.current?.close()}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          <label>
-            Display name
-            <input
-              required
-              autoFocus
-              maxLength={80}
-              placeholder="Local testing"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          {global && (
             <label>
-              Group (optional)
+              Display name
               <input
-                maxLength={40}
-                list="environment-groups"
-                value={group}
-                onChange={(e) => setGroup(e.target.value)}
-                placeholder="Production"
+                required
+                autoFocus
+                maxLength={80}
+                placeholder="Local testing"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
               />
             </label>
-          )}
-          {!env && (
-            <>
+            {global && (
               <label>
-                Environment key
-                <KeyField
-                  reserved
-                  value={key}
-                  onChange={(e) => setCustom(e.target.value)}
-                  placeholder="local-testing"
-                />
-              </label>
-              <p className="hint">
-                The key appears in the URL. The launcher reserves a block of
-                ports for this environment.
-              </p>
-            </>
-          )}
-          {global && (
-            <>
-              <label className="toggle">
+                Group (optional)
                 <input
-                  type="checkbox"
-                  checked={stableOnly}
-                  onChange={(e) => restrict(e.target.checked)}
+                  maxLength={40}
+                  list="environment-groups"
+                  value={group}
+                  onChange={(e) => setGroup(e.target.value)}
+                  placeholder="Production"
                 />
-                Stable releases only
               </label>
-              <p className="hint">
-                Applies to new deployments and rollbacks. Existing sites and
-                release browsing stay available.
-              </p>
-            </>
-          )}
-          <Feedback error={create.error} />
-          <button className="primary" disabled={create.isPending}>
-            {env ? "Save changes" : "Create environment"}
-          </button>
-        </form>
-      </dialog>
+            )}
+            {!env && (
+              <>
+                <label>
+                  Environment key
+                  <KeyField
+                    reserved
+                    value={key}
+                    onChange={(e) => setCustom(e.target.value)}
+                    placeholder="local-testing"
+                  />
+                </label>
+                <p className="hint">
+                  The key appears in the URL. The launcher reserves a block of
+                  ports for this environment.
+                </p>
+              </>
+            )}
+            {global && (
+              <>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={stableOnly}
+                    onChange={(e) => restrict(e.target.checked)}
+                  />
+                  Stable releases only
+                </label>
+                <p className="hint">
+                  Applies to new deployments and rollbacks. Existing sites and
+                  release browsing stay available.
+                </p>
+              </>
+            )}
+            <Feedback error={create.error} />
+            <button className="primary" disabled={create.isPending}>
+              {env ? "Save changes" : "Create environment"}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }
@@ -309,18 +308,6 @@ function DeleteEnvironment({
         onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
-        <p>
-          This stops running processes and removes this environment's
-          applications, database profiles, stored credentials, routes,
-          schedules, backups, launcher-managed release packages, database files,
-          logs, shared-secret delegations and scoped roles.
-        </p>
-        <p className="hint">
-          Operator-owned site directories, executables, working and data
-          directories, external database data, global shared secrets and audit
-          records are retained. The port block and public aliases are released.
-          This action cannot be undone.
-        </p>
         <label className="toggle">
           <input type="checkbox" name="confirm" required />I understand the
           environment and its launcher-managed records will be removed
@@ -362,61 +349,63 @@ function MoveBlock({
       >
         Move block
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Move port block"
-        onCancel={(e) => {
-          if (move.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        described={open}
+        preventCancel={move.isPending}
         onClose={() => setOpen(false)}
       >
-        {open && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              move.mutate(Number(data.get("port")));
-            }}
-          >
-            <div className="dialog-header">
-              <div className="titlebar">
-                <h2>Move {env.name}</h2>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  disabled={move.isPending}
-                  onClick={() => dialog.current?.close()}
-                >
-                  <X size={16} />
-                </button>
+        {({ titleId, descriptionId }) =>
+          open && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const data = new FormData(e.currentTarget);
+                move.mutate(Number(data.get("port")));
+              }}
+            >
+              <div className="dialog-header">
+                <div className="titlebar">
+                  <h2 id={titleId}>Move {env.name}</h2>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    disabled={move.isPending}
+                    onClick={() => dialog.current?.close()}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <TargetNodeBadge />
               </div>
-              <TargetNodeBadge />
-            </div>
-            <p>
-              Current block: {env.port}–{env.port + blockSize - 1}.
-            </p>
-            <p className="hint">
-              The environment must have no running applications or pending
-              process operations. Moving changes the reserved block only; public
-              aliases and application settings stay the same.
-            </p>
-            <label>
-              New port block
-              <select name="port" required>
-                {blocks.map((port) => (
-                  <option key={port} value={port}>
-                    {port}–{port + blockSize - 1}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Feedback error={move.error} />
-            <button className="primary" disabled={move.isPending}>
-              {move.isPending ? "Moving…" : "Move environment"}
-            </button>
-          </form>
-        )}
-      </dialog>
+              <div id={descriptionId}>
+                <p>
+                  Current block: {env.port}–{env.port + blockSize - 1}.
+                </p>
+                <p className="hint">
+                  The environment must have no running applications or pending
+                  process operations. Moving changes the reserved block only;
+                  public aliases and application settings stay the same.
+                </p>
+              </div>
+              <label>
+                New port block
+                <select name="port" required>
+                  {blocks.map((port) => (
+                    <option key={port} value={port}>
+                      {port}–{port + blockSize - 1}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Feedback error={move.error} />
+              <button className="primary" disabled={move.isPending}>
+                {move.isPending ? "Moving…" : "Move environment"}
+              </button>
+            </form>
+          )
+        }
+      </ModalDialog>
     </>
   );
 }

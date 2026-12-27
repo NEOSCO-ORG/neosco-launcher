@@ -19,13 +19,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
-import {
-  ConfirmDialog,
-  Feedback,
-  QueryState,
-  StateView,
-  TargetNodeBadge,
-} from "./shared";
+import { ConfirmDialog, Feedback, QueryState, TargetNodeBadge } from "./shared";
+import { ModalDialog } from "./ModalDialog";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
 type Config = {
@@ -123,15 +118,13 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
       >
         {route.app ? "Route" : "Environment route"}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Public route"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        described
+        preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {open && (
+        {({ titleId, descriptionId }) => open && (
           <form
             key={JSON.stringify(route)}
             onSubmit={(e) => {
@@ -141,7 +134,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
           >
             <div className="dialog-header">
               <div className="titlebar">
-                <h2>Public route</h2>
+                <h2 id={titleId}>Public route</h2>
                 <button
                   type="button"
                   aria-label="Close"
@@ -153,7 +146,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
               </div>
               <TargetNodeBadge />
             </div>
-            <p className="hint">
+            <p className="hint" id={descriptionId}>
               Changing this route takes effect immediately. The internal key
               remains {route.app || env.key}.
             </p>
@@ -233,7 +226,7 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
             </button>
           </form>
         )}
-      </dialog>
+      </ModalDialog>
     </>
   );
 }
@@ -407,16 +400,14 @@ function Editor({ session, env, app }: Props & { app?: App }) {
           </>
         )}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Application settings"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {open && (
+        {({ titleId }) => open && (
           <form
+            key={editorId}
             onSubmit={(e) => {
               e.preventDefault();
               save.mutate(new FormData(e.currentTarget));
@@ -424,7 +415,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
           >
             <div className="dialog-header">
               <div className="titlebar">
-                <h2>{app ? app.key : "New application"}</h2>
+                <h2 id={titleId}>{app ? app.key : "New application"}</h2>
                 <button
                   aria-label="Close"
                   type="button"
@@ -470,7 +461,10 @@ function Editor({ session, env, app }: Props & { app?: App }) {
                     placeholder="Existing absolute path"
                   />
                 </label>
-                <ProcessVariables initial={app?.desired?.variables} />
+                <ProcessVariables
+                  key={editorId}
+                  initial={app?.desired?.variables}
+                />
                 <label>
                   Arguments (one per line)
                   <textarea
@@ -582,13 +576,14 @@ function Editor({ session, env, app }: Props & { app?: App }) {
             </button>
           </form>
         )}
-      </dialog>
+      </ModalDialog>
     </>
   );
 }
 
 function Secrets({ env, app, session }: Props & { app: App }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const triggerButton = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -616,6 +611,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
   return (
     <>
       <button
+        ref={triggerButton}
         onClick={() => {
           save.reset();
           setName("");
@@ -625,19 +621,17 @@ function Secrets({ env, app, session }: Props & { app: App }) {
       >
         Secrets ({app.secrets?.length ?? 0})
       </button>
-      <dialog
-        aria-label="Process secrets"
-        ref={dialog}
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        described
+        preventCancel={save.isPending}
         onClose={() => {
           setConfirmRevoke(false);
           setOpen(false);
           if (!save.isPending) save.reset();
         }}
       >
-        {open && (
+        {({ titleId, descriptionId }) => open && (
           <form
             ref={form}
             onSubmit={(e) => {
@@ -649,7 +643,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
           >
             <div className="dialog-header">
               <div className="titlebar">
-                <h2>Process secrets</h2>
+                <h2 id={titleId}>Process secrets</h2>
                 <button
                   type="button"
                   aria-label="Close"
@@ -661,7 +655,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
               </div>
               <TargetNodeBadge />
             </div>
-            <p className="hint">
+            <p className="hint" id={descriptionId}>
               Only {env.key}/{app.key} receives these variables.{" "}
               {app.running
                 ? "The running process keeps its current values until you stop and start it."
@@ -734,6 +728,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
       <ConfirmDialog
         open={confirmRevoke}
         title={`Revoke secret ${name}?`}
+        fallbackFocusRef={triggerButton}
         impact={
           <p>
             Remove <code>{name}</code> from{" "}
@@ -875,17 +870,6 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
         onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
-        <p>
-          This stops any running process and removes this application's
-          configuration, public and dedicated routes, retained version records,
-          launcher-managed release packages, log files, process secret
-          assignments and shared-secret grants.
-        </p>
-        <p className="hint">
-          Operator-owned site directories, executables, working and data
-          directories, database files, backups, audit records and external
-          database data are retained. This action cannot be undone.
-        </p>
         <label className="toggle">
           <input type="checkbox" name="confirm" required />I understand these
           launcher-managed records will be removed
@@ -1249,7 +1233,7 @@ function Item({
   return (
     <article className="site">
       <div className="titlebar">
-        <h2>
+        <h2 ref={cardHeading} tabIndex={-1}>
           {focused ? (
             <span>
               {app.kind === "static" ? "Site" : "Process"} · {app.key}
@@ -1502,6 +1486,7 @@ function Item({
       <ConfirmDialog
         open={confirmStop}
         title={`Stop ${env.name} / ${app.key}?`}
+        fallbackFocusRef={cardHeading}
         impact={
           <p>
             {app.kind === "static"

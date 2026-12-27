@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 import { TargetNodeBadge } from "./LauncherContext";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback } from "./shared";
 
 export type ConfirmDialogProps = {
@@ -23,13 +24,14 @@ export type ConfirmDialogProps = {
   submitDisabled?: boolean;
   error?: Error | null;
   formKey?: string | number;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   onConfirm?: () => void;
   onSubmit?: (form: HTMLFormElement) => void;
   onInput?: (form: HTMLFormElement) => void;
   onClose: () => void;
 };
 
-type BodyProps = Omit<ConfirmDialogProps, "open"> & {
+type BodyProps = Omit<ConfirmDialogProps, "open" | "fallbackFocusRef"> & {
   titleId: string;
   labelId: string;
   descriptionId: string;
@@ -154,41 +156,19 @@ export function ConfirmDialog({
   onClose,
   ariaLabel,
   title,
+  fallbackFocusRef,
   ...rest
 }: ConfirmDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const previousFocus = useRef<HTMLElement | null>(null);
-  const titleId = useId();
   const labelId = useId();
-  const descriptionId = useId();
   const useCustomLabel = Boolean(ariaLabel && ariaLabel !== title);
 
-  useEffect(() => {
-    const el = dialog.current;
-    if (!el) return;
-    if (open) {
-      if (!el.open) {
-        previousFocus.current =
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null;
-        el.showModal();
-      }
-    } else if (el.open) {
-      el.close();
-      const target = previousFocus.current;
-      previousFocus.current = null;
-      if (target && target.isConnected) {
-        target.focus();
-      }
-    }
-  }, [open]);
-
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={useCustomLabel ? labelId : titleId}
-      aria-describedby={descriptionId}
+    <ModalDialog
+      open={open}
+      described
+      preventCancel
+      ariaLabel={useCustomLabel ? ariaLabel : undefined}
+      fallbackFocusRef={fallbackFocusRef}
       onCancel={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -198,19 +178,21 @@ export function ConfirmDialog({
         e.stopPropagation();
       }}
     >
-      {open && (
-        <ConfirmDialogBody
-          titleId={titleId}
-          labelId={labelId}
-          descriptionId={descriptionId}
-          useCustomLabel={useCustomLabel}
-          ariaLabel={ariaLabel}
-          title={title}
-          isPending={isPending}
-          onClose={onClose}
-          {...rest}
-        />
-      )}
-    </dialog>
+      {({ titleId, descriptionId }) =>
+        open && (
+          <ConfirmDialogBody
+            titleId={titleId}
+            labelId={labelId}
+            descriptionId={descriptionId}
+            useCustomLabel={useCustomLabel}
+            ariaLabel={ariaLabel}
+            title={title}
+            isPending={isPending}
+            onClose={onClose}
+            {...rest}
+          />
+        )
+      }
+    </ModalDialog>
   );
 }

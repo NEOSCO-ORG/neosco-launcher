@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment, Session } from "./api";
 import { TargetNodeBadge, useLauncherContext } from "./LauncherContext";
+import { ModalDialog } from "./ModalDialog";
 
 const storageKey = "neosco.theme";
 type ThemePreference = "light" | "dark" | "system";
@@ -287,10 +288,10 @@ export function WorkspaceTools({
           <option value="dark">Dark</option>
         </select>
       </label>
-      <dialog
-        ref={dialog}
+      <ModalDialog
+        dialogRef={dialog}
         className="palette"
-        aria-label="Search workspace"
+        ariaLabel="Search workspace"
         onClose={() => setIsOpen(false)}
       >
         <div className="palette-header">
@@ -382,7 +383,7 @@ export function WorkspaceTools({
           ))}
         </div>
         {!choices.length && <p role="status">No matching destinations</p>}
-      </dialog>
+      </ModalDialog>
     </>
   );
 }

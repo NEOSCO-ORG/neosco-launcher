@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, TargetNodeBadge } from "./shared";
 
 export type Policy = {
@@ -75,15 +76,13 @@ export function Supervision({
       >
         Recovery settings
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Process recovery"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        described
+        preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {open && (
+        {({ titleId, descriptionId }) => open && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -92,7 +91,7 @@ export function Supervision({
           >
             <div className="dialog-header">
               <div className="titlebar">
-                <h2>Recovery for {app}</h2>
+                <h2 id={titleId}>Recovery for {app}</h2>
                 <button
                   type="button"
                   aria-label="Close"
@@ -104,7 +103,7 @@ export function Supervision({
               </div>
               <TargetNodeBadge />
             </div>
-            <p>
+            <p id={descriptionId}>
               Restart the active version on its current port. Maintenance,
               pending changes and unverified process identity pause recovery.
             </p>
@@ -280,7 +279,7 @@ export function Supervision({
             </button>
           </form>
         )}
-      </dialog>
+      </ModalDialog>
     </>
   );
 }

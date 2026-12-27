@@ -115,16 +115,18 @@ export function Maintenance({
       );
     },
     onSuccess: async () => {
+      await queries.invalidateQueries({ queryKey: ["apps", environment] });
       ref.current?.close();
       setReview("");
       setCancelTarget(null);
-      await queries.invalidateQueries({ queryKey: ["apps", environment] });
     },
   });
+  const scheduleButton = useRef<HTMLButtonElement>(null);
   return (
     <>
       {operator && (
         <button
+          ref={scheduleButton}
           onClick={() => {
             submit.reset();
             choose(true);
@@ -139,153 +141,158 @@ export function Maintenance({
           Schedule downtime
         </button>
       )}
-      <dialog
-        ref={ref}
-        aria-label="Schedule downtime"
-        onCancel={(e) => {
-          if (submit.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={ref}
+        preventCancel={submit.isPending}
         onClose={() => ref.current?.querySelector("form")?.reset()}
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>Schedule downtime</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={submit.isPending}
-                onClick={() => ref.current?.close()}
-              >
-                <X size={16} />
-              </button>
+        {({ titleId }) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>Schedule downtime</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={submit.isPending}
+                  onClick={() => ref.current?.close()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          <p>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
-          <fieldset className="field-group">
-            <legend>When to start</legend>
-            <label className="toggle">
-              <input
-                type="radio"
-                name="when"
-                checked={!immediate}
-                onChange={() => setImmediate(false)}
-              />
-              Schedule for later
-            </label>
-            <label className="toggle">
-              <input
-                type="radio"
-                name="when"
-                checked={immediate}
-                onChange={() => setImmediate(true)}
-              />
-              Start now
-            </label>
-          </fieldset>
-          {!immediate && (
-            <label>
-              Window starts
-              <input
-                type="datetime-local"
-                name="start"
-                required
-                min={local(new Date(Date.now() + 60000))}
-                value={start}
-                onChange={(e) => setStart(e.target.value)}
-              />
-            </label>
-          )}
-          <label>
-            Window ends
-            <input
-              type="datetime-local"
-              name="end"
-              required
-              value={end}
-              min={immediate ? local(new Date(Date.now() + 60000)) : start}
-              onChange={(e) => setEnd(e.target.value)}
-            />
-          </label>
-          {onlyApp ? (
             <p>
-              Only{" "}
-              <strong>
-                {environment}/{onlyApp}
-              </strong>{" "}
-              will stop serving requests during this window.
+              Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}
             </p>
-          ) : (
             <fieldset className="field-group">
-              <legend>Applications affected</legend>
+              <legend>When to start</legend>
               <label className="toggle">
                 <input
-                  type="checkbox"
-                  checked={all}
-                  onChange={(e) => choose(e.target.checked)}
+                  type="radio"
+                  name="when"
+                  checked={!immediate}
+                  onChange={() => setImmediate(false)}
                 />
-                Entire environment
+                Schedule for later
               </label>
-              {!all &&
-                apps.map((a) => (
-                  <label className="toggle" key={a.key}>
-                    <input
-                      type="checkbox"
-                      name="apps"
-                      value={a.key}
-                      checked={scope.includes(a.key)}
-                      onChange={(e) =>
-                        setSelected(
-                          e.target.checked
-                            ? [...scope, a.key]
-                            : scope.filter((v) => v !== a.key),
-                        )
-                      }
-                    />
-                    {a.key}
-                  </label>
-                ))}
+              <label className="toggle">
+                <input
+                  type="radio"
+                  name="when"
+                  checked={immediate}
+                  onChange={() => setImmediate(true)}
+                />
+                Start now
+              </label>
             </fieldset>
-          )}
-          <p>
-            Traffic reopens after the window ends and the application passes its
-            readiness check. Independent holds remain in effect.
-          </p>
-          {problem ? (
-            <p className="error" role="alert">
-              {problem}
+            {!immediate && (
+              <label>
+                Window starts
+                <input
+                  type="datetime-local"
+                  name="start"
+                  required
+                  min={local(new Date(Date.now() + 60000))}
+                  value={start}
+                  onChange={(e) => setStart(e.target.value)}
+                />
+              </label>
+            )}
+            <label>
+              Window ends
+              <input
+                type="datetime-local"
+                name="end"
+                required
+                value={end}
+                min={immediate ? local(new Date(Date.now() + 60000)) : start}
+                onChange={(e) => setEnd(e.target.value)}
+              />
+            </label>
+            {onlyApp ? (
+              <p>
+                Only{" "}
+                <strong>
+                  {environment}/{onlyApp}
+                </strong>{" "}
+                will stop serving requests during this window.
+              </p>
+            ) : (
+              <fieldset className="field-group">
+                <legend>Applications affected</legend>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={all}
+                    onChange={(e) => choose(e.target.checked)}
+                  />
+                  Entire environment
+                </label>
+                {!all &&
+                  apps.map((a) => (
+                    <label className="toggle" key={a.key}>
+                      <input
+                        type="checkbox"
+                        name="apps"
+                        value={a.key}
+                        checked={scope.includes(a.key)}
+                        onChange={(e) =>
+                          setSelected(
+                            e.target.checked
+                              ? [...scope, a.key]
+                              : scope.filter((v) => v !== a.key),
+                          )
+                        }
+                      />
+                      {a.key}
+                    </label>
+                  ))}
+              </fieldset>
+            )}
+            <p>
+              Traffic reopens after the window ends and the application passes
+              its readiness check. Independent holds remain in effect.
             </p>
-          ) : (
-            <p className="hint" role="status">
-              {from <= now * 1000
-                ? "Starts immediately"
-                : "Scheduled for later"}{" "}
-              · {minutes.toLocaleString()}{" "}
-              {minutes === 1 ? "minute" : "minutes"}
-              {!onlyApp &&
-                " · " +
-                  (all
-                    ? "All applications in " + environment
-                    : scope.join(", "))}
-            </p>
-          )}
-          <Feedback error={submit.error} />
-          <button className="primary" disabled={submit.isPending || !!problem}>
-            {immediate
-              ? "Start downtime now"
-              : "Schedule window " +
-                (start ? new Date(from).toLocaleString() : "")}{" "}
-            ·{" "}
-            {onlyApp || (all ? "All apps in " + environment : scope.join(", "))}
-          </button>
-        </form>
-      </dialog>
+            {problem ? (
+              <p className="error" role="alert">
+                {problem}
+              </p>
+            ) : (
+              <p className="hint" role="status">
+                {from <= now * 1000
+                  ? "Starts immediately"
+                  : "Scheduled for later"}{" "}
+                · {minutes.toLocaleString()}{" "}
+                {minutes === 1 ? "minute" : "minutes"}
+                {!onlyApp &&
+                  " · " +
+                    (all
+                      ? "All applications in " + environment
+                      : scope.join(", "))}
+              </p>
+            )}
+            <Feedback error={submit.error} />
+            <button
+              className="primary"
+              disabled={submit.isPending || !!problem}
+            >
+              {immediate
+                ? "Start downtime now"
+                : "Schedule window " +
+                  (start ? new Date(from).toLocaleString() : "")}{" "}
+              ·{" "}
+              {onlyApp ||
+                (all ? "All apps in " + environment : scope.join(", "))}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
       {!cancelTarget &&
         !review &&
         submit.variables &&
@@ -294,6 +301,7 @@ export function Maintenance({
         )}
       <ConfirmDialog
         open={Boolean(review)}
+        fallbackFocusRef={scheduleButton}
         ariaLabel="Review readiness override"
         title={`Override readiness in ${environment}?`}
         confirmLabel="Resume traffic anyway"
@@ -309,7 +317,7 @@ export function Maintenance({
           if (reviewed) submit.mutate({ action: "override", id: reviewed.id });
         }}
       >
-        {reviewed ? (
+        {({ titleId, descriptionId }) => (
           <>
             <p>
               {new Date(reviewed.starts * 1000).toLocaleString()} –{" "}
@@ -328,8 +336,6 @@ export function Maintenance({
               Other holds still apply.
             </p>
           </>
-        ) : (
-          <p>This window is no longer active.</p>
         )}
       </ConfirmDialog>
       {windows.map((w) => (
@@ -378,6 +384,7 @@ export function Maintenance({
       <ConfirmDialog
         open={!!cancelTarget}
         title="Cancel maintenance window?"
+        fallbackFocusRef={scheduleButton}
         impact={
           cancelTarget && (
             <>

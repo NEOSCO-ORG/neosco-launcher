@@ -130,12 +130,6 @@ export function HostService({ session }: { session: Session }) {
                 stop.mutate();
               }}
             >
-              <p>
-                This explicitly stops every running managed process and static
-                application across all environments. Launcher operation and the
-                host service remain active. Applications configured to always
-                start will start again only on the next launcher start.
-              </p>
               <label className="toggle">
                 <input type="checkbox" name="confirm" required />I understand
                 that all managed applications will be stopped

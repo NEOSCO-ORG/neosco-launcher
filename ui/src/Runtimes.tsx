@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import { Feedback, QueryState, TargetNodeBadge } from "./shared";
 
 type Distribution = "java" | "node" | "corretto";
@@ -161,15 +162,13 @@ export function RuntimeEditor({
       >
         Runtime
       </button>
-      <dialog
-        ref={ref}
-        aria-label="Choose runtime"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={ref}
+        described
+        preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {open && (
+        {({ titleId, descriptionId }) => open && (
           <form
             key={path}
             onSubmit={(e) => {
@@ -179,7 +178,7 @@ export function RuntimeEditor({
           >
             <div className="dialog-header">
               <div className="titlebar">
-                <h2>Runtime for {app}</h2>
+                <h2 id={titleId}>Runtime for {app}</h2>
                 <button
                   type="button"
                   aria-label="Close"
@@ -192,7 +191,7 @@ export function RuntimeEditor({
               <TargetNodeBadge />
             </div>
             <Executable path={path} />
-            <p>
+            <p id={descriptionId}>
               This executable will be used on the next approved deployment. The
               running process keeps its current runtime.
             </p>
@@ -202,7 +201,7 @@ export function RuntimeEditor({
             </button>
           </form>
         )}
-      </dialog>
+      </ModalDialog>
     </>
   );
 }
