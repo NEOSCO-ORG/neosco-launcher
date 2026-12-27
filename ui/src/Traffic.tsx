@@ -3,7 +3,9 @@ import {
   MethodChoices,
   MethodOptions,
   PolicyRows,
+  WAFCategoryChoices,
   countryList,
+  type WAFCategoryOption,
 } from "./PolicyInputs";
 import { NetworkList } from "./NetworkList";
 import { Analytics } from "./Analytics";
@@ -45,9 +47,21 @@ const fields = {
     "WAF threshold",
     "Combined score from 1 to 100. Each rule contributes once.",
   ],
+  wafParanoia: [
+    "WAF paranoia level",
+    "Level 1 enables core OWASP signatures with the lowest false positives. Levels 2 to 4 add progressively stricter rules.",
+  ],
+  wafCategories: [
+    "Managed WAF rule categories",
+    "Select the OWASP rule categories to evaluate locally from the active signature bundle.",
+  ],
+  wafDisabledRules: [
+    "Disabled curated rule IDs",
+    "One rule ID per line to disable individual curated rules from the active signature bundle.",
+  ],
   rules: [
     "Custom WAF rules",
-    "Each matching expression contributes its score once. Use unique lowercase names.",
+    "Up to 64 custom rules. Each matching expression contributes its score once. Use unique lowercase names.",
   ],
   exclude: [
     "WAF exclusions",
@@ -165,7 +179,17 @@ const groups: { title: string; keys: Key[] }[] = [
   },
   {
     title: "Web application firewall (WAF)",
-    keys: ["waf", "threshold", "rules", "exclude", "banAfter", "banMinutes"],
+    keys: [
+      "waf",
+      "wafParanoia",
+      "threshold",
+      "wafCategories",
+      "wafDisabledRules",
+      "rules",
+      "exclude",
+      "banAfter",
+      "banMinutes",
+    ],
   },
   {
     title: "Browser and proxy settings",
@@ -183,6 +207,7 @@ const limits: Partial<Record<Key, [number, number]>> = {
   banAfter: [0, 10000],
   banMinutes: [1, 1440],
   threshold: [1, 100],
+  wafParanoia: [1, 4],
   inFlight: [0, 65536],
   headerBytes: [256, 32768],
   readSeconds: [1, 3600],
@@ -215,6 +240,18 @@ type View = {
     updatedAt?: number;
     error?: string;
   };
+  wafBundle: {
+    version: string;
+    source: string;
+    rules: number;
+    categories: string[];
+    updatedAt?: number;
+    publishedAt?: string;
+    remoteUrl?: string;
+    failed: boolean;
+    error?: string;
+  };
+  wafCategories?: WAFCategoryOption[];
   countryMatch?: string;
   routes: Route[];
 };
@@ -353,6 +390,13 @@ function Editor({
   }
   const reload = useMutation({
     mutationFn: () => api("traffic/countries", {}, session.csrf),
+    onSuccess: async () => {
+      stage(undefined);
+      await queries.invalidateQueries({ queryKey: ["traffic"] });
+    },
+  });
+  const reloadWAF = useMutation({
+    mutationFn: () => api("traffic/waf-bundle", {}, session.csrf),
     onSuccess: async () => {
       stage(undefined);
       await queries.invalidateQueries({ queryKey: ["traffic"] });
@@ -509,6 +553,51 @@ function Editor({
           )}
           <Feedback error={reload.error} />
         </div>
+        <div className="release">
+          <strong>Local WAF signature data</strong>
+          <span>
+            Bundle {current.wafBundle.version} (
+            {current.wafBundle.source === "cached"
+              ? "signed local cache"
+              : "embedded baseline"}
+            ) · {current.wafBundle.rules.toLocaleString()}{" "}
+            {current.wafBundle.rules === 1 ? "rule" : "rules"} loaded.
+            {current.wafBundle.updatedAt
+              ? " Updated " +
+                new Date(current.wafBundle.updatedAt * 1000).toLocaleString() +
+                "."
+              : current.wafBundle.publishedAt
+                ? " Published " +
+                  new Date(current.wafBundle.publishedAt).toLocaleString() +
+                  "."
+                : ""}
+          </span>
+          {current.wafBundle.failed && (
+            <p role="alert">
+              {current.wafBundle.error || "Could not update WAF rule bundle."}{" "}
+              The previous valid bundle remains active.
+            </p>
+          )}
+          <small>
+            {current.wafBundle.remoteUrl
+              ? `Signed rule bundles are verified with Ed25519 and refreshed daily from ${current.wafBundle.remoteUrl}. All request inspection runs locally; no client IP or request payload leaves the launcher.`
+              : "Running offline with the embedded OWASP baseline bundle. All request inspection runs locally with zero external requests."}
+          </small>
+          {session.global && (
+            <div>
+              <button
+                type="button"
+                disabled={reloadWAF.isPending || edit.isPending}
+                onClick={() => reloadWAF.mutate()}
+              >
+                {reloadWAF.isPending
+                  ? "Refreshing WAF signatures…"
+                  : "Refresh WAF signatures"}
+              </button>
+            </div>
+          )}
+          <Feedback error={reloadWAF.error} />
+        </div>
         {current.invalid && <p role="alert">{current.warning}</p>}
         {stale && (
           <div role="alert" className="error">
@@ -589,6 +678,27 @@ function Editor({
                               initial={value}
                               changed={changed}
                             />
+                          ) : key === "wafCategories" &&
+                            Array.isArray(value) ? (
+                            <WAFCategoryChoices
+                              name={key}
+                              initial={value}
+                              options={current.wafCategories ?? []}
+                              changed={changed}
+                            />
+                          ) : key === "wafParanoia" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="1">
+                                1 — Baseline (lowest false positives)
+                              </option>
+                              <option value="2">2 — Moderate</option>
+                              <option value="3">3 — Strict</option>
+                              <option value="4">4 — Maximum</option>
+                            </select>
                           ) : (key === "paths" ||
                               key === "allowedPaths" ||
                               key === "pathLimits" ||

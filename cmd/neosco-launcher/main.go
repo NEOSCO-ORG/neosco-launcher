@@ -331,6 +331,17 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err = host.Traffic.ConfigureCountrySources(countrySources, nil); err != nil {
 		return err
 	}
+	wafBundleURL, err := traffic.ParseWAFBundleURL(os.Getenv("NEOSCO_WAF_BUNDLE_URL"))
+	if err != nil {
+		return err
+	}
+	wafPublicKeys, err := traffic.ParseWAFPublicKeys(os.Getenv("NEOSCO_WAF_PUBLIC_KEYS"))
+	if err != nil {
+		return err
+	}
+	if err = host.Traffic.ConfigureWAFBundle(wafBundleURL, wafPublicKeys, nil); err != nil {
+		return err
+	}
 	stopPublic := startPublic(runCtx, dir, host)
 	defer stopPublic()
 	rt.PublicAddress = host.Address
@@ -353,6 +364,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(updatesDone); handler.RunUpdates(jobs) }()
 	countriesDone := make(chan struct{})
 	go func() { defer close(countriesDone); host.Traffic.RunCountryRefresh(jobs) }()
+	wafBundleDone := make(chan struct{})
+	go func() { defer close(wafBundleDone); host.Traffic.RunWAFRefresh(jobs) }()
 	startupDone := make(chan struct{})
 	go func() { defer close(startupDone); host.ReconcileStartup(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
@@ -365,6 +378,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-telemetryDone
 		<-updatesDone
 		<-countriesDone
+		<-wafBundleDone
 		<-startupDone
 	}()
 	if err = rt.publish(path); err != nil {

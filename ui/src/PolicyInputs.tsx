@@ -254,7 +254,7 @@ export function PolicyRows({
   );
   const label = description[name];
   const full =
-    (name === "rules" && rows.length >= 16) ||
+    (name === "rules" && rows.length >= 64) ||
     (name === "pathLimits" && rows.length >= 64);
   return (
     <>
@@ -382,6 +382,62 @@ export function PolicyRows({
         <Plus size={14} />
         Add {label}
       </button>
+    </>
+  );
+}
+
+export type WAFCategoryOption = {
+  id: string;
+  name: string;
+  description?: string;
+};
+
+export function WAFCategoryChoices({
+  name,
+  initial,
+  options,
+  changed,
+}: {
+  name: string;
+  initial: string[];
+  options: WAFCategoryOption[];
+  changed: () => void;
+}) {
+  const [selected, set] = useState(initial);
+  const items: WAFCategoryOption[] = [
+    ...options,
+    ...initial
+      .filter((id) => !options.some((o) => o.id === id))
+      .map((id) => ({ id, name: id })),
+  ];
+  return (
+    <>
+      <input type="hidden" name={name} value={selected.join("\n")} />
+      <div
+        role="group"
+        aria-label="Managed WAF rule categories"
+        style={{ display: "grid", gap: "0.45rem" }}
+      >
+        {items.map((cat) => (
+          <label className="toggle" key={cat.id} title={cat.description}>
+            <input
+              type="checkbox"
+              checked={selected.includes(cat.id)}
+              onChange={(e) => {
+                set(
+                  e.target.checked
+                    ? [...selected, cat.id]
+                    : selected.filter((v) => v !== cat.id),
+                );
+                changed();
+              }}
+            />
+            <span>
+              {cat.name} <code style={{ whiteSpace: "nowrap" }}>{cat.id}</code>
+            </span>
+          </label>
+        ))}
+      </div>
     </>
   );
 }

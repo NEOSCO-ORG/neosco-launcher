@@ -86,12 +86,14 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				continue
 			}
 			query, body := "", ""
+			var headers http.Header
 			var bodyErr error
 			if v.req != nil {
 				query = v.req.URL.RawQuery
+				headers = v.req.Header
 				body, bodyErr = bodyPrefix(v.req)
 			}
-			event.Matches, event.Score = p.inspect(v.path, query, body)
+			event.Matches, event.Score = p.inspectRequest(v.path, query, body, headers)
 			if bodyErr != nil {
 				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
 				event.Score += p.Threshold
