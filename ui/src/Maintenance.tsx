@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback, TargetNodeBadge } from "./shared";
+import { Feedback, RowActionButton, TargetNodeBadge } from "./shared";
 import { ConfirmDialog } from "./ConfirmDialog";
 export type WindowEntry = {
   id: string;
@@ -338,49 +338,52 @@ export function Maintenance({
           </>
         )}
       </ConfirmDialog>
-      {windows.map((w) => (
-        <section className="release" key={w.id}>
-          <strong>
-            {w.app || "Entire environment"} ·{" "}
-            {w.waiting
-              ? "Waiting for readiness"
-              : w.starts > now
-                ? "Scheduled"
-                : w.ends <= now
-                  ? "Checking readiness"
-                  : "Active now"}
-          </strong>
-          <span>
-            {new Date(w.starts * 1000).toLocaleString()} –{" "}
-            {new Date(w.ends * 1000).toLocaleString()}
-          </span>
-          <div className="actions">
-            {operator && (
-              <button
-                type="button"
-                disabled={submit.isPending}
-                onClick={() => {
-                  submit.reset();
-                  setCancelTarget(w);
-                }}
-              >
-                Cancel window
-              </button>
-            )}
-            {admin && w.starts <= now && (
-              <button
-                disabled={submit.isPending}
-                onClick={() => {
-                  submit.reset();
-                  setReview(w.id);
-                }}
-              >
-                Override readiness
-              </button>
-            )}
-          </div>
-        </section>
-      ))}
+      {windows.map((w) => {
+        const target = w.app || "Entire environment";
+        const schedule = `${new Date(w.starts * 1000).toLocaleString()} – ${new Date(w.ends * 1000).toLocaleString()}`;
+        const windowContext = `${target} (${schedule})`;
+        return (
+          <section className="release" key={w.id}>
+            <strong>
+              {target} ·{" "}
+              {w.waiting
+                ? "Waiting for readiness"
+                : w.starts > now
+                  ? "Scheduled"
+                  : w.ends <= now
+                    ? "Checking readiness"
+                    : "Active now"}
+            </strong>
+            <span>{schedule}</span>
+            <div className="actions">
+              {operator && (
+                <RowActionButton
+                  context={windowContext}
+                  disabled={submit.isPending}
+                  onClick={() => {
+                    submit.reset();
+                    setCancelTarget(w);
+                  }}
+                >
+                  Cancel window
+                </RowActionButton>
+              )}
+              {admin && w.starts <= now && (
+                <RowActionButton
+                  context={windowContext}
+                  disabled={submit.isPending}
+                  onClick={() => {
+                    submit.reset();
+                    setReview(w.id);
+                  }}
+                >
+                  Override readiness
+                </RowActionButton>
+              )}
+            </div>
+          </section>
+        );
+      })}
       <ConfirmDialog
         open={!!cancelTarget}
         title="Cancel maintenance window?"

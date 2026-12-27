@@ -8,6 +8,10 @@ import {
   Feedback,
   FilteredEmptyState,
   QueryState,
+  RowActionButton,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
@@ -52,24 +56,32 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={user ? "" : "primary"}
-        onClick={() => {
-          setGlobal(user?.global ?? false);
-          save.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {user ? (
-          "Manage"
-        ) : (
-          <>
-            <Plus size={17} />
-            New user
-          </>
-        )}
-      </button>
+      {user ? (
+        <RowActionButton
+          context={user.username}
+          onClick={() => {
+            setGlobal(user.global);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Manage
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            setGlobal(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          <Plus size={17} />
+          New user
+        </button>
+      )}
       <ModalDialog
         dialogRef={dialog}
         preventCancel={save.isPending}

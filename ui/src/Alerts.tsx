@@ -9,7 +9,10 @@ import { ModalDialog } from "./ModalDialog";
 import {
   Feedback,
   QueryState,
+  RowActionButton,
   StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
   TargetNodeBadge,
 } from "./shared";
 
@@ -87,17 +90,31 @@ function Editor({
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={item ? "" : "primary"}
-        onClick={() => {
-          save.reset();
-          choose(item?.kind ?? "telegram");
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {item ? "Replace" : "Add destination"}
-      </button>
+      {item ? (
+        <RowActionButton
+          context={item.name}
+          onClick={() => {
+            save.reset();
+            choose(item.kind);
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Replace
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            save.reset();
+            choose("telegram");
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Add destination
+        </button>
+      )}
       <ModalDialog
         dialogRef={dialog}
         preventCancel={save.isPending}
@@ -295,17 +312,18 @@ function Destinations(props: Props) {
                   : "No delivery attempts"}
               </span>
               <div className="actions">
-                <button
+                <RowActionButton
+                  context={d.name}
                   disabled={action.isPending}
                   onClick={() =>
                     action.mutate({ name: d.name, action: "test" })
                   }
                 >
                   Send test
-                </button>
+                </RowActionButton>
                 <Editor {...props} item={d} />
-                <button
-                  type="button"
+                <RowActionButton
+                  context={d.name}
                   disabled={action.isPending}
                   onClick={() => {
                     action.reset();
@@ -313,7 +331,7 @@ function Destinations(props: Props) {
                   }}
                 >
                   Remove
-                </button>
+                </RowActionButton>
               </div>
             </div>
           ))
@@ -377,53 +395,62 @@ export function Alerts(props: Props) {
           empty={<p>No incidents recorded.</p>}
         >
           {(data) =>
-            data.map((i) => (
-              <div key={i.id} className="release">
-                <strong>
-                  #{i.id} · {i.reason}
-                </strong>
-                <span>
-                  {i.environment ? i.environment + "/" + i.app : "Launcher"} ·{" "}
-                  {i.critical ? "Critical" : "Warning"} · {date(i.opened)}
-                </span>
-                {i.resolved ? (
-                  <span>Recovered {date(i.resolved)}</span>
-                ) : i.acknowledged ? (
-                  <span>Acknowledged by {i.acknowledged}</span>
-                ) : (
-                  <div className="actions">
-                    <button
-                      disabled={act.isPending}
-                      onClick={() =>
-                        act.mutate({
-                          id: i.id,
-                          environment: i.environment,
-                          action: "acknowledge",
-                        })
-                      }
-                    >
-                      Acknowledge
-                    </button>
-                    {i.muted > Date.now() / 1000 ? (
-                      <span>Silenced until {date(i.muted)}</span>
-                    ) : (
-                      <button
+            data.map((i) => {
+              const target = i.environment
+                ? `${i.environment}/${i.app}`
+                : "Launcher";
+              const incidentContext = `incident #${i.id} (${target})`;
+              return (
+                <div key={i.id} className="release">
+                  <strong>
+                    #{i.id} · {i.reason}
+                  </strong>
+                  <span>
+                    {target} · {i.critical ? "Critical" : "Warning"} ·{" "}
+                    {date(i.opened)}
+                  </span>
+                  {i.resolved ? (
+                    <span>Recovered {date(i.resolved)}</span>
+                  ) : i.acknowledged ? (
+                    <span>Acknowledged by {i.acknowledged}</span>
+                  ) : (
+                    <div className="actions">
+                      <RowActionButton
+                        context={incidentContext}
                         disabled={act.isPending}
                         onClick={() =>
                           act.mutate({
                             id: i.id,
                             environment: i.environment,
-                            action: "silence",
+                            action: "acknowledge",
                           })
                         }
                       >
-                        Silence for 1 hour
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))
+                        Acknowledge
+                      </RowActionButton>
+                      {i.muted > Date.now() / 1000 ? (
+                        <span>Silenced until {date(i.muted)}</span>
+                      ) : (
+                        <RowActionButton
+                          context={incidentContext}
+                          connector="on"
+                          disabled={act.isPending}
+                          onClick={() =>
+                            act.mutate({
+                              id: i.id,
+                              environment: i.environment,
+                              action: "silence",
+                            })
+                          }
+                        >
+                          Silence for 1 hour
+                        </RowActionButton>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           }
         </QueryState>
       </section>

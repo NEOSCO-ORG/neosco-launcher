@@ -83,7 +83,9 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     await page.getByLabel("Site directory").fill(site);
     await page.getByRole("button", { name: "Create application" }).click();
     await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Start site", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Start site for portal", exact: true })
+      .click();
     const publicLink = page.getByRole("link", { name: "Open site" });
     await expect(publicLink).toBeVisible();
     const appUrl = (await publicLink.getAttribute("href"))!;

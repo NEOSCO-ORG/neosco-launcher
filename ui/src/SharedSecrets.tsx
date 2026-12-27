@@ -4,7 +4,12 @@ import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ModalDialog } from "./ModalDialog";
 
@@ -62,7 +67,7 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
         }}
       >
         {item ? "Manage" : "New shared secret"}
-      </button>
+      </RowActionButton>
       <ModalDialog
         dialogRef={dialog}
         preventCancel={save.isPending}
@@ -238,10 +243,12 @@ export function Grants({
   session,
   env,
   app,
+  context,
 }: {
   session: Session;
   env: Environment;
   app: string;
+  context?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const grantsHeading = useRef<HTMLHeadingElement>(null);
@@ -264,7 +271,8 @@ export function Grants({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={context ?? app}
         onClick={() => {
           save.reset();
           toggle(true);
@@ -272,7 +280,7 @@ export function Grants({
         }}
       >
         Shared grants
-      </button>
+      </RowActionButton>
       <ModalDialog
         dialogRef={dialog}
         described

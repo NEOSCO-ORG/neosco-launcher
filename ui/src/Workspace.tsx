@@ -49,6 +49,7 @@ import {
   JumpTo,
   LauncherProvider,
   Local,
+  RowActionButton,
   SkipLink,
   StateView,
   StatusRegion,
@@ -177,7 +178,7 @@ function NewEnvironment({
             {first ? "Create your first environment" : "New environment"}
           </>
         )}
-      </button>
+      </RowActionButton>
       <ModalDialog dialogRef={dialog} preventCancel={create.isPending}>
         {({ titleId }) => (
           <form
@@ -198,7 +199,7 @@ function NewEnvironment({
                   onClick={() => dialog.current?.close()}
                 >
                   <X size={18} />
-                </button>
+                </RowActionButton>
               </div>
               <TargetNodeBadge />
             </div>
@@ -286,7 +287,8 @@ function DeleteEnvironment({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={env.name}
         className="remove-env"
         onClick={() => {
           remove.reset();
@@ -294,7 +296,7 @@ function DeleteEnvironment({
         }}
       >
         Delete environment
-      </button>
+      </RowActionButton>
       <ConfirmDialog
         open={open}
         ariaLabel="Delete environment"
@@ -339,7 +341,8 @@ function MoveBlock({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={env.name}
         disabled={blocks.length === 0}
         onClick={() => {
           move.reset();
@@ -348,7 +351,7 @@ function MoveBlock({
         }}
       >
         Move block
-      </button>
+      </RowActionButton>
       <ModalDialog
         dialogRef={dialog}
         described={open}
@@ -1286,9 +1289,12 @@ export function Workspace({ session }: { session: Session }) {
                                         {e.port + data.blockSize - 1}
                                       </span>
                                       <div className="env-actions">
-                                        <button onClick={() => select(e.key)}>
+                                        <RowActionButton
+                                          context={e.name}
+                                          onClick={() => select(e.key)}
+                                        >
                                           Applications
-                                        </button>
+                                        </RowActionButton>
                                         {(session.global ||
                                           session.roles?.[e.key] ===
                                             "admin") && (

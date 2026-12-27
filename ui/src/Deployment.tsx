@@ -8,7 +8,10 @@ import { ModalDialog } from "./ModalDialog";
 import {
   Feedback,
   QueryState,
+  RowActionButton,
   StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
   TargetNodeBadge,
 } from "./shared";
 
@@ -188,6 +191,7 @@ export function Deployment({
   env,
   release,
   app,
+  context,
   rollback,
   kind,
   compatibility,
@@ -198,6 +202,7 @@ export function Deployment({
   env: Environment;
   release: Approval;
   app?: string;
+  context?: string;
   rollback?: number;
   kind: string;
   compatibility?: Compatibility;
@@ -354,23 +359,40 @@ export function Deployment({
         : "Review deployment";
   return (
     <>
-      <button
-        disabled={deploy.isPending}
-        onClick={() => {
-          deploy.reset();
-          inspect.reset();
-          toggle(true);
-          select(app ?? "");
-          dialog.current?.showModal();
-        }}
-      >
-        {action}
-      </button>
-      <StatusRegion as="p">
-        {deploy.data?.sha === release.sha256
-          ? `Installed ${deploy.data.version} on ${deploy.data.key} · ${new Date(deploy.submittedAt).toLocaleTimeString()}`
-          : null}
-      </StatusRegion>
+      {context ? (
+        <RowActionButton
+          context={context}
+          disabled={deploy.isPending}
+          onClick={() => {
+            deploy.reset();
+            inspect.reset();
+            toggle(true);
+            select(app ?? "");
+            dialog.current?.showModal();
+          }}
+        >
+          {action}
+        </RowActionButton>
+      ) : (
+        <button
+          disabled={deploy.isPending}
+          onClick={() => {
+            deploy.reset();
+            inspect.reset();
+            toggle(true);
+            select(app ?? "");
+            dialog.current?.showModal();
+          }}
+        >
+          {action}
+        </button>
+      )}
+      {deploy.data?.sha === release.sha256 && (
+        <p role="status">
+          Installed {deploy.data.version} on {deploy.data.key} ·{" "}
+          {new Date(deploy.submittedAt).toLocaleTimeString()}
+        </p>
+      )}
       {live?.map((a) => (
         <section key={a.key} className="release">
           <strong>Currently live on {name(a)}</strong>

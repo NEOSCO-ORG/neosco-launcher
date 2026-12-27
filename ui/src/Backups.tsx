@@ -1,7 +1,13 @@
 import { type RefObject, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
+import {
+  ConfirmDialog,
+  Feedback,
+  QueryState,
+  RowActionButton,
+  StatusRegion,
+} from "./shared";
 
 type Snapshot = {
   scheduled: boolean;
@@ -78,25 +84,42 @@ function Action({
       await queries.invalidateQueries({ queryKey: ["backups", path] });
     },
   });
+  const snapshotContext = entry
+    ? entry.digest
+      ? `${new Date(entry.created).toLocaleString()} (${entry.digest.slice(0, 12)})`
+      : new Date(entry.created).toLocaleString()
+    : "";
   return (
     <>
-      <button
-        disabled={save.isPending}
-        onClick={() => {
-          save.reset();
-          set(false);
-          setOpen(true);
-        }}
-      >
-        {title}
-      </button>
-      <StatusRegion as="span">
-        {save.isSuccess
-          ? restore
-            ? "Database restored"
-            : "Backup created"
-          : null}
-      </StatusRegion>
+      {entry ? (
+        <RowActionButton
+          context={snapshotContext}
+          disabled={save.isPending}
+          onClick={() => {
+            save.reset();
+            set(false);
+            dialog.current?.showModal();
+          }}
+        >
+          {title}
+        </RowActionButton>
+      ) : (
+        <button
+          disabled={save.isPending}
+          onClick={() => {
+            save.reset();
+            set(false);
+            dialog.current?.showModal();
+          }}
+        >
+          {title}
+        </button>
+      )}
+      {save.isSuccess && (
+        <span role="status">
+          {restore ? "Database restored" : "Backup created"}
+        </span>
+      )}
       <ConfirmDialog
         open={open}
         ariaLabel={title}

@@ -5,7 +5,13 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import { ModalDialog } from "./ModalDialog";
-import { Feedback, QueryState, StatusRegion, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 type Source = {
   name: string;
@@ -61,18 +67,33 @@ function Connect({
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={source ? "" : "primary"}
-        onClick={() => {
-          setDirect(!!source?.repository);
-          setInteractive(false);
-          connect.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {source ? "Replace credential" : "Add release source"}
-      </button>
+      {source ? (
+        <RowActionButton
+          context={source.name}
+          onClick={() => {
+            setDirect(!!source.repository);
+            setInteractive(false);
+            connect.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Replace credential
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            setDirect(false);
+            setInteractive(false);
+            connect.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Add release source
+        </button>
+      )}
       <ModalDialog
         dialogRef={dialog}
         preventCancel={connect.isPending}
@@ -439,13 +460,14 @@ export function Sources({
                 </div>
                 <code>{src.url}</code>
                 <div>
-                  <button
+                  <RowActionButton
+                    context={src.name}
                     aria-expanded={expanded}
                     aria-controls={panelId}
                     onClick={() => show(expanded ? "" : src.name)}
                   >
                     {expanded ? "Close catalogs" : "Browse releases"}
-                  </button>
+                  </RowActionButton>
                 </div>
                 <div id={panelId} hidden={!expanded}>
                   {expanded && (
