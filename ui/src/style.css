@@ -1631,3 +1631,80 @@ input:not(:placeholder-shown):invalid + .field-tip {
   align-items: center;
   gap: 6px;
 }
+.sim-body-field {
+  grid-column: 1 / -1;
+}
+.sim-report {
+  margin-top: 8px;
+}
+.sim-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sim-matches ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+}
+.sim-matches li {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  font-size: 12px;
+}
+.sim-trace {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+  display: grid;
+  gap: 6px;
+}
+.sim-trace li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  font-size: 12px;
+}
+.sim-stage-name {
+  font-weight: 600;
+  min-width: 72px;
+}
+.sim-outcome {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+}
+.sim-outcome-passed {
+  color: var(--chart-allowed);
+}
+.sim-outcome-blocked {
+  color: var(--chart-blocked);
+}
+.sim-outcome-detected {
+  color: var(--chart-detected);
+}
+.sim-outcome-bypassed {
+  color: var(--blue);
+}
+.sim-outcome-skipped {
+  color: var(--muted);
+}
+.sim-source,
+.sim-detail {
+  color: var(--muted);
+}

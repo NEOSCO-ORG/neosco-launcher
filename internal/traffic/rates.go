@@ -55,6 +55,43 @@ type limiter struct {
 	counts map[bucket]int
 }
 
+type rateQuota struct {
+	key   bucket
+	limit int
+}
+
+type ratePeek struct {
+	configured bool
+	blocked    string
+	field      string
+	limit      int
+	remaining  int
+	used       int
+	reset      int64
+	matched    pathLimit
+}
+
+func selectQuota(counts map[bucket]int, quotas [2]rateQuota) (field string, limit, remaining, used, needed int) {
+	field = "perMinute"
+	for i, q := range quotas {
+		if q.limit == 0 {
+			continue
+		}
+		cur, exists := counts[q.key]
+		if !exists {
+			needed++
+		}
+		left := q.limit - cur
+		if limit == 0 || left < remaining {
+			limit, remaining, used = q.limit, left, cur
+			if i == 1 {
+				field = "pathLimits"
+			}
+		}
+	}
+	return field, limit, remaining, used, needed
+}
+
 // Check both counters under one lock. A rejected request cannot consume the
 // other quota. The client sees the counter with the least remaining capacity.
 func (l *limiter) charge(w http.ResponseWriter, p *policy, ip netip.Addr, now time.Time, app, requestPath string) string {
@@ -69,31 +106,11 @@ func (l *limiter) charge(w http.ResponseWriter, p *policy, ip netip.Addr, now ti
 		l.minute = minute
 		l.counts = map[bucket]int{}
 	}
-	quotas := [2]struct {
-		key   bucket
-		limit int
-	}{
+	quotas := [2]rateQuota{
 		{bucket{p.rateScope, ip}, p.PerMinute},
 		{bucket{app + ":" + route.prefix, ip}, route.limit},
 	}
-	field := "perMinute"
-	limit, remaining, needed := 0, 0, 0
-	for i, q := range quotas {
-		if q.limit == 0 {
-			continue
-		}
-		used, exists := l.counts[q.key]
-		if !exists {
-			needed++
-		}
-		left := q.limit - used
-		if limit == 0 || left < remaining {
-			limit, remaining = q.limit, left
-			if i == 1 {
-				field = "pathLimits"
-			}
-		}
-	}
+	field, limit, remaining, _, needed := selectQuota(l.counts, quotas)
 	accept := remaining > 0 && len(l.counts)+needed <= 65536
 	if accept {
 		for _, q := range quotas {
@@ -116,4 +133,41 @@ func (l *limiter) charge(w http.ResponseWriter, p *policy, ip netip.Addr, now ti
 		return field
 	}
 	return ""
+}
+
+// peek inspects current quota headroom without mutating counters or resetting windows.
+func (l *limiter) peek(p *policy, ip netip.Addr, now time.Time, app, requestPath string) ratePeek {
+	route := p.matchLimit(requestPath)
+	if p.PerMinute == 0 && route.limit == 0 {
+		return ratePeek{matched: route}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	minute := now.Unix() / 60
+	var active map[bucket]int
+	if l.counts != nil && minute == l.minute {
+		active = l.counts
+	}
+	quotas := [2]rateQuota{
+		{bucket{p.rateScope, ip}, p.PerMinute},
+		{bucket{app + ":" + route.prefix, ip}, route.limit},
+	}
+	field, limit, remaining, used, needed := selectQuota(active, quotas)
+	accept := remaining > 0 && len(active)+needed <= 65536
+	if remaining < 0 || !accept {
+		remaining = 0
+	}
+	result := ratePeek{
+		configured: true,
+		field:      field,
+		limit:      limit,
+		remaining:  remaining,
+		used:       used,
+		reset:      60 - now.Unix()%60,
+		matched:    route,
+	}
+	if !accept {
+		result.blocked = field
+	}
+	return result
 }

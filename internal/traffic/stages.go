@@ -33,6 +33,96 @@ type evaluation struct {
 	writer       http.ResponseWriter
 }
 
+type wafOutcome struct {
+	skipped   bool
+	skipField string
+	skipNote  string
+	matches   []Match
+	score     int
+	threshold int
+	reason    string
+	blocked   bool
+	bodyErr   error
+}
+
+func (p *policy) evalAddress(ip netip.Addr) (field, reason string) {
+	if contains(p.deny, ip) {
+		return "deny", "address restriction"
+	}
+	if len(p.allow) > 0 && !contains(p.allow, ip) {
+		return "allow", "address restriction"
+	}
+	return "", ""
+}
+
+func (p *policy) evalMethod(verb string) (field, reason string) {
+	if len(p.Methods) > 0 && !slices.Contains(p.Methods, verb) {
+		return "methods", "method restriction"
+	}
+	return "", ""
+}
+
+func (p *policy) evalPath(verb, requestPath string) (field, reason string) {
+	if rejected := p.pathRestriction(verb, requestPath); rejected != "" {
+		return rejected, "path restriction"
+	}
+	return "", ""
+}
+
+func (e *Engine) evalCountry(p *policy, ip netip.Addr) (field, reason, match string) {
+	code, countryMatch := e.lookupCountry(p, ip)
+	if code != "" {
+		if slices.Contains(p.DenyCountries, code) {
+			return "denyCountries", "country restriction", countryMatch
+		}
+		if len(p.AllowCountries) > 0 && !slices.Contains(p.AllowCountries, code) {
+			return "allowCountries", "country restriction", countryMatch
+		}
+	}
+	return "", "", countryMatch
+}
+
+func (p *policy) evalWAF(requestPath string, req *http.Request) wafOutcome {
+	if p.WAF == "off" {
+		return wafOutcome{skipped: true, skipField: "waf", skipNote: "WAF is off", threshold: p.Threshold}
+	}
+	if slices.Contains(p.Exclude, requestPath) {
+		return wafOutcome{skipped: true, skipField: "exclude", skipNote: "path excluded from WAF", threshold: p.Threshold}
+	}
+	query, body := "", ""
+	var bodyErr error
+	if req != nil {
+		query = req.URL.RawQuery
+		body, bodyErr = bodyPrefix(req)
+	}
+	matched, score := p.inspect(requestPath, query, body)
+	if bodyErr != nil {
+		matched = append(matched, Match{ID: "unsupported-encoding", Score: p.Threshold})
+		score += p.Threshold
+	}
+	out := wafOutcome{
+		matches:   matched,
+		score:     score,
+		threshold: p.Threshold,
+		bodyErr:   bodyErr,
+	}
+	if score > 0 {
+		out.reason = "WAF match"
+		if bodyErr != nil && len(matched) == 1 {
+			out.reason = "unsupported content encoding"
+		}
+		if score >= p.Threshold && p.WAF == "block" {
+			out.blocked = true
+			if bodyErr != nil && score == p.Threshold {
+				out.reason = "unsupported content encoding"
+			} else {
+				out.reason = "WAF block"
+			}
+		}
+	}
+	return out
+}
+
 func (e *Engine) evaluate(p *policy, v *evaluation) string {
 	event := v.event
 	ip := v.ip
@@ -51,29 +141,13 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 		field, reason := "", ""
 		switch stage {
 		case "address":
-			if contains(p.deny, ip) {
-				field, reason = "deny", "address restriction"
-			} else if len(p.allow) > 0 && !contains(p.allow, ip) {
-				field, reason = "allow", "address restriction"
-			}
+			field, reason = p.evalAddress(ip)
 		case "method":
-			if len(p.Methods) > 0 && !slices.Contains(p.Methods, v.method) {
-				field, reason = "methods", "method restriction"
-			}
+			field, reason = p.evalMethod(v.method)
 		case "path":
-			if rejected := p.pathRestriction(v.method, v.path); rejected != "" {
-				field, reason = rejected, "path restriction"
-			}
+			field, reason = p.evalPath(v.method, v.path)
 		case "country":
-			var code string
-			code, v.country = e.lookupCountry(p, ip)
-			if code != "" {
-				if slices.Contains(p.DenyCountries, code) {
-					field, reason = "denyCountries", "country restriction"
-				} else if len(p.AllowCountries) > 0 && !slices.Contains(p.AllowCountries, code) {
-					field, reason = "allowCountries", "country restriction"
-				}
-			}
+			field, reason, v.country = e.evalCountry(p, ip)
 		case "rate":
 			if v.req != nil {
 				blocked := e.rates.charge(v.writer, p, ip, time.Now(), scope(event.Environment, event.App), v.path)
@@ -82,35 +156,19 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				}
 			}
 		case "waf":
-			if p.WAF == "off" || slices.Contains(p.Exclude, v.path) {
+			res := p.evalWAF(v.path, v.req)
+			if res.skipped {
 				continue
 			}
-			query, body := "", ""
-			var bodyErr error
-			if v.req != nil {
-				query = v.req.URL.RawQuery
-				body, bodyErr = bodyPrefix(v.req)
-			}
-			event.Matches, event.Score = p.inspect(v.path, query, body)
-			if bodyErr != nil {
-				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
-				event.Score += p.Threshold
-			}
-			if event.Score > 0 {
-				event.Threshold = p.Threshold
-				event.Stage, event.Source, event.Reason = stage, p.source("waf"), "WAF match"
-				if bodyErr != nil && len(event.Matches) == 1 {
-					event.Reason = "unsupported content encoding"
-				}
-				if event.Score >= p.Threshold && p.WAF == "block" {
-					if bodyErr != nil && event.Score == p.Threshold {
-						field, reason = "waf", "unsupported content encoding"
-					} else {
-						field, reason = "waf", "WAF block"
-						if v.req != nil {
-							if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
-								reason = outcome
-							}
+			event.Matches, event.Score = res.matches, res.score
+			if res.score > 0 {
+				event.Threshold = res.threshold
+				event.Stage, event.Source, event.Reason = stage, p.source("waf"), res.reason
+				if res.blocked {
+					field, reason = "waf", res.reason
+					if res.reason == "WAF block" && v.req != nil {
+						if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
+							reason = outcome
 						}
 					}
 				}

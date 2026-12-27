@@ -276,6 +276,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case api + "error-pages":
 			// One template byte can take six bytes in JSON, plus the revision and scope.
 			limit = 64 << 10
+		case api + "traffic/simulate":
+			// Allow a bounded sample body up to inspectionLimit (128 KiB) with JSON escaping, headers, cookies, and draft settings.
+			limit = 1 << 20
 		case api + "environments/import":
 			limit = 1 << 20
 		}
