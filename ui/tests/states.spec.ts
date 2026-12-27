@@ -400,15 +400,102 @@ test("HostService, Fleet, Telegram, Applications, and Logs show loading and erro
   }
 });
 
-test("LiveTraffic distinguishes closed stream from empty filter and offers Reconnect", async ({
+test("LiveTraffic retains rows across disconnects, handles rollover and 401, and offers Clear filter", async ({
   page,
 }) => {
+  let mode: "fail" | "rollover" | "open" | "unauthorized" | "reset" = "fail";
   let streamCalls = 0;
-  const fixture = await startFixtureServer((path, _req, res) => {
+  let sessionCalls = 0;
+  const receivedCursors: string[] = [];
+  const activeTrafficStreams = new Set<ServerResponse>();
+
+  const sampleBatch = {
+    reset: true,
+    counts: { allowed: 2 },
+    events: [
+      {
+        id: 1,
+        at: Date.now() - 2000,
+        environment: "prod",
+        app: "api",
+        action: "allowed",
+        reason: "allowed",
+        address: "127.0.0.1",
+      },
+      {
+        id: 2,
+        at: Date.now() - 1000,
+        environment: "prod",
+        app: "api",
+        action: "allowed",
+        reason: "allowed",
+        address: "127.0.0.1",
+      },
+    ],
+  };
+
+  const resetBatch = {
+    reset: true,
+    counts: { allowed: 1 },
+    events: [
+      {
+        id: 3,
+        at: Date.now(),
+        environment: "prod",
+        app: "api",
+        action: "allowed",
+        reason: "allowed",
+        address: "127.0.0.2",
+      },
+    ],
+  };
+
+  const fixture = await startFixtureServer((path, req, res) => {
+    if (path === "session") {
+      sessionCalls++;
+      return false;
+    }
     if (path === "traffic/events") {
       streamCalls++;
-      res.writeHead(500);
-      res.end("stream closed");
+      const cursor = String(req.headers["last-event-id"] ?? "");
+      receivedCursors.push(cursor);
+      if (mode === "fail") {
+        res.writeHead(500);
+        res.end("stream error");
+        return true;
+      }
+      if (mode === "unauthorized") {
+        res.writeHead(401);
+        res.end("unauthorized");
+        return true;
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      if (mode === "rollover") {
+        mode = "open";
+        res.write(
+          `id: 10\nretry: 1000\ndata: ${JSON.stringify(sampleBatch)}\n\n`,
+        );
+        res.end();
+        return true;
+      }
+      if (mode === "reset") {
+        mode = "open";
+        res.write(
+          `id: 11\nretry: 1000\ndata: ${JSON.stringify(resetBatch)}\n\n`,
+        );
+      } else {
+        res.write(": connected\n\n");
+      }
+      activeTrafficStreams.add(res);
+      fixture.openStreams.add(res);
+      req.on("close", () => {
+        fixture.openStreams.delete(res);
+        activeTrafficStreams.delete(res);
+      });
       return true;
     }
     if (path === "traffic") {
@@ -422,20 +509,167 @@ test("LiveTraffic distinguishes closed stream from empty filter and offers Recon
     await page.goto(fixture.url);
     await page.getByRole("button", { name: "SecOps" }).click();
     await page.getByRole("button", { name: "Live traffic" }).click();
+
+    const section = page.locator("section.site");
+    const banner = section.locator(".connection-banner");
+
+    // 1. Initial 500 shows reconnecting warning banner without false empty state.
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveClass(/warning/);
+    await expect(banner).toContainText("Reconnecting");
+    await expect(banner).toContainText("Displayed events may be stale.");
     await expect(
-      page.getByText(
-        "Live traffic stream closed. Reconnect to resume real-time admission events.",
-      ),
+      section.getByText("No admission events recorded yet."),
+    ).toHaveCount(0);
+
+    // 2. Reconnect into rollover: sends 2 rows, ends cleanly, reconnects silently with Last-Event-ID.
+    mode = "rollover";
+    await banner.getByRole("button", { name: "Reconnect" }).click();
+    await expect(section.locator("article.release")).toHaveCount(2);
+    await expect(
+      section.getByRole("button", { name: "All · 2" }),
     ).toBeVisible();
-    await expect(page.getByText("No matching traffic requests.")).toHaveCount(
-      0,
-    );
-    const before = streamCalls;
-    await page
-      .locator("section.site")
-      .getByRole("button", { name: "Reconnect" })
-      .click();
-    await expect.poll(() => streamCalls).toBeGreaterThan(before);
+    await expect.poll(() => receivedCursors).toContain("10");
+    await expect(banner).toHaveCount(0);
+
+    // 3. Stream drops mid-connection and returns 500: retains rows/counts and shows degraded banner.
+    mode = "fail";
+    for (const stream of activeTrafficStreams) stream.destroy();
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveClass(/warning/);
+    await expect(banner).toContainText("Reconnecting");
+    await expect(banner).toContainText("Last live update");
+    await expect(section.locator("article.release")).toHaveCount(2);
+    await expect(
+      section.getByRole("button", { name: "All · 2" }),
+    ).toBeVisible();
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({ path: "/tmp/live-traffic-degraded.png" });
+    }
+
+    // 4. HTTP 401 shows Session expired banner, invalidates session query, and retains rows.
+    mode = "unauthorized";
+    const sessionsBefore401 = sessionCalls;
+    const callsBefore401 = streamCalls;
+    await banner.getByRole("button", { name: "Reconnect" }).click();
+    await expect.poll(() => streamCalls).toBeGreaterThan(callsBefore401);
+    await expect(banner).toHaveClass(/error/);
+    await expect(banner).toContainText("Session expired");
+    await expect.poll(() => sessionCalls).toBeGreaterThan(sessionsBefore401);
+    await expect(section.locator("article.release")).toHaveCount(2);
+
+    // 5. Reconnect with fresh batch.reset replaces rows and clears banner.
+    mode = "reset";
+    await banner.getByRole("button", { name: "Reconnect" }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(section.locator("article.release")).toHaveCount(1);
+    await expect(
+      section.getByRole("button", { name: "All · 1" }),
+    ).toBeVisible();
+
+    // 6. Action filter hiding all rows shows filtered-empty state with Clear filter.
+    await section.getByRole("button", { name: "blocked · 0" }).click();
+    await expect(section.locator("article.release")).toHaveCount(0);
+    await expect(
+      section.getByText(/No blocked events in the current window\./),
+    ).toBeVisible();
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({ path: "/tmp/live-traffic-filtered-empty.png" });
+    }
+    await section.getByRole("button", { name: "Clear filter" }).click();
+    await expect(section.locator("article.release")).toHaveCount(1);
+    await expect(
+      section.getByRole("button", { name: "All · 1" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Audit log distinguishes empty log from filtered-empty state and resets filters via Clear filters", async ({
+  page,
+}) => {
+  let auditEvents: {
+    time: string;
+    actor: string;
+    action: string;
+    target: string;
+    outcome: string;
+    source?: string;
+  }[] = [];
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "audit") {
+      sendJson(res, 200, auditEvents);
+      return true;
+    }
+    if (path === "audit/retention") {
+      sendJson(res, 200, { days: 30, count: auditEvents.length });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(fixture.url);
+    await page.getByRole("button", { name: "Audit" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Audit log" }),
+    ).toBeVisible();
+
+    // 1. Empty audit log shows empty-data message with no Clear filters button.
+    await expect(
+      page.getByText("No audit activity recorded yet."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Clear filters" }),
+    ).toHaveCount(0);
+
+    // 2. Populated audit log filtered to zero shows filtered-empty state with Clear filters.
+    auditEvents = [
+      {
+        time: "2026-12-26T10:00:00Z",
+        actor: "operator",
+        action: "login",
+        target: "operator",
+        outcome: "success",
+      },
+      {
+        time: "2026-12-26T10:05:00Z",
+        actor: "operator",
+        action: "user.create",
+        target: "alice",
+        outcome: "success",
+      },
+    ];
+    await page.goto(fixture.url);
+    await page.getByRole("button", { name: "Audit" }).click();
+    await expect(page.locator(".rows .env")).toHaveCount(2);
+
+    const search = page.getByLabel("Search activity");
+    const failuresOnly = page.getByLabel("Failures only");
+    await search.fill("does-not-match");
+    await failuresOnly.check();
+
+    await expect(
+      page.getByText("No audit events match the active filters."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Clear filters" }),
+    ).toBeVisible();
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({ path: "/tmp/audit-filtered-empty.png" });
+    }
+
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(search).toHaveValue("");
+    await expect(failuresOnly).not.toBeChecked();
+    await expect(page.locator(".rows .env")).toHaveCount(2);
+    await expect(
+      page.locator('[role="status"].sr-only', {
+        hasText: "2 matching audit events.",
+      }),
+    ).toHaveCount(1);
   } finally {
     await fixture.close();
   }

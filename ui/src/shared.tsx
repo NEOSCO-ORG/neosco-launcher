@@ -260,6 +260,7 @@ type LiveUpdateControlProps = {
   paused: boolean;
   onToggle: () => void;
   onRefresh: () => void | Promise<unknown>;
+  mode?: "poll" | "stream";
   refreshing?: boolean;
   pending?: number;
   updatedAt?: number;
@@ -269,6 +270,7 @@ export function LiveUpdateControl({
   paused,
   onToggle,
   onRefresh,
+  mode = "poll",
   refreshing = false,
   pending = 0,
   updatedAt,
@@ -284,6 +286,9 @@ export function LiveUpdateControl({
 
   const formatTime = (timestamp: number) =>
     new Date(timestamp).toLocaleTimeString();
+
+  const refreshDisabled =
+    refreshing || (mode === "stream" && !paused && pending === 0);
 
   const statusParts = [paused ? "Paused" : "Live"];
   if (paused && pending > 0) {
@@ -311,14 +316,19 @@ export function LiveUpdateControl({
   };
 
   const handleRefresh = () => {
+    if (refreshDisabled) return;
     const flushed = pending;
     const announceRefreshed = () => {
       if (!mounted.current) return;
-      setAnnouncement(
-        flushed > 0
-          ? `Refreshed. ${flushed} buffered ${flushed === 1 ? "event" : "events"} shown.`
-          : `Updates refreshed at ${formatTime(Date.now())}.`,
-      );
+      if (flushed > 0) {
+        setAnnouncement(
+          `Refreshed. ${flushed} buffered ${flushed === 1 ? "event" : "events"} shown.`,
+        );
+      } else if (mode === "stream") {
+        setAnnouncement("No buffered events to show.");
+      } else {
+        setAnnouncement(`Updates refreshed at ${formatTime(Date.now())}.`);
+      }
     };
     const result = onRefresh();
     if (result && typeof (result as Promise<unknown>).then === "function") {
@@ -333,7 +343,7 @@ export function LiveUpdateControl({
       <button type="button" aria-pressed={paused} onClick={handleToggle}>
         Pause updates
       </button>
-      <button type="button" disabled={refreshing} onClick={handleRefresh}>
+      <button type="button" disabled={refreshDisabled} onClick={handleRefresh}>
         Refresh
       </button>
       <span className="live-status">{statusParts.join(" · ")}</span>
@@ -342,4 +352,34 @@ export function LiveUpdateControl({
       </span>
     </div>
   );
+}
+
+type FilteredEmptyStateProps = {
+  totalCount: number;
+  hasActiveFilter: boolean;
+  emptyMessage: string;
+  filteredMessage: string;
+  onClear: () => void;
+  clearLabel?: string;
+};
+
+export function FilteredEmptyState({
+  totalCount,
+  hasActiveFilter,
+  emptyMessage,
+  filteredMessage,
+  onClear,
+  clearLabel = "Clear filters",
+}: FilteredEmptyStateProps) {
+  if (totalCount > 0 && hasActiveFilter) {
+    return (
+      <div className="filtered-empty">
+        <p>{filteredMessage}</p>
+        <button type="button" onClick={onClear}>
+          {clearLabel}
+        </button>
+      </div>
+    );
+  }
+  return <p>{emptyMessage}</p>;
 }

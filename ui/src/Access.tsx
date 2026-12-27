@@ -3,7 +3,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, QueryState, StatusRegion, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  FilteredEmptyState,
+  QueryState,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
   disabled: boolean;
@@ -367,6 +373,12 @@ export function Audit({ session }: { session: Session }) {
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
     );
+  const clearFilters = () => {
+    filter("");
+    setDebouncedText("");
+    failures(false);
+    setInteracted(true);
+  };
   const announcedEvents = matchEvents(audit.data, debouncedText);
   const statusSummary =
     interacted && announcedEvents
@@ -426,7 +438,18 @@ export function Audit({ session }: { session: Session }) {
                 .toLowerCase()
                 .includes(text.trim().toLowerCase()),
           );
-          if (events.length === 0) return <p>No matching activity.</p>;
+          if (events.length === 0) {
+            return (
+              <FilteredEmptyState
+                totalCount={data.length}
+                hasActiveFilter={text.trim() !== "" || failed}
+                emptyMessage="No audit activity recorded yet."
+                filteredMessage="No audit events match the active filters."
+                clearLabel="Clear filters"
+                onClear={clearFilters}
+              />
+            );
+          }
           return (
             <div className="rows">
               {events.map((e, i) => (
