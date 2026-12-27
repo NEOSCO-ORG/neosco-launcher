@@ -809,3 +809,192 @@ test("status and quit windows show loading states while desktop_state is pending
     page.getByRole("button", { name: "Stop everything and quit" }),
   ).toBeVisible();
 });
+
+test("desktop notice views keep h1 to h2 order, live region roles, and decorative logo alt text", async ({
+  page,
+}) => {
+  let prepareGate: Promise<void> | null = null;
+  let releasePrepare: (() => void) | null = null;
+  let prepareResult: () => unknown = () => ({
+    ...stopped,
+    phase: "failed",
+    error: "Bundled engine failed to start.",
+    engineLog: "/tmp/engine.log",
+    launcherLog: "/tmp/launcher.log",
+    desktopLog: "/tmp/desktop.log",
+  });
+  let stateResult: () => unknown = () => ready;
+
+  await desktop(page, async (command) => {
+    if (command === "desktop_prepare") {
+      if (prepareGate) await prepareGate;
+      return prepareResult();
+    }
+    if (command === "desktop_state") {
+      return stateResult();
+    }
+    return null;
+  });
+
+  // Loading view while desktop_prepare is pending
+  prepareGate = new Promise<void>((resolve) => {
+    releasePrepare = resolve;
+  });
+  await page.goto("https://desktop.test/index.html");
+  const loadingLogo = page.locator("img.brand-logo.loading-logo");
+  await expect(loadingLogo).toBeVisible();
+  await expect(loadingLogo).toHaveAttribute("alt", "");
+  expect(await loadingLogo.getAttribute("title")).toBeNull();
+  await expect(page.getByRole("img")).toHaveCount(0);
+
+  // Failed notice view: h1 -> h2 order, role="alert", decorative logo
+  releasePrepare!();
+  prepareGate = null;
+  const errorBanner = page.locator(".banner.error");
+  await expect(errorBanner).toBeVisible();
+  await expect(errorBanner).toHaveAttribute("role", "alert");
+  await expect(errorBanner).toContainText("Bundled engine failed to start.");
+  const failedHeadings = await page
+    .locator("h1, h2, h3, h4, h5, h6")
+    .evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        tag: node.tagName.toLowerCase(),
+        text: node.textContent?.trim(),
+        className: node.className,
+      })),
+    );
+  expect(failedHeadings).toEqual([
+    { tag: "h1", text: "Launcher could not start", className: "" },
+    { tag: "h2", text: "Engine logs", className: "logs-heading" },
+  ]);
+  const noticeLogo = page.locator("img.brand-logo");
+  await expect(noticeLogo).toHaveAttribute("alt", "");
+  expect(await noticeLogo.getAttribute("title")).toBeNull();
+  await expect(page.getByRole("img")).toHaveCount(0);
+
+  // Warning notice view: h1 -> h2 order, role="status", decorative logo
+  prepareResult = () => ({
+    ...stopped,
+    notice: "The Mac service is stopped.",
+  });
+  await page.goto("https://desktop.test/index.html");
+  const warnBanner = page.locator(".banner.warn");
+  await expect(warnBanner).toBeVisible();
+  await expect(warnBanner).toHaveAttribute("role", "status");
+  await expect(warnBanner).toContainText("The Mac service is stopped.");
+  const warnHeadings = await page
+    .locator("h1, h2, h3, h4, h5, h6")
+    .evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        tag: node.tagName.toLowerCase(),
+        text: node.textContent?.trim(),
+        className: node.className,
+      })),
+    );
+  expect(warnHeadings).toEqual([
+    { tag: "h1", text: "Mac service stopped", className: "" },
+    { tag: "h2", text: "Engine logs", className: "logs-heading" },
+  ]);
+  await expect(page.locator("img.brand-logo")).toHaveAttribute("alt", "");
+  await expect(page.getByRole("img")).toHaveCount(0);
+
+  // Setup, status, and quit views also keep decorative logos out of the accessibility tree
+  prepareResult = () => ({
+    ...ready,
+    setupRequired: true,
+    setupCode: "setup-1234",
+  });
+  await page.goto("https://desktop.test/index.html");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "First-run setup" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Engine logs" }),
+  ).toBeVisible();
+  await expect(page.locator("img.brand-logo")).toHaveAttribute("alt", "");
+  await expect(page.getByRole("img")).toHaveCount(0);
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Neosco Launcher Desktop" }),
+  ).toBeVisible();
+  await expect(page.locator("img.brand-logo")).toHaveAttribute("alt", "");
+  await expect(page.getByRole("img")).toHaveCount(0);
+
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Quit Neosco Launcher?" }),
+  ).toBeVisible();
+  await expect(page.locator("img.brand-logo")).toHaveAttribute("alt", "");
+  await expect(page.getByRole("img")).toHaveCount(0);
+});
+
+test("installing the desktop host service requires confirmation via reviewService with Cancel focused", async ({
+  page,
+}) => {
+  let installed = false;
+  const userMode = {
+    ...ready,
+    serviceMode: false,
+    serviceManager: null,
+    serviceActions: [],
+    serviceSupported: true,
+    serviceInstallAllowed: true,
+    serviceInstallCommand: "neosco-launcher service install",
+    engineOwned: true,
+  };
+  const calls = await desktop(page, (command) => {
+    if (command === "desktop_install_service") {
+      installed = true;
+      return null;
+    }
+    return installed ? ready : userMode;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const installBtn = page.getByRole("button", { name: "Install as service" });
+  await expect(installBtn).toBeVisible();
+  await expect(installBtn).toBeEnabled();
+
+  // Open confirmation dialog and verify impact copy + Cancel autofocus
+  await installBtn.click();
+  const dialog = page.getByRole("dialog", { name: "Install as service?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("briefly interrupts the console");
+  await expect(dialog).toContainText("administrator privileges");
+  const cancelBtn = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancelBtn).toBeFocused();
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(0);
+
+  // Cancel closes dialog, performs zero install calls, and restores focus
+  await cancelBtn.click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(0);
+  await expect(installBtn).toBeFocused();
+
+  // Escape closes dialog, performs zero install calls, and restores focus
+  await installBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(0);
+  await expect(installBtn).toBeFocused();
+
+  // Confirm invokes desktop_install_service and refreshes status to service mode
+  await installBtn.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Confirm install" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Restart service" }),
+  ).toBeVisible();
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(1);
+});

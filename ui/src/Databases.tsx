@@ -5,8 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
+import { ModalDialog } from "./ModalDialog";
 import {
   ConfirmDialog,
+  DataTable,
   Feedback,
   QueryState,
   StatusRegion,
@@ -85,157 +87,156 @@ function Connect({ session, path, profile }: Props & { profile?: Profile }) {
       >
         {profile ? "Connection settings" : "Add database"}
       </button>
-      <dialog
-        ref={dialog}
-        aria-label="Database settings"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
+      <ModalDialog
+        dialogRef={dialog}
+        preventCancel={save.isPending}
         onClose={() => {
           dialog.current?.querySelector("form")?.reset();
           if (!save.isPending) save.reset();
         }}
       >
-        <form
-          key={openKey}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>{profile?.key ?? "Add database"}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => dialog.current?.close()}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <TargetNodeBadge />
-          </div>
-          {!profile && (
-            <>
-              <label>
-                Database key
-                <KeyField name="key" />
-              </label>
-              <label>
-                Engine
-                <select
-                  value={engine}
-                  onChange={(e) => change(e.target.value as Engine)}
+        {({ titleId }) => (
+          <form
+            key={openKey}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2 id={titleId}>{profile?.key ?? "Add database"}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => dialog.current?.close()}
                 >
-                  {Object.entries(engines).map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
-          )}
-          {engine === "sqlite" ? (
-            <p>
-              Create a private database file for this environment. No network
-              listener or public route is created.
-            </p>
-          ) : (
-            <fieldset key={engine}>
-              <legend>Connection</legend>
-              <label>
-                Host
-                <input
-                  name="host"
-                  defaultValue={profile?.host}
-                  required
-                  placeholder="db.example.test"
-                  pattern="[A-Za-z0-9][A-Za-z0-9.\-]{0,252}|[A-Fa-f0-9.]*:[A-Fa-f0-9:.]+"
-                  title="Enter a hostname or IP address. Set the port separately."
-                />
-              </label>
-              <label>
-                Port
-                <input
-                  name="port"
-                  type="number"
-                  min={1}
-                  max={65535}
-                  defaultValue={
-                    profile?.port ??
-                    (engine === "postgres"
-                      ? 5432
-                      : engine === "sqlserver"
-                        ? 1433
-                        : engine === "oracle"
-                          ? 1521
-                          : 3306)
-                  }
-                  required
-                />
-              </label>
-              <label>
-                {engine === "oracle" ? "Service name" : "Database name"}
-                <input
-                  name="database"
-                  maxLength={128}
-                  defaultValue={profile?.database}
-                  required
-                />
-              </label>
-              <label>
-                Username
-                <input
-                  name="user"
-                  maxLength={128}
-                  autoComplete="off"
-                  defaultValue={profile?.user}
-                  required
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  name="password"
-                  type="password"
-                  required={!profile}
-                  autoComplete="new-password"
-                  placeholder={
-                    profile ? "Required after connection changes" : ""
-                  }
-                />
-              </label>
-              <label className="toggle">
-                <input
-                  name="localPlaintext"
-                  type="checkbox"
-                  defaultChecked={profile?.localPlaintext}
-                />
-                Allow plaintext on a loopback IP
-              </label>
-              <p className="hint">
-                Use an account limited to this database. Outside loopback, the
-                server must present a trusted TLS certificate.
-                {engine === "oracle" &&
-                  " Oracle backups and restores use compatible exp and imp client tools."}
-                {engine === "sqlserver" &&
-                  " SQL Server backups use mssql-scripter and restores use sqlcmd."}
+                  <X size={16} />
+                </button>
+              </div>
+              <TargetNodeBadge />
+            </div>
+            {!profile && (
+              <>
+                <label>
+                  Database key
+                  <KeyField name="key" />
+                </label>
+                <label>
+                  Engine
+                  <select
+                    value={engine}
+                    onChange={(e) => change(e.target.value as Engine)}
+                  >
+                    {Object.entries(engines).map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+            {engine === "sqlite" ? (
+              <p>
+                Create a private database file for this environment. No network
+                listener or public route is created.
               </p>
-            </fieldset>
-          )}
-          <Feedback error={save.error} />
-          <button disabled={save.isPending} className="primary">
-            {save.isPending
-              ? "Checking…"
-              : engine === "sqlite"
-                ? "Create database"
-                : "Test and save"}
-          </button>
-        </form>
-      </dialog>
+            ) : (
+              <fieldset key={engine}>
+                <legend>Connection</legend>
+                <label>
+                  Host
+                  <input
+                    name="host"
+                    defaultValue={profile?.host}
+                    required
+                    placeholder="db.example.test"
+                    pattern="[A-Za-z0-9][A-Za-z0-9.\-]{0,252}|[A-Fa-f0-9.]*:[A-Fa-f0-9:.]+"
+                    title="Enter a hostname or IP address. Set the port separately."
+                  />
+                </label>
+                <label>
+                  Port
+                  <input
+                    name="port"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    defaultValue={
+                      profile?.port ??
+                      (engine === "postgres"
+                        ? 5432
+                        : engine === "sqlserver"
+                          ? 1433
+                          : engine === "oracle"
+                            ? 1521
+                            : 3306)
+                    }
+                    required
+                  />
+                </label>
+                <label>
+                  {engine === "oracle" ? "Service name" : "Database name"}
+                  <input
+                    name="database"
+                    maxLength={128}
+                    defaultValue={profile?.database}
+                    required
+                  />
+                </label>
+                <label>
+                  Username
+                  <input
+                    name="user"
+                    maxLength={128}
+                    autoComplete="off"
+                    defaultValue={profile?.user}
+                    required
+                  />
+                </label>
+                <label>
+                  Password
+                  <input
+                    name="password"
+                    type="password"
+                    required={!profile}
+                    autoComplete="new-password"
+                    placeholder={
+                      profile ? "Required after connection changes" : ""
+                    }
+                  />
+                </label>
+                <label className="toggle">
+                  <input
+                    name="localPlaintext"
+                    type="checkbox"
+                    defaultChecked={profile?.localPlaintext}
+                  />
+                  Allow plaintext on a loopback IP
+                </label>
+                <p className="hint">
+                  Use an account limited to this database. Outside loopback, the
+                  server must present a trusted TLS certificate.
+                  {engine === "oracle" &&
+                    " Oracle backups and restores use compatible exp and imp client tools."}
+                  {engine === "sqlserver" &&
+                    " SQL Server backups use mssql-scripter and restores use sqlcmd."}
+                </p>
+              </fieldset>
+            )}
+            <Feedback error={save.error} />
+            <button disabled={save.isPending} className="primary">
+              {save.isPending
+                ? "Checking…"
+                : engine === "sqlite"
+                  ? "Create database"
+                  : "Test and save"}
+            </button>
+          </form>
+        )}
+      </ModalDialog>
     </>
   );
 }
@@ -245,12 +246,12 @@ function DeleteDatabase({
   path,
   profile,
 }: Props & { profile: Profile }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const remove = useMutation({
     mutationFn: (confirm: boolean) =>
       api(path + "/" + profile.key + "/delete", { confirm }, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setOpen(false);
       await queries.invalidateQueries({ queryKey: ["databases", path] });
     },
   });
@@ -260,28 +261,29 @@ function DeleteDatabase({
       <button
         onClick={() => {
           remove.reset();
-          dialog.current?.showModal();
+          setOpen(true);
         }}
       >
         Delete database
       </button>
       <ConfirmDialog
-        dialogRef={dialog}
+        open={open}
         ariaLabel="Delete database"
         title={`Delete ${profile.key}`}
-        pending={remove.isPending}
+        message={
+          sqlite
+            ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory. Audit records are retained. This action cannot be undone."
+            : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained. Audit records are retained. This action cannot be undone."
+        }
+        isPending={remove.isPending}
         error={remove.error}
-        submitLabel="Confirm deletion"
+        confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
-        submitAriaLabel="Confirm deletion"
+        confirmAriaLabel="Confirm deletion"
+        danger
+        onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
-        <p>
-          {sqlite
-            ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory."
-            : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained."}{" "}
-          Audit records are retained. This action cannot be undone.
-        </p>
         <label className="toggle">
           <input type="checkbox" name="confirm" required />I understand the
           profile, history and launcher-managed files will be removed
@@ -322,6 +324,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
   const text = useDraft<string>("sql", path, JSON.stringify(profile));
   const [sql, changeSql] = useState(() => text.read() ?? "SELECT 1");
   const [write, enable] = useState(false);
+  const [pendingWrite, setPendingWrite] = useState<FormData | null>(null);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const run = useMutation({
@@ -329,9 +332,11 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
     mutationFn: ({
       operation,
       form,
+      allowWrite,
     }: {
       operation: string;
       form?: FormData;
+      allowWrite?: boolean;
     }) => {
       controller.current = new AbortController();
       return api<Result | undefined>(
@@ -339,7 +344,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         form
           ? {
               sql: form.get("sql"),
-              write,
+              write: allowWrite ?? false,
               limit: Number(form.get("limit")),
               timeout: Number(form.get("timeout")),
             }
@@ -386,9 +391,16 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          const form = new FormData(e.currentTarget);
+          if (write) {
+            run.reset();
+            setPendingWrite(form);
+            return;
+          }
           run.mutate({
             operation: "query",
-            form: new FormData(e.currentTarget),
+            form,
+            allowWrite: false,
           });
         }}
       >
@@ -452,16 +464,55 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
             Cancel request
           </button>
         ) : (
-          <button className="primary">
+          <button className={write ? "danger-action" : "primary"}>
             {write ? "Run and commit" : "Run query"}
           </button>
         )}
       </form>
-      {run.error?.name === "AbortError" ? (
-        <p role="status">Request cancelled. Verify the outcome of any write.</p>
-      ) : (
-        <Feedback error={run.error} />
-      )}
+      <ConfirmDialog
+        open={pendingWrite !== null}
+        title={`Run write query on ${profile.key}?`}
+        targetContext={
+          <p className="hint">
+            Database: <strong>{profile.key}</strong> ({engines[profile.engine]}
+            {profile.database ? ` · ${profile.database}` : ""})
+          </p>
+        }
+        impact={
+          <p>
+            This SQL statement will execute with write access and commit changes
+            immediately on <strong>{profile.key}</strong>.
+          </p>
+        }
+        confirmLabel="Run and commit"
+        isPending={run.isPending}
+        error={run.error?.name === "AbortError" ? null : run.error}
+        onClose={() => {
+          run.reset();
+          setPendingWrite(null);
+        }}
+        onConfirm={() => {
+          if (!pendingWrite) return;
+          run.mutate(
+            { operation: "query", form: pendingWrite, allowWrite: true },
+            {
+              onSuccess: () => setPendingWrite(null),
+            },
+          );
+        }}
+      />
+      <Feedback
+        error={
+          pendingWrite !== null || run.error?.name === "AbortError"
+            ? null
+            : run.error
+        }
+      />
+      <StatusRegion as="p">
+        {run.error?.name === "AbortError"
+          ? "Request cancelled. Verify the outcome of any write."
+          : null}
+      </StatusRegion>
       {run.isSuccess && !result && <p role="status">Connection verified</p>}
       {result && result.affected !== undefined && (
         <p role="status">{result.affected} rows affected</p>
@@ -493,26 +544,16 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         )}
       </div>
       {result && result.affected === undefined && (
-        <div className="results" tabIndex={0}>
-          <table>
-            <thead>
-              <tr>
-                {result.columns.map((name, i) => (
-                  <th key={i}>{name}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {result.rows.map((row, i) => (
-                <tr key={i}>
-                  {row.map((v, j) => (
-                    <td key={j}>{v ?? <em>NULL</em>}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          regionLabel={`SQL query results for ${profile.key}`}
+          caption={`SQL query results for ${profile.key}`}
+          rows={result.rows}
+          columns={result.columns.map((name, j) => ({
+            key: `${j}-${name}`,
+            header: name,
+            render: (row: (string | null)[]) => row[j] ?? <em>NULL</em>,
+          }))}
+        />
       )}
     </section>
   );

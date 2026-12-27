@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useState } from "react";
 import { api, queries, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState } from "./shared";
+import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Info = {
   mode: "user" | "service";
@@ -21,7 +21,7 @@ type Summary = {
 };
 
 export function HostService({ session }: { session: Session }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const service = useQuery({
     queryKey: ["host-service", session.username],
     queryFn: () => api<Info>("service"),
@@ -29,7 +29,7 @@ export function HostService({ session }: { session: Session }) {
   const stop = useMutation({
     mutationFn: () => api<Summary>("stop-all", { confirm: true }, session.csrf),
     onSuccess: async () => {
-      dialog.current?.close();
+      setConfirmOpen(false);
       await Promise.all([
         service.refetch(),
         queries.invalidateQueries({ queryKey: ["apps"] }),
@@ -102,38 +102,33 @@ export function HostService({ session }: { session: Session }) {
                 disabled={stop.isPending || data.applicationCount === 0}
                 onClick={() => {
                   stop.reset();
-                  dialog.current?.showModal();
+                  setConfirmOpen(true);
                 }}
               >
                 Stop all applications
               </button>
-              {stop.data && (
-                <small role="status">
-                  Stopped {stop.data.stopped} application
-                  {stop.data.stopped === 1 ? "" : "s"}
-                  {stop.data.failed ? ` · ${stop.data.failed} failed` : ""}
-                </small>
-              )}
+              <StatusRegion as="small">
+                {stop.data
+                  ? `Stopped ${stop.data.stopped} application${stop.data.stopped === 1 ? "" : "s"}${stop.data.failed ? ` · ${stop.data.failed} failed` : ""}`
+                  : null}
+              </StatusRegion>
             </div>
             <ConfirmDialog
-              dialogRef={dialog}
+              open={confirmOpen}
               ariaLabel="Stop all applications"
               title="Stop all applications"
-              pending={stop.isPending}
+              message="This explicitly stops every running managed process and static application across all environments. Launcher operation and the host service remain active. Applications configured to always start will start again only on the next launcher start."
+              isPending={stop.isPending}
               error={stop.error}
-              submitLabel="Stop all applications"
+              confirmLabel="Stop all applications"
               pendingLabel="Stopping…"
+              danger
+              onClose={() => setConfirmOpen(false)}
               onSubmit={(form) => {
                 if (!new FormData(form).has("confirm")) return;
                 stop.mutate();
               }}
             >
-              <p>
-                This explicitly stops every running managed process and static
-                application across all environments. Launcher operation and the
-                host service remain active. Applications configured to always
-                start will start again only on the next launcher start.
-              </p>
               <label className="toggle">
                 <input type="checkbox" name="confirm" required />I understand
                 that all managed applications will be stopped

@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -214,21 +213,62 @@ func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
 	return out, nil
 }
 
-func bodyPrefix(r *http.Request) (string, error) {
+func hexDigit(b byte) (byte, bool) {
+	switch {
+	case '0' <= b && b <= '9':
+		return b - '0', true
+	case 'a' <= b && b <= 'f':
+		return b - 'a' + 10, true
+	case 'A' <= b && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func tolerantQueryUnescape(s string) string {
+	if !strings.ContainsAny(s, "%+") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				hi, okHi := hexDigit(s[i+1])
+				lo, okLo := hexDigit(s[i+2])
+				if okHi && okLo {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func bodyPrefix(r *http.Request) (string, string, error) {
 	if r.Body == nil || r.Body == http.NoBody || isProtocolUpgrade(r) {
-		return "", nil
+		return "", "", nil
 	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !(strings.HasPrefix(media, "text/") || media == "application/json" || strings.HasSuffix(media, "+json") || media == "application/x-www-form-urlencoded") {
-		return "", nil
+		return "", "", nil
 	}
 	encodings := contentEncodings(r.Header)
 	if len(encodings) > 0 {
 		if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
-			return "", nil
+			return "", "", nil
 		}
 		if len(encodings) > 1 || (encodings[0] != "gzip" && encodings[0] != "x-gzip" && encodings[0] != "deflate") {
-			return "", errUnsupportedEncoding
+			return "", "", errUnsupportedEncoding
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, inspectionLimit))
@@ -241,32 +281,20 @@ func bodyPrefix(r *http.Request) (string, error) {
 	inspected := raw
 	if len(encodings) == 1 {
 		if len(raw) == 0 {
-			return "", nil
+			return "", "", nil
 		}
 		inspected, err = decompressPrefix(encodings[0], raw)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
+	rawBody := string(inspected)
 	if media == "application/x-www-form-urlencoded" {
-		if decoded, err := url.QueryUnescape(string(inspected)); err == nil {
-			return decoded, nil
+		if decoded := tolerantQueryUnescape(rawBody); decoded != rawBody {
+			return rawBody, decoded, nil
 		}
 	}
-	return string(inspected), nil
-}
-
-func hexNibble(b byte) (byte, bool) {
-	switch {
-	case b >= '0' && b <= '9':
-		return b - '0', true
-	case b >= 'a' && b <= 'f':
-		return b - 'a' + 10, true
-	case b >= 'A' && b <= 'F':
-		return b - 'A' + 10, true
-	default:
-		return 0, false
-	}
+	return rawBody, "", nil
 }
 
 func decodePercentOnce(s string, plusToSpace bool) string {
@@ -284,8 +312,8 @@ func decodePercentOnce(s string, plusToSpace bool) string {
 			continue
 		}
 		if s[i] == '%' && i+2 < len(s) {
-			hi, ok1 := hexNibble(s[i+1])
-			lo, ok2 := hexNibble(s[i+2])
+			hi, ok1 := hexDigit(s[i+1])
+			lo, ok2 := hexDigit(s[i+2])
 			if ok1 && ok2 {
 				if !changed {
 					b.Grow(len(s))
@@ -316,10 +344,10 @@ func decodeJSONUnicodeOnce(s string) string {
 	changed := false
 	for i := 0; i < len(s); {
 		if s[i] == '\\' && i+5 < len(s) && (s[i+1] == 'u' || s[i+1] == 'U') {
-			d0, ok0 := hexNibble(s[i+2])
-			d1, ok1 := hexNibble(s[i+3])
-			d2, ok2 := hexNibble(s[i+4])
-			d3, ok3 := hexNibble(s[i+5])
+			d0, ok0 := hexDigit(s[i+2])
+			d1, ok1 := hexDigit(s[i+3])
+			d2, ok2 := hexDigit(s[i+4])
+			d3, ok3 := hexDigit(s[i+5])
 			if ok0 && ok1 && ok2 && ok3 {
 				r := rune(uint16(d0)<<12 | uint16(d1)<<8 | uint16(d2)<<4 | uint16(d3))
 				if !changed {
@@ -416,11 +444,14 @@ type inspectedTarget struct {
 	norm string
 }
 
-func (p *policy) inspect(path, query, body string) ([]Match, int) {
-	return p.inspectRequest(path, query, body, nil)
+func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
+	if len(bodies) == 0 {
+		return p.inspectRequest(path, query, "", nil)
+	}
+	return p.inspectRequest(path, query, bodies[0], nil, bodies[1:]...)
 }
 
-func (p *policy) inspectRequest(path, query, body string, headers http.Header) ([]Match, int) {
+func (p *policy) inspectRequest(path, query, body string, headers http.Header, extraBodies ...string) ([]Match, int) {
 	if p.WAF == "off" || slices.Contains(p.Exclude, path) {
 		return nil, 0
 	}
@@ -430,6 +461,12 @@ func (p *policy) inspectRequest(path, query, body string, headers http.Header) (
 		{mask: targetQuery, raw: query, norm: normalizeInput(query, true)},
 		{mask: targetBody, raw: body, norm: normalizeInput(body, false)},
 		{mask: targetCookies, raw: cookieText, norm: normalizeInput(cookieText, true)},
+	}
+	var extraBodyTargets []inspectedTarget
+	for _, extra := range extraBodies {
+		if extra != "" {
+			extraBodyTargets = append(extraBodyTargets, inspectedTarget{mask: targetBody, raw: extra, norm: normalizeInput(extra, false)})
+		}
 	}
 	var headerTargets []inspectedTarget
 	if len(headerValues) > 0 {
@@ -450,6 +487,15 @@ func (p *policy) inspectRequest(path, query, body string, headers http.Header) (
 			if (t.raw != "" && r.pattern.MatchString(t.raw)) || (t.norm != "" && t.norm != t.raw && r.pattern.MatchString(t.norm)) {
 				matched = true
 				break
+			}
+		}
+		if !matched && r.targets&targetBody != 0 {
+			for i := range extraBodyTargets {
+				t := &extraBodyTargets[i]
+				if (t.raw != "" && r.pattern.MatchString(t.raw)) || (t.norm != "" && t.norm != t.raw && r.pattern.MatchString(t.norm)) {
+					matched = true
+					break
+				}
 			}
 		}
 		if !matched && r.targets&targetHeaders != 0 {
