@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gofrs/flock"
 	_ "modernc.org/sqlite"
@@ -25,13 +26,15 @@ const (
 )
 
 type Store struct {
-	ports     PortPlan
-	vault     vault
-	db        *sql.DB
-	readDB    *sql.DB
-	pruneMu   sync.Mutex
-	onArchive func()
-	lock      *flock.Flock
+	ports       PortPlan
+	vault       vault
+	db          *sql.DB
+	readDB      *sql.DB
+	allowlist   atomic.Pointer[allowlistSnapshot]
+	allowlistMu sync.Mutex
+	pruneMu     sync.Mutex
+	onArchive   func()
+	lock        *flock.Flock
 }
 
 func Open(dir, seedPort string) (*Store, error) {
@@ -154,7 +157,12 @@ func (s *Store) initialize(fresh bool, seed string) error {
 	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000"); err != nil {
 		return err
 	}
-	return s.db.QueryRow("SELECT first_port,last_port,block_size FROM settings WHERE id=1").Scan(&s.ports.First, &s.ports.Last, &s.ports.Size)
+	var adminAllow string
+	if err := s.db.QueryRow("SELECT first_port,last_port,block_size,admin_allow FROM settings WHERE id=1").Scan(&s.ports.First, &s.ports.Last, &s.ports.Size, &adminAllow); err != nil {
+		return err
+	}
+	s.allowlist.Store(loadAllowlistSnapshot(adminAllow))
+	return nil
 }
 
 func (s *Store) upgrade(version int, seed string) error {
