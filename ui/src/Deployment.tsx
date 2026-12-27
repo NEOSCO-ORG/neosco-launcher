@@ -9,9 +9,6 @@ import {
   Feedback,
   QueryState,
   RowActionButton,
-  StatusRegion,
-  TargetNodeBadge,
-} from "./shared";
   TargetNodeBadge,
 } from "./shared";
 

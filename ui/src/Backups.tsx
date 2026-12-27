@@ -1,13 +1,7 @@
 import { type RefObject, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import {
-  ConfirmDialog,
-  Feedback,
-  QueryState,
-  RowActionButton,
-  StatusRegion,
-} from "./shared";
+import { ConfirmDialog, Feedback, QueryState, RowActionButton } from "./shared";
 
 type Snapshot = {
   scheduled: boolean;
@@ -98,7 +92,7 @@ function Action({
           onClick={() => {
             save.reset();
             set(false);
-            dialog.current?.showModal();
+            setOpen(true);
           }}
         >
           {title}
@@ -109,7 +103,7 @@ function Action({
           onClick={() => {
             save.reset();
             set(false);
-            dialog.current?.showModal();
+            setOpen(true);
           }}
         >
           {title}
@@ -124,6 +118,20 @@ function Action({
         open={open}
         ariaLabel={title}
         title={title}
+        message={
+          entry ? (
+            <>
+              {network
+                ? "Restore to the original empty database"
+                : "Replace all data"}{" "}
+              in <strong>{target}</strong> using the snapshot from{" "}
+              {new Date(entry.created).toLocaleString()}. Pause external writers
+              and take a current backup first.{" "}
+              {network &&
+                "Network imports may leave partial data if an import fails."}
+            </>
+          ) : undefined
+        }
         isPending={save.isPending}
         error={save.error}
         confirmLabel={restore ? "Confirm replacement" : "Save backup"}

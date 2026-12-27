@@ -117,6 +117,7 @@ export function HostService({ session }: { session: Session }) {
               open={confirmOpen}
               ariaLabel="Stop all applications"
               title="Stop all applications"
+              message="This explicitly stops every running managed process and static application across all environments. Launcher operation and the host service remain active. Applications configured to always start will start again only on the next launcher start."
               isPending={stop.isPending}
               error={stop.error}
               confirmLabel="Stop all applications"

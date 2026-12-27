@@ -2,11 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiURL, queries } from "./api";
 
 export type SSEStreamStatus =
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "offline"
-  | "unauthorized";
+  "connecting" | "connected" | "reconnecting" | "offline" | "unauthorized";
 
 export type SSEStreamState = {
   status: SSEStreamStatus;
@@ -34,10 +30,7 @@ export type SSEStreamOptions = {
 };
 
 export type LauncherEventStatus =
-  | "connected"
-  | "reconnecting"
-  | "offline"
-  | "unauthorized";
+  "connected" | "reconnecting" | "offline" | "unauthorized";
 
 export type LauncherEventState = {
   status: LauncherEventStatus;

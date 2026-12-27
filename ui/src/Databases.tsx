@@ -270,6 +270,11 @@ function DeleteDatabase({
         open={open}
         ariaLabel="Delete database"
         title={`Delete ${profile.key}`}
+        message={
+          sqlite
+            ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory. Audit records are retained. This action cannot be undone."
+            : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained. Audit records are retained. This action cannot be undone."
+        }
         isPending={remove.isPending}
         error={remove.error}
         confirmLabel="Confirm deletion"

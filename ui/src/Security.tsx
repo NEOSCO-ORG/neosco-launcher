@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { NetworkList } from "./NetworkList";
 import { api, ApiError, queries, type Session } from "./api";
-import { useLauncherRoute } from "./navigation";
 import {
   Feedback,
   QueryState,

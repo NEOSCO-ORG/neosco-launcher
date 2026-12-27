@@ -25,6 +25,8 @@ import {
   Feedback,
   QueryState,
   RowActionButton,
+  StateView,
+  StatusRegion,
   TargetNodeBadge,
 } from "./shared";
 
@@ -119,124 +121,141 @@ function RouteEditor({
   });
   return (
     <>
-      <button
-        onClick={() => {
-          save.reset();
-          setNeedsHost(!!route.canonical && route.canonical !== "off");
-          setOpen(true);
-          dialog.current?.showModal();
-        }}
-      >
-        {route.app ? "Route" : "Environment route"}
-      </RowActionButton>
+      {route.app ? (
+        <RowActionButton
+          context={context || route.app}
+          onClick={() => {
+            save.reset();
+            setNeedsHost(!!route.canonical && route.canonical !== "off");
+            setOpen(true);
+            dialog.current?.showModal();
+          }}
+        >
+          Route
+        </RowActionButton>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            save.reset();
+            setNeedsHost(!!route.canonical && route.canonical !== "off");
+            setOpen(true);
+            dialog.current?.showModal();
+          }}
+        >
+          Environment route
+        </button>
+      )}
       <ModalDialog
         dialogRef={dialog}
         described
         preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {({ titleId, descriptionId }) => open && (
-          <form
-            key={JSON.stringify(route)}
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate(new FormData(e.currentTarget));
-            }}
-          >
-            <div className="dialog-header">
-              <div className="titlebar">
-                <h2 id={titleId}>Public route</h2>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  disabled={save.isPending}
-                  onClick={() => dialog.current?.close()}
-                >
-                  <X size={16} />
-                </button>
+        {({ titleId, descriptionId }) =>
+          open && (
+            <form
+              key={JSON.stringify(route)}
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(new FormData(e.currentTarget));
+              }}
+            >
+              <div className="dialog-header">
+                <div className="titlebar">
+                  <h2 id={titleId}>Public route</h2>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    disabled={save.isPending}
+                    onClick={() => dialog.current?.close()}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <TargetNodeBadge />
               </div>
-              <TargetNodeBadge />
-            </div>
-            <p className="hint" id={descriptionId}>
-              Changing this route takes effect immediately. The internal key
-              remains {route.app || env.key}.
-            </p>
-            <label>
-              Public alias
-              <KeyField reserved name="alias" defaultValue={route.alias} />
-            </label>
-            <label>
-              {needsHost
-                ? "Hostname (required for this action)"
-                : "Hostname (optional)"}
-              <input
-                name="domain"
-                required={needsHost}
-                pattern={String.raw`(?![0-9]+(?:\.[0-9]+){3}\.?$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.?`}
-                maxLength={253}
-                title="Enter a hostname such as app.example.test without a scheme, port or path."
-                placeholder="app.example.test"
-                defaultValue={route.domain}
-              />
-            </label>
-            <label>
-              Path-alias requests
-              <select
-                name="canonical"
-                onChange={(e) => setNeedsHost(e.target.value !== "off")}
-                defaultValue={route.canonical || "off"}
-              >
-                <option value="off">Serve through path alias</option>
-                <option value="redirect">Redirect to primary domain</option>
-                <option value="not-found">Return 404</option>
-              </select>
-            </label>
-            <p className="hint">
-              Redirect and return 404 require a hostname. They apply to requests
-              using an alias or fallback address. The primary domain still
-              serves the application.
-            </p>
-            {route.app && (
-              <>
-                <label>
-                  Dedicated port (optional)
-                  <input
-                    name="port"
-                    type="number"
-                    min={1024}
-                    max={65535}
-                    defaultValue={route.port || ""}
-                  />
-                </label>
-                <p className="hint">
-                  Serve this application at the root of a separate loopback
-                  address. Use a port outside the reserved range. Clear the
-                  field to remove this listener.
-                </p>
-              </>
-            )}
-            <label className="toggle">
-              <input
-                type="checkbox"
-                name="default"
-                defaultChecked={route.default}
-              />
-              Default{" "}
-              {route.app
-                ? "application in this environment"
-                : "environment on this listener"}
-            </label>
-            <p className="hint">
-              {route.app
-                ? "The default application receives unmatched paths within this environment."
-                : "The default environment handles unmatched paths on the shared address."}
-            </p>
-            <Feedback error={save.error} />
-            <button className="primary" disabled={save.isPending}>
-              Save route
-            </button>
-          </form>
-        )}
+              <p className="hint" id={descriptionId}>
+                Changing this route takes effect immediately. The internal key
+                remains {route.app || env.key}.
+              </p>
+              <label>
+                Public alias
+                <KeyField reserved name="alias" defaultValue={route.alias} />
+              </label>
+              <label>
+                {needsHost
+                  ? "Hostname (required for this action)"
+                  : "Hostname (optional)"}
+                <input
+                  name="domain"
+                  required={needsHost}
+                  pattern={String.raw`(?![0-9]+(?:\.[0-9]+){3}\.?$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.?`}
+                  maxLength={253}
+                  title="Enter a hostname such as app.example.test without a scheme, port or path."
+                  placeholder="app.example.test"
+                  defaultValue={route.domain}
+                />
+              </label>
+              <label>
+                Path-alias requests
+                <select
+                  name="canonical"
+                  onChange={(e) => setNeedsHost(e.target.value !== "off")}
+                  defaultValue={route.canonical || "off"}
+                >
+                  <option value="off">Serve through path alias</option>
+                  <option value="redirect">Redirect to primary domain</option>
+                  <option value="not-found">Return 404</option>
+                </select>
+              </label>
+              <p className="hint">
+                Redirect and return 404 require a hostname. They apply to
+                requests using an alias or fallback address. The primary domain
+                still serves the application.
+              </p>
+              {route.app && (
+                <>
+                  <label>
+                    Dedicated port (optional)
+                    <input
+                      name="port"
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      defaultValue={route.port || ""}
+                    />
+                  </label>
+                  <p className="hint">
+                    Serve this application at the root of a separate loopback
+                    address. Use a port outside the reserved range. Clear the
+                    field to remove this listener.
+                  </p>
+                </>
+              )}
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  name="default"
+                  defaultChecked={route.default}
+                />
+                Default{" "}
+                {route.app
+                  ? "application in this environment"
+                  : "environment on this listener"}
+              </label>
+              <p className="hint">
+                {route.app
+                  ? "The default application receives unmatched paths within this environment."
+                  : "The default environment handles unmatched paths on the shared address."}
+              </p>
+              <Feedback error={save.error} />
+              <button className="primary" disabled={save.isPending}>
+                Save route
+              </button>
+            </form>
+          )
+        }
       </ModalDialog>
     </>
   );
@@ -350,6 +369,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
   const [probe, setProbe] = useState(app?.desired?.probe || "http");
   const [kind, setKind] = useState(app?.kind ?? "static");
   const dialog = useRef<HTMLDialogElement>(null);
+  const editorId = useId();
   const save = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -392,205 +412,223 @@ function Editor({ session, env, app }: Props & { app?: App }) {
   });
   return (
     <>
-      <button
-        className={app ? "" : "primary"}
-        onClick={() => {
-          setKind(app?.kind ?? "static");
-          setProbe(app?.desired?.probe || "http");
-          save.reset();
-          setOpen(true);
-          dialog.current?.showModal();
-        }}
-      >
-        {app ? (
-          "Settings"
-        ) : (
-          <>
-            <Plus size={17} />
-            New application
-          </>
-        )}
-      </RowActionButton>
+      {app ? (
+        <RowActionButton
+          context={app.displayName || app.key}
+          onClick={() => {
+            setKind(app.kind ?? "static");
+            setProbe(app.desired?.probe || "http");
+            save.reset();
+            setOpen(true);
+            dialog.current?.showModal();
+          }}
+        >
+          Settings
+        </RowActionButton>
+      ) : (
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            setKind("static");
+            setProbe("http");
+            save.reset();
+            setOpen(true);
+            dialog.current?.showModal();
+          }}
+        >
+          <Plus size={17} />
+          New application
+        </button>
+      )}
       <ModalDialog
         dialogRef={dialog}
         preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {({ titleId }) => open && (
-          <form
-            key={editorId}
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate(new FormData(e.currentTarget));
-            }}
-          >
-            <div className="dialog-header">
-              <div className="titlebar">
-                <h2 id={titleId}>{app ? app.key : "New application"}</h2>
-                <button
-                  aria-label="Close"
-                  type="button"
-                  disabled={save.isPending}
-                  onClick={() => dialog.current?.close()}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              <TargetNodeBadge />
-            </div>
-            {!app && (
-              <label>
-                Application key
-                <KeyField name="key" placeholder="site" />
-              </label>
-            )}
-            {!app && (
-              <label>
-                Application type
-                <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                  <option value="static">Static site</option>
-                  <option value="process">Process</option>
-                </select>
-              </label>
-            )}
-            {kind === "process" ? (
-              <>
-                <Executable path={app?.desired?.path} />
-                <label>
-                  Working directory (optional)
-                  <input
-                    name="workingDir"
-                    defaultValue={app?.desired?.workingDir}
-                    placeholder="Executable or package directory"
-                  />
-                </label>
-                <label>
-                  Data directory (optional)
-                  <input
-                    name="dataDir"
-                    defaultValue={app?.desired?.dataDir}
-                    placeholder="Existing absolute path"
-                  />
-                </label>
-                <ProcessVariables
-                  key={editorId}
-                  initial={app?.desired?.variables}
-                />
-                <label>
-                  Arguments (one per line)
-                  <textarea
-                    rows={3}
-                    name="args"
-                    spellCheck={false}
-                    onInput={(e) =>
-                      e.currentTarget.setCustomValidity(
-                        e.currentTarget.value.split("\n").filter(Boolean)
-                          .length > 128
-                          ? "Use at most 128 arguments, one per line."
-                          : "",
-                      )
-                    }
-                    defaultValue={app?.desired?.args?.join("\n")}
-                  />
-                </label>
-                <p className="hint">
-                  Runs as the launcher user. Arguments support{" "}
-                  <code>{"{port} {environment} {app} {data} {basePath}"}</code>.
-                  For a package, supply an argument like{" "}
-                  <code>{"{release}/server.js"}</code> and deploy from Release
-                  sources. Do not include secrets.
-                </p>
-                <label>
-                  Health check
-                  <select
-                    value={probe}
-                    onChange={(e) => setProbe(e.target.value)}
+        {({ titleId }) =>
+          open && (
+            <form
+              key={editorId}
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(new FormData(e.currentTarget));
+              }}
+            >
+              <div className="dialog-header">
+                <div className="titlebar">
+                  <h2 id={titleId}>{app ? app.key : "New application"}</h2>
+                  <button
+                    aria-label="Close"
+                    type="button"
+                    disabled={save.isPending}
+                    onClick={() => dialog.current?.close()}
                   >
-                    <option value="http">HTTP response</option>
-                    <option value="tcp">TCP connection</option>
-                    <option value="process">
-                      Process only · background worker
-                    </option>
+                    <X size={18} />
+                  </button>
+                </div>
+                <TargetNodeBadge />
+              </div>
+              {!app && (
+                <label>
+                  Application key
+                  <KeyField name="key" placeholder="site" />
+                </label>
+              )}
+              {!app && (
+                <label>
+                  Application type
+                  <select
+                    value={kind}
+                    onChange={(e) => setKind(e.target.value)}
+                  >
+                    <option value="static">Static site</option>
+                    <option value="process">Process</option>
                   </select>
                 </label>
-                {probe === "http" ? (
+              )}
+              {kind === "process" ? (
+                <>
+                  <Executable path={app?.desired?.path} />
                   <label>
-                    Health path
-                    <HealthPath defaultValue={app?.desired?.health || "/"} />
+                    Working directory (optional)
+                    <input
+                      name="workingDir"
+                      defaultValue={app?.desired?.workingDir}
+                      placeholder="Executable or package directory"
+                    />
                   </label>
-                ) : (
+                  <label>
+                    Data directory (optional)
+                    <input
+                      name="dataDir"
+                      defaultValue={app?.desired?.dataDir}
+                      placeholder="Existing absolute path"
+                    />
+                  </label>
+                  <ProcessVariables
+                    key={editorId}
+                    initial={app?.desired?.variables}
+                  />
+                  <label>
+                    Arguments (one per line)
+                    <textarea
+                      rows={3}
+                      name="args"
+                      spellCheck={false}
+                      onInput={(e) =>
+                        e.currentTarget.setCustomValidity(
+                          e.currentTarget.value.split("\n").filter(Boolean)
+                            .length > 128
+                            ? "Use at most 128 arguments, one per line."
+                            : "",
+                        )
+                      }
+                      defaultValue={app?.desired?.args?.join("\n")}
+                    />
+                  </label>
                   <p className="hint">
-                    {probe === "tcp"
-                      ? "Checks that the port accepts connections. Public requests still use HTTP."
-                      : "Checks process identity only. Workers do not serve public requests."}
+                    Runs as the launcher user. Arguments support{" "}
+                    <code>
+                      {"{port} {environment} {app} {data} {basePath}"}
+                    </code>
+                    . For a package, supply an argument like{" "}
+                    <code>{"{release}/server.js"}</code> and deploy from Release
+                    sources. Do not include secrets.
                   </p>
-                )}
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    name="parallel"
-                    defaultChecked={app?.desired?.parallel}
+                  <label>
+                    Health check
+                    <select
+                      value={probe}
+                      onChange={(e) => setProbe(e.target.value)}
+                    >
+                      <option value="http">HTTP response</option>
+                      <option value="tcp">TCP connection</option>
+                      <option value="process">
+                        Process only · background worker
+                      </option>
+                    </select>
+                  </label>
+                  {probe === "http" ? (
+                    <label>
+                      Health path
+                      <HealthPath defaultValue={app?.desired?.health || "/"} />
+                    </label>
+                  ) : (
+                    <p className="hint">
+                      {probe === "tcp"
+                        ? "Checks that the port accepts connections. Public requests still use HTTP."
+                        : "Checks process identity only. Workers do not serve public requests."}
+                    </p>
+                  )}
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      name="parallel"
+                      defaultChecked={app?.desired?.parallel}
+                    />
+                    Safe to run two instances at once
+                  </label>
+                  <p className="hint">
+                    Enable only if concurrent instances can safely share their
+                    data and background jobs.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <SiteDirectory
+                    initial={app?.desired?.path}
+                    error={
+                      save.error instanceof ApiError &&
+                      save.error.code === "site-path"
+                        ? save.error.message
+                        : undefined
+                    }
+                    clear={save.reset}
                   />
-                  Safe to run two instances at once
-                </label>
-                <p className="hint">
-                  Enable only if concurrent instances can safely share their
-                  data and background jobs.
-                </p>
-              </>
-            ) : (
-              <>
-                <SiteDirectory
-                  initial={app?.desired?.path}
-                  error={
-                    save.error instanceof ApiError &&
-                    save.error.code === "site-path"
-                      ? save.error.message
-                      : undefined
-                  }
-                  clear={save.reset}
-                />
-                <p className="hint">
-                  Choose a directory containing only public files and an
-                  index.html.
-                </p>
-                <label>
-                  Public API URL (optional)
-                  <PublicAPI defaultValue={app?.desired?.api} />
-                </label>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    name="spa"
-                    defaultChecked={app?.desired?.spa}
-                  />
-                  Serve index.html for deep links
-                </label>
-              </>
-            )}
-            <p className="hint">
-              {app?.version
-                ? "Review and deploy to apply changes to this package."
-                : app?.running
-                  ? kind === "process"
-                    ? app.parallel
-                      ? "Reload after saving to apply changes."
-                      : "Stop and start to apply these changes."
-                    : "Changes take effect on reload."
-                  : "This application stays stopped until you start it."}
-            </p>
-            <Feedback
-              error={
-                save.error instanceof ApiError && save.error.code === "site-path"
-                  ? null
-                  : save.error
-              }
-            />
-            <button className="primary" disabled={save.isPending}>
-              {app ? "Save settings" : "Create application"}
-            </button>
-          </form>
-        )}
+                  <p className="hint">
+                    Choose a directory containing only public files and an
+                    index.html.
+                  </p>
+                  <label>
+                    Public API URL (optional)
+                    <PublicAPI defaultValue={app?.desired?.api} />
+                  </label>
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      name="spa"
+                      defaultChecked={app?.desired?.spa}
+                    />
+                    Serve index.html for deep links
+                  </label>
+                </>
+              )}
+              <p className="hint">
+                {app?.version
+                  ? "Review and deploy to apply changes to this package."
+                  : app?.running
+                    ? kind === "process"
+                      ? app.parallel
+                        ? "Reload after saving to apply changes."
+                        : "Stop and start to apply these changes."
+                      : "Changes take effect on reload."
+                    : "This application stays stopped until you start it."}
+              </p>
+              <Feedback
+                error={
+                  save.error instanceof ApiError &&
+                  save.error.code === "site-path"
+                    ? null
+                    : save.error
+                }
+              />
+              <button className="primary" disabled={save.isPending}>
+                {app ? "Save settings" : "Create application"}
+              </button>
+            </form>
+          )
+        }
       </ModalDialog>
     </>
   );
@@ -647,100 +685,102 @@ function Secrets({ env, app, session }: Props & { app: App }) {
           if (!save.isPending) save.reset();
         }}
       >
-        {({ titleId, descriptionId }) => open && (
-          <form
-            ref={form}
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate(
-                new FormData(e.currentTarget, e.nativeEvent.submitter),
-              );
-            }}
-          >
-            <div className="dialog-header">
-              <div className="titlebar">
-                <h2 id={titleId}>Process secrets</h2>
+        {({ titleId, descriptionId }) =>
+          open && (
+            <form
+              ref={form}
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(
+                  new FormData(e.currentTarget, e.nativeEvent.submitter),
+                );
+              }}
+            >
+              <div className="dialog-header">
+                <div className="titlebar">
+                  <h2 id={titleId}>Process secrets</h2>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    disabled={save.isPending}
+                    onClick={() => dialog.current?.close()}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <TargetNodeBadge />
+              </div>
+              <p className="hint" id={descriptionId}>
+                Only {env.key}/{app.key} receives these variables.{" "}
+                {app.running
+                  ? "The running process keeps its current values until you stop and start it."
+                  : "Changes apply at the next start."}
+              </p>
+              {app.secrets?.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {app.secrets.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setName(item)}
+                    >
+                      {item}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <label>
+                Variable name
+                <VariableName
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="APP_SECRET"
+                />
+              </label>
+              <label>
+                Secret value
+                <input
+                  key={name}
+                  name="value"
+                  type="password"
+                  required={!exists}
+                  autoComplete="new-password"
+                  placeholder={
+                    exists
+                      ? "Leave blank to keep the current value"
+                      : "Enter a single-line value"
+                  }
+                />
+              </label>
+              <label className="toggle">
+                <input
+                  key={"mode-" + name}
+                  type="checkbox"
+                  name="file"
+                  defaultChecked={app.fileVariables?.includes(name)}
+                />
+                Pass a protected file path in this variable
+              </label>
+              <Feedback error={confirmRevoke ? null : save.error} />
+              <button className="primary" disabled={save.isPending}>
+                {exists ? "Replace secret" : "Assign secret"}
+              </button>
+              {exists && (
                 <button
                   type="button"
-                  aria-label="Close"
                   disabled={save.isPending}
-                  onClick={() => dialog.current?.close()}
+                  onClick={() => {
+                    save.reset();
+                    setConfirmRevoke(true);
+                  }}
                 >
-                  <X size={16} />
+                  Revoke secret
                 </button>
-              </div>
-              <TargetNodeBadge />
-            </div>
-            <p className="hint" id={descriptionId}>
-              Only {env.key}/{app.key} receives these variables.{" "}
-              {app.running
-                ? "The running process keeps its current values until you stop and start it."
-                : "Changes apply at the next start."}
-            </p>
-            {app.secrets?.length ? (
-              <div className="flex flex-wrap gap-2">
-                {app.secrets.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setName(item)}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <label>
-              Variable name
-              <VariableName
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="APP_SECRET"
-              />
-            </label>
-            <label>
-              Secret value
-              <input
-                key={name}
-                name="value"
-                type="password"
-                required={!exists}
-                autoComplete="new-password"
-                placeholder={
-                  exists
-                    ? "Leave blank to keep the current value"
-                    : "Enter a single-line value"
-                }
-              />
-            </label>
-            <label className="toggle">
-              <input
-                key={"mode-" + name}
-                type="checkbox"
-                name="file"
-                defaultChecked={app.fileVariables?.includes(name)}
-              />
-              Pass a protected file path in this variable
-            </label>
-            <Feedback error={confirmRevoke ? null : save.error} />
-            <button className="primary" disabled={save.isPending}>
-              {exists ? "Replace secret" : "Assign secret"}
-            </button>
-            {exists && (
-              <button
-                type="button"
-                disabled={save.isPending}
-                onClick={() => {
-                  save.reset();
-                  setConfirmRevoke(true);
-                }}
-              >
-                Revoke secret
-              </button>
-            )}
-          </form>
-        )}
-      </dialog>
+              )}
+            </form>
+          )
+        }
+      </ModalDialog>
       <ConfirmDialog
         open={confirmRevoke}
         title={`Revoke secret ${name}?`}
@@ -887,6 +927,17 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
         onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
+        <p>
+          This stops any running process and removes this application's
+          configuration, public and dedicated routes, retained version records,
+          launcher-managed release packages, log files, process secret
+          assignments and shared-secret grants.
+        </p>
+        <p className="hint">
+          Operator-owned site directories, executables, working and data
+          directories, database files, backups, audit records and external
+          database data are retained. This action cannot be undone.
+        </p>
         <label className="toggle">
           <input type="checkbox" name="confirm" required />I understand these
           launcher-managed records will be removed
@@ -1231,6 +1282,7 @@ function Item({
   automatic: boolean;
   paused: boolean;
 }) {
+  const cardHeading = useRef<HTMLHeadingElement>(null);
   const [confirmPause, setConfirmPause] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const remote = !!useLauncherRoute().launcher;
@@ -1666,6 +1718,25 @@ export function Applications({
     );
   if (view === "sources" && canBrowse)
     return <Sources session={session} env={env} back={() => viewChange("")} />;
+  if (error && !data)
+    return (
+      <StateView
+        as="section"
+        tone="error"
+        title="Application status unavailable"
+        actions={
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+          >
+            Check connection
+          </button>
+        }
+      >
+        <p>{error.message}</p>
+      </StateView>
+    );
   const focused = data?.apps.find((app) => app.key === application);
   const selectApp = (key: string) =>
     navigateRoute({ application: key, view: "" });

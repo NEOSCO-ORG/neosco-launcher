@@ -190,7 +190,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Remove for notify", exact: true })
         .click();
       const removeNotify = page.getByRole("dialog", {
-        name: "Remove notify",
+        name: "Remove alert destination",
       });
       await expect(removeNotify).toBeVisible();
       await removeNotify
@@ -220,7 +220,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Remove for mail", exact: true })
         .click();
       const removeMail = page.getByRole("dialog", {
-        name: "Remove mail",
+        name: "Remove alert destination",
       });
       await expect(removeMail).toBeVisible();
       await removeMail
@@ -704,7 +704,7 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       await page.getByRole("button", { name: "Delete database" }).click();
       const deleteDatabase = page.getByRole("dialog", {
-        name: "Delete disposable-db",
+        name: "Delete database",
       });
       await expect(deleteDatabase).toContainText("SQLite database file");
       await deleteDatabase
@@ -1320,7 +1320,7 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await disposable.getByRole("button", { name: "Delete" }).click();
       const deleteDialog = page.getByRole("dialog", {
-        name: /Delete disposable from/,
+        name: "Delete application",
       });
       await expect(deleteDialog).toContainText(
         "launcher-managed release packages",
@@ -1511,9 +1511,9 @@ test("embedded console runs offline, protects setup and persists the environment
         page.locator(".rows").getByText("success", { exact: true }).first(),
       ).toBeVisible();
       const auditStatus = page
-        .locator("#main-content")
+        .locator("#main-content .panel")
         .locator(
-          '[role="status"][aria-live="polite"][aria-atomic="true"].sr-only',
+          'div[role="status"][aria-live="polite"][aria-atomic="true"].sr-only',
         );
       await expect(auditStatus).toHaveCount(1);
       await page.getByLabel("Search activity").fill("user created");
@@ -1774,7 +1774,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await targetVersion.selectOption("1.2.3");
       await reviewBatch.click();
       const batchDialog = page.getByRole("dialog", {
-        name: "Apply launcher 1.2.3",
+        name: "Bulk launcher update",
       });
       await expect(batchDialog).toContainText(buildHash);
       const batchDigest = batchDialog.locator("code", { hasText: buildHash });
@@ -1912,7 +1912,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Environments" }).click();
       await page.getByRole("button", { name: "Delete environment" }).click();
       const remoteDeleteEnv = page.getByRole("dialog", {
-        name: /^Delete /,
+        name: "Delete environment",
       });
       await expect(remoteDeleteEnv).toContainText("Target: Remote lab");
       await remoteDeleteEnv.getByRole("button", { name: "Close" }).click();
@@ -1965,7 +1965,7 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBeVisible();
       await page.getByRole("button", { name: "Remove" }).click();
       const removeSpoke = page.getByRole("dialog", {
-        name: "Remove Remote lab",
+        name: "Remove linked launcher",
       });
       await expect(removeSpoke).toBeVisible();
       await removeSpoke
@@ -2087,7 +2087,7 @@ test("embedded console runs offline, protects setup and persists the environment
       });
       await review.click();
       const confirmUpdate = page.getByRole("dialog", {
-        name: /^Apply /,
+        name: "Apply launcher update",
       });
       await confirmUpdate.getByRole("checkbox").check();
       digest = "b".repeat(64);
@@ -2467,7 +2467,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Delete environment" })
         .click();
       const deleteEnvironment = page.getByRole("dialog", {
-        name: "Delete Imported",
+        name: "Delete environment",
       });
       await expect(deleteEnvironment).toContainText(
         "Operator-owned site directories",

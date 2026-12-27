@@ -336,7 +336,7 @@ test("ModalDialog enforces ARIA bindings, keyboard Escape/Tab trapping, axe comp
   await expect(searchBtn).toBeFocused();
 
   // 2. Applications -> Stop application (destructive: trigger replaced by Start)
-  const stopBtn = page.getByRole("button", { name: "Stop", exact: true });
+  const stopBtn = page.getByRole("button", { name: /^Stop for / });
   await stopBtn.click();
 
   const stopDialog = page.getByRole("dialog", {
@@ -373,9 +373,7 @@ test("ModalDialog enforces ARIA bindings, keyboard Escape/Tab trapping, axe comp
   await stopBtn.click();
   await stopDialog.getByRole("button", { name: "Stop application" }).click();
   await expect(stopDialog).toBeHidden();
-  await expect(
-    page.getByRole("button", { name: "Start", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Start for / })).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(() => ({

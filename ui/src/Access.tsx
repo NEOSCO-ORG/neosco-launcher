@@ -12,9 +12,6 @@ import {
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
-  StatusRegion,
-  TargetNodeBadge,
-} from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
   disabled: boolean;

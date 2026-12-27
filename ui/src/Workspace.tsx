@@ -156,29 +156,38 @@ function NewEnvironment({
   });
   return (
     <>
-      <button
-        className={env ? "" : "primary"}
-        onClick={() => {
-          create.reset();
-          setName(env?.name ?? "");
-          setGroup(env?.group ?? "");
-          restrict(env?.stableOnly ?? false);
-          setCustom(undefined);
-          dialog.current?.showModal();
-        }}
-      >
-        {env ? (
-          <>
-            <Pencil size={15} />
-            {global ? "Settings" : "Rename"}
-          </>
-        ) : (
-          <>
-            <Plus size={17} />
-            {first ? "Create your first environment" : "New environment"}
-          </>
-        )}
-      </RowActionButton>
+      {env ? (
+        <RowActionButton
+          context={env.name}
+          onClick={() => {
+            create.reset();
+            setName(env.name);
+            setGroup(env.group ?? "");
+            restrict(env.stableOnly ?? false);
+            setCustom(undefined);
+            dialog.current?.showModal();
+          }}
+        >
+          <Pencil size={15} />
+          {global ? "Settings" : "Rename"}
+        </RowActionButton>
+      ) : (
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            create.reset();
+            setName("");
+            setGroup("");
+            restrict(false);
+            setCustom(undefined);
+            dialog.current?.showModal();
+          }}
+        >
+          <Plus size={17} />
+          {first ? "Create your first environment" : "New environment"}
+        </button>
+      )}
       <ModalDialog dialogRef={dialog} preventCancel={create.isPending}>
         {({ titleId }) => (
           <form
@@ -199,7 +208,7 @@ function NewEnvironment({
                   onClick={() => dialog.current?.close()}
                 >
                   <X size={18} />
-                </RowActionButton>
+                </button>
               </div>
               <TargetNodeBadge />
             </div>
@@ -310,6 +319,18 @@ function DeleteEnvironment({
         onClose={() => setOpen(false)}
         onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
       >
+        <p>
+          This stops running processes and removes this environment's
+          applications, database profiles, stored credentials, routes,
+          schedules, backups, launcher-managed release packages, database files,
+          logs, shared-secret delegations and scoped roles.
+        </p>
+        <p className="hint">
+          Operator-owned site directories, executables, working and data
+          directories, external database data, global shared secrets and audit
+          records are retained. The port block and public aliases are released.
+          This action cannot be undone.
+        </p>
         <label className="toggle">
           <input type="checkbox" name="confirm" required />I understand the
           environment and its launcher-managed records will be removed
@@ -1324,10 +1345,10 @@ export function Workspace({ session }: { session: Session }) {
                                   ))}
                                 </div>
                               </div>
-                              ))
-                            )}
-                          </>
-                        )}
+                            ))
+                          )}
+                        </>
+                      )}
                       <RouteCommitSentinel
                         routeKey={routeKey}
                         onCommit={handleRouteCommit}

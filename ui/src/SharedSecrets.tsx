@@ -57,17 +57,32 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={item ? "" : "primary"}
-        onClick={() => {
-          remove(false);
-          save.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {item ? "Manage" : "New shared secret"}
-      </RowActionButton>
+      {item ? (
+        <RowActionButton
+          context={item.name}
+          onClick={() => {
+            remove(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Manage
+        </RowActionButton>
+      ) : (
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            remove(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          New shared secret
+        </button>
+      )}
       <ModalDialog
         dialogRef={dialog}
         preventCancel={save.isPending}
@@ -165,7 +180,10 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
               </>
             )}
             <Feedback error={save.error} />
-            <button className={clear ? "danger-action" : "primary"} disabled={save.isPending}>
+            <button
+              className={clear ? "danger-action" : "primary"}
+              disabled={save.isPending}
+            >
               {clear ? "Confirm deletion" : "Save shared secret"}
             </button>
           </form>

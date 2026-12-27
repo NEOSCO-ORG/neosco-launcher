@@ -167,7 +167,7 @@ export function ConfirmDialog({
       open={open}
       described
       preventCancel
-      ariaLabel={useCustomLabel ? ariaLabel : undefined}
+      labelledBy={useCustomLabel ? labelId : undefined}
       fallbackFocusRef={fallbackFocusRef}
       onCancel={(e) => {
         e.preventDefault();

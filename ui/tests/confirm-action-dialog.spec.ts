@@ -1140,7 +1140,7 @@ test("SharedSecrets deletion switches submit button class from primary to danger
   await page.goto(`${baseOrigin}/neosco-launcher/shared-secrets`);
 
   await page.getByRole("button", { name: "Manage" }).click();
-  const dialog = page.getByRole("dialog", { name: "Shared secret" });
+  const dialog = page.getByRole("dialog", { name: "GLOBAL_TOKEN" });
   await expect(dialog).toBeVisible();
 
   const saveBtn = dialog.getByRole("button", { name: "Save shared secret" });
@@ -1314,10 +1314,7 @@ test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA 
 
   // 4. Fleet local-hub mutations show Target: Local hub (scope="local")
   await page.getByRole("button", { name: "Fleet", exact: true }).click();
-  const removeSpokeTrigger = page.getByRole("button", {
-    name: "Remove",
-    exact: true,
-  });
+  const removeSpokeTrigger = page.getByRole("button", { name: "Remove" });
   await removeSpokeTrigger.click();
   const removeSpokeDialog = page.getByRole("dialog", {
     name: "Remove linked launcher",
@@ -1332,10 +1329,7 @@ test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA 
   await expect(removeSpokeDialog).toBeHidden();
   await expect(removeSpokeTrigger).toBeFocused();
 
-  const rotateTrigger = page.getByRole("button", {
-    name: "Rotate",
-    exact: true,
-  });
+  const rotateTrigger = page.getByRole("button", { name: "Rotate" });
   await rotateTrigger.click();
   const rotateDialog = page.getByRole("dialog", {
     name: "Rotate link credential",
@@ -1350,10 +1344,7 @@ test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA 
   await expect(rotateDialog).toBeHidden();
   await expect(rotateTrigger).toBeFocused();
 
-  const revokeTrigger = page.getByRole("button", {
-    name: "Revoke",
-    exact: true,
-  });
+  const revokeTrigger = page.getByRole("button", { name: "Revoke" });
   await revokeTrigger.click();
   const revokeDialog = page.getByRole("dialog", {
     name: "Revoke link credential",

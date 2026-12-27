@@ -225,7 +225,7 @@ test("workspace route transitions manage focus on #main-content and announce des
 
     await page
       .locator(".environment-row")
-      .getByRole("button", { name: "Applications", exact: true })
+      .getByRole("button", { name: "Applications" })
       .click();
     await expect(
       page.getByRole("button", { name: "All environments" }),
@@ -259,7 +259,7 @@ test("workspace route transitions manage focus on #main-content and announce des
     // 2. Unmounting Applications button in Workspace.tsx moves focus to #main-content and next Tab hits Back button.
     const appsButton = page
       .locator(".environment-row")
-      .getByRole("button", { name: "Applications", exact: true });
+      .getByRole("button", { name: "Applications" });
     await appsButton.focus();
     await page.keyboard.press("Enter");
     await expect(

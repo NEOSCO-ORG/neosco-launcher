@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { Feedback, RowActionButton, TargetNodeBadge } from "./shared";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ModalDialog } from "./ModalDialog";
 export type WindowEntry = {
   id: string;
   app: string;
@@ -317,7 +318,7 @@ export function Maintenance({
           if (reviewed) submit.mutate({ action: "override", id: reviewed.id });
         }}
       >
-        {({ titleId, descriptionId }) => (
+        {reviewed && (
           <>
             <p>
               {new Date(reviewed.starts * 1000).toLocaleString()} –{" "}

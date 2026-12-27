@@ -176,39 +176,41 @@ export function RuntimeEditor({
         preventCancel={save.isPending}
         onClose={() => setOpen(false)}
       >
-        {({ titleId, descriptionId }) => open && (
-          <form
-            key={path}
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate(new FormData(e.currentTarget));
-            }}
-          >
-            <div className="dialog-header">
-              <div className="titlebar">
-                <h2 id={titleId}>Runtime for {app}</h2>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  disabled={save.isPending}
-                  onClick={() => ref.current?.close()}
-                >
-                  <X size={16} />
-                </button>
+        {({ titleId, descriptionId }) =>
+          open && (
+            <form
+              key={path}
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(new FormData(e.currentTarget));
+              }}
+            >
+              <div className="dialog-header">
+                <div className="titlebar">
+                  <h2 id={titleId}>Runtime for {app}</h2>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    disabled={save.isPending}
+                    onClick={() => ref.current?.close()}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <TargetNodeBadge />
               </div>
-              <TargetNodeBadge />
-            </div>
-            <Executable path={path} />
-            <p id={descriptionId}>
-              This executable will be used on the next approved deployment. The
-              running process keeps its current runtime.
-            </p>
-            <Feedback error={save.error} />
-            <button className="primary" disabled={save.isPending}>
-              Save runtime
-            </button>
-          </form>
-        )}
+              <Executable path={path} />
+              <p id={descriptionId}>
+                This executable will be used on the next approved deployment.
+                The running process keeps its current runtime.
+              </p>
+              <Feedback error={save.error} />
+              <button className="primary" disabled={save.isPending}>
+                Save runtime
+              </button>
+            </form>
+          )
+        }
       </ModalDialog>
     </>
   );

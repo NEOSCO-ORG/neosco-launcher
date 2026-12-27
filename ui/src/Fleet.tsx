@@ -600,6 +600,7 @@ function BulkUpdates({
             open={reviewOpen}
             ariaLabel="Bulk launcher update"
             title={`Apply launcher ${version}`}
+            message={`Apply launcher version ${version} to ${selected.length} linked launcher${selected.length === 1 ? "" : "s"} one at a time. Each target downloads, verifies and self-checks independently, then restarts through its own host service if configured. Remaining targets pause after a failure.`}
             isPending={apply.isPending}
             error={apply.error}
             confirmLabel="Confirm bulk update"

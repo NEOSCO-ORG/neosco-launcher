@@ -292,10 +292,8 @@ test("closed application-card dialogs mount zero forms and send zero GET /api/v1
 
     // Open Runtime dialog on the first card -> triggers one GET /api/v1/runtimes.
     const firstCard = page.locator("article.site").first();
-    await firstCard
-      .getByRole("button", { name: "Runtime", exact: true })
-      .click();
-    const runtimeDialog = page.getByRole("dialog", { name: "Choose runtime" });
+    await firstCard.getByRole("button", { name: "Runtime" }).click();
+    const runtimeDialog = page.getByRole("dialog", { name: /^Runtime for / });
     await expect(runtimeDialog).toBeVisible();
     await expect.poll(() => fixture.getRuntimesRequests()).toBe(1);
     await expect(runtimeDialog.getByLabel("Installed runtime")).toBeVisible();
@@ -334,11 +332,9 @@ test("opening Settings on a fresh environment load triggers one GET /api/v1/runt
     expect(fixture.getRuntimesRequests()).toBe(0);
 
     const firstCard = page.locator("article.site").first();
-    await firstCard
-      .getByRole("button", { name: "Settings", exact: true })
-      .click();
+    await firstCard.getByRole("button", { name: /^Settings for / }).click();
     const settingsDialog = page.getByRole("dialog", {
-      name: "Application settings",
+      name: "svc-1",
     });
     await expect(settingsDialog).toBeVisible();
     await expect.poll(() => fixture.getRuntimesRequests()).toBe(1);
@@ -366,9 +362,7 @@ test("opening Settings on a fresh environment load triggers one GET /api/v1/runt
       .toBeGreaterThan(appsBeforeSse);
     expect(fixture.getRuntimesRequests()).toBe(1);
 
-    await firstCard
-      .getByRole("button", { name: "Settings", exact: true })
-      .click();
+    await firstCard.getByRole("button", { name: /^Settings for / }).click();
     await expect(settingsDialog).toBeVisible();
     await expect(
       settingsDialog.getByLabel("Executable", { exact: true }),
@@ -391,14 +385,14 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     await expect(card).toBeVisible();
 
     // 1. RouteEditor
-    await card.getByRole("button", { name: "Route", exact: true }).click();
+    await card.getByRole("button", { name: "Route" }).click();
     const routeDialog = page.getByRole("dialog", { name: "Public route" });
     await expect(routeDialog).toBeVisible();
     await routeDialog.getByLabel("Public alias").fill("stale-alias");
     await page.keyboard.press("Escape");
     await expect(routeDialog).toBeHidden();
 
-    await card.getByRole("button", { name: "Route", exact: true }).click();
+    await card.getByRole("button", { name: "Route" }).click();
     await expect(routeDialog.getByLabel("Public alias")).toHaveValue("svc-1");
     await routeDialog.getByRole("button", { name: "Save route" }).click();
     await expect(routeDialog).toBeHidden();
@@ -425,7 +419,7 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     // 3. Supervision
     await card.getByRole("button", { name: "Recovery settings" }).click();
     const supervisionDialog = page.getByRole("dialog", {
-      name: "Process recovery",
+      name: /^Recovery for /,
     });
     await expect(supervisionDialog).toBeVisible();
     await supervisionDialog.getByLabel("Maximum attempts").fill("9");
@@ -445,8 +439,8 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     );
 
     // 4. RuntimeEditor
-    await card.getByRole("button", { name: "Runtime", exact: true }).click();
-    const runtimeDialog = page.getByRole("dialog", { name: "Choose runtime" });
+    await card.getByRole("button", { name: "Runtime" }).click();
+    const runtimeDialog = page.getByRole("dialog", { name: /^Runtime for / });
     await expect(runtimeDialog).toBeVisible();
     await runtimeDialog
       .getByLabel("Executable", { exact: true })
@@ -454,7 +448,7 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     await page.keyboard.press("Escape");
     await expect(runtimeDialog).toBeHidden();
 
-    await card.getByRole("button", { name: "Runtime", exact: true }).click();
+    await card.getByRole("button", { name: "Runtime" }).click();
     await expect(
       runtimeDialog.getByLabel("Executable", { exact: true }),
     ).toHaveValue("/usr/bin/node");
@@ -465,14 +459,14 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     );
 
     // 5. RestartProcess
-    await card.getByRole("button", { name: "Restart", exact: true }).click();
-    const restartDialog = page.getByRole("dialog", { name: "Restart process" });
+    await card.getByRole("button", { name: "Restart" }).click();
+    const restartDialog = page.getByRole("dialog", { name: /^Restart / });
     await expect(restartDialog).toBeVisible();
     await restartDialog.getByLabel("I accept the service interruption").check();
     await page.keyboard.press("Escape");
     await expect(restartDialog).toBeHidden();
 
-    await card.getByRole("button", { name: "Restart", exact: true }).click();
+    await card.getByRole("button", { name: "Restart" }).click();
     await expect(
       restartDialog.getByLabel("I accept the service interruption"),
     ).not.toBeChecked();
@@ -507,7 +501,7 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     );
 
     // 7. DeleteApplication
-    await card.getByRole("button", { name: "Delete", exact: true }).click();
+    await card.getByRole("button", { name: "Delete" }).click();
     const deleteDialog = page.getByRole("dialog", {
       name: "Delete application",
     });
@@ -518,7 +512,7 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     await page.keyboard.press("Escape");
     await expect(deleteDialog).toBeHidden();
 
-    await card.getByRole("button", { name: "Delete", exact: true }).click();
+    await card.getByRole("button", { name: "Delete" }).click();
     await expect(
       deleteDialog.getByLabel(
         "I understand these launcher-managed records will be removed",

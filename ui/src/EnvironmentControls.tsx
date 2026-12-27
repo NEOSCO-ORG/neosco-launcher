@@ -95,11 +95,11 @@ export function EnvironmentControls({
         title={actionTitle(activeAction, env.name)}
         targetContext={
           <p className="hint">
-              Environment: <strong>{env.name}</strong> ({env.key}) ·{" "}
-              {runningApps.length === 0
-                ? "No running applications"
-                : `${runningApps.length} running ${runningApps.length === 1 ? "application" : "applications"}: ${runningApps.join(", ")}`}
-        </p>
+            Environment: <strong>{env.name}</strong> ({env.key}) ·{" "}
+            {runningApps.length === 0
+              ? "No running applications"
+              : `${runningApps.length} running ${runningApps.length === 1 ? "application" : "applications"}: ${runningApps.join(", ")}`}
+          </p>
         }
         impact={
           <>

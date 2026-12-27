@@ -26,6 +26,8 @@ export type ModalDialogProps = {
    * (e.g. command palette). When omitted, aria-labelledby binds to titleId.
    */
   ariaLabel?: string;
+  /** Optional explicit element ID for aria-labelledby. */
+  labelledBy?: string;
   /**
    * Set to true when the dialog renders descriptive/warning text with
    * id={descriptionId} to bind aria-describedby.
@@ -167,6 +169,7 @@ export function ModalDialog({
   dialogRef,
   className,
   ariaLabel,
+  labelledBy,
   described = false,
   preventCancel = false,
   onCancel,
@@ -264,8 +267,8 @@ export function ModalDialog({
     <dialog
       ref={internalRef}
       className={className}
-      aria-label={ariaLabel}
-      aria-labelledby={ariaLabel ? undefined : titleId}
+      aria-label={labelledBy ? undefined : ariaLabel}
+      aria-labelledby={labelledBy ?? (ariaLabel ? undefined : titleId)}
       aria-describedby={described ? descriptionId : undefined}
       onCancel={(event) => {
         if (preventCancel) {

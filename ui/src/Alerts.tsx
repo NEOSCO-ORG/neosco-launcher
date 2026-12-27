@@ -13,8 +13,6 @@ import {
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
-  TargetNodeBadge,
-} from "./shared";
 
 type Destination = {
   name: string;

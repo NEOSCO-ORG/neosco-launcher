@@ -386,7 +386,6 @@ export function WorkspaceTools({
         <StatusRegion as="p">
           {!choices.length ? "No matching destinations" : null}
         </StatusRegion>
-      </dialog>
       </ModalDialog>
     </>
   );
