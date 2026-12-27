@@ -1,8 +1,10 @@
 package admin
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -14,53 +16,106 @@ const (
 )
 
 type launcherEvent struct {
-	ID uint64
+	ID     uint64
+	Scopes []string
+	Env    string
+	Reset  bool
+}
+
+type sseChangePayload struct {
+	Type   string   `json:"type"`
+	Scopes []string `json:"scopes,omitempty"`
+	Env    string   `json:"env,omitempty"`
+	Reset  bool     `json:"reset,omitempty"`
+}
+
+type eventSubscriber struct {
+	ch         chan launcherEvent
+	needsReset bool
+	resetID    uint64
 }
 
 type eventHub struct {
 	mu          sync.Mutex
 	next        uint64
 	history     []launcherEvent
-	subscribers map[chan launcherEvent]struct{}
+	subscribers map[*eventSubscriber]struct{}
 }
 
-func (h *eventHub) publish() launcherEvent {
+func (h *eventHub) publish(scopes []string, env string) launcherEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.next++
-	event := launcherEvent{ID: h.next}
+	event := launcherEvent{
+		ID:     h.next,
+		Scopes: slices.Clone(scopes),
+		Env:    env,
+	}
 	h.history = append(h.history, event)
 	if len(h.history) > eventHistoryLimit {
 		h.history = append([]launcherEvent(nil), h.history[len(h.history)-eventHistoryLimit:]...)
 	}
-	for ch := range h.subscribers {
+	for sub := range h.subscribers {
+		if sub.needsReset {
+			sub.resetID = event.ID
+			select {
+			case sub.ch <- launcherEvent{ID: event.ID, Reset: true}:
+				sub.needsReset = false
+				sub.resetID = 0
+			default:
+			}
+			continue
+		}
 		select {
-		case ch <- event:
+		case sub.ch <- event:
 		default:
-			// A queued event is already enough to invalidate the refreshable
-			// queries; never block an HTTP mutation on a slow stream.
+			// Never block an HTTP mutation on a slow stream. Mark the
+			// subscriber so its next delivery forces a full refresh.
+			sub.needsReset = true
+			sub.resetID = event.ID
 		}
 	}
 	return event
 }
 
-func (h *eventHub) subscribe(lastID uint64, hasCursor bool) (chan launcherEvent, []launcherEvent, bool, uint64) {
+func (h *eventHub) resolve(sub *eventSubscriber, event launcherEvent) launcherEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !sub.needsReset {
+		return event
+	}
+	latestID := max(event.ID, sub.resetID)
+	for {
+		select {
+		case queued := <-sub.ch:
+			if queued.ID > latestID {
+				latestID = queued.ID
+			}
+		default:
+			sub.needsReset = false
+			sub.resetID = 0
+			return launcherEvent{ID: latestID, Reset: true}
+		}
+	}
+}
+
+func (h *eventHub) subscribe(lastID uint64, hasCursor bool) (*eventSubscriber, []launcherEvent, bool, uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.subscribers == nil {
-		h.subscribers = map[chan launcherEvent]struct{}{}
+		h.subscribers = map[*eventSubscriber]struct{}{}
 	}
-	ch := make(chan launcherEvent, 32)
-	h.subscribers[ch] = struct{}{}
+	sub := &eventSubscriber{ch: make(chan launcherEvent, 32)}
+	h.subscribers[sub] = struct{}{}
 	latest := h.next
 	if !hasCursor {
-		return ch, nil, false, latest
+		return sub, nil, false, latest
 	}
 	if lastID > latest {
-		return ch, nil, true, latest
+		return sub, nil, true, latest
 	}
 	if len(h.history) > 0 && lastID < h.history[0].ID-1 {
-		return ch, nil, true, latest
+		return sub, nil, true, latest
 	}
 	replay := make([]launcherEvent, 0, len(h.history))
 	for _, event := range h.history {
@@ -68,17 +123,17 @@ func (h *eventHub) subscribe(lastID uint64, hasCursor bool) (chan launcherEvent,
 			replay = append(replay, event)
 		}
 	}
-	return ch, replay, false, latest
+	return sub, replay, false, latest
 }
 
-func (h *eventHub) unsubscribe(ch chan launcherEvent) {
+func (h *eventHub) unsubscribe(sub *eventSubscriber) {
 	h.mu.Lock()
-	delete(h.subscribers, ch)
+	delete(h.subscribers, sub)
 	h.mu.Unlock()
 }
 
-func (s *Server) publishChange() {
-	s.events.publish()
+func (s *Server) publishChange(scopes []string, env string) {
+	s.events.publish(scopes, env)
 }
 
 func (s *Server) streamWindow() time.Duration {
@@ -99,22 +154,34 @@ func (s *Server) launcherEvents(w http.ResponseWriter, r *http.Request, v sessio
 			hasCursor = true
 		}
 	}
-	ch, replay, reset, latest := s.events.subscribe(lastID, hasCursor)
-	defer s.events.unsubscribe(ch)
+	sub, replay, reset, latest := s.events.subscribe(lastID, hasCursor)
+	defer s.events.unsubscribe(sub)
 	controller := http.NewResponseController(w)
-	writeEvent := func(id uint64) error {
-		if _, err := fmt.Fprintf(w, "id: %d\ndata: {\"type\":\"change\"}\n\n", id); err != nil {
+	writeEvent := func(event launcherEvent) error {
+		payload := sseChangePayload{
+			Type:  "change",
+			Reset: event.Reset,
+		}
+		if !event.Reset {
+			payload.Scopes = event.Scopes
+			payload.Env = event.Env
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", event.ID, data); err != nil {
 			return err
 		}
 		return controller.Flush()
 	}
 	if reset {
-		if err := writeEvent(latest); err != nil {
+		if err := writeEvent(launcherEvent{ID: latest, Reset: true}); err != nil {
 			return
 		}
 	} else if len(replay) > 0 {
 		for _, event := range replay {
-			if err := writeEvent(event.ID); err != nil {
+			if err := writeEvent(event); err != nil {
 				return
 			}
 		}
@@ -147,8 +214,9 @@ func (s *Server) launcherEvents(w http.ResponseWriter, r *http.Request, v sessio
 				_ = controller.Flush()
 			}
 			return
-		case event := <-ch:
-			if err := writeEvent(event.ID); err != nil {
+		case event := <-sub.ch:
+			event = s.events.resolve(sub, event)
+			if err := writeEvent(event); err != nil {
 				return
 			}
 		case <-tick.C:
@@ -193,7 +261,7 @@ func (w *successRecorder) Flush() {
 	}
 }
 
-func (s *Server) publishOnSuccess(handler http.HandlerFunc) http.HandlerFunc {
+func (s *Server) publishOnSuccess(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		recorder := &successRecorder{ResponseWriter: w}
 		handler(recorder, r)
@@ -202,7 +270,7 @@ func (s *Server) publishOnSuccess(handler http.HandlerFunc) http.HandlerFunc {
 			status = http.StatusOK
 		}
 		if status >= 200 && status < 300 {
-			s.publishChange()
+			s.publishChange(scopes, r.PathValue("key"))
 		}
 	}
 }

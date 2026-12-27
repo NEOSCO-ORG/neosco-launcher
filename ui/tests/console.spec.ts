@@ -2949,3 +2949,127 @@ test("defers workspace and section chunks until needed and recovers from stale c
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("scoped SSE change events avoid unrelated refetches while syncing open tabs", async ({
+  browser,
+}) => {
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-scoped-sse-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
+    NEOSCO_ADMIN_PORT: "20007",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
+  };
+  const engine = spawn(binary, ["serve"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(engine, "close");
+  const context = await browser.newContext();
+  try {
+    const url = await Promise.race([
+      once(engine.stdout, "data").then(([data]) =>
+        String(data).trim().split(" ").at(-1)!,
+      ),
+      closed.then(() => {
+        throw Error("Temporary launcher stopped");
+      }),
+    ]);
+    const origin = new URL(url).origin;
+    const installTab = await context.newPage();
+    await installTab.goto(url);
+    await installTab
+      .getByLabel("Setup code")
+      .fill(
+        execFileSync(binary, ["setup-code"], { env, encoding: "utf8" }).trim(),
+      );
+    await installTab.getByLabel("Username").fill("operator");
+    await installTab.getByLabel("Password", { exact: true }).fill(randomUUID());
+    await installTab
+      .getByRole("button", { name: "Create administrator" })
+      .click();
+    await expect(installTab.getByText("No environments yet")).toBeVisible();
+    await installTab
+      .getByRole("button", { name: "Installation", exact: true })
+      .click();
+    await expect(
+      installTab.getByRole("heading", { name: "Installed runtimes" }),
+    ).toBeVisible();
+
+    // Open a second tab viewing Environments to verify live cross-tab sync.
+    const envTab = await context.newPage();
+    await envTab.goto(url);
+    await expect(envTab.getByText("No environments yet")).toBeVisible();
+
+    // Let initial queries settle before recording per-mutation GETs.
+    await installTab.waitForTimeout(500);
+
+    const counts: Record<string, number> = {
+      session: 0,
+      rum: 0,
+      "fleet/spokes": 0,
+      runtimes: 0,
+      logging: 0,
+      service: 0,
+      updates: 0,
+      overview: 0,
+    };
+    const onRequest = (req: import("@playwright/test").Request) => {
+      if (req.method() !== "GET") return;
+      const pathname = new URL(req.url()).pathname;
+      if (!pathname.startsWith("/neosco-launcher/api/v1/")) return;
+      const endpoint = pathname.slice("/neosco-launcher/api/v1/".length);
+      if (endpoint in counts) counts[endpoint]++;
+    };
+    installTab.on("request", onRequest);
+
+    const session = await (
+      await installTab.request.get(origin + "/neosco-launcher/api/v1/session")
+    ).json();
+    const created = await installTab.request.post(
+      origin + "/neosco-launcher/api/v1/environments",
+      {
+        headers: {
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": session.csrf,
+        },
+        data: { name: "Scoped Sync", key: "scoped-sync" },
+      },
+    );
+    expect(created.status()).toBe(201);
+
+    // Second tab updates live via scoped SSE event.
+    await expect(
+      envTab.getByRole("heading", { name: "Scoped Sync" }),
+    ).toBeVisible();
+
+    // Give the Installation tab time for any debounced refetches to fire.
+    await installTab.waitForTimeout(300);
+    installTab.off("request", onRequest);
+
+    expect(counts).toEqual({
+      session: 0,
+      rum: 0,
+      "fleet/spokes": 0,
+      runtimes: 0,
+      logging: 0,
+      service: 0,
+      updates: 0,
+      overview: 1,
+    });
+
+    await installTab.goto("about:blank");
+    await envTab.goto("about:blank");
+  } finally {
+    await context.close();
+    if (!engine.killed) engine.kill("SIGTERM");
+    await closed;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
