@@ -61,9 +61,11 @@ h2 {
   font-size: 17px;
   letter-spacing: -0.02em;
 }
-h3 {
+h3,
+.logs-heading {
   margin: 12px 0 5px;
   font-size: 14px;
+  letter-spacing: normal;
 }
 p {
   margin: 5px 0;

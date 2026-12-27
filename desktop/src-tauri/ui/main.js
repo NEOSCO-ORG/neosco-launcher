@@ -42,7 +42,7 @@ const escapeHtml = (value) =>
     "'": "&#39;",
   })[character]);
 const brandLogo = (size = 28) =>
-  `<img class="brand-logo" src="logo.png" alt="Neosco Launcher logo" width="${size}" height="${size}">`;
+  `<img class="brand-logo" src="logo.png" alt="" width="${size}" height="${size}">`;
 
 const phaseLabels = {
   ready: ["Ready", "ok"],
@@ -161,8 +161,13 @@ function actionErrorPanel(message) {
     : "";
 }
 
-function logsBlock(state) {
-  return `<h3>Engine logs</h3>
+function logsBlock(state, headingLevel = 2) {
+  const level =
+    Number.isInteger(headingLevel) && headingLevel >= 1 && headingLevel <= 6
+      ? headingLevel
+      : 2;
+  const headingTag = `h${level}`;
+  return `<${headingTag} class="logs-heading">Engine logs</${headingTag}>
     <div class="grid">
       <div class="stat"><strong>Engine output log</strong><span><code>${escapeHtml(state.engineLog)}</code></span></div>
       <div class="stat"><strong>Launcher log</strong><span><code>${escapeHtml(state.launcherLog)}</code></span></div>
@@ -541,7 +546,7 @@ function renderMainNotice(state) {
   setDesktopTitle(title);
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.adminAccessBlocked ? "blocked" : state.phase)}</div>
-    <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
+    <div class="banner ${failed ? "error" : "warn"}" role="${failed ? "alert" : "status"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
     ${actionErrorPanel(state.actionError)}
     <div class="grid">
       <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(state.expectedVersion)}</span></div>
@@ -595,7 +600,7 @@ function renderMainNotice(state) {
 
 async function prepareMain() {
   clearStatusView();
-  app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
+  app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
     const state = await invoke("desktop_prepare");
     syncThemeFromState(state);
