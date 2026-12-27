@@ -539,6 +539,7 @@ func TestStaticCacheLifecycleInvalidationAndConcurrency(t *testing.T) {
 	// Concurrent traffic while deploying v3, v4, v5 and reducing retention.
 	stopReaders := make(chan struct{})
 	var badStatus atomic.Int64
+	var firstBad atomic.Value
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
@@ -551,9 +552,12 @@ func TestStaticCacheLifecycleInvalidationAndConcurrency(t *testing.T) {
 					return
 				default:
 				}
-				code, _ := get(paths[i%len(paths)])
+				p := paths[i%len(paths)]
+				code, _ := get(p)
 				if code != http.StatusOK && code != http.StatusNotFound {
-					badStatus.Add(1)
+					if badStatus.Add(1) == 1 {
+						firstBad.Store(fmt.Sprintf("path=%q code=%d", p, code))
+					}
 				}
 			}
 		}()
@@ -573,7 +577,7 @@ func TestStaticCacheLifecycleInvalidationAndConcurrency(t *testing.T) {
 	close(stopReaders)
 	wg.Wait()
 	if bad := badStatus.Load(); bad != 0 {
-		t.Fatalf("unexpected HTTP status during concurrent deploy/retention: %d", bad)
+		t.Fatalf("unexpected HTTP status during concurrent deploy/retention: %d (first: %v)", bad, firstBad.Load())
 	}
 
 	// After SetRetention(1), only v5 remains; v4's asset must 404.
@@ -800,4 +804,58 @@ func TestRemoveArtifactBlocksConcurrentAcquireAndScan(t *testing.T) {
 		t.Fatalf("expected ErrNotExist while removal active, got %v", err)
 	}
 	endRemove()
+}
+
+func TestStaticRetriesOnSupersededPrunedRelease(t *testing.T) {
+	host, db, _, relNames := setupReleaseFixture(t, []map[string]string{
+		{"index.html": "release 1"},
+		{"index.html": "release 2"},
+	})
+	staleCfg := state.Config{
+		Kind:    "static",
+		Path:    relNames[0],
+		Release: &state.Release{Version: "1.0.1"},
+	}
+	activeCfg := state.Config{
+		Kind:    "static",
+		Path:    relNames[1],
+		Release: &state.Release{Version: "1.0.2"},
+	}
+	staleApp := state.Application{
+		Environment: "lab",
+		Key:         "site",
+		Active:      &staleCfg,
+	}
+	activeApp := state.Application{
+		Environment: "lab",
+		Key:         "site",
+		Active:      &activeCfg,
+	}
+
+	// Simulate deploy switching routes to release 2 and retention pruning release 1.
+	host.routesMu.Lock()
+	host.routes[activeApp.Prefix()] = activeApp
+	host.routesMu.Unlock()
+	if err := os.RemoveAll(filepath.Join(db.DataDir(), "packages", relNames[0])); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "http://example.test/lab/site/", nil)
+	host.static(w, r, staleApp, "", "/lab/site/", "")
+	if w.Code != http.StatusOK || w.Body.String() != "release 2" {
+		t.Fatalf("expected retry to serve release 2 (200), got %d %q", w.Code, w.Body.String())
+	}
+
+	// If the current active release directory is genuinely missing, still return 503.
+	host.rootCache.evict(rootKey(activeCfg), true)
+	if err := os.RemoveAll(filepath.Join(db.DataDir(), "packages", relNames[1])); err != nil {
+		t.Fatal(err)
+	}
+	w2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest(http.MethodGet, "http://example.test/lab/site/", nil)
+	host.static(w2, r2, activeApp, "", "/lab/site/", "")
+	if w2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for missing active release, got %d %q", w2.Code, w2.Body.String())
+	}
 }
