@@ -1483,9 +1483,11 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.locator(".rows").getByText("success", { exact: true }).first(),
       ).toBeVisible();
-      const auditStatus = page.locator(
-        '[role="status"][aria-live="polite"][aria-atomic="true"].sr-only',
-      );
+      const auditStatus = page
+        .locator("#main-content")
+        .locator(
+          '[role="status"][aria-live="polite"][aria-atomic="true"].sr-only',
+        );
       await expect(auditStatus).toHaveCount(1);
       await page.getByLabel("Search activity").fill("user created");
       await expect(
@@ -1550,9 +1552,9 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await page.getByLabel("Enable public status page").check();
       await page.getByRole("button", { name: "Save public status" }).click();
-      await expect(page.getByRole("status")).toContainText(
-        "Public status saved",
-      );
+      await expect(
+        page.locator("#main-content").getByRole("status"),
+      ).toContainText("Public status saved");
       await expect(
         page.getByText("Published · 1 visible application"),
       ).toBeVisible();

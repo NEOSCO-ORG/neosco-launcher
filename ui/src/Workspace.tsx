@@ -4,6 +4,7 @@ import { WorkspaceTools } from "./WorkspaceTools";
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -49,11 +50,13 @@ import {
   Local,
   SkipLink,
   StateView,
+  StatusRegion,
   TargetNodeBadge,
   useDocumentTitle,
   type BreadcrumbItem,
 } from "./shared";
 import {
+  formatRouteAnnouncement,
   navigateRoute,
   resolveRouteTitle,
   useLauncherRoute,
@@ -415,6 +418,19 @@ function MoveBlock({
     </>
   );
 }
+function RouteCommitSentinel({
+  routeKey,
+  onCommit,
+}: {
+  routeKey: string;
+  onCommit: (routeKey: string) => void;
+}) {
+  useEffect(() => {
+    onCommit(routeKey);
+  }, [routeKey, onCommit]);
+  return null;
+}
+
 export function Workspace({ session }: { session: Session }) {
   const route = useLauncherRoute();
   const launcherKey = route.launcher;
@@ -594,18 +610,91 @@ export function Workspace({ session }: { session: Session }) {
       !(route.scopeEnv
         ? session.roles[route.scopeEnv] === "admin"
         : Object.values(session.roles).includes("admin")));
-  useDocumentTitle(
-    resolveRouteTitle(route, {
-      environmentName: current?.name,
-      launcherName: linked?.name,
-      unavailable: Boolean(route.unavailable || (data && unavailable)),
-      switchingLauncher: !launcherReady,
-      connectionError: Boolean(launcherReady && error && !data),
-    }),
-  );
+  const isUnavailable = Boolean(route.unavailable || (data && unavailable));
+  const routeKey = [
+    syncedLauncher,
+    tab,
+    selected,
+    route.application,
+    route.view,
+    route.sub,
+    isUnavailable ? "unavailable" : "",
+  ].join(":");
+  const routeTitle = resolveRouteTitle(route, {
+    environmentName: current?.name,
+    launcherName: linked?.name,
+    unavailable: isUnavailable,
+    switchingLauncher: !launcherReady,
+    connectionError: Boolean(launcherReady && error && !data),
+  });
+  useDocumentTitle(routeTitle);
+  const routeAnnouncementLabel = formatRouteAnnouncement(routeTitle);
+  const mainContentRef = useRef<HTMLElement>(null);
+  const committedRouteKeyRef = useRef<string | null>(null);
+  const pendingTransitionRef = useRef(false);
+  const activeRouteKeyRef = useRef(routeKey);
+  const routeAnnouncementLabelRef = useRef(routeAnnouncementLabel);
+  const announceTimerRef = useRef<number | null>(null);
+  const [routeAnnouncement, setRouteAnnouncement] = useState("");
+  useLayoutEffect(() => {
+    activeRouteKeyRef.current = routeKey;
+    routeAnnouncementLabelRef.current = routeAnnouncementLabel;
+  });
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
-  }, [tab, selected, route.view, route.application, launcherKey]);
+    if (announceTimerRef.current !== null) {
+      window.clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    if (
+      committedRouteKeyRef.current !== null &&
+      committedRouteKeyRef.current !== routeKey
+    ) {
+      pendingTransitionRef.current = true;
+      setRouteAnnouncement("");
+    }
+  }, [routeKey]);
+  useEffect(() => {
+    return () => {
+      if (announceTimerRef.current !== null) {
+        window.clearTimeout(announceTimerRef.current);
+        announceTimerRef.current = null;
+      }
+    };
+  }, []);
+  const handleRouteCommit = useCallback((committedKey: string) => {
+    if (activeRouteKeyRef.current !== committedKey) return;
+    if (committedRouteKeyRef.current === null) {
+      committedRouteKeyRef.current = committedKey;
+      pendingTransitionRef.current = false;
+      return;
+    }
+    if (
+      !pendingTransitionRef.current &&
+      committedRouteKeyRef.current === committedKey
+    ) {
+      return;
+    }
+    committedRouteKeyRef.current = committedKey;
+    pendingTransitionRef.current = false;
+    mainContentRef.current?.focus({ preventScroll: true });
+    if (announceTimerRef.current !== null) {
+      window.clearTimeout(announceTimerRef.current);
+    }
+    const label = routeAnnouncementLabelRef.current;
+    announceTimerRef.current = window.setTimeout(() => {
+      announceTimerRef.current = null;
+      if (activeRouteKeyRef.current !== committedKey) return;
+      setRouteAnnouncement(label);
+    }, 30);
+  }, []);
+  const isNonSuspendingView =
+    launcherReady && (Boolean(error) || (Boolean(data) && unavailable));
+  useEffect(() => {
+    if (isNonSuspendingView) {
+      handleRouteCommit(routeKey);
+    }
+  }, [isNonSuspendingView, routeKey, handleRouteCommit]);
   const groups = data
     ? Array.from(
         data.environments.reduce((map, env) => {
@@ -779,7 +868,10 @@ export function Workspace({ session }: { session: Session }) {
               )}
             </div>
           </header>
-          <main id="main-content" tabIndex={-1}>
+          <StatusRegion visuallyHidden className="route-announcer">
+            {routeAnnouncement}
+          </StatusRegion>
+          <main id="main-content" tabIndex={-1} ref={mainContentRef}>
             {isRemote && (
               <div className="remote-banner" role="status">
                 <strong>
@@ -1235,10 +1327,14 @@ export function Workspace({ session }: { session: Session }) {
                                   ))}
                                 </div>
                               </div>
-                            ))
-                          )}
-                        </>
-                      )}
+                              ))
+                            )}
+                          </>
+                        )}
+                      <RouteCommitSentinel
+                        routeKey={routeKey}
+                        onCommit={handleRouteCommit}
+                      />
                     </Suspense>
                   ))}
               </ErrorBoundary>
