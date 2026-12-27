@@ -508,7 +508,7 @@ test("LiveTraffic retains rows across disconnects, handles rollover and 401, and
   try {
     await page.goto(fixture.url);
     await page.getByRole("button", { name: "SecOps" }).click();
-    await page.getByRole("button", { name: "Live traffic" }).click();
+    await page.getByRole("link", { name: "Live traffic" }).click();
 
     const section = page.locator("section.site");
     const banner = section.locator(".connection-banner");

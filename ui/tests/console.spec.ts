@@ -356,7 +356,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Refresh country data" }).click();
       await expect(page.getByText(/1 network loaded/)).toBeVisible();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
-      await page.getByRole("button", { name: "Error pages" }).click();
+      await page.getByRole("link", { name: "Error pages" }).click();
       await page.getByLabel("HTML template").fill("é".repeat(4097));
       await expect(
         page.getByRole("button", { name: "Save page" }),
@@ -391,8 +391,8 @@ test("embedded console runs offline, protects setup and persists the environment
         .toBe("/neosco-launcher/secops/pages?scope=integration-lab");
       await page.reload();
       await expect(
-        page.getByRole("button", { name: "Error pages" }),
-      ).toHaveAttribute("aria-pressed", "true");
+        page.getByRole("link", { name: "Error pages" }),
+      ).toHaveAttribute("aria-current", "page");
       await expect(page.getByLabel("Policy scope")).toHaveValue(
         "integration-lab",
       );
@@ -413,7 +413,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("HTML template")).toHaveValue("");
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await expect(page.getByLabel("HTML template")).toHaveValue("");
-      await page.getByRole("button", { name: "Security rules" }).click();
+      await page.getByRole("link", { name: "Security rules" }).click();
       await page.getByRole("checkbox", { name: "Evaluation order" }).check();
       await page.getByRole("button", { name: "Move method up" }).click();
       await expect(page.getByText("1. method", { exact: true })).toBeVisible();
@@ -479,8 +479,8 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(apply).toBeDisabled();
       await page.getByLabel(/every allowed country/).check();
       await expect(apply).toBeEnabled();
-      await page.getByRole("button", { name: "Error pages" }).click();
-      await page.getByRole("button", { name: "Security rules" }).click();
+      await page.getByRole("link", { name: "Error pages" }).click();
+      await page.getByRole("link", { name: "Security rules" }).click();
       await expect(page.getByText(/Unsaved rules/)).toBeVisible();
       await expect(
         page.getByRole("button", { name: /Remove Canada from/ }),
@@ -554,7 +554,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("button", { name: "Environments", exact: true })
         .click();
       await expect(
-        page.getByRole("heading", { name: "Integration Lab", level: 2 }),
+        page.getByRole("heading", { name: "Integration Lab", level: 3 }),
       ).toBeVisible();
       await page.getByRole("button", { name: "New environment" }).click();
       await page
@@ -1349,12 +1349,12 @@ test("embedded console runs offline, protects setup and persists the environment
       });
       expect(res.status()).toBe(200);
       await page.getByRole("button", { name: "SecOps" }).click();
-      await page.getByRole("button", { name: "Live traffic" }).click();
+      await page.getByRole("link", { name: "Live traffic" }).click();
       await expect(page.getByText(/script-element \+5/)).toBeVisible();
       await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
         0,
       );
-      await page.getByRole("button", { name: "Analytics" }).click();
+      await page.getByRole("link", { name: "Analytics" }).click();
       await page
         .getByRole("combobox", { name: "Analytics scope" })
         .selectOption("integration-lab");
@@ -1436,7 +1436,7 @@ test("embedded console runs offline, protects setup and persists the environment
         "rgb(188, 50, 77)",
       ]);
       await page.getByLabel("Theme", { exact: true }).selectOption("system");
-      await page.getByRole("button", { name: "Blocklist" }).click();
+      await page.getByRole("link", { name: "Blocklist" }).click();
       await expect(page.getByText("No active bans.")).toBeVisible();
       await page.getByRole("button", { name: "Users" }).click();
       await page.getByRole("button", { name: "New user" }).click();

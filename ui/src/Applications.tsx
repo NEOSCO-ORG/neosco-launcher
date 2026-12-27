@@ -19,7 +19,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  ConfirmDialog,
+  Feedback,
+  QueryState,
+  StateView,
+  TargetNodeBadge,
+} from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
@@ -1610,18 +1616,27 @@ export function Applications({
     return <Sources session={session} env={env} back={() => viewChange("")} />;
   if (error)
     return (
-      <section className="error" role="alert">
-        <h2>Application status unavailable</h2>
+      <StateView
+        as="section"
+        tone="error"
+        title="Application status unavailable"
+        actions={
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+          >
+            Check connection
+          </button>
+        }
+      >
         <p>
           {error.message}{" "}
           {dataUpdatedAt
             ? "Last checked " + new Date(dataUpdatedAt).toLocaleString()
             : ""}
         </p>
-        <button onClick={() => void refetch()} disabled={isFetching}>
-          Check connection
-        </button>
-      </section>
+      </StateView>
     );
   const focused = data?.apps.find((app) => app.key === application);
   const selectApp = (key: string) =>

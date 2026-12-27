@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queries, api, ApiError, type Session } from "./api";
 import { SignIn } from "./SignIn";
-import { ErrorBoundary, Feedback, useDocumentTitle } from "./shared";
+import { ErrorBoundary, Feedback, StateView, useDocumentTitle } from "./shared";
 import { formatDocumentTitle } from "./navigation";
 import "./style.css";
 import { applyTheme } from "./WorkspaceTools";
@@ -42,7 +42,20 @@ function App() {
   );
   if (error)
     return (
-      <main className="panel">
+      <StateView
+        as="main"
+        className="panel"
+        title="Connection error"
+        actions={
+          <button
+            type="button"
+            className="primary"
+            onClick={() => location.reload()}
+          >
+            Retry
+          </button>
+        }
+      >
         <Feedback error={error} />
         {error instanceof ApiError && error.code === "address" && (
           <p>
@@ -52,24 +65,29 @@ function App() {
             retry.
           </p>
         )}
-        <button className="primary" onClick={() => location.reload()}>
-          Retry
-        </button>
-      </main>
+      </StateView>
     );
   if (!data)
     return (
-      <main role="status" className="panel">
-        Connecting to the local launcher…
-      </main>
+      <StateView
+        as="main"
+        className="panel"
+        title="Connecting to the local launcher"
+        status="Connecting to the local launcher…"
+        busy
+      />
     );
   return data.username ? (
     <SessionDrafts key={data.csrf}>
       <Suspense
         fallback={
-          <main role="status" className="panel">
-            Loading workspace…
-          </main>
+          <StateView
+            as="main"
+            className="panel"
+            title="Loading workspace"
+            status="Loading workspace…"
+            busy
+          />
         }
       >
         <Workspace session={data} />

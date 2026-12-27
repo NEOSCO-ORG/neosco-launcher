@@ -93,7 +93,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
 
     // 1. LiveTraffic: pause, buffer incoming SSE events, Refresh, Resume, keyboard & focus.
     await page.getByRole("button", { name: "SecOps", exact: true }).click();
-    await page.getByRole("button", { name: "Live traffic" }).click();
+    await page.getByRole("link", { name: "Live traffic" }).click();
 
     const liveControl = page.locator(".live-updates");
     const livePause = liveControl.getByRole("button", {
@@ -184,7 +184,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
       }
     });
 
-    await page.getByRole("button", { name: "Analytics" }).click();
+    await page.getByRole("link", { name: "Analytics" }).click();
     await expect(
       page.getByRole("img", { name: "Admission decisions per minute" }),
     ).toBeVisible();
