@@ -591,6 +591,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(writes).not.toBeChecked();
       await writes.check();
       await page.getByRole("button", { name: "Run and commit" }).click();
+      await page
+        .getByRole("dialog", { name: "Run write query on store?" })
+        .getByRole("button", { name: "Run and commit" })
+        .click();
       await expect(writes).not.toBeChecked();
       await page.getByRole("button", { name: "Browse schema" }).click();
       await expect(

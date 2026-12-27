@@ -12,6 +12,7 @@ import {
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 const engines = {
   sqlite: "SQLite",
@@ -322,6 +323,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
   const text = useDraft<string>("sql", path, JSON.stringify(profile));
   const [sql, changeSql] = useState(() => text.read() ?? "SELECT 1");
   const [write, enable] = useState(false);
+  const [pendingWrite, setPendingWrite] = useState<FormData | null>(null);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const run = useMutation({
@@ -329,9 +331,11 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
     mutationFn: ({
       operation,
       form,
+      allowWrite,
     }: {
       operation: string;
       form?: FormData;
+      allowWrite?: boolean;
     }) => {
       controller.current = new AbortController();
       return api<Result | undefined>(
@@ -339,7 +343,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         form
           ? {
               sql: form.get("sql"),
-              write,
+              write: allowWrite ?? false,
               limit: Number(form.get("limit")),
               timeout: Number(form.get("timeout")),
             }
@@ -386,9 +390,16 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          const form = new FormData(e.currentTarget);
+          if (write) {
+            run.reset();
+            setPendingWrite(form);
+            return;
+          }
           run.mutate({
             operation: "query",
-            form: new FormData(e.currentTarget),
+            form,
+            allowWrite: false,
           });
         }}
       >
@@ -452,15 +463,47 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
             Cancel request
           </button>
         ) : (
-          <button className="primary">
+          <button className={write ? "danger-action" : "primary"}>
             {write ? "Run and commit" : "Run query"}
           </button>
         )}
       </form>
+      <ConfirmActionDialog
+        open={pendingWrite !== null}
+        title={`Run write query on ${profile.key}?`}
+        targetContext={
+          <p className="hint">
+            Database: <strong>{profile.key}</strong> ({engines[profile.engine]}
+            {profile.database ? ` · ${profile.database}` : ""})
+          </p>
+        }
+        impact={
+          <p>
+            This SQL statement will execute with write access and commit changes
+            immediately on <strong>{profile.key}</strong>.
+          </p>
+        }
+        confirmLabel="Run and commit"
+        isPending={run.isPending}
+        error={run.error?.name === "AbortError" ? null : run.error}
+        onCancel={() => {
+          run.reset();
+          setPendingWrite(null);
+        }}
+        onConfirm={() => {
+          if (!pendingWrite) return;
+          run.mutate(
+            { operation: "query", form: pendingWrite, allowWrite: true },
+            {
+              onSuccess: () => setPendingWrite(null),
+            },
+          );
+        }}
+      />
       {run.error?.name === "AbortError" ? (
         <p role="status">Request cancelled. Verify the outcome of any write.</p>
       ) : (
-        <Feedback error={run.error} />
+        <Feedback error={pendingWrite !== null ? null : run.error} />
       )}
       {run.isSuccess && !result && <p role="status">Connection verified</p>}
       {result && result.affected !== undefined && (

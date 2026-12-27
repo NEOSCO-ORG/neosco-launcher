@@ -158,7 +158,10 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
             </>
           )}
           <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
+          <button
+            className={clear ? "danger-action" : "primary"}
+            disabled={save.isPending}
+          >
             {clear ? "Confirm deletion" : "Save shared secret"}
           </button>
         </form>

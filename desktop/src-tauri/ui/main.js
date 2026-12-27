@@ -233,6 +233,7 @@ function renderSetup(state) {
 }
 
 const serviceLabels = {
+  install: "Install as service",
   upgrade: "Upgrade service",
   restart: "Restart service",
   stop: "Stop service",
@@ -261,15 +262,23 @@ function reviewService(state, action, button) {
   dialog.setAttribute("aria-labelledby", "review-title");
   dialog.setAttribute("aria-describedby", "review-effect");
   const stop = action === "stop";
+  const install = action === "install";
   const effect = stop
     ? "The console and public listener will close until the service starts again. The service stays installed and can start at boot."
-    : "The console and public listener will briefly go offline. The desktop will reconnect after it verifies the new process and version.";
+    : install
+      ? "Installing the host service briefly interrupts the console and public listener while switching from your user account to a boot service."
+      : "The console and public listener will briefly go offline. The desktop will reconnect after it verifies the new process and version.";
+  const versionLine = install
+    ? escapeHtml(state.expectedVersion || state.runningVersion || "Host service")
+    : `${escapeHtml(state.runningVersion || "Current Mac service")}${action === "upgrade" ? " → " + escapeHtml(state.expectedVersion) : ""}`;
+  const note = install
+    ? "Application processes stay running. Your system will prompt for administrator privileges."
+    : "Application processes stay running. macOS will ask for administrator permission.";
   dialog.innerHTML = `<form method="dialog">
     <h2 id="review-title">${serviceLabels[action]}?</h2>
-    <div class="service-build">${escapeHtml(state.runningVersion || "Current Mac service")}
-      ${action === "upgrade" ? " → " + escapeHtml(state.expectedVersion) : ""}</div>
+    <div class="service-build">${versionLine}</div>
     <p id="review-effect">${effect}</p>
-    <p>Application processes stay running. macOS will ask for administrator permission.</p>
+    <p>${note}</p>
     <div class="actions">
       <button type="submit" value="cancel" autofocus>Cancel</button>
       <button type="submit" class="${stop ? "danger" : "primary"}" value="confirm">Confirm ${action}</button>
@@ -279,7 +288,9 @@ function reviewService(state, action, button) {
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {
       dialog.remove();
-      button.focus();
+      if (button && button.isConnected) {
+        button.focus();
+      }
       resolve(dialog.returnValue === "confirm");
     }, { once: true });
     dialog.showModal();
@@ -929,18 +940,22 @@ function mountStatusView() {
     }
     const installButton = event.target.closest("#install-service");
     if (!installButton || !statusRefs.serviceBody.contains(installButton)) return;
-    if (installPending) return;
+    if (installPending || !lastState) return;
     installPending = true;
-    installButton.disabled = true;
-    installButton.textContent = "Installing…";
+    let confirmed = false;
     let installError = null;
     try {
+      confirmed = await reviewService(lastState, "install", installButton);
+      if (!confirmed) return;
+      installButton.disabled = true;
+      installButton.textContent = "Installing…";
       await invoke("desktop_install_service");
     } catch (error) {
       installError = errorText(error);
     } finally {
       installPending = false;
     }
+    if (!confirmed) return;
     await refreshStatus();
     const currentButton = statusRefs?.serviceBody.querySelector("#install-service");
     if (currentButton) {

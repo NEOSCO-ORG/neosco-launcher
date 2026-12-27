@@ -809,3 +809,73 @@ test("status and quit windows show loading states while desktop_state is pending
     page.getByRole("button", { name: "Stop everything and quit" }),
   ).toBeVisible();
 });
+
+test("installing the desktop host service requires confirmation via reviewService with Cancel focused", async ({
+  page,
+}) => {
+  let installed = false;
+  const userMode = {
+    ...ready,
+    serviceMode: false,
+    serviceManager: null,
+    serviceActions: [],
+    serviceSupported: true,
+    serviceInstallAllowed: true,
+    serviceInstallCommand: "neosco-launcher service install",
+    engineOwned: true,
+  };
+  const calls = await desktop(page, (command) => {
+    if (command === "desktop_install_service") {
+      installed = true;
+      return null;
+    }
+    return installed ? ready : userMode;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const installBtn = page.getByRole("button", { name: "Install as service" });
+  await expect(installBtn).toBeVisible();
+  await expect(installBtn).toBeEnabled();
+
+  // Open confirmation dialog and verify impact copy + Cancel autofocus
+  await installBtn.click();
+  const dialog = page.getByRole("dialog", { name: "Install as service?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("briefly interrupts the console");
+  await expect(dialog).toContainText("administrator privileges");
+  const cancelBtn = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancelBtn).toBeFocused();
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(0);
+
+  // Cancel closes dialog, performs zero install calls, and restores focus
+  await cancelBtn.click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(0);
+  await expect(installBtn).toBeFocused();
+
+  // Escape closes dialog, performs zero install calls, and restores focus
+  await installBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(0);
+  await expect(installBtn).toBeFocused();
+
+  // Confirm invokes desktop_install_service and refreshes status to service mode
+  await installBtn.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Confirm install" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Restart service" }),
+  ).toBeVisible();
+  expect(
+    calls.filter((c) => c.command === "desktop_install_service"),
+  ).toHaveLength(1);
+});
