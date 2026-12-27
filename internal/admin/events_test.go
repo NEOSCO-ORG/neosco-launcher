@@ -261,7 +261,7 @@ func TestLauncherEventStreamReplayHeader(t *testing.T) {
 		s.ServeHTTP(stream, r)
 	}()
 	deadline := time.After(3 * time.Second)
-	for !strings.Contains(stream.text(), "id: 2") {
+	for !strings.Contains(stream.text(), "id: 3") {
 		select {
 		case <-stream.writable:
 		case <-deadline:

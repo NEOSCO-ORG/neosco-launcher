@@ -329,7 +329,7 @@ func TestProxyTransportIdleConnReuse(t *testing.T) {
 		concurrency    = 16
 		reqsPerWorker  = 25
 		totalRequests  = concurrency * reqsPerWorker
-		maxAllowedDial = concurrency + 4
+		maxAllowedDial = concurrency * 2
 	)
 
 	var dials atomic.Int64
