@@ -18,7 +18,48 @@ permissions:
   contents: read
 
 jobs:
+  ui:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      update_public_key: ${{ steps.build.outputs.update_public_key }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build console and generate a disposable update identity
+        id: build
+        timeout-minutes: 8
+        shell: bash
+        env:
+          NPM_CONFIG_FETCH_TIMEOUT: "30000"
+          NPM_CONFIG_FETCH_RETRIES: "3"
+          NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: "5000"
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "20000"
+        run: |
+          npm --prefix ui ci --no-audit --no-fund || npm --prefix ui ci --no-audit --no-fund
+          npm --prefix ui run build
+          node - <<'JS' >> "$GITHUB_OUTPUT"
+          const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519')
+          console.log('update_public_key=' + publicKey.export({type:'spki', format:'der'}).subarray(-32).toString('base64'))
+          console.log('version=' + require('./desktop/src-tauri/tauri.conf.json').version)
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+          if-no-files-found: error
+          retention-days: 1
+
   install:
+    needs: ui
     if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
@@ -29,6 +70,8 @@ jobs:
     env:
       PREVIOUS_VERSION: 0.0.1
       COMMIT: ${{ github.sha }}
+      VERSION: ${{ needs.ui.outputs.version }}
+      UPDATE_PUBLIC_KEY: ${{ needs.ui.outputs.update_public_key }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,23 +82,21 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Build console and generate a disposable update identity
-        shell: bash
-        run: |
-          npm --prefix ui ci --no-audit --no-fund
-          npm --prefix ui run build
-          node - <<'JS' >> "$GITHUB_ENV"
-          const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519')
-          console.log('UPDATE_PUBLIC_KEY=' + publicKey.export({type:'spki', format:'der'}).subarray(-32).toString('base64'))
-          console.log('VERSION=' + require('./desktop/src-tauri/tauri.conf.json').version)
-          JS
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: desktop-acceptance-${{ matrix.os }}
+          cache-on-failure: false
       - name: Package, mount and copy the universal application
         if: runner.os == 'macOS'
+        timeout-minutes: 30
         run: |
           VERSION="$PREVIOUS_VERSION" bash packaging/macos.sh bin/previous
           VERSION="$PREVIOUS_VERSION" bash packaging/verify-mac.sh bin/previous/*.dmg "$RUNNER_TEMP/Previous.app"
@@ -63,6 +104,7 @@ jobs:
           bash packaging/verify-mac.sh dist/*.dmg "$RUNNER_TEMP/Neosco Launcher.app"
       - name: Build Windows engine and desktop
         if: runner.os == 'Windows'
+        timeout-minutes: 20
         shell: bash
         run: |
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --locked
@@ -76,4 +118,5 @@ jobs:
             fi
           done
       - name: Exercise desktop upgrade, engine ownership and removal
+        timeout-minutes: 10
         run: python -B packaging/verify_desktop.py

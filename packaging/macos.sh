@@ -10,7 +10,9 @@ for arch in amd64 arm64; do
   codesign --force --sign - "$out/neosco-launcher-darwin-$arch"
 done
 for target in x86_64-apple-darwin aarch64-apple-darwin; do
-  rustup target add "$target"
+  if ! rustup target list --installed | grep -Fxq "$target"; then
+    rustup target add "$target"
+  fi
   cargo build --locked --release --target "$target" --manifest-path desktop/src-tauri/Cargo.toml
 done
 lipo -create "$out"/neosco-launcher-darwin-{amd64,arm64} -output "$work/archive/neosco-launcher"

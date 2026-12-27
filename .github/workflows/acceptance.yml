@@ -18,7 +18,38 @@ permissions:
   contents: read
 
 jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build console
+        timeout-minutes: 8
+        shell: bash
+        env:
+          NPM_CONFIG_FETCH_TIMEOUT: "30000"
+          NPM_CONFIG_FETCH_RETRIES: "3"
+          NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: "5000"
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: "20000"
+        run: |
+          npm --prefix ui ci --no-audit --no-fund || npm --prefix ui ci --no-audit --no-fund
+          npm --prefix ui run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+          if-no-files-found: error
+          retention-days: 1
+
   linux:
+    needs: ui
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -28,12 +59,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - run: make build
+          name: ui-dist
+          path: ui/dist
+      - name: Build engine
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o bin/neosco-launcher ./cmd/neosco-launcher
       - name: Verify issuance, renewal and offline recovery
         run: |
           go install github.com/letsencrypt/pebble/v2/cmd/{pebble,pebble-challtestsrv}@v2.10.3
@@ -54,6 +87,7 @@ jobs:
             "$RUNNER_TEMP/0.0.2" "0.0.2+${COMMIT:0:12}"
 
   service:
+    needs: ui
     if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
@@ -68,16 +102,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v6
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - name: Build console
-        shell: bash
-        run: |
-          npm --prefix ui ci --no-audit --no-fund
-          npm --prefix ui run build
+          name: ui-dist
+          path: ui/dist
       - name: Build temporary engines, unready candidate and test driver
         shell: bash
         env:

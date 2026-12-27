@@ -1896,3 +1896,12 @@ untouched.
   `QueryState`, and bubbled synthetic `visibilitychange` in `console.spec.ts`.
 
 Verified on Linux x86_64: public-source and secret checks, `python3 -B -m unittest discover -s packaging` (2/2), `gofmt`, `go mod verify`, cross-OS `go vet` (Linux, Windows, Darwin `amd64`/`arm64`), Go `-race` tests across merged packages (`internal/database`, `internal/traffic`, `internal/releases`, `internal/alerts`, `internal/hosting`, `internal/admin`, `internal/fleet`, `internal/state`, `cmd/...`), `npm --prefix ui run check`, `lint` (0 warnings/errors across 59 files), `build` (entry 20.28 kB, all 15 lazy chunks), Playwright (`35/35` passing), and Rust `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (47/47 passing).
+
+## CI reliability and speed optimizations
+
+Following a transient 45-minute timeout hang in `npm ci` on `macos-26-intel` during `Desktop package acceptance` on `cf623b2` (while the tagged `v0.7.5` release workflow passed 11/11), the workflows and macOS packaging script were updated:
+
+- **Shared `ui-dist` artifact**: `acceptance.yml`, `desktop-acceptance.yml`, and `release.yml` build `ui/dist` once on `ubuntu-latest` (in parallel with `check` on releases) and pass it via `actions/upload-artifact@v4` / `download-artifact@v4` (`retention-days: 1`) instead of repeating `npm ci` and `npm run build` on macOS and Windows runners. `desktop-acceptance.yml` keeps `setup-node@v6` on `install` for `verify_desktop.py`'s local HTTP fixture without npm cache or install.
+- **Bounded npm installs and timeouts**: Added `NPM_CONFIG_FETCH_TIMEOUT=30000`, `NPM_CONFIG_FETCH_RETRIES=3`, `NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=5000`, `NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=20000`, a single retry on `npm ci`, and explicit job/step `timeout-minutes` across workflows.
+- **Rust build caching and target guard**: Added `Swatinem/rust-cache@v2` (`cache-on-failure: false`) in `desktop-acceptance.yml`, `checks.yml` (`desktop`), and `release.yml` (macOS/Windows). `packaging/macos.sh` now checks `rustup target list --installed` before running `rustup target add`.
+- **Deduplicated Linux Go tests and PR concurrency**: `checks.yml` skips redundant `go test ./...` on Linux (which already runs `go test -race ./...`) and cancels superseded `pull_request` runs without cancelling `main` pushes.
