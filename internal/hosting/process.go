@@ -21,10 +21,22 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
+const (
+	proxyMaxIdleConnsPerHost = 64
+	proxyMaxIdleConns        = 512
+)
+
 var ErrCleanup = errors.New("new process is active but the previous instance still needs inspection")
 var ErrStart = errors.New("could not start the process")
 var ErrIdentity = errors.New("cannot verify process identity")
-var transport = &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
+var transport = &http.Transport{
+	DialContext:           (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+	MaxIdleConns:          proxyMaxIdleConns,
+	MaxIdleConnsPerHost:   proxyMaxIdleConnsPerHost,
+	ResponseHeaderTimeout: 30 * time.Second,
+	IdleConnTimeout:       30 * time.Second,
+	DisableCompression:    true,
+}
 var probe = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 500 * time.Millisecond, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
 var identifyHook atomic.Pointer[func(int) (state.Process, error)]

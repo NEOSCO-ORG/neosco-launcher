@@ -499,7 +499,7 @@ pub fn inspect_engine(
     expected: &str,
 ) -> Result<PreparedOutcome, String> {
     let mut outcome = if host.launchd_manages(paths)? {
-        inspect_service(host, paths)?
+        mac_service::read_status(host, paths, expected, false)?
     } else {
         let d = host
             .read_discovery(&paths.runtime_path)?

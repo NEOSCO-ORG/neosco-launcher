@@ -17,7 +17,17 @@ function defer(): Deferred {
 
 type MockState = {
   running: boolean;
+  paused: boolean;
+  version?: string;
+  retainArtifacts: number;
   secrets: string[];
+  sharedSecrets: {
+    name: string;
+    file: boolean;
+    revision: string;
+    environments: string[];
+    consumers: string[];
+  }[];
   sharedConsumers: string[];
   windows: {
     id: string;
@@ -39,7 +49,18 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
   const now = Math.floor(Date.now() / 1000);
   const state: MockState = {
     running: true,
+    paused: false,
+    retainArtifacts: 3,
     secrets: ["APP_SECRET"],
+    sharedSecrets: [
+      {
+        name: "GLOBAL_TOKEN",
+        file: false,
+        revision: "rev-1",
+        environments: ["prod"],
+        consumers: ["prod/api"],
+      },
+    ],
     sharedConsumers: ["api"],
     windows: [
       {
@@ -118,6 +139,55 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
       if (apiPath === "environments/prod/apps/api/start") {
         state.running = true;
         return json({});
+      }
+      if (apiPath === "environments/prod/lifecycle") {
+        const payload = body as { action: string; downtime?: boolean };
+        if (payload.action === "stop") {
+          state.paused = true;
+          state.running = false;
+          return json([{ app: "api", status: "stopped" }]);
+        }
+        if (payload.action === "start") {
+          state.paused = false;
+          state.running = true;
+          return json([{ app: "api", status: "started" }]);
+        }
+        if (payload.action === "restart") {
+          state.paused = false;
+          state.running = true;
+          return json([{ app: "api", status: "restarted" }]);
+        }
+        return json([]);
+      }
+      if (apiPath === "environments/prod/apps/api/retention") {
+        const payload = body as { retain: number };
+        state.retainArtifacts = payload.retain;
+        return json({});
+      }
+      if (apiPath === "shared-secrets") {
+        const payload = body as { name: string; clear?: boolean };
+        if (payload.clear) {
+          state.sharedSecrets = state.sharedSecrets.filter(
+            (s) => s.name !== payload.name,
+          );
+        }
+        return json({});
+      }
+      if (apiPath === "environments/prod/databases/main/query") {
+        const payload = body as { write?: boolean };
+        if (payload.write) {
+          return json({
+            columns: [],
+            rows: [],
+            truncated: false,
+            affected: 1,
+          });
+        }
+        return json({
+          columns: ["value"],
+          rows: [["1"]],
+          truncated: false,
+        });
       }
       if (apiPath === "environments/prod/apps/api/secrets") {
         const payload = body as { name: string; clear?: boolean };
@@ -219,6 +289,32 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
       });
     }
     if (apiPath === "fleet/spokes") {
+      return json([
+        {
+          key: "edge-eu",
+          name: "Edge EU",
+          url: "https://edge-eu.example.test",
+          allowHttp: false,
+          hasCredential: true,
+          created: now - 3600,
+          updated: now - 600,
+        },
+      ]);
+    }
+    if (apiPath === "fleet/links") {
+      return json([
+        {
+          id: "link-1",
+          name: "hub-primary",
+          role: "admin",
+          ipAllow: ["127.0.0.1/32"],
+          created: now - 3600,
+          rotated: now - 1800,
+          lastUsed: now - 120,
+        },
+      ]);
+    }
+    if (apiPath === "fleet/overview") {
       return json([]);
     }
     if (apiPath === "rum") {
@@ -228,7 +324,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
       return json({
         address: "127.0.0.1:8080",
         tls: null,
-        paused: false,
+        paused: state.paused,
         route: {
           port: 0,
           environment: "prod",
@@ -248,6 +344,8 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
             stopping: false,
             maintenance: false,
             scheduled: false,
+            ...(state.version ? { version: state.version } : {}),
+            retainArtifacts: state.retainArtifacts,
             waiting: false,
             pending: false,
             parallel: false,
@@ -273,6 +371,9 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
           },
         ],
       });
+    }
+    if (apiPath === "shared-secrets") {
+      return json(state.sharedSecrets);
     }
     if (apiPath === "environments/prod/shared-secrets") {
       return json([
@@ -373,7 +474,10 @@ test("Applications Stop and Maintenance Cancel window require confirmation, bloc
   await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
 
   // 1. Stop running application
-  const stopTrigger = page.getByRole("button", { name: "Stop", exact: true });
+  const stopTrigger = page.getByRole("button", {
+    name: "Stop for api",
+    exact: true,
+  });
   await expect(stopTrigger).toBeVisible();
   await stopTrigger.click();
 
@@ -428,7 +532,9 @@ test("Applications Stop and Maintenance Cancel window require confirmation, bloc
 
   // Non-destructive Start remains single-click
   const startCountBefore = state.posts.length;
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Start for api", exact: true })
+    .click();
   await expect.poll(() => state.posts.length).toBe(startCountBefore + 1);
   expect(state.posts.at(-1)).toEqual({
     path: "environments/prod/apps/api/start",
@@ -500,7 +606,7 @@ test("Nested ConfirmActionDialog stacks cleanly above Secrets and Shared grants 
 
   // 4. Shared grants -> Revoke APP_SHARED vs single-click Grant APP_SHARED
   await page.getByRole("button", { name: "Shared grants" }).click();
-  const grantsDialog = page.getByRole("dialog", { name: "Shared grants" });
+  const grantsDialog = page.getByRole("dialog", { name: "prod / api" });
   await expect(grantsDialog).toBeVisible();
   await grantsDialog.getByRole("button", { name: "Revoke APP_SHARED" }).click();
 
@@ -666,7 +772,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
           return `
             import { useState } from "react";
             import { createRoot } from "react-dom/client";
-            import { ConfirmActionDialog } from "/src/ConfirmActionDialog.tsx";
+            import { ConfirmDialog } from "/src/ConfirmDialog.tsx";
             import "/src/style.css";
 
             function Harness() {
@@ -676,7 +782,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
                 <main>
                   <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
                   <p data-testid="confirmed">{confirmed}</p>
-                  <ConfirmActionDialog
+                  <ConfirmDialog
                     open={open}
                     title="Delete shared secret?"
                     impact={<p>All process grants for this secret will be revoked.</p>}
@@ -684,7 +790,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
                     checkboxLabel="I understand this revokes all grants"
                     isPending={false}
                     error={null}
-                    onCancel={() => setOpen(false)}
+                    onClose={() => setOpen(false)}
                     onConfirm={() => {
                       setConfirmed((n) => n + 1);
                       setOpen(false);
@@ -751,4 +857,508 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
   } finally {
     await server.close();
   }
+});
+
+test("EnvironmentControls shows distinct impact copy, active app context, and danger styling for stop and restart", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  // 1. Stop environment: distinct downtime copy, active app context, checkbox gating, danger-action
+  const stopBtn = page.getByRole("button", {
+    name: "Stop environment",
+    exact: true,
+  });
+  await stopBtn.click();
+
+  const stopDialog = page.getByRole("dialog", { name: "Stop Production" });
+  await expect(stopDialog).toBeVisible();
+  await expect(stopDialog).toContainText("1 running application: api");
+  await expect(stopDialog).toContainText(
+    "Running applications in Production will stop",
+  );
+  await expect(stopDialog).not.toContainText(
+    "Only applications that were running will resume",
+  );
+
+  const confirmStop = stopDialog.getByRole("button", { name: "Confirm stop" });
+  await expect(confirmStop).toHaveClass(/danger-action/);
+  await expect(confirmStop).toBeDisabled();
+
+  // Cancel performs zero API calls and restores focus
+  await stopDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(stopDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+  await expect(stopBtn).toBeFocused();
+
+  // Escape performs zero API calls
+  await stopBtn.click();
+  await expect(stopDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(stopDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+
+  // Restart environment: distinct restart impact copy, checkbox gating, danger-action
+  const restartBtn = page.getByRole("button", {
+    name: "Restart environment",
+    exact: true,
+  });
+  await restartBtn.click();
+  const restartDialog = page.getByRole("dialog", {
+    name: "Restart Production",
+  });
+  await expect(restartDialog).toBeVisible();
+  await expect(restartDialog).toContainText("1 running application: api");
+  await expect(restartDialog).toContainText(
+    "Running applications in Production will restart",
+  );
+  await expect(restartDialog).not.toContainText(
+    "Only applications that were running will resume",
+  );
+  const confirmRestart = restartDialog.getByRole("button", {
+    name: "Confirm restart",
+  });
+  await expect(confirmRestart).toHaveClass(/danger-action/);
+  await expect(confirmRestart).toBeDisabled();
+
+  await restartDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(restartDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+  await expect(restartBtn).toBeFocused();
+
+  // Reload pending changes: non-destructive primary button, no checkbox
+  await page.getByRole("button", { name: "Reload pending changes" }).click();
+  const reloadDialog = page.getByRole("dialog", {
+    name: "Reload pending changes in Production",
+  });
+  await expect(reloadDialog).toBeVisible();
+  await expect(reloadDialog).toContainText(
+    "Reload changed local applications one at a time",
+  );
+  const confirmReload = reloadDialog.getByRole("button", {
+    name: "Confirm reload",
+  });
+  await expect(confirmReload).toHaveClass(/primary/);
+  await expect(confirmReload).toBeEnabled();
+  await reloadDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(reloadDialog).toBeHidden();
+
+  // Pending stop blocks Escape, then confirms and enables Start environment
+  const stopDeferred = defer();
+  state.pending["environments/prod/lifecycle"] = stopDeferred;
+  await stopBtn.click();
+  await stopDialog.getByLabel("I accept the environment interruption").check();
+  await expect(confirmStop).toBeEnabled();
+  await confirmStop.click();
+  await expect(confirmStop).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(stopDialog).toBeVisible();
+
+  stopDeferred.resolve();
+  await expect(stopDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/lifecycle",
+    body: { action: "stop", downtime: true },
+  });
+
+  // Start environment: shows resume copy and primary confirm button
+  const startBtn = page.getByRole("button", {
+    name: "Start environment",
+    exact: true,
+  });
+  await expect(startBtn).toBeVisible();
+  await startBtn.click();
+  const startDialog = page.getByRole("dialog", { name: "Start Production" });
+  await expect(startDialog).toBeVisible();
+  await expect(startDialog).toContainText(
+    "Only applications that were running will resume",
+  );
+  const confirmStart = startDialog.getByRole("button", {
+    name: "Confirm start",
+  });
+  await expect(confirmStart).toHaveClass(/primary/);
+  await expect(confirmStart).toBeEnabled();
+  await confirmStart.click();
+  await expect(startDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/lifecycle",
+    body: { action: "start", downtime: false },
+  });
+});
+
+test("Lowering version retention requires confirmation while increases remain single-step", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page, {
+    version: "1.0.0",
+    retainArtifacts: 3,
+  });
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  await page.getByText("Version retention · 3 versions").click();
+  const retentionInput = page.getByLabel("Installed versions to retain");
+  const saveBtn = page.getByRole("button", { name: "Save version retention" });
+
+  // Increasing retention stays single-step without modal
+  await retentionInput.fill("4");
+  await saveBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "environments/prod/apps/api/retention",
+      body: { retain: 4 },
+    });
+  await expect(page.getByText("Version retention · 4 versions")).toBeVisible();
+
+  // Lowering retention opens ConfirmActionDialog
+  const postsBeforeLower = state.posts.length;
+  await retentionInput.fill("2");
+  await saveBtn.click();
+
+  const dialog = page.getByRole("dialog", {
+    name: "Reduce version retention for api?",
+  });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("4 → 2 versions");
+  await expect(dialog).toContainText("prunes older versions");
+  await expect(dialog).toContainText("rollback");
+  const confirmBtn = dialog.getByRole("button", { name: "Reduce retention" });
+  await expect(confirmBtn).toHaveClass(/danger-action/);
+  expect(state.posts).toHaveLength(postsBeforeLower);
+
+  // Cancel performs zero API calls and restores focus
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeLower);
+  await expect(saveBtn).toBeFocused();
+
+  // Escape performs zero API calls
+  await saveBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeLower);
+
+  // Pending state blocks Escape and mutates on confirmation
+  const retentionDeferred = defer();
+  state.pending["environments/prod/apps/api/retention"] = retentionDeferred;
+  await saveBtn.click();
+  await confirmBtn.click();
+  await expect(confirmBtn).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+
+  retentionDeferred.resolve();
+  await expect(dialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/apps/api/retention",
+    body: { retain: 2 },
+  });
+  await expect(page.getByText("Version retention · 2 versions")).toBeVisible();
+});
+
+test("Databases SQL writes use danger-action and require modal confirmation while read-only queries stay single-step", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod/databases`);
+
+  // Read-only query stays single-step with primary styling
+  const runReadBtn = page.getByRole("button", { name: "Run query" });
+  await expect(runReadBtn).toHaveClass(/primary/);
+  await runReadBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "environments/prod/databases/main/query",
+      body: { sql: "SELECT 1", write: false, limit: 500, timeout: 30 },
+    });
+  await expect(page.getByText("1 rows")).toBeVisible();
+
+  // Enabling writes switches button to danger-action and gates execution behind ConfirmActionDialog
+  const sqlInput = page.getByLabel("SQL statement");
+  await sqlInput.fill("DELETE FROM items WHERE id = 1");
+  await expect(sqlInput).toHaveValue("DELETE FROM items WHERE id = 1");
+  await page.getByLabel("Enable writes for one statement").check();
+
+  const runWriteBtn = page.getByRole("button", { name: "Run and commit" });
+  await expect(runWriteBtn).toHaveClass(/danger-action/);
+
+  const postsBeforeWrite = state.posts.length;
+  await runWriteBtn.click();
+
+  const writeDialog = page.getByRole("dialog", {
+    name: "Run write query on main?",
+  });
+  await expect(writeDialog).toBeVisible();
+  await expect(writeDialog).toContainText("Database: main");
+  await expect(writeDialog).toContainText("commit changes immediately");
+  const confirmWrite = writeDialog.getByRole("button", {
+    name: "Run and commit",
+  });
+  await expect(confirmWrite).toHaveClass(/danger-action/);
+  expect(state.posts).toHaveLength(postsBeforeWrite);
+
+  // Cancel performs zero API calls and restores focus
+  await writeDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(writeDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeWrite);
+  await expect(runWriteBtn).toBeFocused();
+
+  // Escape performs zero API calls
+  await runWriteBtn.click();
+  await expect(writeDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(writeDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeWrite);
+
+  // Pending write blocks Escape and executes only on confirm
+  const writeDeferred = defer();
+  state.pending["environments/prod/databases/main/query"] = writeDeferred;
+  await runWriteBtn.click();
+  await confirmWrite.click();
+  await expect(confirmWrite).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(writeDialog).toBeVisible();
+
+  writeDeferred.resolve();
+  await expect(writeDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/databases/main/query",
+    body: {
+      sql: "DELETE FROM items WHERE id = 1",
+      write: true,
+      limit: 500,
+      timeout: 30,
+    },
+  });
+  await expect(page.getByText("1 rows affected")).toBeVisible();
+});
+
+test("SharedSecrets deletion switches submit button class from primary to danger-action", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/shared-secrets`);
+
+  await page.getByRole("button", { name: "Manage" }).click();
+  const dialog = page.getByRole("dialog", { name: "GLOBAL_TOKEN" });
+  await expect(dialog).toBeVisible();
+
+  const saveBtn = dialog.getByRole("button", { name: "Save shared secret" });
+  await expect(saveBtn).toHaveClass(/primary/);
+  await expect(saveBtn).not.toHaveClass(/danger-action/);
+
+  const deleteCheckbox = dialog.getByLabel(
+    "Delete this secret and revoke all grants",
+  );
+  await deleteCheckbox.check();
+
+  const deleteBtn = dialog.getByRole("button", { name: "Confirm deletion" });
+  await expect(deleteBtn).toHaveClass(/danger-action/);
+  await expect(deleteBtn).not.toHaveClass(/primary/);
+
+  // Unchecking reverts back to primary Save shared secret
+  await deleteCheckbox.uncheck();
+  await expect(
+    dialog.getByRole("button", { name: "Save shared secret" }),
+  ).toHaveClass(/primary/);
+
+  // Checking again and submitting revokes and deletes the secret
+  await deleteCheckbox.check();
+  await deleteBtn.click();
+  await expect(dialog).toBeHidden();
+  expect(state.posts.at(-1)).toMatchObject({
+    path: "shared-secrets",
+    body: { name: "GLOBAL_TOKEN", clear: true },
+  });
+});
+
+test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA wiring, styling, and focus restoration consistently", async ({
+  page,
+}) => {
+  const { baseOrigin } = await mountConsole(page);
+
+  async function expectCanonicalDialog(
+    dialog: ReturnType<typeof page.getByRole>,
+    {
+      scope,
+      targetText,
+      confirmName,
+      danger,
+    }: {
+      scope: "local" | "remote";
+      targetText: string;
+      confirmName: string;
+      danger: boolean;
+    },
+  ) {
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("aria-labelledby", /.+/);
+    await expect(dialog).toHaveAttribute("aria-describedby", /.+/);
+    const badge = dialog.locator(".dialog-header .target-node-badge");
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveAttribute("data-target-scope", scope);
+    await expect(badge).toContainText(targetText);
+    await expect(
+      dialog.locator('.dialog-header button[aria-label="Close"]'),
+    ).toBeVisible();
+
+    const actionButtons = dialog.locator(".actions button");
+    await expect(actionButtons).toHaveCount(2);
+    await expect(actionButtons.nth(0)).toHaveText("Cancel");
+    await expect(actionButtons.nth(1)).toHaveText(confirmName);
+    await expect(actionButtons.nth(1)).toHaveClass(
+      danger ? /danger-action/ : /primary/,
+    );
+  }
+
+  // 1. Telemetry same-page consistency (Disable export vs Pause export)
+  await page.goto(`${baseOrigin}/neosco-launcher/`);
+  await page.getByRole("button", { name: "Metrics", exact: true }).click();
+  const disableExportTrigger = page.getByRole("button", {
+    name: "Disable export and erase settings",
+  });
+  await disableExportTrigger.click();
+  const disableExportDialog = page.getByRole("dialog", {
+    name: "Disable export and erase settings",
+  });
+  await expectCanonicalDialog(disableExportDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Disable and erase",
+    danger: true,
+  });
+  await disableExportDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(disableExportDialog).toBeHidden();
+  await expect(disableExportTrigger).toBeFocused();
+
+  const pauseExportTrigger = page.getByRole("button", { name: "Pause export" });
+  await pauseExportTrigger.click();
+  const pauseExportDialog = page.getByRole("dialog", {
+    name: "Pause OpenTelemetry export?",
+  });
+  await expectCanonicalDialog(pauseExportDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Pause export",
+    danger: true,
+  });
+  await pauseExportDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(pauseExportDialog).toBeHidden();
+  await expect(pauseExportTrigger).toBeFocused();
+
+  // 2. Telegram same-page consistency (Disable polling vs Unlink account)
+  await page.getByRole("button", { name: "Alerts", exact: true }).click();
+  const disablePollingTrigger = page.getByRole("button", {
+    name: "Disable polling",
+  });
+  await disablePollingTrigger.click();
+  const disablePollingDialog = page.getByRole("dialog", {
+    name: "Disable Telegram polling",
+  });
+  await expectCanonicalDialog(disablePollingDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Disable polling",
+    danger: true,
+  });
+  await disablePollingDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(disablePollingDialog).toBeHidden();
+  await expect(disablePollingTrigger).toBeFocused();
+
+  const unlinkTrigger = page.getByRole("button", { name: "Unlink my account" });
+  await unlinkTrigger.click();
+  const unlinkDialog = page.getByRole("dialog", {
+    name: "Unlink Telegram account?",
+  });
+  await expectCanonicalDialog(unlinkDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Unlink account",
+    danger: true,
+  });
+  await unlinkDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(unlinkDialog).toBeHidden();
+  await expect(unlinkTrigger).toBeFocused();
+
+  // 3. Form-backed non-destructive (Create backup -> primary) vs destructive (Delete database -> danger-action)
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod/databases`);
+  const createBackupTrigger = page.getByRole("button", {
+    name: "Create backup",
+  });
+  await createBackupTrigger.click();
+  const createBackupDialog = page.getByRole("dialog", {
+    name: "Create backup",
+  });
+  await expectCanonicalDialog(createBackupDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Save backup",
+    danger: false,
+  });
+  await createBackupDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(createBackupDialog).toBeHidden();
+  await expect(createBackupTrigger).toBeFocused();
+
+  const deleteDbTrigger = page.getByRole("button", { name: "Delete database" });
+  await deleteDbTrigger.click();
+  const deleteDbDialog = page.getByRole("dialog", { name: "Delete database" });
+  await expectCanonicalDialog(deleteDbDialog, {
+    scope: "local",
+    targetText: "Target: Local launcher",
+    confirmName: "Confirm deletion",
+    danger: true,
+  });
+  await deleteDbDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(deleteDbDialog).toBeHidden();
+  await expect(deleteDbTrigger).toBeFocused();
+
+  // 4. Fleet local-hub mutations show Target: Local hub (scope="local")
+  await page.getByRole("button", { name: "Fleet", exact: true }).click();
+  const removeSpokeTrigger = page.getByRole("button", { name: "Remove" });
+  await removeSpokeTrigger.click();
+  const removeSpokeDialog = page.getByRole("dialog", {
+    name: "Remove linked launcher",
+  });
+  await expectCanonicalDialog(removeSpokeDialog, {
+    scope: "local",
+    targetText: "Target: Local hub",
+    confirmName: "Remove launcher",
+    danger: true,
+  });
+  await removeSpokeDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(removeSpokeDialog).toBeHidden();
+  await expect(removeSpokeTrigger).toBeFocused();
+
+  const rotateTrigger = page.getByRole("button", { name: "Rotate" });
+  await rotateTrigger.click();
+  const rotateDialog = page.getByRole("dialog", {
+    name: "Rotate link credential",
+  });
+  await expectCanonicalDialog(rotateDialog, {
+    scope: "local",
+    targetText: "Target: Local hub",
+    confirmName: "Rotate credential",
+    danger: true,
+  });
+  await rotateDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(rotateDialog).toBeHidden();
+  await expect(rotateTrigger).toBeFocused();
+
+  const revokeTrigger = page.getByRole("button", { name: "Revoke" });
+  await revokeTrigger.click();
+  const revokeDialog = page.getByRole("dialog", {
+    name: "Revoke link credential",
+  });
+  await expectCanonicalDialog(revokeDialog, {
+    scope: "local",
+    targetText: "Target: Local hub",
+    confirmName: "Revoke credential",
+    danger: true,
+  });
+  await revokeDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(revokeDialog).toBeHidden();
+  await expect(revokeTrigger).toBeFocused();
 });

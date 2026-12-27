@@ -138,38 +138,59 @@ func (s *Store) DeleteApplication(actor, env, key string) ([]Deployment, error) 
 	return deployments, nil
 }
 
+const applicationColumns = "environment,key,display_name,COALESCE(port,0),last_log_slot,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'')"
+
+func scanApplication(row interface{ Scan(...any) error }) (Application, error) {
+	var a Application
+	var desired, active, supervision, recovery, resume string
+	if err := row.Scan(&a.Environment, &a.Key, &a.DisplayName, &a.Port, &a.LastLogSlot, &a.RetainArtifacts, &a.StatusVisible, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery, &a.Stopping, &resume); err != nil {
+		return Application{}, err
+	}
+	a.Supervision = Supervision{Failures: 3, Backoff: 10, Limit: 3}
+	if err := json.Unmarshal([]byte(supervision), &a.Supervision); err != nil {
+		return Application{}, err
+	}
+	if err := json.Unmarshal([]byte(recovery), &a.Recovery); err != nil {
+		return Application{}, err
+	}
+	if err := json.Unmarshal([]byte(desired), &a.Desired); err != nil {
+		return Application{}, err
+	}
+	if resume != "" {
+		if err := json.Unmarshal([]byte(resume), &a.Resume); err != nil {
+			return Application{}, err
+		}
+	}
+	if active != "" {
+		if err := json.Unmarshal([]byte(active), &a.Active); err != nil {
+			return Application{}, err
+		}
+	}
+	return a, nil
+}
+
+func (s *Store) Application(env, key string) (Application, bool, error) {
+	a, err := scanApplication(s.readDB.QueryRow("SELECT "+applicationColumns+" FROM applications WHERE environment=? AND key=?", env, key))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Application{}, false, nil
+	}
+	if err != nil {
+		return Application{}, false, err
+	}
+	return a, true, nil
+}
+
 func (s *Store) Applications(env string) ([]Application, error) {
-	rows, err := s.readDB.Query("SELECT environment,key,display_name,COALESCE(port,0),last_log_slot,retain_artifacts,status_visible,desired,COALESCE(active,''),maintenance,pid,started,executable,secret_revision,applied_revision,active_port,job,supervision,recovery,stopping,COALESCE(resume_config,'') FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
+	rows, err := s.readDB.Query("SELECT "+applicationColumns+" FROM applications WHERE ?='' OR environment=? ORDER BY environment,key", env, env)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	apps := []Application{}
 	for rows.Next() {
-		var a Application
-		var desired, active, supervision, recovery, resume string
-		if err = rows.Scan(&a.Environment, &a.Key, &a.DisplayName, &a.Port, &a.LastLogSlot, &a.RetainArtifacts, &a.StatusVisible, &desired, &active, &a.Maintenance, &a.Process.PID, &a.Process.Started, &a.Process.Executable, &a.SecretRevision, &a.AppliedRevision, &a.Process.Port, &a.Process.Job, &supervision, &recovery, &a.Stopping, &resume); err != nil {
+		a, err := scanApplication(rows)
+		if err != nil {
 			return nil, err
-		}
-		a.Supervision = Supervision{Failures: 3, Backoff: 10, Limit: 3}
-		if err = json.Unmarshal([]byte(supervision), &a.Supervision); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal([]byte(recovery), &a.Recovery); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal([]byte(desired), &a.Desired); err != nil {
-			return nil, err
-		}
-		if resume != "" {
-			if err = json.Unmarshal([]byte(resume), &a.Resume); err != nil {
-				return nil, err
-			}
-		}
-		if active != "" {
-			if err = json.Unmarshal([]byte(active), &a.Active); err != nil {
-				return nil, err
-			}
 		}
 		apps = append(apps, a)
 	}

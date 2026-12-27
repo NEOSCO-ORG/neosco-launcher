@@ -1,5 +1,6 @@
 use neosco_launcher_desktop::discovery::Discovery;
 use neosco_launcher_desktop::lifecycle::*;
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -73,6 +74,10 @@ struct FakeHost {
     launch_spec: Option<LaunchSpec>,
     install_service_calls: usize,
     expected_calls: usize,
+    launchd_manages_calls: Cell<usize>,
+    launchd_pid_calls: Cell<usize>,
+    ready_after_checks: usize,
+    ready_after_operate: usize,
     last_process_killed: Option<Arc<AtomicBool>>,
 }
 
@@ -111,22 +116,38 @@ impl FakeHost {
             launch_spec: None,
             install_service_calls: 0,
             expected_calls: 0,
+            launchd_manages_calls: Cell::new(0),
+            launchd_pid_calls: Cell::new(0),
+            ready_after_checks: 0,
+            ready_after_operate: 0,
             last_process_killed: None,
         }
+    }
+
+    fn current_launchd_pid(&self) -> Option<u32> {
+        self.native_pid
+            .or_else(|| self.discovery.as_ref().and_then(|d| d.pid))
+    }
+
+    fn reset_service_counters(&mut self) {
+        self.launchd_manages_calls.set(0);
+        self.launchd_pid_calls.set(0);
+        self.expected_calls = 0;
     }
 }
 
 impl Host for FakeHost {
     fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
+        self.launchd_manages_calls
+            .set(self.launchd_manages_calls.get() + 1);
         Ok(self.managed_by_launchd)
     }
     fn launchd_pid(&self) -> Result<Option<u32>, String> {
-        Ok(self
-            .native_pid
-            .or_else(|| self.discovery.as_ref().and_then(|d| d.pid)))
+        self.launchd_pid_calls.set(self.launchd_pid_calls.get() + 1);
+        Ok(self.current_launchd_pid())
     }
     fn operate_launchd(&mut self, action: ServiceAction, pid: Option<u32>) -> Result<(), String> {
-        assert_eq!(pid, self.launchd_pid()?);
+        assert_eq!(pid, self.current_launchd_pid());
         self.service_actions.push(action);
         if action == ServiceAction::Stop {
             self.discovery = None;
@@ -137,6 +158,7 @@ impl Host for FakeHost {
         let (discovery, ready) = self.service_state.clone().ok_or("cancelled")?;
         self.discovery = Some(discovery);
         self.ready = Some(ready);
+        self.ready_after_checks = self.ready_after_operate;
         Ok(())
     }
     fn system_service_supported(&self) -> bool {
@@ -150,6 +172,10 @@ impl Host for FakeHost {
         Ok(self.discovery.clone())
     }
     fn readyz(&mut self, _discovery: &Discovery) -> Result<ReadyInfo, String> {
+        if self.ready_after_checks > 0 {
+            self.ready_after_checks -= 1;
+            return Err("not ready".into());
+        }
         self.ready.clone().ok_or_else(|| "not ready".into())
     }
     fn admin_blocked(&mut self, _: &Discovery) -> Result<bool, String> {
@@ -1184,4 +1210,53 @@ fn inspection_never_starts_or_signs_in_and_reconnected_shutdown_is_verified() {
     host.managed_by_launchd = false;
     quit_engine(&mut host, &paths, Some(&d), false, QuitChoice::StopDesktop).unwrap();
     assert_eq!((host.stop_apps_calls, host.stop_engine_calls), (1, 1));
+}
+
+#[test]
+fn inspect_engine_deduplicates_launchd_and_expected_version_checks() {
+    let paths = paths();
+    let mut host = mac_service(BUILD);
+    host.reset_service_counters();
+
+    let outcome = inspect_engine(&mut host, &paths, BUILD).unwrap();
+    assert_eq!(outcome.state.phase, DesktopPhase::Ready);
+    assert_eq!(outcome.state.engine_pid, Some(1111));
+    assert_eq!(
+        outcome.state.service_actions,
+        [ServiceAction::Restart, ServiceAction::Stop]
+    );
+    assert_eq!(host.launchd_manages_calls.get(), 1);
+    assert_eq!(host.launchd_pid_calls.get(), 1);
+    assert_eq!(host.expected_calls, 0);
+}
+
+#[test]
+fn control_service_reuses_pid_and_checks_launchd_manages_on_confirmation() {
+    let mut paths = paths();
+    paths.timeouts.startup = Duration::from_secs(2);
+    paths.timeouts.poll = Duration::from_millis(1);
+    let mut host = mac_service(BUILD);
+    let review = prepare_engine(&mut host, &paths).state;
+
+    host.reset_service_counters();
+    host.service_state = Some(mac_engine(BUILD, 2222));
+    host.ready_after_operate = 9;
+
+    let restarted = control_service(&mut host, &paths, &review, ServiceAction::Restart).unwrap();
+    assert_eq!(restarted.state.phase, DesktopPhase::Ready);
+    assert_eq!(restarted.state.engine_pid, Some(2222));
+    // Pre-authorization inspect_service accounts for 1 launchd_manages, 1 launchd_pid,
+    // and 1 expected_version call. The 10-tick wait loop adds 10 launchd_pid calls
+    // (1 per tick) and 1 launchd_manages confirmation call.
+    assert_eq!(host.expected_calls, 1);
+    assert_eq!(host.launchd_pid_calls.get(), 11);
+    assert_eq!(host.launchd_manages_calls.get(), 2);
+
+    host.reset_service_counters();
+    let stopped =
+        control_service(&mut host, &paths, &restarted.state, ServiceAction::Stop).unwrap();
+    assert_eq!(stopped.state.phase, DesktopPhase::ServiceStopped);
+    assert_eq!(host.expected_calls, 1);
+    assert_eq!(host.launchd_pid_calls.get(), 2);
+    assert_eq!(host.launchd_manages_calls.get(), 2);
 }

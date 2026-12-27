@@ -25,36 +25,39 @@ import (
 )
 
 type Host struct {
-	manualAtBoot  map[string]state.Process
-	failures      sync.Map
-	starting      sync.Map
-	failedStarts  sync.Map
-	paused        map[string]bool
-	samplesMu     sync.Mutex
-	samples       map[string]healthSample
-	Telemetry     telemetry.Exporter
-	metrics       counters
-	windowsMu     sync.Mutex
-	windows       []state.Window
-	Traffic       *traffic.Engine
-	dedicatedMu   sync.Mutex
-	dedicated     map[int]*http.Server
-	closed        bool
-	routingMu     sync.Mutex
-	mapping       routing
-	TLS           *Certificate
-	db            *state.Store
-	Address       string
-	locks         lifecycleLocks
-	apiLinkMu     sync.Mutex
-	portsMu       sync.Mutex
-	reservedPorts map[int]bool
-	captureMu     sync.Mutex
-	captureImage  string
-	routesMu      sync.RWMutex
-	routes        map[string]state.Application
-	requests      map[string]*sync.WaitGroup
-	liveness      livenessTracker
+	manualAtBoot    map[string]state.Process
+	failures        sync.Map
+	starting        sync.Map
+	failedStarts    sync.Map
+	paused          map[string]bool
+	samplesMu       sync.Mutex
+	samples         map[string]healthSample
+	Telemetry       telemetry.Exporter
+	metrics         counters
+	windowsMu       sync.Mutex
+	windows         []state.Window
+	Traffic         *traffic.Engine
+	dedicatedMu     sync.Mutex
+	dedicated       map[int]*http.Server
+	closed          bool
+	routingMu       sync.Mutex
+	mapping         routing
+	TLS             *Certificate
+	db              *state.Store
+	Address         string
+	locks           lifecycleLocks
+	apiLinkMu       sync.Mutex
+	portsMu         sync.Mutex
+	reservedPorts   map[int]bool
+	captureMu       sync.Mutex
+	captureImage    string
+	routesMu        sync.RWMutex
+	routes          map[string]state.Application
+	requests        map[string]*sync.WaitGroup
+	liveness        livenessTracker
+	stateDir        string
+	rootCache       staticRootCache
+	versionedAssets versionedAssetCache
 }
 
 var ErrConfiguration = errors.New("invalid application settings")
@@ -62,6 +65,15 @@ var ErrAction = errors.New("invalid application transition")
 
 func New(db *state.Store, addr string) (*Host, error) {
 	h := &Host{manualAtBoot: make(map[string]state.Process), samples: map[string]healthSample{}, dedicated: map[int]*http.Server{}, reservedPorts: map[int]bool{}, db: db, Address: addr, routes: map[string]state.Application{}, requests: map[string]*sync.WaitGroup{}}
+	if stateDir, err := filepath.Abs(db.DataDir()); err == nil {
+		if resolved, err := filepath.EvalSymlinks(stateDir); err == nil {
+			h.stateDir = resolved
+		}
+	}
+	db.OnClose(func() {
+		h.rootCache.closeAll()
+		h.versionedAssets.clear()
+	})
 	policy, err := traffic.New(db)
 	if err != nil {
 		return nil, err
@@ -491,13 +503,16 @@ func (h *Host) externalDirectory(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stateDir, err := filepath.Abs(h.db.DataDir())
-	if err != nil {
-		return "", err
-	}
-	stateDir, err = filepath.EvalSymlinks(stateDir)
-	if err != nil {
-		return "", err
+	stateDir := h.stateDir
+	if stateDir == "" {
+		stateDir, err = filepath.Abs(h.db.DataDir())
+		if err != nil {
+			return "", err
+		}
+		stateDir, err = filepath.EvalSymlinks(stateDir)
+		if err != nil {
+			return "", err
+		}
 	}
 	for _, pair := range [][2]string{{dir, stateDir}, {stateDir, dir}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
@@ -664,18 +679,52 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	observeUpstream = true
-	h.static(w, r, a, route.prefix, route.rest)
+	h.static(w, r, a, fixed, route.prefix, route.rest)
 }
 
 var versionedAsset = regexp.MustCompile(`(?i)[.-][a-z0-9_-]{8,64}\.(js|css|woff2|png|svg|webp)$`)
 
-func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, prefix, name string) {
-	root, err := h.siteRoot(*a.Active)
+func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, fixed, prefix, name string) {
+	var lease *rootLease
+	var err error
+	for range 5 {
+		lease, err = h.acquireSiteRoot(*a.Active)
+		if err == nil {
+			break
+		}
+		h.routesMu.RLock()
+		cur, ok := h.routes[a.Prefix()]
+		paused := h.paused[a.Environment]
+		var endpoint string
+		validEndpoint := true
+		if ok && cur.Active != nil && cur.Active.APIApp != "" {
+			endpoint, validEndpoint = h.linkedEndpoint(cur, r, fixed)
+		}
+		h.routesMu.RUnlock()
+		if !ok || cur.Active == nil || cur.Active.Kind != "static" || cur.Active.Path == a.Active.Path {
+			break
+		}
+		if paused || cur.Stopping || cur.Maintenance {
+			h.Traffic.Pages.Write(w, r, cur.Environment, cur.Key, 503, true)
+			return
+		}
+		if cur.Active.APIApp != "" {
+			if !validEndpoint {
+				h.Traffic.Pages.Write(w, r, cur.Environment, cur.Key, 503, false)
+				return
+			}
+			copyCfg := *cur.Active
+			copyCfg.API = endpoint
+			cur.Active = &copyCfg
+		}
+		a = cur
+	}
 	if err != nil {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return
 	}
-	defer root.Close()
+	defer lease.Release()
+	root := lease.Root()
 	if name == "runtime-config.json" {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -691,21 +740,19 @@ func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Applicatio
 			name += "index.html"
 		}
 	}
+	var oldLease *rootLease
+	defer func() {
+		if oldLease != nil {
+			oldLease.Release()
+		}
+	}()
 	f, err := openFile(root, name)
 	if errors.Is(err, fs.ErrNotExist) && a.Active.Release != nil && versionedAsset.MatchString(name) {
-		history, _ := h.db.History(a.Environment, a.Key)
-		for _, d := range history {
-			if d.Release == nil || d.Config.Path == a.Active.Path {
-				continue
-			}
-			old, e := h.siteRoot(d.Config)
-			if e != nil {
-				continue
-			}
-			f, err = openFile(old, name)
-			old.Close()
-			if err == nil {
-				break
+		if releasePath, ok := h.lookupRetainedAsset(a, name); ok {
+			oldCfg := state.Config{Kind: "static", Path: releasePath, Release: a.Active.Release}
+			if leased, e := h.acquireSiteRoot(oldCfg); e == nil {
+				oldLease = leased
+				f, err = openFile(oldLease.Root(), name)
 			}
 		}
 	}
@@ -780,6 +827,15 @@ func (h *Host) activate(actor string, a state.Application, action string) error 
 		}
 	}
 	h.routesMu.Unlock()
+	h.versionedAssets.invalidate(prefix)
+	if hadPrev && prev.Active != nil && prev.Active.Kind == "static" {
+		if a.Active == nil || prev.Active.Path != a.Active.Path || (prev.Active.Release != nil) != (a.Active.Release != nil) {
+			h.rootCache.evict(rootKey(*prev.Active), false)
+		}
+	}
+	if a.Active != nil && a.Active.Kind == "static" && (action == "reload" || action == "start") {
+		h.rootCache.evict(rootKey(*a.Active), false)
+	}
 	if action == "start" || action == "reload" || action == "stop" || action == "stopping" || action == "delete" {
 		if hadPrev && prev.Process.PID > 0 {
 			h.liveness.invalidateAdopted(prev.Process)
