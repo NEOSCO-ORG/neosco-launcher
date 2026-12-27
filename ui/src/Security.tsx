@@ -2,12 +2,16 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { NetworkList } from "./NetworkList";
 import { api, ApiError, queries, type Session } from "./api";
-import { useLauncherRoute } from "./navigation";
-import { Feedback, QueryState } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  TargetNodeBadge,
+  useLauncherContext,
+} from "./shared";
 
 type Enrollment = { image: string; seed: string };
 export function Security({ session }: { session: Session }) {
-  const remote = !!useLauncherRoute().launcher;
+  const launcher = useLauncherContext();
   const [pending, setPending] = useState<Enrollment>();
   const [codes, setCodes] = useState<string[]>();
   const action = pending ? "confirm" : session.totp ? "disable" : "start";
@@ -31,12 +35,24 @@ export function Security({ session }: { session: Session }) {
   });
   return (
     <>
-      <h1>Two-step sign-in</h1>
-      {remote && (
-        <p className="hint">
-          Two-step sign-in settings apply to your local hub account. The admin
-          IP allowlist below applies to the selected remote launcher.
-        </p>
+      <div className="titlebar">
+        <h1>Two-step sign-in</h1>
+        <TargetNodeBadge scope="local" />
+      </div>
+      {launcher.isRemote && (
+        <div className="hub-only-banner" role="note">
+          <strong>Mixed target scope</strong>
+          <span>
+            Two-step sign-in applies to your <strong>local hub</strong> account.
+            {session.global && (
+              <>
+                {" "}
+                The Admin IP allowlist below applies to{" "}
+                <strong>{launcher.label}</strong>.
+              </>
+            )}
+          </span>
+        </div>
       )}
       {codes ? (
         <section>
@@ -139,6 +155,7 @@ export function Security({ session }: { session: Session }) {
 
 type Allowlist = { addresses: string[]; currentAddress?: string };
 function AdminAccess({ session }: { session: Session }) {
+  const launcher = useLauncherContext();
   const view = useQuery({
     queryKey: ["admin-access"],
     queryFn: () => api<Allowlist>("access/allowlist"),
@@ -171,15 +188,23 @@ function AdminAccess({ session }: { session: Session }) {
     <section className="site">
       <div className="titlebar">
         <h2>Admin IP allowlist</h2>
+        <TargetNodeBadge scope="active" />
       </div>
       <p>
         Only devices on this list can open the console.
-        {view.data?.currentAddress && (
-          <>
-            {" "}
-            Your current address is <code>{view.data.currentAddress}</code>.
-          </>
-        )}
+        {view.data?.currentAddress &&
+          (launcher.isRemote ? (
+            <>
+              {" "}
+              The hub address seen by <strong>{launcher.label}</strong> is{" "}
+              <code>{view.data.currentAddress}</code>.
+            </>
+          ) : (
+            <>
+              {" "}
+              Your current address is <code>{view.data.currentAddress}</code>.
+            </>
+          ))}
       </p>
       <Feedback error={save.error} />
       <QueryState
@@ -222,11 +247,23 @@ function AdminAccess({ session }: { session: Session }) {
               />
             </label>
             <p className="hint">
-              One IP address or CIDR prefix per line, up to 64 entries. Keep
-              loopback in the list if you use the local console. Removing the
-              address you are using takes effect immediately; if locked out,
-              restore loopback access from the desktop error view or run
-              neosco-launcher reset-admin-allowlist.
+              {launcher.isRemote ? (
+                <>
+                  One IP address or CIDR prefix per line, up to 64 entries.
+                  Removing the hub address cuts off relay access from this hub
+                  immediately; if locked out, run{" "}
+                  <code>neosco-launcher reset-admin-allowlist</code> or perform
+                  local recovery directly on <strong>{launcher.label}</strong>.
+                </>
+              ) : (
+                <>
+                  One IP address or CIDR prefix per line, up to 64 entries. Keep
+                  loopback in the list if you use the local console. Removing
+                  the address you are using takes effect immediately; if locked
+                  out, restore loopback access from the desktop error view or
+                  run neosco-launcher reset-admin-allowlist.
+                </>
+              )}
             </p>
             {locked && (
               <>
@@ -251,12 +288,22 @@ function AdminAccess({ session }: { session: Session }) {
                     }
                   }}
                 >
-                  Add my current address
+                  {launcher.isRemote
+                    ? "Add hub address"
+                    : "Add my current address"}
                 </button>
                 <label className="toggle">
-                  <input name="disconnect" type="checkbox" required />I
-                  understand this will disconnect my console and may require
-                  local recovery.
+                  <input name="disconnect" type="checkbox" required />
+                  {launcher.isRemote ? (
+                    <span>
+                      I understand this will cut off hub relay access to{" "}
+                      <strong>{launcher.label}</strong> and require running{" "}
+                      <code>neosco-launcher reset-admin-allowlist</code> or
+                      local recovery on <strong>{launcher.label}</strong>.
+                    </span>
+                  ) : (
+                    "I understand this will disconnect my console and may require local recovery."
+                  )}
                 </label>
               </>
             )}

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { navigateRoute } from "./navigation";
 import {
   ConfirmDialog as TargetConfirmDialog,
   Feedback,
@@ -659,7 +660,17 @@ export function Fleet({ session }: { session: Session }) {
   const remove = useMutation({
     mutationFn: (key: string) =>
       api("fleet/spokes/remove", { key }, session.csrf),
-    onSuccess: async () => {
+    onSuccess: async (_data, key) => {
+      if (key === launcher.key) {
+        navigateRoute({
+          launcher: "",
+          environment: "",
+          application: "",
+          view: "",
+          scopeEnv: "",
+          scopeApp: "",
+        });
+      }
       await Promise.all([
         queries.invalidateQueries({ queryKey: ["fleet-spokes"] }),
         queries.invalidateQueries({ queryKey: ["fleet-overview"] }),
@@ -932,7 +943,9 @@ export function Fleet({ session }: { session: Session }) {
         }
         hint={
           confirming?.kind === "remove-spoke"
-            ? "The stored relay credential for this spoke will be deleted. The remote launcher itself is not affected."
+            ? confirming.spoke.key === launcher.key
+              ? "The stored relay credential for this spoke will be deleted and the console will return to Local launcher. The remote launcher itself is not affected."
+              : "The stored relay credential for this spoke will be deleted. The remote launcher itself is not affected."
             : confirming?.kind === "rotate-link"
               ? "A replacement credential will be shown once after rotation."
               : "This action cannot be undone. Create a new credential if the hub needs access again."

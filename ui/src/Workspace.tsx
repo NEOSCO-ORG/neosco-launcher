@@ -727,23 +727,31 @@ export function Workspace({ session }: { session: Session }) {
                   })
                 }
               />
-              {session.global && spokes.data && spokes.data.length > 0 && (
-                <label className="launcher-switch">
-                  Launcher
-                  <select
-                    aria-label="Active launcher"
-                    value={launcherKey}
-                    onChange={(e) => changeLauncher(e.target.value)}
-                  >
-                    <option value="">Local launcher</option>
-                    {spokes.data.map((spoke) => (
-                      <option key={spoke.key} value={spoke.key}>
-                        {spoke.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              {session.global &&
+                ((spokes.data?.length ?? 0) > 0 || isRemote) && (
+                  <label className="launcher-switch">
+                    Launcher
+                    <select
+                      aria-label="Active launcher"
+                      value={launcherKey}
+                      onChange={(e) => changeLauncher(e.target.value)}
+                    >
+                      <option value="">Local launcher</option>
+                      {unresolved && (
+                        <option value={launcherKey} disabled>
+                          {spokes.isSuccess
+                            ? `${launcherKey} (unlinked)`
+                            : launcherKey}
+                        </option>
+                      )}
+                      {(spokes.data ?? []).map((spoke) => (
+                        <option key={spoke.key} value={spoke.key}>
+                          {spoke.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               {isRemote ? (
                 <span className="local remote-pill">
                   <i />
@@ -756,10 +764,25 @@ export function Workspace({ session }: { session: Session }) {
           </header>
           {isRemote && (
             <div className="remote-banner" role="status">
-              <strong>Remote launcher</strong>
+              <strong>
+                {spokes.isSuccess && unresolved
+                  ? "Unlinked remote launcher"
+                  : "Remote launcher"}
+              </strong>
               <span>
-                Managing <strong>{launcherLabel}</strong> through the local hub.
-                Actions are relayed server-side and audited on that node.
+                {spokes.isSuccess && unresolved ? (
+                  <>
+                    <strong>{launcherLabel}</strong> is not linked to this hub.
+                    It may have been removed or renamed; return to the local
+                    launcher or choose another linked launcher.
+                  </>
+                ) : (
+                  <>
+                    Managing <strong>{launcherLabel}</strong> through the local
+                    hub. Actions are relayed server-side and audited on that
+                    node.
+                  </>
+                )}
               </span>
               <button type="button" onClick={() => changeLauncher("")}>
                 Return to local launcher
@@ -782,7 +805,7 @@ export function Workspace({ session }: { session: Session }) {
                     : "Reconnecting"}
               </strong>
               <span>
-                {linked ? linked.name : "Local launcher"} ·{" "}
+                {launcherLabel} ·{" "}
                 {events.status === "unauthorized"
                   ? "Sign in again or retry to restore live updates."
                   : events.status === "offline"
