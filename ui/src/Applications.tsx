@@ -1718,7 +1718,7 @@ export function Applications({
     );
   if (view === "sources" && canBrowse)
     return <Sources session={session} env={env} back={() => viewChange("")} />;
-  if (error && !data && !application)
+  if (!application && error && !data)
     return (
       <StateView
         as="section"
