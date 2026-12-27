@@ -203,6 +203,8 @@ func (s *Store) RevokeFleetLink(actor, id string) error {
 	})
 }
 
+const fleetLinkLastUsedCooldown int64 = 60
+
 // AuthenticateFleetLink verifies the explicit relay credential without ever
 // exposing its stored value. Unknown or malformed credentials share one error.
 func (s *Store) AuthenticateFleetLink(token string) (FleetLink, error) {
@@ -211,38 +213,41 @@ func (s *Store) AuthenticateFleetLink(token string) (FleetLink, error) {
 		return FleetLink{}, FleetErrAuth
 	}
 	var link FleetLink
-	var stored string
 	var allow string
-	s.vault.RLock()
-	defer s.vault.RUnlock()
-	tx, err := s.db.Begin()
+	err := func() error {
+		s.vault.RLock()
+		defer s.vault.RUnlock()
+		tx, err := s.readDB.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		err = tx.QueryRow("SELECT id,name,role,ip_allow,created,rotated,last_used FROM fleet_links WHERE id=?", id).Scan(&link.ID, &link.Name, &link.Role, &allow, &link.Created, &link.Rotated, &link.LastUsed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return FleetErrAuth
+		}
+		if err != nil {
+			return err
+		}
+		raw, err := s.vault.get(tx, ref{"fleet-link", id, "token"})
+		if err != nil {
+			return FleetErrAuth
+		}
+		if subtle.ConstantTimeCompare(raw, []byte(secret)) != 1 {
+			return FleetErrAuth
+		}
+		return nil
+	}()
 	if err != nil {
 		return FleetLink{}, err
-	}
-	defer tx.Rollback()
-	err = tx.QueryRow("SELECT id,name,role,ip_allow,created,rotated,last_used FROM fleet_links WHERE id=?", id).Scan(&link.ID, &link.Name, &link.Role, &allow, &link.Created, &link.Rotated, &link.LastUsed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return FleetLink{}, FleetErrAuth
-	}
-	if err != nil {
-		return FleetLink{}, err
-	}
-	raw, err := s.vault.get(tx, ref{"fleet-link", id, "token"})
-	if err != nil {
-		return FleetLink{}, FleetErrAuth
-	}
-	stored = string(raw)
-	if subtle.ConstantTimeCompare([]byte(stored), []byte(secret)) != 1 {
-		return FleetLink{}, FleetErrAuth
 	}
 	now := time.Now().Unix()
-	if _, err = tx.Exec("UPDATE fleet_links SET last_used=? WHERE id=?", now, id); err != nil {
-		return FleetLink{}, err
+	if link.LastUsed <= 0 || now-link.LastUsed >= fleetLinkLastUsedCooldown {
+		if _, err = s.db.Exec("UPDATE fleet_links SET last_used=? WHERE id=? AND last_used < ?", now, id, now-fleetLinkLastUsedCooldown+1); err != nil {
+			return FleetLink{}, err
+		}
+		link.LastUsed = now
 	}
-	if err = tx.Commit(); err != nil {
-		return FleetLink{}, err
-	}
-	link.LastUsed = now
 	link.IPAllow = strings.Fields(allow)
 	if link.IPAllow == nil {
 		link.IPAllow = []string{}
