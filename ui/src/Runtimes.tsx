@@ -137,7 +137,7 @@ export function RuntimeEditor({
   path: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [openKey, setOpenKey] = useState(0);
+  const [open, setOpen] = useState(false);
   const save = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -155,7 +155,7 @@ export function RuntimeEditor({
       <button
         onClick={() => {
           save.reset();
-          setOpenKey((n) => n + 1);
+          setOpen(true);
           ref.current?.showModal();
         }}
       >
@@ -167,39 +167,41 @@ export function RuntimeEditor({
         onCancel={(e) => {
           if (save.isPending) e.preventDefault();
         }}
-        onClose={() => ref.current?.querySelector("form")?.reset()}
+        onClose={() => setOpen(false)}
       >
-        <form
-          key={`${openKey}:${path}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>Runtime for {app}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => ref.current?.close()}
-              >
-                <X size={16} />
-              </button>
+        {open && (
+          <form
+            key={path}
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(new FormData(e.currentTarget));
+            }}
+          >
+            <div className="dialog-header">
+              <div className="titlebar">
+                <h2>Runtime for {app}</h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  disabled={save.isPending}
+                  onClick={() => ref.current?.close()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <TargetNodeBadge />
             </div>
-            <TargetNodeBadge />
-          </div>
-          <Executable path={path} />
-          <p>
-            This executable will be used on the next approved deployment. The
-            running process keeps its current runtime.
-          </p>
-          <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
-            Save runtime
-          </button>
-        </form>
+            <Executable path={path} />
+            <p>
+              This executable will be used on the next approved deployment. The
+              running process keeps its current runtime.
+            </p>
+            <Feedback error={save.error} />
+            <button className="primary" disabled={save.isPending}>
+              Save runtime
+            </button>
+          </form>
+        )}
       </dialog>
     </>
   );
