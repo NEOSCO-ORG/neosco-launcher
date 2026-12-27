@@ -15,7 +15,7 @@ import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queries, api, type Session, type Environment } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, JumpTo, QueryState } from "./shared";
+import { Feedback, JumpTo, QueryState, StatusRegion } from "./shared";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
@@ -711,7 +711,7 @@ function Editor({
           Preview rules
         </button>
         <Feedback error={edit.error} />
-        {saved && <p role="status">Policy saved</p>}
+        <StatusRegion as="p">{saved ? "Policy saved" : null}</StatusRegion>
         {draft && !stale && (
           <section className="release">
             <strong role="status">

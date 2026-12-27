@@ -3,7 +3,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, QueryState } from "./shared";
+import { Feedback, QueryState, StatusRegion } from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Status = {
@@ -157,7 +157,9 @@ export function Telemetry({ session }: { session: Session }) {
                   events and keeps your settings. Already running processes keep
                   their startup settings.
                 </p>
-                {probe.isSuccess && <p role="status">Test metric accepted.</p>}
+                <StatusRegion as="p">
+                  {probe.isSuccess ? "Test metric accepted." : null}
+                </StatusRegion>
                 {probe.error && (
                   <p role="alert">
                     Collector test failed · {probe.error.message}

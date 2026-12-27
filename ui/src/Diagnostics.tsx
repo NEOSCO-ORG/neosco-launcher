@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { api, type Session } from "./api";
-import { Feedback, QueryState } from "./shared";
+import { Feedback, QueryState, StatusRegion } from "./shared";
 
 type Probe = { kind: "source" | "database"; environment: string; key: string };
 type Check = {
@@ -70,24 +70,21 @@ export function Diagnostics({ session }: Props) {
         delivery. Test each saved connection separately to contact its server.
       </p>
       <Feedback error={run.error} />
+      <StatusRegion as="p">
+        {results
+          ? `${failed ? `${failed} local checks need attention.` : "Local checks complete."} Checked at ${new Date(run.submittedAt).toLocaleTimeString()}.`
+          : null}
+      </StatusRegion>
       {results && (
-        <>
-          <p role="status">
-            {failed
-              ? failed + " local checks need attention."
-              : "Local checks complete."}{" "}
-            Checked at {new Date(run.submittedAt).toLocaleTimeString()}.
-          </p>
-          <ul className="diagnostics">
-            {results.map((row) => (
-              <Result
-                session={session}
-                key={`${run.submittedAt}:${row.name}`}
-                check={row}
-              />
-            ))}
-          </ul>
-        </>
+        <ul className="diagnostics">
+          {results.map((row) => (
+            <Result
+              session={session}
+              key={`${run.submittedAt}:${row.name}`}
+              check={row}
+            />
+          ))}
+        </ul>
       )}
     </section>
   );
@@ -151,7 +148,9 @@ export function LauncherLogs({ session }: Props) {
               Log file: <code>{data.file}</code>
             </p>
             <button disabled={save.isPending}>Save log level</button>
-            {save.isSuccess && <small role="status">Log level saved</small>}
+            <StatusRegion as="small">
+              {save.isSuccess ? "Log level saved" : null}
+            </StatusRegion>
           </form>
         )}
       </QueryState>

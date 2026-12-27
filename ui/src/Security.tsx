@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { NetworkList } from "./NetworkList";
 import { api, ApiError, queries, type Session } from "./api";
 import { useLauncherRoute } from "./navigation";
-import { Feedback, QueryState } from "./shared";
+import { Feedback, QueryState, StatusRegion } from "./shared";
 
 type Enrollment = { image: string; seed: string };
 export function Security({ session }: { session: Session }) {
@@ -266,11 +266,13 @@ function AdminAccess({ session }: { session: Session }) {
             >
               {locked ? "Save and disconnect" : "Save allowlist"}
             </button>
-            {save.isSuccess &&
+            <StatusRegion as="small">
+              {save.isSuccess &&
               savedAddresses === currentAddresses &&
-              savedAddresses !== "" && (
-                <small role="status">Allowlist saved</small>
-              )}
+              savedAddresses !== ""
+                ? "Allowlist saved"
+                : null}
+            </StatusRegion>
           </form>
         )}
       </QueryState>

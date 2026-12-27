@@ -457,15 +457,16 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
           </button>
         )}
       </form>
-      {run.error?.name === "AbortError" ? (
-        <p role="status">Request cancelled. Verify the outcome of any write.</p>
-      ) : (
-        <Feedback error={run.error} />
-      )}
-      {run.isSuccess && !result && <p role="status">Connection verified</p>}
-      {result && result.affected !== undefined && (
-        <p role="status">{result.affected} rows affected</p>
-      )}
+      <Feedback error={run.error?.name === "AbortError" ? null : run.error} />
+      <StatusRegion as="p">
+        {run.error?.name === "AbortError"
+          ? "Request cancelled. Verify the outcome of any write."
+          : run.isSuccess && !result
+            ? "Connection verified"
+            : result && result.affected !== undefined
+              ? `${result.affected} rows affected`
+              : null}
+      </StatusRegion>
       <div
         className={
           result && !run.isPending && result.affected === undefined

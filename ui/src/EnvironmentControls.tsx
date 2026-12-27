@@ -107,9 +107,9 @@ export function EnvironmentControls({
             </label>
           )}
           <Feedback error={change.error} />
-          {change.isPending && (
-            <p role="status">Applying environment action…</p>
-          )}
+          <StatusRegion as="p">
+            {change.isPending ? "Applying environment action…" : null}
+          </StatusRegion>
           <button className="primary" disabled={change.isPending}>
             Confirm {action}
           </button>

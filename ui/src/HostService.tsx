@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, queries, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState } from "./shared";
+import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Info = {
   mode: "user" | "service";
@@ -107,13 +107,11 @@ export function HostService({ session }: { session: Session }) {
               >
                 Stop all applications
               </button>
-              {stop.data && (
-                <small role="status">
-                  Stopped {stop.data.stopped} application
-                  {stop.data.stopped === 1 ? "" : "s"}
-                  {stop.data.failed ? ` · ${stop.data.failed} failed` : ""}
-                </small>
-              )}
+              <StatusRegion as="small">
+                {stop.data
+                  ? `Stopped ${stop.data.stopped} application${stop.data.stopped === 1 ? "" : "s"}${stop.data.failed ? ` · ${stop.data.failed} failed` : ""}`
+                  : null}
+              </StatusRegion>
             </div>
             <ConfirmDialog
               dialogRef={dialog}
