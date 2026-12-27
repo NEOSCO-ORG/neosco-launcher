@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
 import logo from "./assets/logo.png";
@@ -60,6 +61,34 @@ export function useAccessibleDescription(active = true) {
     controlProps: active ? { "aria-describedby": id } : {},
     descriptionProps: { id },
   };
+}
+
+export type RowActionButtonProps = ComponentPropsWithoutRef<"button"> & {
+  context: string;
+  connector?: string;
+};
+
+export function RowActionButton({
+  context,
+  connector = "for",
+  type = "button",
+  children,
+  ...props
+}: RowActionButtonProps) {
+  const target = context.trim();
+  return (
+    <button type={type} {...props}>
+      {children}
+      {target && (
+        <>
+          {" "}
+          <span className="sr-only">
+            {connector} {target}
+          </span>
+        </>
+      )}
+    </button>
+  );
 }
 
 type BoundaryProps = {

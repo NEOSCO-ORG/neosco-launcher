@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, QueryState } from "./shared";
+import { Feedback, QueryState, RowActionButton } from "./shared";
 type Ban = {
   id: string;
   environment: string;
@@ -50,8 +50,8 @@ export function Blocklist({ session }: { session: Session }) {
                 Level {b.level} · Expires{" "}
                 {new Date(b.expires * 1000).toLocaleString()}
               </span>
-              <button
-                type="button"
+              <RowActionButton
+                context={`${b.address} on ${b.environment}/${b.app}`}
                 disabled={remove.isPending}
                 onClick={() => {
                   remove.reset();
@@ -59,7 +59,7 @@ export function Blocklist({ session }: { session: Session }) {
                 }}
               >
                 Unban
-              </button>
+              </RowActionButton>
             </article>
           ))
         }

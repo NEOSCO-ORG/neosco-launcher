@@ -2,7 +2,12 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
 
 type Distribution = "java" | "node" | "corretto";
 type Runtime = {
@@ -129,11 +134,13 @@ export function RuntimeEditor({
   session,
   environment,
   app,
+  context,
   path,
 }: {
   session: Session;
   environment: string;
   app: string;
+  context?: string;
   path: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -152,7 +159,8 @@ export function RuntimeEditor({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={context ?? app}
         onClick={() => {
           save.reset();
           setOpenKey((n) => n + 1);
@@ -160,7 +168,7 @@ export function RuntimeEditor({
         }}
       >
         Runtime
-      </button>
+      </RowActionButton>
       <dialog
         ref={ref}
         aria-label="Choose runtime"
@@ -307,7 +315,8 @@ function InventoryItem({
               ) : (
                 <small>{distributions[name]}</small>
               ))}
-            <button
+            <RowActionButton
+              context={title(item)}
               disabled={action.busy}
               onClick={() => {
                 action.install.reset();
@@ -315,7 +324,7 @@ function InventoryItem({
               }}
             >
               {action.inspect.isPending ? "Checking…" : "Check for update"}
-            </button>
+            </RowActionButton>
           </div>
         )}
       </div>

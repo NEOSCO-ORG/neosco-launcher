@@ -4,7 +4,12 @@ import { useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type Shared = {
@@ -51,17 +56,31 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={item ? "" : "primary"}
-        onClick={() => {
-          remove(false);
-          save.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {item ? "Manage" : "New shared secret"}
-      </button>
+      {item ? (
+        <RowActionButton
+          context={item.name}
+          onClick={() => {
+            remove(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Manage
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            remove(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          New shared secret
+        </button>
+      )}
       <dialog
         ref={dialog}
         aria-label="Shared secret"
@@ -235,10 +254,12 @@ export function Grants({
   session,
   env,
   app,
+  context,
 }: {
   session: Session;
   env: Environment;
   app: string;
+  context?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
@@ -260,7 +281,8 @@ export function Grants({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={context ?? app}
         onClick={() => {
           save.reset();
           toggle(true);
@@ -268,7 +290,7 @@ export function Grants({
         }}
       >
         Shared grants
-      </button>
+      </RowActionButton>
       <dialog
         ref={dialog}
         aria-label="Shared grants"

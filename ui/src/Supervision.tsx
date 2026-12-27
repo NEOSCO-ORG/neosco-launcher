@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback, TargetNodeBadge } from "./shared";
+import { Feedback, RowActionButton, TargetNodeBadge } from "./shared";
 
 export type Policy = {
   startup?: string;
@@ -25,12 +25,14 @@ export function Supervision({
   session,
   environment,
   app,
+  context,
   policy,
   stopSignals,
 }: {
   session: Session;
   environment: string;
   app: string;
+  context?: string;
   policy: Policy;
   stopSignals: boolean;
 }) {
@@ -64,7 +66,8 @@ export function Supervision({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={context ?? app}
         onClick={() => {
           save.reset();
           setMemory(policy.memoryMiB > 0);
@@ -73,7 +76,7 @@ export function Supervision({
         }}
       >
         Recovery settings
-      </button>
+      </RowActionButton>
       <dialog
         ref={dialog}
         aria-label="Process recovery"

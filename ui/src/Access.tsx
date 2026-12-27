@@ -3,7 +3,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
-import { Feedback, QueryState, StatusRegion, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  StatusRegion,
+  TargetNodeBadge,
+} from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
   disabled: boolean;
@@ -45,24 +51,32 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
   const [openKey, setOpenKey] = useState(0);
   return (
     <>
-      <button
-        className={user ? "" : "primary"}
-        onClick={() => {
-          setGlobal(user?.global ?? false);
-          save.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {user ? (
-          "Manage"
-        ) : (
-          <>
-            <Plus size={17} />
-            New user
-          </>
-        )}
-      </button>
+      {user ? (
+        <RowActionButton
+          context={user.username}
+          onClick={() => {
+            setGlobal(user.global);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Manage
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            setGlobal(false);
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          <Plus size={17} />
+          New user
+        </button>
+      )}
       <dialog
         ref={dialog}
         aria-label={user ? "Manage user" : "New user"}

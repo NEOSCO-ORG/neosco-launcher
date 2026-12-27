@@ -373,7 +373,10 @@ test("Applications Stop and Maintenance Cancel window require confirmation, bloc
   await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
 
   // 1. Stop running application
-  const stopTrigger = page.getByRole("button", { name: "Stop", exact: true });
+  const stopTrigger = page.getByRole("button", {
+    name: "Stop for api",
+    exact: true,
+  });
   await expect(stopTrigger).toBeVisible();
   await stopTrigger.click();
 
@@ -428,7 +431,9 @@ test("Applications Stop and Maintenance Cancel window require confirmation, bloc
 
   // Non-destructive Start remains single-click
   const startCountBefore = state.posts.length;
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Start for api", exact: true })
+    .click();
   await expect.poll(() => state.posts.length).toBe(startCountBefore + 1);
   expect(state.posts.at(-1)).toEqual({
     path: "environments/prod/apps/api/start",

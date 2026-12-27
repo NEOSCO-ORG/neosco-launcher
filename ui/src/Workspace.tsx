@@ -47,6 +47,7 @@ import {
   JumpTo,
   LauncherProvider,
   Local,
+  RowActionButton,
   SkipLink,
   TargetNodeBadge,
   useDocumentTitle,
@@ -149,29 +150,37 @@ function NewEnvironment({
   });
   return (
     <>
-      <button
-        className={env ? "" : "primary"}
-        onClick={() => {
-          create.reset();
-          setName(env?.name ?? "");
-          setGroup(env?.group ?? "");
-          restrict(env?.stableOnly ?? false);
-          setCustom(undefined);
-          dialog.current?.showModal();
-        }}
-      >
-        {env ? (
-          <>
-            <Pencil size={15} />
-            {global ? "Settings" : "Rename"}
-          </>
-        ) : (
-          <>
-            <Plus size={17} />
-            {first ? "Create your first environment" : "New environment"}
-          </>
-        )}
-      </button>
+      {env ? (
+        <RowActionButton
+          context={env.name}
+          onClick={() => {
+            create.reset();
+            setName(env.name);
+            setGroup(env.group ?? "");
+            restrict(env.stableOnly ?? false);
+            setCustom(undefined);
+            dialog.current?.showModal();
+          }}
+        >
+          <Pencil size={15} />
+          {global ? "Settings" : "Rename"}
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            create.reset();
+            setName("");
+            setGroup("");
+            restrict(false);
+            setCustom(undefined);
+            dialog.current?.showModal();
+          }}
+        >
+          <Plus size={17} />
+          {first ? "Create your first environment" : "New environment"}
+        </button>
+      )}
       <dialog
         ref={dialog}
         aria-label={env ? "Environment settings" : "New environment"}
@@ -282,7 +291,8 @@ function DeleteEnvironment({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={env.name}
         className="remove-env"
         onClick={() => {
           remove.reset();
@@ -290,7 +300,7 @@ function DeleteEnvironment({
         }}
       >
         Delete environment
-      </button>
+      </RowActionButton>
       <ConfirmDialog
         dialogRef={dialog}
         ariaLabel="Delete environment"
@@ -345,7 +355,8 @@ function MoveBlock({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={env.name}
         disabled={blocks.length === 0}
         onClick={() => {
           move.reset();
@@ -354,7 +365,7 @@ function MoveBlock({
         }}
       >
         Move block
-      </button>
+      </RowActionButton>
       <dialog
         ref={dialog}
         aria-label="Move port block"
@@ -1117,9 +1128,12 @@ export function Workspace({ session }: { session: Session }) {
                                       {e.port + data.blockSize - 1}
                                     </span>
                                     <div className="env-actions">
-                                      <button onClick={() => select(e.key)}>
+                                      <RowActionButton
+                                        context={e.name}
+                                        onClick={() => select(e.key)}
+                                      >
                                         Applications
-                                      </button>
+                                      </RowActionButton>
                                       {(session.global ||
                                         session.roles?.[e.key] === "admin") && (
                                         <NewEnvironment

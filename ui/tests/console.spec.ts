@@ -187,7 +187,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(fields).toHaveCount(2);
       for (const field of await fields.all())
         await expect(field).toHaveValue("");
-      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Remove for notify", exact: true })
+        .click();
       const removeNotify = page.getByRole("dialog", {
         name: "Remove alert destination",
       });
@@ -215,7 +217,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await mail.getByLabel("Recipient address").fill("reader@example.test");
       await mail.getByRole("button", { name: "Save destination" }).click();
       await expect(page.getByText("mail · Email (SMTP)")).toBeVisible();
-      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Remove for mail", exact: true })
+        .click();
       const removeMail = page.getByRole("dialog", {
         name: "Remove alert destination",
       });
@@ -761,7 +765,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
       await expect(page.getByText(/Version retention/)).toHaveCount(0);
       await page
-        .getByRole("button", { name: "Start site", exact: true })
+        .getByRole("button", { name: "Start site for site", exact: true })
         .click();
       const link = page.getByRole("link", { name: "Open site" });
       await expect(link).toBeVisible();
@@ -913,7 +917,7 @@ test("embedded console runs offline, protects setup and persists the environment
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
       await service
-        .getByRole("button", { name: "Settings", exact: true })
+        .getByRole("button", { name: "Settings for service", exact: true })
         .click();
       await expect(editor.getByLabel("Variable name 1")).toHaveValue(
         "APP_MODE",
@@ -962,7 +966,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         service.getByRole("button", { name: "Secrets (1)" }),
       ).toBeVisible();
-      await service.getByRole("button", { name: "Start", exact: true }).click();
+      await service
+        .getByRole("button", { name: "Start for service", exact: true })
+        .click();
       await expect(service.getByText("Healthy", { exact: true })).toBeVisible();
       await expect(
         service.getByText(/MiB resident · Alert above 768 MiB/),
@@ -974,7 +980,7 @@ test("embedded console runs offline, protects setup and persists the environment
       pid = await (await page.request.get(processURL!)).text();
       expect(pid).toMatch(/^\d+$/);
       await service
-        .getByRole("button", { name: "Restart", exact: true })
+        .getByRole("button", { name: "Restart for service", exact: true })
         .click();
       await editor
         .getByRole("button", { name: "Restart current version" })
@@ -1027,10 +1033,13 @@ test("embedded console runs offline, protects setup and persists the environment
         .click();
       await expect(service.getByText("Pending reload")).toBeVisible();
       await expect(
-        service.getByRole("button", { name: "Restart", exact: true }),
+        service.getByRole("button", {
+          name: "Restart for service",
+          exact: true,
+        }),
       ).toHaveCount(0);
       await service
-        .getByRole("button", { name: "Reload", exact: true })
+        .getByRole("button", { name: "Reload for service", exact: true })
         .click();
       await expect(service.getByText("Pending reload")).toHaveCount(0);
       const nextPid = await (await page.request.get(processURL!)).text();
@@ -1171,7 +1180,9 @@ test("embedded console runs offline, protects setup and persists the environment
       const managed = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: /managed/ }) });
-      await managed.getByRole("button", { name: "Stop", exact: true }).click();
+      await managed
+        .getByRole("button", { name: "Stop for managed", exact: true })
+        .click();
       await page
         .getByRole("dialog", { name: /Stop .* \/ managed\?/ })
         .getByRole("button", { name: "Stop application" })
@@ -1228,7 +1239,10 @@ test("embedded console runs offline, protects setup and persists the environment
         disposable.getByText("Disposable service", { exact: true }),
       ).toBeVisible();
       await disposable
-        .getByRole("button", { name: "Start site", exact: true })
+        .getByRole("button", {
+          name: "Start site for Disposable service",
+          exact: true,
+        })
         .click();
       await expect(
         disposable.getByText("Healthy", { exact: true }),
@@ -1238,7 +1252,10 @@ test("embedded console runs offline, protects setup and persists the environment
         "local fixture",
       );
       await disposable
-        .getByRole("button", { name: "Route", exact: true })
+        .getByRole("button", {
+          name: "Route for Disposable service",
+          exact: true,
+        })
         .click();
       const routeDialog = page.getByRole("dialog", { name: "Public route" });
       await routeDialog
@@ -1290,7 +1307,7 @@ test("embedded console runs offline, protects setup and persists the environment
         has: page.getByRole("heading", { name: "site", exact: true }),
       });
       await siteCard
-        .getByRole("button", { name: "Route", exact: true })
+        .getByRole("button", { name: "Route for site", exact: true })
         .click();
       const local = createServer().listen(0, "127.0.0.1");
       await once(local, "listening");
@@ -2282,7 +2299,7 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByText("View only in Integration Lab"),
       ).toBeVisible();
       await expect(
-        page.getByRole("button", { name: "Stop", exact: true }),
+        page.getByRole("button", { name: /^Stop for / }),
       ).toHaveCount(0);
       await expect(
         page
@@ -2351,7 +2368,9 @@ test("embedded console runs offline, protects setup and persists the environment
       const service = page
         .getByRole("article")
         .filter({ has: page.getByRole("heading", { name: "service" }) });
-      await service.getByRole("button", { name: "Stop", exact: true }).click();
+      await service
+        .getByRole("button", { name: "Stop for service", exact: true })
+        .click();
       await page
         .getByRole("dialog", { name: /Stop .* \/ service\?/ })
         .getByRole("button", { name: "Stop application" })
@@ -2385,7 +2404,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByText("builds", { exact: true })).toBeVisible();
       await expect(page.getByText("Configure database store")).toBeVisible();
       await expect(
-        page.getByRole("button", { name: "Start", exact: true }),
+        page.getByRole("button", { name: /^Start for / }),
       ).toHaveCount(0);
       expect(
         await page.evaluate(

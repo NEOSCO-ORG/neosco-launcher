@@ -4,7 +4,12 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
 
 export type Approval = {
   required?: string[];
@@ -182,6 +187,7 @@ export function Deployment({
   env,
   release,
   app,
+  context,
   rollback,
   kind,
   compatibility,
@@ -192,6 +198,7 @@ export function Deployment({
   env: Environment;
   release: Approval;
   app?: string;
+  context?: string;
   rollback?: number;
   kind: string;
   compatibility?: Compatibility;
@@ -348,18 +355,34 @@ export function Deployment({
         : "Review deployment";
   return (
     <>
-      <button
-        disabled={deploy.isPending}
-        onClick={() => {
-          deploy.reset();
-          inspect.reset();
-          toggle(true);
-          select(app ?? "");
-          dialog.current?.showModal();
-        }}
-      >
-        {action}
-      </button>
+      {context ? (
+        <RowActionButton
+          context={context}
+          disabled={deploy.isPending}
+          onClick={() => {
+            deploy.reset();
+            inspect.reset();
+            toggle(true);
+            select(app ?? "");
+            dialog.current?.showModal();
+          }}
+        >
+          {action}
+        </RowActionButton>
+      ) : (
+        <button
+          disabled={deploy.isPending}
+          onClick={() => {
+            deploy.reset();
+            inspect.reset();
+            toggle(true);
+            select(app ?? "");
+            dialog.current?.showModal();
+          }}
+        >
+          {action}
+        </button>
+      )}
       {deploy.data?.sha === release.sha256 && (
         <p role="status">
           Installed {deploy.data.version} on {deploy.data.key} ·{" "}

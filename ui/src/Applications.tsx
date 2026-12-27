@@ -19,7 +19,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
 import { api, ApiError, queries, type Environment, type Session } from "./api";
-import { ConfirmDialog, Feedback, QueryState, TargetNodeBadge } from "./shared";
+import {
+  ConfirmDialog,
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
@@ -83,7 +89,12 @@ type Props = { session: Session; env: Environment };
 const endpoint = (env: Environment) => "environments/" + env.key + "/apps";
 const refresh = (env: Environment) =>
   queries.invalidateQueries({ queryKey: ["apps", env.key] });
-function RouteEditor({ session, env, route }: Props & { route: Route }) {
+function RouteEditor({
+  session,
+  env,
+  route,
+  context,
+}: Props & { route: Route; context?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [openKey, setOpenKey] = useState(0);
   const [needsHost, setNeedsHost] = useState(false);
@@ -108,16 +119,30 @@ function RouteEditor({ session, env, route }: Props & { route: Route }) {
   });
   return (
     <>
-      <button
-        onClick={() => {
-          save.reset();
-          setOpenKey((n) => n + 1);
-          setNeedsHost(!!route.canonical && route.canonical !== "off");
-          dialog.current?.showModal();
-        }}
-      >
-        {route.app ? "Route" : "Environment route"}
-      </button>
+      {route.app ? (
+        <RowActionButton
+          context={context ?? route.app}
+          onClick={() => {
+            save.reset();
+            setOpenKey((n) => n + 1);
+            setNeedsHost(!!route.canonical && route.canonical !== "off");
+            dialog.current?.showModal();
+          }}
+        >
+          Route
+        </RowActionButton>
+      ) : (
+        <button
+          onClick={() => {
+            save.reset();
+            setOpenKey((n) => n + 1);
+            setNeedsHost(!!route.canonical && route.canonical !== "off");
+            dialog.current?.showModal();
+          }}
+        >
+          Environment route
+        </button>
+      )}
       <dialog
         ref={dialog}
         aria-label="Public route"
@@ -381,25 +406,34 @@ function Editor({ session, env, app }: Props & { app?: App }) {
   });
   return (
     <>
-      <button
-        className={app ? "" : "primary"}
-        onClick={() => {
-          resetEditor((id) => id + 1);
-          setKind(app?.kind ?? "static");
-          setProbe(app?.desired?.probe || "http");
-          save.reset();
-          dialog.current?.showModal();
-        }}
-      >
-        {app ? (
-          "Settings"
-        ) : (
-          <>
-            <Plus size={17} />
-            New application
-          </>
-        )}
-      </button>
+      {app ? (
+        <RowActionButton
+          context={app.displayName || app.key}
+          onClick={() => {
+            resetEditor((id) => id + 1);
+            setKind(app.kind);
+            setProbe(app.desired?.probe || "http");
+            save.reset();
+            dialog.current?.showModal();
+          }}
+        >
+          Settings
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          onClick={() => {
+            resetEditor((id) => id + 1);
+            setKind("static");
+            setProbe("http");
+            save.reset();
+            dialog.current?.showModal();
+          }}
+        >
+          <Plus size={17} />
+          New application
+        </button>
+      )}
       <dialog
         ref={dialog}
         aria-label="Application settings"
@@ -609,7 +643,8 @@ function Secrets({ env, app, session }: Props & { app: App }) {
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={app.displayName || app.key}
         onClick={() => {
           save.reset();
           setName("");
@@ -617,7 +652,7 @@ function Secrets({ env, app, session }: Props & { app: App }) {
         }}
       >
         Secrets ({app.secrets?.length ?? 0})
-      </button>
+      </RowActionButton>
       <dialog
         aria-label="Process secrets"
         ref={dialog}
@@ -838,7 +873,8 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={app.displayName || app.key}
         className="danger-action"
         onClick={() => {
           remove.reset();
@@ -846,7 +882,7 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
         }}
       >
         Delete
-      </button>
+      </RowActionButton>
       <ConfirmDialog
         dialogRef={dialog}
         ariaLabel="Delete application"
@@ -976,13 +1012,14 @@ function Logs({ env, app, session }: Props & { app: App }) {
   const label = `${app.displayName || app.key} logs`;
   return (
     <div>
-      <button
+      <RowActionButton
+        context={app.displayName || app.key}
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => toggle(!open)}
       >
         {open ? "Hide logs" : "View logs"}
-      </button>
+      </RowActionButton>
       <div id={panelId} hidden={!open}>
         {open && (
           <>
@@ -1045,7 +1082,8 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={app.displayName || app.key}
         disabled={restart.isPending}
         onClick={() => {
           restart.reset();
@@ -1053,7 +1091,7 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
         }}
       >
         Restart
-      </button>
+      </RowActionButton>
       <dialog
         aria-label="Restart process"
         ref={dialog}
@@ -1192,14 +1230,16 @@ function Item({
       api(endpoint(env) + "/" + app.key + "/" + action, {}, session.csrf),
     onSuccess: () => refresh(env),
   });
+  const appContext = app.displayName || app.key;
   const change = (action: string, title: string) => (
-    <button
+    <RowActionButton
+      context={appContext}
       className={action === "start" ? "primary" : undefined}
       disabled={actions.isPending || (!address && action === "start")}
       onClick={() => actions.mutate(action)}
     >
       {title}
-    </button>
+    </RowActionButton>
   );
   const canControl =
     session.global ||
@@ -1355,6 +1395,7 @@ function Item({
                         session={session}
                         env={env}
                         app={app.key}
+                        context={appContext}
                         release={app.desired.release}
                         apply
                       />
@@ -1367,7 +1408,8 @@ function Item({
               {app.maintenance ? (
                 change("resume", "Resume")
               ) : (
-                <button
+                <RowActionButton
+                  context={appContext}
                   disabled={actions.isPending}
                   onClick={() => {
                     actions.reset();
@@ -1375,10 +1417,10 @@ function Item({
                   }}
                 >
                   Pause public traffic now
-                </button>
+                </RowActionButton>
               )}
-              <button
-                type="button"
+              <RowActionButton
+                context={appContext}
                 disabled={actions.isPending}
                 onClick={() => {
                   actions.reset();
@@ -1386,7 +1428,7 @@ function Item({
                 }}
               >
                 Stop
-              </button>
+              </RowActionButton>
             </>
           ) : app.version && app.installedUnchanged ? (
             change("start", app.kind === "static" ? "Start site" : "Start")
@@ -1399,6 +1441,7 @@ function Item({
                 session={session}
                 release={app.desired.release}
                 app={app.key}
+                context={appContext}
               />
             )
           ) : app.desired && !app.desired.path ? (
@@ -1495,11 +1538,21 @@ function Item({
       {(session.global || session.roles[env.key] === "admin") && (
         <div className="app-settings">
           {session.global && (
-            <RouteEditor session={session} env={env} route={app.route} />
+            <RouteEditor
+              session={session}
+              env={env}
+              route={app.route}
+              context={appContext}
+            />
           )}
           {app.kind === "process" &&
             (session.global || session.roles[env.key] === "admin") && (
-              <Grants session={session} env={env} app={app.key} />
+              <Grants
+                session={session}
+                env={env}
+                app={app.key}
+                context={appContext}
+              />
             )}
           {session.global && app.kind === "process" && (
             <Secrets env={env} app={app} session={session} />
@@ -1509,6 +1562,7 @@ function Item({
               session={session}
               environment={env.key}
               app={app.key}
+              context={appContext}
               stopSignals={!!app.stopSignals}
               policy={app.supervision}
             />
@@ -1521,6 +1575,7 @@ function Item({
                 session={session}
                 environment={env.key}
                 app={app.key}
+                context={appContext}
                 path={app.desired.path}
               />
             )}
@@ -1550,6 +1605,7 @@ function Item({
                   session={session}
                   env={env}
                   app={app.key}
+                  context={`${entry.release.version} on ${appContext}`}
                   rollback={i > 0 ? entry.id : undefined}
                   release={entry.release}
                 />

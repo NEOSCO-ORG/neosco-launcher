@@ -9,6 +9,7 @@ import {
   Feedback,
   JumpTo,
   QueryState,
+  RowActionButton,
   StatusRegion,
   TargetNodeBadge,
   useLauncherContext,
@@ -118,17 +119,30 @@ function SpokeEditor({
   });
   return (
     <>
-      <button
-        className={editing ? "" : "primary"}
-        type="button"
-        onClick={() => {
-          save.reset();
-          setOpenKey((n) => n + 1);
-          dialog.current?.showModal();
-        }}
-      >
-        {editing ? "Edit" : "Add linked launcher"}
-      </button>
+      {editing ? (
+        <RowActionButton
+          context={editing.name}
+          onClick={() => {
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Edit
+        </RowActionButton>
+      ) : (
+        <button
+          className="primary"
+          type="button"
+          onClick={() => {
+            save.reset();
+            setOpenKey((n) => n + 1);
+            dialog.current?.showModal();
+          }}
+        >
+          Add linked launcher
+        </button>
+      )}
       <dialog
         ref={dialog}
         aria-label={
@@ -788,8 +802,8 @@ export function Fleet({ session }: { session: Session }) {
                             ]);
                           }}
                         />
-                        <button
-                          type="button"
+                        <RowActionButton
+                          context={spoke.name}
                           disabled={remove.isPending}
                           onClick={() => {
                             remove.reset();
@@ -797,7 +811,7 @@ export function Fleet({ session }: { session: Session }) {
                           }}
                         >
                           Remove
-                        </button>
+                        </RowActionButton>
                       </div>
                     </div>
                     <code>{spoke.url}</code>
@@ -876,8 +890,8 @@ export function Fleet({ session }: { session: Session }) {
                       : "Not used yet"}
                   </small>
                   <div className="actions">
-                    <button
-                      type="button"
+                    <RowActionButton
+                      context={link.name}
                       disabled={rotate.isPending}
                       onClick={() => {
                         rotate.reset();
@@ -885,9 +899,9 @@ export function Fleet({ session }: { session: Session }) {
                       }}
                     >
                       Rotate
-                    </button>
-                    <button
-                      type="button"
+                    </RowActionButton>
+                    <RowActionButton
+                      context={link.name}
                       disabled={revoke.isPending}
                       onClick={() => {
                         revoke.reset();
@@ -895,7 +909,7 @@ export function Fleet({ session }: { session: Session }) {
                       }}
                     >
                       Revoke
-                    </button>
+                    </RowActionButton>
                   </div>
                 </div>
               ))}
