@@ -1,8 +1,43 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiURL, queries } from "./api";
 
+export type SSEStreamStatus =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "unauthorized";
+
+export type SSEStreamState = {
+  status: SSEStreamStatus;
+  backoffMs: number;
+  lastConnectedAt: number | null;
+  reconnect: () => void;
+};
+
+export type SSEMessage = {
+  id: string;
+  event: string;
+  data: string;
+};
+
+export type SSEStreamOptions = {
+  route: string;
+  resetKey?: string;
+  initialStatus?: SSEStreamStatus;
+  silentCleanEnd?: boolean;
+  onMessage?: (message: SSEMessage) => void;
+  isRollover?: (message: SSEMessage) => boolean;
+  onReconnectAfterInterrupt?: () => void;
+  onInterrupt?: () => void;
+  onUnauthorized?: () => void;
+};
+
 export type LauncherEventStatus =
-  "connected" | "reconnecting" | "offline" | "unauthorized";
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "unauthorized";
 
 export type LauncherEventState = {
   status: LauncherEventStatus;
@@ -10,12 +45,6 @@ export type LauncherEventState = {
   lastConnectedAt: number | null;
   reconnect: () => void;
 };
-
-let paused = false;
-
-export function setLauncherEventsPaused(value: boolean) {
-  paused = value;
-}
 
 export type PendingScope = {
   scope: string;
@@ -85,77 +114,64 @@ export function matchesAnyScope(
   return pending.some((item) => matchesEventScope(queryKey, item));
 }
 
-// The engine sends one invalidation event after each successful mutation.
-// Read the SSE stream through fetch so cleanup can abort it without browser
-// auto-reconnect console errors, and reconnect for the active launcher with the
-// last event ID to replay changes missed during the short stream window.
-export function useLauncherEvents(launcherKey: string): LauncherEventState {
-  const [state, setState] = useState<Omit<LauncherEventState, "reconnect">>({
-    status: "connected",
+// Read an authenticated SSE stream through fetch so cleanup can abort cleanly
+// without browser auto-reconnect console errors, while supporting Last-Event-ID
+// replay, exponential backoff, visibility/online handling, HTTP 401 detection,
+// and manual reconnect().
+export function useSSEStream({
+  route,
+  resetKey = "",
+  initialStatus = "connecting",
+  silentCleanEnd = false,
+  onMessage,
+  isRollover,
+  onReconnectAfterInterrupt,
+  onInterrupt,
+  onUnauthorized,
+}: SSEStreamOptions): SSEStreamState {
+  const [state, setState] = useState<Omit<SSEStreamState, "reconnect">>({
+    status: initialStatus,
     backoffMs: 1500,
     lastConnectedAt: null,
   });
+  const callbacksRef = useRef({
+    onMessage,
+    isRollover,
+    onReconnectAfterInterrupt,
+    onInterrupt,
+    onUnauthorized,
+  });
+  callbacksRef.current = {
+    onMessage,
+    isRollover,
+    onReconnectAfterInterrupt,
+    onInterrupt,
+    onUnauthorized,
+  };
   const reconnectRef = useRef<() => void>(() => {});
   const reconnect = useCallback(() => {
     reconnectRef.current();
   }, []);
 
   useEffect(() => {
-    paused = false;
     let stopped = false;
     let retry: number | undefined;
-    let refreshTimer: number | undefined;
-    let pendingFullRefresh = false;
-    let pendingScopes: PendingScope[] = [];
     let lastEventId = "";
     let interrupted = false;
     let backoffMs = 1500;
     let failures = 0;
+    let rapidCleanEnds = 0;
     let waitingForVisible = false;
     let manualReconnect = false;
     let currentAttempt: AbortController | undefined;
     const controller = new AbortController();
 
     setState({
-      status: "connected",
+      status: initialStatus,
       backoffMs: 1500,
       lastConnectedAt: null,
     });
 
-    const scheduleFlush = () => {
-      if (paused || refreshTimer !== undefined) return;
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = undefined;
-        if (paused) return;
-        const full = pendingFullRefresh;
-        const batch = pendingScopes;
-        pendingFullRefresh = false;
-        pendingScopes = [];
-        if (full) {
-          void queries.invalidateQueries();
-          return;
-        }
-        if (batch.length === 0) return;
-        void queries.invalidateQueries({
-          predicate: (query) => matchesAnyScope(query.queryKey, batch),
-        });
-      }, 60);
-    };
-    const refreshAll = () => {
-      if (paused) return;
-      pendingFullRefresh = true;
-      pendingScopes = [];
-      scheduleFlush();
-    };
-    const refreshScoped = (scopes: string[], env?: string) => {
-      if (paused) return;
-      if (!pendingFullRefresh) {
-        for (const scope of scopes) {
-          pendingScopes.push(env ? { scope, env } : { scope });
-        }
-      }
-      scheduleFlush();
-    };
     const scheduleReconnect = (delayMs: number) => {
       if (stopped) return;
       if (document.visibilityState === "hidden") {
@@ -173,6 +189,7 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
       waitingForVisible = false;
       backoffMs = 1500;
       failures = 0;
+      rapidCleanEnds = 0;
       if (retry !== undefined) {
         window.clearTimeout(retry);
         retry = undefined;
@@ -213,6 +230,7 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
+
     const connect = async () => {
       if (stopped) return;
       const attempt = new AbortController();
@@ -223,8 +241,10 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
       let unauthorized = false;
       let rolledOver = false;
       let streamEnded = false;
+      let receivedBlock = false;
+      const startedAt = Date.now();
       try {
-        const response = await fetch(apiURL("events"), {
+        const response = await fetch(apiURL(route), {
           signal: attempt.signal,
           headers: lastEventId ? { "Last-Event-ID": lastEventId } : undefined,
         });
@@ -236,6 +256,7 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
             backoffMs: 5000,
           }));
           void queries.invalidateQueries({ queryKey: ["session"] });
+          callbacksRef.current.onUnauthorized?.();
           return;
         }
         if (!response.ok || !response.body) throw new Error("event stream");
@@ -248,7 +269,7 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
         });
         if (interrupted) {
           interrupted = false;
-          refreshAll();
+          callbacksRef.current.onReconnectAfterInterrupt?.();
         }
         reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -256,49 +277,35 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
         while (!stopped) {
           const { value, done } = await reader.read();
           if (value) {
-            buffer += decoder.decode(value, { stream: true });
+            buffer += decoder
+              .decode(value, { stream: true })
+              .replace(/\r\n/g, "\n");
             let boundary = buffer.indexOf("\n\n");
             while (boundary >= 0) {
               const block = buffer.slice(0, boundary);
               buffer = buffer.slice(boundary + 2);
               boundary = buffer.indexOf("\n\n");
+              if (block.length > 0) receivedBlock = true;
               let id = "";
-              let data = "";
+              let event = "";
+              const dataLines: string[] = [];
               for (const line of block.split("\n")) {
                 if (line.startsWith("id:")) id = line.slice(3).trim();
-                else if (line.startsWith("data:")) data += line.slice(5).trim();
+                else if (line.startsWith("event:"))
+                  event = line.slice(6).trim();
+                else if (line.startsWith("data:")) {
+                  const raw = line.slice(5);
+                  dataLines.push(raw.startsWith(" ") ? raw.slice(1) : raw);
+                }
               }
               if (id) lastEventId = id;
+              const data = dataLines.join("\n");
               if (data) {
-                let parsed: ChangeEventFrame | undefined;
-                try {
-                  parsed = JSON.parse(data) as ChangeEventFrame;
-                } catch {
-                  // Fall back to substring checks for non-JSON legacy frames.
-                }
-                if (parsed?.type === "rollover") {
-                  rolledOver = true;
-                } else if (parsed?.type === "change") {
-                  const scopes = Array.isArray(parsed.scopes)
-                    ? parsed.scopes.filter(
-                        (s): s is string =>
-                          typeof s === "string" && s.length > 0,
-                      )
-                    : [];
-                  const env =
-                    typeof parsed.env === "string" && parsed.env.length > 0
-                      ? parsed.env
-                      : undefined;
-                  if (parsed.reset === true || scopes.length === 0) {
-                    refreshAll();
-                  } else {
-                    refreshScoped(scopes, env);
-                  }
-                } else if (!parsed && data.includes('"type":"change"')) {
-                  refreshAll();
-                } else if (!parsed && data.includes('"type":"rollover"')) {
+                const message: SSEMessage = { id, event, data };
+                if (callbacksRef.current.isRollover?.(message)) {
                   rolledOver = true;
                 }
+                callbacksRef.current.onMessage?.(message);
               }
             }
           }
@@ -331,6 +338,7 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
           manualReconnect = false;
           backoffMs = 1500;
           failures = 0;
+          rapidCleanEnds = 0;
           void connect();
           return;
         }
@@ -338,21 +346,27 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
           scheduleReconnect(5000);
           return;
         }
-        if (rolledOver && streamEnded) {
+        const elapsedMs = Date.now() - startedAt;
+        const cleanRollover =
+          streamEnded &&
+          (rolledOver ||
+            (silentCleanEnd && (receivedBlock || elapsedMs >= 500)));
+        if (cleanRollover && rapidCleanEnds < 5) {
+          rapidCleanEnds = elapsedMs < 500 ? rapidCleanEnds + 1 : 0;
           backoffMs = 1500;
           failures = 0;
           scheduleReconnect(0);
           return;
         }
-        if (!interrupted && !paused) {
+        rapidCleanEnds = 0;
+        if (!interrupted) {
           interrupted = true;
-          void queries.invalidateQueries({ queryKey: ["overview"] });
-          void queries.invalidateQueries({ queryKey: ["apps"] });
+          callbacksRef.current.onInterrupt?.();
         }
         failures += 1;
         const delay = backoffMs;
         backoffMs = Math.min(backoffMs * 2, 30000);
-        const nextStatus: LauncherEventStatus =
+        const nextStatus: SSEStreamStatus =
           (typeof navigator !== "undefined" && navigator.onLine === false) ||
           failures >= 3
             ? "offline"
@@ -374,9 +388,131 @@ export function useLauncherEvents(launcherKey: string): LauncherEventState {
       window.removeEventListener("online", onOnline);
       controller.abort();
       if (retry !== undefined) window.clearTimeout(retry);
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+    };
+  }, [route, resetKey, initialStatus, silentCleanEnd]);
+
+  return { ...state, reconnect };
+}
+
+let paused = false;
+
+export function setLauncherEventsPaused(value: boolean) {
+  paused = value;
+}
+
+// The engine sends one invalidation event after each successful mutation.
+// Read the SSE stream through fetch so cleanup can abort it without browser
+// auto-reconnect console errors, and reconnect for the active launcher with the
+// last event ID to replay changes missed during the short stream window.
+export function useLauncherEvents(launcherKey: string): LauncherEventState {
+  const refreshTimerRef = useRef<number | undefined>(undefined);
+  const pendingFullRefreshRef = useRef(false);
+  const pendingScopesRef = useRef<PendingScope[]>([]);
+
+  useEffect(() => {
+    paused = false;
+    pendingFullRefreshRef.current = false;
+    pendingScopesRef.current = [];
+    return () => {
+      if (refreshTimerRef.current !== undefined) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = undefined;
+      }
+      pendingFullRefreshRef.current = false;
+      pendingScopesRef.current = [];
     };
   }, [launcherKey]);
 
-  return { ...state, reconnect };
+  const scheduleFlush = useCallback(() => {
+    if (paused || refreshTimerRef.current !== undefined) return;
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = undefined;
+      if (paused) return;
+      const full = pendingFullRefreshRef.current;
+      const batch = pendingScopesRef.current;
+      pendingFullRefreshRef.current = false;
+      pendingScopesRef.current = [];
+      if (full) {
+        void queries.invalidateQueries();
+        return;
+      }
+      if (batch.length === 0) return;
+      void queries.invalidateQueries({
+        predicate: (query) => matchesAnyScope(query.queryKey, batch),
+      });
+    }, 60);
+  }, []);
+
+  const refreshAll = useCallback(() => {
+    if (paused) return;
+    pendingFullRefreshRef.current = true;
+    pendingScopesRef.current = [];
+    scheduleFlush();
+  }, [scheduleFlush]);
+
+  const refreshScoped = useCallback(
+    (scopes: string[], env?: string) => {
+      if (paused) return;
+      if (!pendingFullRefreshRef.current) {
+        for (const scope of scopes) {
+          pendingScopesRef.current.push(env ? { scope, env } : { scope });
+        }
+      }
+      scheduleFlush();
+    },
+    [scheduleFlush],
+  );
+
+  const stream = useSSEStream({
+    route: "events",
+    resetKey: launcherKey,
+    initialStatus: "connected",
+    onMessage: (message) => {
+      const { data } = message;
+      let parsed: ChangeEventFrame | undefined;
+      try {
+        parsed = JSON.parse(data) as ChangeEventFrame;
+      } catch {
+        // Fall back to substring checks for non-JSON legacy frames.
+      }
+      if (parsed?.type === "change") {
+        const scopes = Array.isArray(parsed.scopes)
+          ? parsed.scopes.filter(
+              (s): s is string => typeof s === "string" && s.length > 0,
+            )
+          : [];
+        const env =
+          typeof parsed.env === "string" && parsed.env.length > 0
+            ? parsed.env
+            : undefined;
+        if (parsed.reset === true || scopes.length === 0) {
+          refreshAll();
+        } else {
+          refreshScoped(scopes, env);
+        }
+      } else if (!parsed && data.includes('"type":"change"')) {
+        refreshAll();
+      }
+    },
+    isRollover: (message) => {
+      try {
+        const parsed = JSON.parse(message.data) as ChangeEventFrame;
+        return parsed?.type === "rollover";
+      } catch {
+        return message.data.includes('"type":"rollover"');
+      }
+    },
+    onReconnectAfterInterrupt: refreshAll,
+    onInterrupt: () => {
+      if (!paused) {
+        void queries.invalidateQueries({ queryKey: ["overview"] });
+        void queries.invalidateQueries({ queryKey: ["apps"] });
+      }
+    },
+  });
+
+  return {
+    ...stream,
+    status: stream.status === "connecting" ? "connected" : stream.status,
+  };
 }

@@ -1064,6 +1064,33 @@ details summary {
   background: transparent;
   color: inherit;
 }
+.site .connection-banner {
+  margin: 10px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+}
+.site .connection-banner button:not(.primary) {
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: transparent;
+  color: inherit;
+}
+.filtered-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.filtered-empty p {
+  margin: 0;
+}
+.filtered-empty button {
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  padding: 5px 9px;
+}
 .fleet-targets {
   border: 1px solid var(--line);
   border-radius: 10px;
