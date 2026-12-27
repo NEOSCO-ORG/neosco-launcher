@@ -137,12 +137,15 @@ func (v *vault) put(tx *sql.Tx, r ref, value []byte) error {
 	_, err := tx.Exec("INSERT INTO secrets(scope,owner,field,ciphertext) VALUES(?,?,?,?) ON CONFLICT(scope,owner,field) DO UPDATE SET ciphertext=excluded.ciphertext", r.Scope, r.Owner, r.Field, v.cipher.Seal(nil, nil, value, r.aad()))
 	return err
 }
+func (v *vault) open(r ref, ciphertext []byte) ([]byte, error) {
+	return v.cipher.Open(nil, nil, ciphertext, r.aad())
+}
 func (v *vault) get(tx *sql.Tx, r ref) ([]byte, error) {
 	var b []byte
 	if err := tx.QueryRow("SELECT ciphertext FROM secrets WHERE scope=? AND owner=? AND field=?", r.Scope, r.Owner, r.Field).Scan(&b); err != nil {
 		return nil, err
 	}
-	return v.cipher.Open(nil, nil, b, r.aad())
+	return v.open(r, b)
 }
 
 func (s *Store) ExternalKey() bool {

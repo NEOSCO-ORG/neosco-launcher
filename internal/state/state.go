@@ -21,7 +21,7 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 46
+	SchemaVersion = 47
 )
 
 type Store struct {

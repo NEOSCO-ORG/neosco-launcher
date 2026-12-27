@@ -230,24 +230,28 @@ type Delivery struct {
 	Critical    bool   `json:"critical"`
 }
 
+func nextDeliveriesQuery(exclude []string) string {
+	query := `SELECT d.id,t.name,t.kind,d.event,COALESCE(i.id,0),COALESCE(i.environment,''),COALESCE(i.app,''),COALESCE(i.reason,''),COALESCE(i.critical,0),sec.ciphertext
+ FROM alert_targets t
+ JOIN deliveries d ON d.id=(SELECT MIN(p.id) FROM deliveries p WHERE p.target=t.name)
+ LEFT JOIN incidents i ON i.id=d.incident
+ LEFT JOIN secrets sec ON sec.scope='alert' AND sec.owner='launcher' AND sec.field=t.name
+ WHERE d.due<=?`
+	if len(exclude) > 0 {
+		query += " AND t.name NOT IN (" + strings.Repeat("?,", len(exclude)-1) + "?)"
+	}
+	return query + " ORDER BY d.id LIMIT ?"
+}
+
 func (s *Store) NextDelivery(now time.Time) (Delivery, error) {
-	s.vault.RLock()
-	defer s.vault.RUnlock()
-	var d Delivery
-	tx, err := s.db.Begin()
+	list, err := s.NextDeliveries(now, nil, 1)
 	if err != nil {
-		return d, err
+		return Delivery{}, err
 	}
-	defer tx.Rollback()
-	err = tx.QueryRow(`SELECT d.id,t.name,t.kind,d.event,COALESCE(i.id,0),COALESCE(i.environment,''),COALESCE(i.app,''),COALESCE(i.reason,''),COALESCE(i.critical,0)
- FROM deliveries d JOIN alert_targets t ON t.name=d.target LEFT JOIN incidents i ON i.id=d.incident
- WHERE d.due<=? AND NOT EXISTS(SELECT 1 FROM deliveries p WHERE p.target=d.target AND p.id<d.id)
- ORDER BY d.id LIMIT 1`, now.Unix()).Scan(&d.ID, &d.Name, &d.Kind, &d.Event, &d.Incident, &d.Environment, &d.App, &d.Reason, &d.Critical)
-	if err != nil {
-		return d, err
+	if len(list) == 0 {
+		return Delivery{}, sql.ErrNoRows
 	}
-	d.Secret, err = s.vault.get(tx, ref{"alert", "launcher", d.Name})
-	return d, err
+	return list[0], nil
 }
 
 // NextDeliveries returns up to limit due head-of-queue deliveries for targets
@@ -258,49 +262,36 @@ func (s *Store) NextDeliveries(now time.Time, exclude []string, limit int) ([]De
 	}
 	s.vault.RLock()
 	defer s.vault.RUnlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	query := `SELECT d.id,t.name,t.kind,d.event,COALESCE(i.id,0),COALESCE(i.environment,''),COALESCE(i.app,''),COALESCE(i.reason,''),COALESCE(i.critical,0)
- FROM deliveries d JOIN alert_targets t ON t.name=d.target LEFT JOIN incidents i ON i.id=d.incident
- WHERE d.due<=? AND NOT EXISTS(SELECT 1 FROM deliveries p WHERE p.target=d.target AND p.id<d.id)`
+	query := nextDeliveriesQuery(exclude)
 	args := make([]any, 0, 2+len(exclude))
 	args = append(args, now.Unix())
-	if len(exclude) > 0 {
-		query += " AND d.target NOT IN (" + strings.Repeat("?,", len(exclude)-1) + "?)"
-		for _, target := range exclude {
-			args = append(args, target)
-		}
+	for _, target := range exclude {
+		args = append(args, target)
 	}
-	query += " ORDER BY d.id LIMIT ?"
 	args = append(args, limit)
-	rows, err := tx.Query(query, args...)
+	rows, err := s.readDB.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var list []Delivery
 	for rows.Next() {
 		var d Delivery
-		if err = rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Event, &d.Incident, &d.Environment, &d.App, &d.Reason, &d.Critical); err != nil {
-			rows.Close()
+		var ciphertext []byte
+		if err = rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Event, &d.Incident, &d.Environment, &d.App, &d.Reason, &d.Critical, &ciphertext); err != nil {
+			return nil, err
+		}
+		if ciphertext == nil {
+			return nil, sql.ErrNoRows
+		}
+		d.Secret, err = s.vault.open(ref{"alert", "launcher", d.Name}, ciphertext)
+		if err != nil {
 			return nil, err
 		}
 		list = append(list, d)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
-	}
-	if err = rows.Close(); err != nil {
-		return nil, err
-	}
-	for i := range list {
-		list[i].Secret, err = s.vault.get(tx, ref{"alert", "launcher", list[i].Name})
-		if err != nil {
-			return nil, err
-		}
 	}
 	return list, nil
 }
