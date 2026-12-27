@@ -107,6 +107,13 @@ func enqueue(tx *sql.Tx, id int64, event string) error {
 // Report coalesces repeated signals into a single open incident. The queue
 // and incident transition commit together. No network call runs on this path.
 func (s *Store) Report(i Incident, failed bool, now time.Time) error {
+	var exists bool
+	if err := s.readDB.QueryRow("SELECT EXISTS(SELECT 1 FROM incidents WHERE environment=? AND app=? AND reason=? AND resolved=0)", i.Environment, i.App, i.Reason).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == failed {
+		return nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -148,6 +155,13 @@ func (s *Store) Report(i Incident, failed bool, now time.Time) error {
 }
 
 func (s *Store) Remind(now time.Time) error {
+	var due bool
+	if err := s.readDB.QueryRow("SELECT EXISTS(SELECT 1 FROM incidents WHERE resolved=0 AND acknowledged='' AND muted<=? AND reminder<=?)", now.Unix(), now.Unix()).Scan(&due); err != nil {
+		return err
+	}
+	if !due {
+		return nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
