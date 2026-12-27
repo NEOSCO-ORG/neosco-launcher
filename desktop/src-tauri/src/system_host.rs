@@ -709,11 +709,14 @@ fn run_command(program: &Path, args: &[&str], timeout: Duration) -> Result<Comma
         .take()
         .map(|pipe| thread::spawn(move || drain_pipe(pipe)));
     let started = Instant::now();
+    let mut poll = Duration::from_millis(1);
+    const MAX_POLL: Duration = Duration::from_millis(25);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if started.elapsed() >= timeout {
+                let elapsed = started.elapsed();
+                if elapsed >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
                     if let Some(h) = stdout_handle {
@@ -724,7 +727,9 @@ fn run_command(program: &Path, args: &[&str], timeout: Duration) -> Result<Comma
                     }
                     return Err("command timed out".into());
                 }
-                thread::sleep(Duration::from_millis(25));
+                let remaining = timeout.saturating_sub(elapsed);
+                thread::sleep(poll.min(remaining));
+                poll = (poll * 2).min(MAX_POLL);
             }
             Err(err) => {
                 let _ = child.kill();
@@ -955,5 +960,27 @@ mod tests {
         assert!(output.status.success());
         assert!(output.stdout.len() >= 128 * 1024);
         assert!(output.stderr.len() >= 128 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_completes_fast_noop_below_legacy_poll_floor() {
+        const RUNS: usize = 20;
+        let mut samples = Vec::with_capacity(RUNS);
+        let total_started = Instant::now();
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            let output = run_command(Path::new("/bin/sh"), &["-c", ":"], Duration::from_secs(5))
+                .expect("fast no-op command should succeed");
+            assert!(output.status.success());
+            samples.push(started.elapsed());
+        }
+        let total = total_started.elapsed();
+        samples.sort_unstable();
+        let median = samples[RUNS / 2];
+        assert!(
+            median < Duration::from_millis(20),
+            "expected median latency below 20ms (legacy 25ms floor), got {median:?} (total {total:?})"
+        );
     }
 }

@@ -42,7 +42,7 @@ const escapeHtml = (value) =>
     "'": "&#39;",
   })[character]);
 const brandLogo = (size = 28) =>
-  `<img class="brand-logo" src="logo.png" alt="Neosco Launcher logo" width="${size}" height="${size}">`;
+  `<img class="brand-logo" src="logo.png" alt="" width="${size}" height="${size}">`;
 
 const phaseLabels = {
   ready: ["Ready", "ok"],
@@ -161,8 +161,13 @@ function actionErrorPanel(message) {
     : "";
 }
 
-function logsBlock(state) {
-  return `<h3>Engine logs</h3>
+function logsBlock(state, headingLevel = 2) {
+  const level =
+    Number.isInteger(headingLevel) && headingLevel >= 1 && headingLevel <= 6
+      ? headingLevel
+      : 2;
+  const headingTag = `h${level}`;
+  return `<${headingTag} class="logs-heading">Engine logs</${headingTag}>
     <div class="grid">
       <div class="stat"><strong>Engine output log</strong><span><code>${escapeHtml(state.engineLog)}</code></span></div>
       <div class="stat"><strong>Launcher log</strong><span><code>${escapeHtml(state.launcherLog)}</code></span></div>
@@ -233,6 +238,7 @@ function renderSetup(state) {
 }
 
 const serviceLabels = {
+  install: "Install as service",
   upgrade: "Upgrade service",
   restart: "Restart service",
   stop: "Stop service",
@@ -261,15 +267,23 @@ function reviewService(state, action, button) {
   dialog.setAttribute("aria-labelledby", "review-title");
   dialog.setAttribute("aria-describedby", "review-effect");
   const stop = action === "stop";
+  const install = action === "install";
   const effect = stop
     ? "The console and public listener will close until the service starts again. The service stays installed and can start at boot."
-    : "The console and public listener will briefly go offline. The desktop will reconnect after it verifies the new process and version.";
+    : install
+      ? "Installing the host service briefly interrupts the console and public listener while switching from your user account to a boot service."
+      : "The console and public listener will briefly go offline. The desktop will reconnect after it verifies the new process and version.";
+  const versionLine = install
+    ? escapeHtml(state.expectedVersion || state.runningVersion || "Host service")
+    : `${escapeHtml(state.runningVersion || "Current Mac service")}${action === "upgrade" ? " → " + escapeHtml(state.expectedVersion) : ""}`;
+  const note = install
+    ? "Application processes stay running. Your system will prompt for administrator privileges."
+    : "Application processes stay running. macOS will ask for administrator permission.";
   dialog.innerHTML = `<form method="dialog">
     <h2 id="review-title">${serviceLabels[action]}?</h2>
-    <div class="service-build">${escapeHtml(state.runningVersion || "Current Mac service")}
-      ${action === "upgrade" ? " → " + escapeHtml(state.expectedVersion) : ""}</div>
+    <div class="service-build">${versionLine}</div>
     <p id="review-effect">${effect}</p>
-    <p>Application processes stay running. macOS will ask for administrator permission.</p>
+    <p>${note}</p>
     <div class="actions">
       <button type="submit" value="cancel" autofocus>Cancel</button>
       <button type="submit" class="${stop ? "danger" : "primary"}" value="confirm">Confirm ${action}</button>
@@ -279,7 +293,9 @@ function reviewService(state, action, button) {
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {
       dialog.remove();
-      button.focus();
+      if (button && button.isConnected) {
+        button.focus();
+      }
       resolve(dialog.returnValue === "confirm");
     }, { once: true });
     dialog.showModal();
@@ -541,7 +557,7 @@ function renderMainNotice(state) {
   setDesktopTitle(title);
   app.innerHTML = `<section class="card">
     <div class="row"><div class="brand-title">${brandLogo(28)}<h1>${title}</h1></div><span class="spacer"></span>${phaseBadge(state.adminAccessBlocked ? "blocked" : state.phase)}</div>
-    <div class="banner ${failed ? "error" : "warn"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
+    <div class="banner ${failed ? "error" : "warn"}" role="${failed ? "alert" : "status"}">${escapeHtml(state.notice || state.error || "The engine is not ready.")}</div>
     ${actionErrorPanel(state.actionError)}
     <div class="grid">
       <div class="stat"><strong>Desktop bundled version</strong><span>${escapeHtml(state.expectedVersion)}</span></div>
@@ -595,7 +611,7 @@ function renderMainNotice(state) {
 
 async function prepareMain() {
   clearStatusView();
-  app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="Neosco Launcher logo" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
+  app.innerHTML = `<section class="card loading"><img class="brand-logo loading-logo" src="logo.png" alt="" width="56" height="56"><h1>Neosco Launcher</h1><p>Discovering or starting the local engine…</p></section>`;
   try {
     const state = await invoke("desktop_prepare");
     syncThemeFromState(state);
@@ -929,18 +945,22 @@ function mountStatusView() {
     }
     const installButton = event.target.closest("#install-service");
     if (!installButton || !statusRefs.serviceBody.contains(installButton)) return;
-    if (installPending) return;
+    if (installPending || !lastState) return;
     installPending = true;
-    installButton.disabled = true;
-    installButton.textContent = "Installing…";
+    let confirmed = false;
     let installError = null;
     try {
+      confirmed = await reviewService(lastState, "install", installButton);
+      if (!confirmed) return;
+      installButton.disabled = true;
+      installButton.textContent = "Installing…";
       await invoke("desktop_install_service");
     } catch (error) {
       installError = errorText(error);
     } finally {
       installPending = false;
     }
+    if (!confirmed) return;
     await refreshStatus();
     const currentButton = statusRefs?.serviceBody.querySelector("#install-service");
     if (currentButton) {

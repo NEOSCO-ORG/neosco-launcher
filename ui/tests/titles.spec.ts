@@ -254,7 +254,7 @@ test("web console updates document.title across auth, sections, subviews, and fa
       "Live traffic",
       "Blocklist",
     ]) {
-      await page.getByRole("button", { name: label, exact: true }).click();
+      await page.getByRole("link", { name: label, exact: true }).click();
       await expect(page).toHaveTitle(`${label} - SecOps - Neosco Launcher`);
     }
 

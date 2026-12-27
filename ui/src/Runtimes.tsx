@@ -2,7 +2,13 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Session } from "./api";
-import { Feedback, QueryState, TargetNodeBadge } from "./shared";
+import { ModalDialog } from "./ModalDialog";
+import {
+  Feedback,
+  QueryState,
+  RowActionButton,
+  TargetNodeBadge,
+} from "./shared";
 
 type Distribution = "java" | "node" | "corretto";
 type Runtime = {
@@ -129,15 +135,17 @@ export function RuntimeEditor({
   session,
   environment,
   app,
+  context,
   path,
 }: {
   session: Session;
   environment: string;
   app: string;
+  context?: string;
   path: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [openKey, setOpenKey] = useState(0);
+  const [open, setOpen] = useState(false);
   const save = useMutation({
     mutationFn: (form: FormData) =>
       api(
@@ -152,55 +160,58 @@ export function RuntimeEditor({
   });
   return (
     <>
-      <button
+      <RowActionButton
+        context={context ?? app}
         onClick={() => {
           save.reset();
-          setOpenKey((n) => n + 1);
+          setOpen(true);
           ref.current?.showModal();
         }}
       >
         Runtime
-      </button>
-      <dialog
-        ref={ref}
-        aria-label="Choose runtime"
-        onCancel={(e) => {
-          if (save.isPending) e.preventDefault();
-        }}
-        onClose={() => ref.current?.querySelector("form")?.reset()}
+      </RowActionButton>
+      <ModalDialog
+        dialogRef={ref}
+        described
+        preventCancel={save.isPending}
+        onClose={() => setOpen(false)}
       >
-        <form
-          key={`${openKey}:${path}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.mutate(new FormData(e.currentTarget));
-          }}
-        >
-          <div className="dialog-header">
-            <div className="titlebar">
-              <h2>Runtime for {app}</h2>
-              <button
-                type="button"
-                aria-label="Close"
-                disabled={save.isPending}
-                onClick={() => ref.current?.close()}
-              >
-                <X size={16} />
+        {({ titleId, descriptionId }) =>
+          open && (
+            <form
+              key={path}
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate(new FormData(e.currentTarget));
+              }}
+            >
+              <div className="dialog-header">
+                <div className="titlebar">
+                  <h2 id={titleId}>Runtime for {app}</h2>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    disabled={save.isPending}
+                    onClick={() => ref.current?.close()}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <TargetNodeBadge />
+              </div>
+              <Executable path={path} />
+              <p id={descriptionId}>
+                This executable will be used on the next approved deployment.
+                The running process keeps its current runtime.
+              </p>
+              <Feedback error={save.error} />
+              <button className="primary" disabled={save.isPending}>
+                Save runtime
               </button>
-            </div>
-            <TargetNodeBadge />
-          </div>
-          <Executable path={path} />
-          <p>
-            This executable will be used on the next approved deployment. The
-            running process keeps its current runtime.
-          </p>
-          <Feedback error={save.error} />
-          <button className="primary" disabled={save.isPending}>
-            Save runtime
-          </button>
-        </form>
-      </dialog>
+            </form>
+          )
+        }
+      </ModalDialog>
     </>
   );
 }
@@ -307,7 +318,8 @@ function InventoryItem({
               ) : (
                 <small>{distributions[name]}</small>
               ))}
-            <button
+            <RowActionButton
+              context={title(item)}
               disabled={action.busy}
               onClick={() => {
                 action.install.reset();
@@ -315,7 +327,7 @@ function InventoryItem({
               }}
             >
               {action.inspect.isPending ? "Checking…" : "Check for update"}
-            </button>
+            </RowActionButton>
           </div>
         )}
       </div>

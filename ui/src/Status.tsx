@@ -2,7 +2,7 @@ import { useLauncherRoute } from "./navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Session } from "./api";
-import { Feedback, QueryState } from "./shared";
+import { Feedback, QueryState, StatusRegion } from "./shared";
 
 type StatusView = {
   address?: string;
@@ -176,7 +176,9 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
       <button className="primary" disabled={save.isPending}>
         Save public status
       </button>
-      {save.isSuccess && <small role="status">Public status saved</small>}
+      <StatusRegion as="small">
+        {save.isSuccess ? "Public status saved" : null}
+      </StatusRegion>
     </form>
   );
 }

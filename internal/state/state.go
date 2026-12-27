@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gofrs/flock"
 	_ "modernc.org/sqlite"
@@ -21,17 +22,22 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 46
+	SchemaVersion = 47
 )
 
 type Store struct {
-	ports     PortPlan
-	vault     vault
-	db        *sql.DB
-	readDB    *sql.DB
-	pruneMu   sync.Mutex
-	onArchive func()
-	lock      *flock.Flock
+	ports       PortPlan
+	vault       vault
+	db          *sql.DB
+	readDB      *sql.DB
+	allowlist   atomic.Pointer[allowlistSnapshot]
+	allowlistMu sync.Mutex
+	pruneMu     sync.Mutex
+	onArchive   func()
+	lock        *flock.Flock
+	closeMu     sync.Mutex
+	closed      bool
+	onClose     []func()
 }
 
 func Open(dir, seedPort string) (*Store, error) {
@@ -90,7 +96,7 @@ func OpenDriver(dir, seedPort, driver string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build read-only dsn: %w", err)
 	}
-	readDB, err := sql.Open("sqlite", readDSN)
+	readDB, err := sql.Open(driver, readDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open read-only state: %w", err)
 	}
@@ -124,7 +130,29 @@ func readOnlyDSN(path string) (string, error) {
 	}).String(), nil
 }
 
+func (s *Store) OnClose(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		fn()
+		return
+	}
+	s.onClose = append(s.onClose, fn)
+	s.closeMu.Unlock()
+}
+
 func (s *Store) Close() error {
+	s.closeMu.Lock()
+	s.closed = true
+	callbacks := s.onClose
+	s.onClose = nil
+	s.closeMu.Unlock()
+	for _, fn := range callbacks {
+		fn()
+	}
 	var readErr, writeErr error
 	if s.readDB != nil {
 		readErr = s.readDB.Close()
@@ -154,7 +182,12 @@ func (s *Store) initialize(fresh bool, seed string) error {
 	if _, err := s.db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000"); err != nil {
 		return err
 	}
-	return s.db.QueryRow("SELECT first_port,last_port,block_size FROM settings WHERE id=1").Scan(&s.ports.First, &s.ports.Last, &s.ports.Size)
+	var adminAllow string
+	if err := s.db.QueryRow("SELECT first_port,last_port,block_size,admin_allow FROM settings WHERE id=1").Scan(&s.ports.First, &s.ports.Last, &s.ports.Size, &adminAllow); err != nil {
+		return err
+	}
+	s.allowlist.Store(loadAllowlistSnapshot(adminAllow))
+	return nil
 }
 
 func (s *Store) upgrade(version int, seed string) error {
