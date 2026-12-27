@@ -25,12 +25,12 @@ func validOrder(order []string) bool {
 // A preview supplies neither a live request nor a writer. It runs the same
 // stage selection without charging a quota, inspecting a body or issuing a ban.
 type evaluation struct {
-	ip           netip.Addr
-	method, path string
-	event        *Event
-	country      string
-	req          *http.Request
-	writer       http.ResponseWriter
+	ip                  netip.Addr
+	method, path, query string
+	event               *Event
+	country             string
+	req                 *http.Request
+	writer              http.ResponseWriter
 }
 
 func (e *Engine) evaluate(p *policy, v *evaluation) string {
@@ -82,19 +82,38 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				}
 			}
 		case "waf":
-			if p.WAF == "off" || slices.Contains(p.Exclude, v.path) {
+			if !p.hasActiveWAF() || slices.Contains(p.Exclude, v.path) {
 				continue
 			}
-			query, body := "", ""
+			query, body, contentType := v.query, "", ""
+			var headers http.Header
 			var bodyErr error
 			if v.req != nil {
 				query = v.req.URL.RawQuery
+				headers = v.req.Header
+				contentType = v.req.Header.Get("Content-Type")
 				body, bodyErr = bodyPrefix(v.req)
 			}
-			event.Matches, event.Score = p.inspect(v.path, query, body)
+			res := p.inspectRequest(inspectRequest{
+				method:      v.method,
+				ip:          ip,
+				path:        v.path,
+				query:       query,
+				headers:     headers,
+				body:        body,
+				contentType: contentType,
+			})
+			event.Matches, event.Score, event.Exceptions = res.matches, res.score, res.exceptions
+			blockScore, challengeScore := res.blockScore, res.challengeScore
 			if bodyErr != nil {
 				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
 				event.Score += p.Threshold
+				if p.WAF == "block" {
+					blockScore += p.Threshold
+					challengeScore += p.Threshold
+				} else if p.WAF == "challenge" {
+					challengeScore += p.Threshold
+				}
 			}
 			if event.Score > 0 {
 				event.Threshold = p.Threshold
@@ -102,15 +121,29 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				if bodyErr != nil && len(event.Matches) == 1 {
 					event.Reason = "unsupported content encoding"
 				}
-				if event.Score >= p.Threshold && p.WAF == "block" {
+				if blockScore >= p.Threshold {
 					if bodyErr != nil && event.Score == p.Threshold {
 						field, reason = "waf", "unsupported content encoding"
 					} else {
 						field, reason = "waf", "WAF block"
-						if v.req != nil {
+						if v.req != nil && p.WAF == "block" {
 							if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
 								reason = outcome
 							}
+						}
+					}
+				} else if challengeScore >= p.Threshold {
+					if v.req != nil && e.hasValidClearance(v.req, event.Environment, event.App, ip, time.Now()) {
+						event.Stage, event.Source, event.Reason = stage, p.source("waf"), "challenge cleared"
+					} else {
+						isBrowserHTML := (v.method == "GET" || v.method == "HEAD" || v.method == "") &&
+							(v.req == nil || representation(v.req.Header.Get("Accept")) == "html")
+						if isBrowserHTML {
+							field, reason = "waf", "WAF challenge"
+						} else if p.ChallengeFallback == "block" {
+							field, reason = "waf", "WAF block"
+						} else {
+							event.Stage, event.Source, event.Reason = stage, p.source("waf"), "WAF challenge fallback"
 						}
 					}
 				}

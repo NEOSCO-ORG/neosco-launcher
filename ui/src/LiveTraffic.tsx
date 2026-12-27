@@ -13,6 +13,7 @@ type Entry = {
   client?: string;
   address?: string;
   matches?: { id: string; score: number }[];
+  exceptions?: string[];
   score?: number;
   threshold?: number;
 };
@@ -143,7 +144,7 @@ export function LiveTraffic() {
         Viewers see totals only. Client references rotate daily.
       </p>
       <div className="actions">
-        {["", "allowed", "detected", "blocked"].map((k) => (
+        {["", "allowed", "detected", "challenged", "blocked"].map((k) => (
           <button key={k} aria-pressed={filter === k} onClick={() => select(k)}>
             {k || "All"} ·{" "}
             {k
@@ -192,6 +193,9 @@ export function LiveTraffic() {
             </span>
           ) : (
             row.reason !== "allowed" && <span>{row.reason}</span>
+          )}
+          {row.exceptions && row.exceptions.length > 0 && (
+            <span>WAF exceptions · {row.exceptions.join(", ")}</span>
           )}
         </article>
       ))}

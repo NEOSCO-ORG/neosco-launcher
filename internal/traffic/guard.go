@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -95,8 +96,25 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			admission.Close()
 		}
 	}()
+	if "/"+rest == challengeVerifyPath {
+		if !contains(p.exempt, ip) {
+			if left := e.blocked(banKey{env, app, ip.String()}, time.Now()); left > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
+				event.Stage, event.Source = "blocklist", key
+				return reject(403, "temporary ban")
+			}
+		}
+		e.handleChallengeVerify(w, r, env, app, ip, peer, p, &event, time.Now())
+		return nil
+	}
 	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if result := e.evaluate(p, &eval); result != "allowed" {
+		if result == "WAF challenge" {
+			event.Action = "challenged"
+			event.Reason = result
+			e.writeChallengePage(w, r, env, app, rest, ip, p, time.Now())
+			return nil
+		}
 		return reject(refusalCode(w, p, result), result)
 	}
 	if p.preflight(r) {
@@ -109,7 +127,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		return nil
 	}
 	event.Action = "allowed"
-	if event.Score >= p.Threshold {
+	if event.Score >= p.Threshold && event.Reason != "challenge cleared" {
 		event.Action = "detected"
 	}
 	r.RemoteAddr = net.JoinHostPort(ip.String(), port)
