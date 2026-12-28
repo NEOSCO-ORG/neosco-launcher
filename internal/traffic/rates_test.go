@@ -109,10 +109,8 @@ func TestCountMinSketchOverflowAndSiblingIsolation(t *testing.T) {
 
 	// Verify CMS was lazily initialized for lab/one and exact table did not exceed cap.
 	tblOne := l.tableFor("lab/one:rule:pub")
-	tblOne.mu.Lock()
-	exactLen := len(tblOne.exact)
-	hasCMS := tblOne.cms != nil
-	tblOne.mu.Unlock()
+	exactLen := tblOne.exactLen()
+	hasCMS := tblOne.cmsActive()
 	if exactLen > 64 || !hasCMS {
 		t.Fatalf("expected exact<=64 and active CMS, got exact=%d cms=%v", exactLen, hasCMS)
 	}
@@ -150,9 +148,7 @@ func TestCountMinSketchOverflowAndSiblingIsolation(t *testing.T) {
 		}
 	}
 	tblTwo := l.tableFor("lab/two:rule:pub")
-	tblTwo.mu.Lock()
-	twoCMS := tblTwo.cms != nil
-	tblTwo.mu.Unlock()
+	twoCMS := tblTwo.cmsActive()
 	if twoCMS {
 		t.Fatal("sibling app should not have overflowed into CMS")
 	}
@@ -237,13 +233,11 @@ func TestRateRulesValidationKeyByAndDetectMode(t *testing.T) {
 	// Verify raw header/cookie secrets are never stored in bucket keys.
 	for _, scopeName := range []string{"lab/one:rule:hdr", "lab/one:rule:ck"} {
 		tbl := e.rates.tableFor(scopeName)
-		tbl.mu.Lock()
-		for k := range tbl.exact {
+		tbl.forEachExactKey(func(k string) {
 			if k == secretA || k == secretB || k == "cookie-secret-1" || k == "cookie-secret-2" {
 				t.Fatalf("raw secret stored in bucket key: %q", k)
 			}
-		}
-		tbl.mu.Unlock()
+		})
 	}
 
 	// Detect mode never blocks (no 429) and records detected events.

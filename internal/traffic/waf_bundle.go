@@ -99,6 +99,7 @@ type wafBundle struct {
 	categories  []WAFCategory
 	categoryIDs []string
 	rules       []rule
+	ruleIDs     map[string]bool
 }
 
 type wafBundleState struct {
@@ -309,6 +310,7 @@ func compileWAFBundleJSON(payload []byte) (*wafBundle, error) {
 		categories:  categories,
 		categoryIDs: categoryIDs,
 		rules:       compiled,
+		ruleIDs:     ruleSeen,
 	}, nil
 }
 

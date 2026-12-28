@@ -111,8 +111,40 @@ func (c *secOpsCounters) record(event Event) {
 
 func (e *Engine) SecOpsMetrics(now time.Time) SecOpsMetrics {
 	var out SecOpsMetrics
-	e.history.mu.Lock()
-	for k, v := range e.history.counters.decisions {
+	decisions := map[decisionKey]uint64{}
+	ruleMatches := map[string]uint64{}
+	rateLimits := map[scopeKey]uint64{}
+
+	for si := range e.history.shards {
+		s := &e.history.shards[si]
+		s.mu.Lock()
+		for k, v := range s.counters.decisions {
+			decisions[k] += v
+		}
+		for id, v := range s.counters.ruleMatches {
+			ruleMatches[id] += v
+		}
+		for k, v := range s.counters.rateLimits {
+			rateLimits[k] += v
+		}
+		s.mu.Unlock()
+	}
+
+	var customIDs []string
+	for id := range ruleMatches {
+		if id != "custom-other" && !isBuiltinRuleID(id) {
+			customIDs = append(customIDs, id)
+		}
+	}
+	if len(customIDs) > maxCustomRuleMetricLabels {
+		slices.Sort(customIDs)
+		for _, id := range customIDs[maxCustomRuleMetricLabels:] {
+			ruleMatches["custom-other"] += ruleMatches[id]
+			delete(ruleMatches, id)
+		}
+	}
+
+	for k, v := range decisions {
 		out.Decisions = append(out.Decisions, DecisionMetric{
 			Environment: k.env,
 			App:         k.app,
@@ -121,20 +153,19 @@ func (e *Engine) SecOpsMetrics(now time.Time) SecOpsMetrics {
 			Count:       v,
 		})
 	}
-	for id, v := range e.history.counters.ruleMatches {
+	for id, v := range ruleMatches {
 		out.RuleMatches = append(out.RuleMatches, RuleMatchMetric{
 			RuleID: id,
 			Count:  v,
 		})
 	}
-	for k, v := range e.history.counters.rateLimits {
+	for k, v := range rateLimits {
 		out.RateLimits = append(out.RateLimits, RateLimitMetric{
 			Environment: k.env,
 			App:         k.app,
 			Count:       v,
 		})
 	}
-	e.history.mu.Unlock()
 
 	banCounts := map[scopeKey]int{}
 	e.bans.mu.RLock()

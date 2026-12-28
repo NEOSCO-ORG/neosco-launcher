@@ -378,6 +378,9 @@ func isCuratedRuleID(b *wafBundle, id string) bool {
 	if b == nil {
 		b = embeddedWAFBundle()
 	}
+	if b.ruleIDs != nil {
+		return b.ruleIDs[id]
+	}
 	for _, r := range b.rules {
 		if r.id == id {
 			return true

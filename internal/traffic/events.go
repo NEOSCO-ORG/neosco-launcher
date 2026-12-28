@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -19,6 +20,7 @@ import (
 const (
 	capacity       = 2000
 	analyticsSlots = 15
+	historyShards  = 32
 )
 
 type Event struct {
@@ -66,16 +68,66 @@ type minuteBucket struct {
 	minute int64
 	envs   map[string]*envBucket
 }
+type historyKey struct {
+	day int64
+	key *[32]byte
+}
+
+type historyShard struct {
+	mu       sync.Mutex
+	buckets  [analyticsSlots]minuteBucket
+	counters secOpsCounters
+}
+
 type history struct {
 	mu       sync.Mutex
 	events   [capacity]historyEntry
-	buckets  [analyticsSlots]minuteBucket
-	counters secOpsCounters
-	onEvent  func(Event)
 	sequence uint64
 	instance string
-	key      *[32]byte
-	day      int64
+
+	keyMu  sync.Mutex
+	dayKey atomic.Pointer[historyKey]
+
+	onEvent atomic.Pointer[func(Event)]
+
+	shards [historyShards]historyShard
+}
+
+func (h *history) shardFor(env, app string) *historyShard {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	hash := uint64(offset64)
+	for i := 0; i < len(env); i++ {
+		hash ^= uint64(env[i])
+		hash *= prime64
+	}
+	hash ^= '/'
+	hash *= prime64
+	for i := 0; i < len(app); i++ {
+		hash ^= uint64(app[i])
+		hash *= prime64
+	}
+	return &h.shards[hash&(historyShards-1)]
+}
+
+func (h *history) dailyKey(now time.Time) *[32]byte {
+	day := now.Unix() / 86400
+	cur := h.dayKey.Load()
+	if cur != nil && cur.day == day {
+		return cur.key
+	}
+	h.keyMu.Lock()
+	defer h.keyMu.Unlock()
+	cur = h.dayKey.Load()
+	if cur != nil && cur.day == day {
+		return cur.key
+	}
+	next := new([32]byte)
+	rand.Read(next[:])
+	h.dayKey.Store(&historyKey{day: day, key: next})
+	return next
 }
 
 func cleanEventPath(raw string) string {
@@ -109,35 +161,40 @@ func sanitizeHost(raw string) string {
 }
 
 func (e *Engine) OnSecurityEvent(fn func(Event)) {
-	e.history.mu.Lock()
-	e.history.onEvent = fn
-	e.history.mu.Unlock()
+	if fn == nil {
+		e.history.onEvent.Store(nil)
+		return
+	}
+	e.history.onEvent.Store(&fn)
 }
 
 func (h *history) record(event Event, ip netip.Addr, now time.Time) {
+	var key *[32]byte
+	if ip.IsValid() {
+		key = h.dailyKey(now)
+	}
+	event.At = now.UnixMilli()
+
+	// Keep the ring-buffer critical section limited to sequence assignment and slot write.
 	h.mu.Lock()
 	if h.instance == "" {
 		h.instance = rand.Text()
 	}
-	var key *[32]byte
-	if ip.IsValid() {
-		day := now.Unix() / 86400
-		if h.key == nil || day != h.day || h.sequence == 0 {
-			next := new([32]byte)
-			rand.Read(next[:])
-			h.key = next
-			h.day = day
-		}
-		key = h.key
-	}
 	event.ID = h.sequence + 1
-	event.At = now.UnixMilli()
 	h.events[h.sequence%capacity] = historyEntry{event: event, ip: ip, key: key}
 	h.sequence++
-	h.recordBucket(event, now)
-	h.counters.record(event)
-	cb := h.onEvent
 	h.mu.Unlock()
+
+	shard := h.shardFor(event.Environment, event.App)
+	shard.mu.Lock()
+	shard.recordBucket(event, now)
+	shard.counters.record(event)
+	shard.mu.Unlock()
+
+	var cb func(Event)
+	if p := h.onEvent.Load(); p != nil {
+		cb = *p
+	}
 	if cb != nil && (event.Action == "blocked" || event.Action == "detected") {
 		redacted := event
 		redacted.Address = ""
@@ -164,10 +221,10 @@ func (h *history) record(event Event, ip netip.Addr, now time.Time) {
 	}
 }
 
-func (h *history) recordBucket(event Event, now time.Time) {
+func (s *historyShard) recordBucket(event Event, now time.Time) {
 	minute := now.Truncate(time.Minute).Unix()
 	slot := int(((minute/60)%analyticsSlots + analyticsSlots) % analyticsSlots)
-	b := &h.buckets[slot]
+	b := &s.buckets[slot]
 	if b.minute > minute {
 		return
 	}

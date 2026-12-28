@@ -649,28 +649,31 @@ func (e *Engine) SecuritySignals(now time.Time) (map[string]bool, map[string]boo
 		e.db.ExpireBans(cutoff)
 	}
 	h := &e.history
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	curMinute := now.Truncate(time.Minute).Unix()
 	includePrev := nowUnix-curMinute < 5
 	counts := map[string]int{}
-	for i := range h.buckets {
-		b := &h.buckets[i]
-		if b.minute == 0 {
-			continue
-		}
-		if b.minute != curMinute && !(includePrev && b.minute == curMinute-60) {
-			continue
-		}
-		for envKey, eb := range b.envs {
-			for appKey, n := range eb.wafBurst {
-				key := scope(envKey, appKey)
-				counts[key] += n
-				if counts[key] >= 10 {
-					burst[key] = true
+	for si := range h.shards {
+		s := &h.shards[si]
+		s.mu.Lock()
+		for i := range s.buckets {
+			b := &s.buckets[i]
+			if b.minute == 0 {
+				continue
+			}
+			if b.minute != curMinute && !(includePrev && b.minute == curMinute-60) {
+				continue
+			}
+			for envKey, eb := range b.envs {
+				for appKey, n := range eb.wafBurst {
+					key := scope(envKey, appKey)
+					counts[key] += n
+					if counts[key] >= 10 {
+						burst[key] = true
+					}
 				}
 			}
 		}
+		s.mu.Unlock()
 	}
 	return active, burst
 }

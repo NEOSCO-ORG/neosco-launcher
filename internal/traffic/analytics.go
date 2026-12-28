@@ -50,37 +50,40 @@ func (e *Engine) Analytics(u state.Identity, env string, now time.Time) Analytic
 	start := endMinute - 14*60
 	result := Analytics{Start: start, Apps: map[string]Counts{}, Reasons: map[string]int{}, Matches: map[string]int{}}
 	h := &e.history
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for i := range h.buckets {
-		b := &h.buckets[i]
-		if b.minute == 0 || b.minute < start || b.minute > endMinute {
-			continue
-		}
-		index := int((b.minute - start) / 60)
-		for envKey, eb := range b.envs {
-			role := u.Role(envKey)
-			if role == "" || env != "" && envKey != env {
+	for si := range h.shards {
+		s := &h.shards[si]
+		s.mu.Lock()
+		for i := range s.buckets {
+			b := &s.buckets[i]
+			if b.minute == 0 || b.minute < start || b.minute > endMinute {
 				continue
 			}
-			result.Minutes[index].merge(eb.counts)
-			result.Total.merge(eb.counts)
-			for appKey, c := range eb.apps {
-				key := scope(envKey, appKey)
-				counts := result.Apps[key]
-				counts.merge(c)
-				result.Apps[key] = counts
-			}
-			if role == "viewer" {
-				continue
-			}
-			for reason, n := range eb.reasons {
-				result.Reasons[reason] += n
-			}
-			for ruleID, n := range eb.matches {
-				result.Matches[ruleID] += n
+			index := int((b.minute - start) / 60)
+			for envKey, eb := range b.envs {
+				role := u.Role(envKey)
+				if role == "" || env != "" && envKey != env {
+					continue
+				}
+				result.Minutes[index].merge(eb.counts)
+				result.Total.merge(eb.counts)
+				for appKey, c := range eb.apps {
+					key := scope(envKey, appKey)
+					counts := result.Apps[key]
+					counts.merge(c)
+					result.Apps[key] = counts
+				}
+				if role == "viewer" {
+					continue
+				}
+				for reason, n := range eb.reasons {
+					result.Reasons[reason] += n
+				}
+				for ruleID, n := range eb.matches {
+					result.Matches[ruleID] += n
+				}
 			}
 		}
+		s.mu.Unlock()
 	}
 	return result
 }

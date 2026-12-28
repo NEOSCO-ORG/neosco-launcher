@@ -97,17 +97,23 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		return reject(refusalCode(w, p, decision), decision)
 	}
 	key := scope(env, app)
-	if !e.concurrent.reserve(key, p.InFlight) {
-		w.Header().Set("Retry-After", "1")
-		return reject(503, "in-flight limit")
-	}
-	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p}
-	keep := false
-	defer func() {
-		if !keep {
-			admission.Close()
+	reserved := false
+	if p.InFlight > 0 {
+		if !e.concurrent.reserve(key, p.InFlight) {
+			w.Header().Set("Retry-After", "1")
+			return reject(503, "in-flight limit")
 		}
-	}()
+		reserved = true
+	}
+	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p, reserved: reserved}
+	keep := false
+	if reserved {
+		defer func() {
+			if !keep {
+				admission.Close()
+			}
+		}()
+	}
 	if "/"+rest == challengeVerifyPath {
 		if !contains(p.exempt, ip) {
 			if left, _ := e.checkBan(p, env, app, ip, time.Now()); left > 0 {

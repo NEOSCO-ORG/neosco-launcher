@@ -26,31 +26,48 @@ func validateBrowser(s Settings) error {
 }
 
 type concurrency struct {
-	mu     sync.Mutex
-	active map[string]int
+	active sync.Map // map[string]*atomic.Int64
+}
+
+func (c *concurrency) counterFor(key string) *atomic.Int64 {
+	if v, ok := c.active.Load(key); ok {
+		return v.(*atomic.Int64)
+	}
+	v, _ := c.active.LoadOrStore(key, &atomic.Int64{})
+	return v.(*atomic.Int64)
 }
 
 func (c *concurrency) reserve(key string, limit int) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.active == nil {
-		c.active = map[string]int{}
+	if limit <= 0 {
+		return true
 	}
-	if limit > 0 && c.active[key] >= limit {
-		return false
+	ctr := c.counterFor(key)
+	for {
+		cur := ctr.Load()
+		if cur >= int64(limit) {
+			return false
+		}
+		if ctr.CompareAndSwap(cur, cur+1) {
+			return true
+		}
 	}
-	c.active[key]++
-	return true
 }
+
 func (c *concurrency) release(key string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := c.active[key] - 1
-	if n <= 0 {
-		delete(c.active, key)
+	v, ok := c.active.Load(key)
+	if !ok {
 		return
 	}
-	c.active[key] = n
+	ctr := v.(*atomic.Int64)
+	for {
+		cur := ctr.Load()
+		if cur <= 0 {
+			return
+		}
+		if ctr.CompareAndSwap(cur, cur-1) {
+			return
+		}
+	}
 }
 
 type Admission struct {
@@ -61,12 +78,13 @@ type Admission struct {
 	ip          netip.Addr
 	policy      *policy
 	rateTargets []chargedTarget
+	reserved    bool
 	closed      atomic.Bool
 	observed    atomic.Bool
 }
 
 func (a *Admission) Close() {
-	if a.closed.CompareAndSwap(false, true) {
+	if a.reserved && a.closed.CompareAndSwap(false, true) {
 		a.engine.concurrent.release(a.key)
 	}
 }

@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,10 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const defaultExactCap = 4096
+const (
+	defaultExactCap  = 4096
+	scopeTableShards = 64
+)
 
 var (
 	headerNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -240,25 +245,32 @@ func (p *policy) matchRateRules(verb, requestPath string) []compiledRateRule {
 	return matched
 }
 
+type dailyKey struct {
+	day int64
+	key [32]byte
+}
+
 type dailySecret struct {
-	mu   sync.Mutex
-	day  int64
-	key  [32]byte
-	init bool
+	current atomic.Pointer[dailyKey]
+	mu      sync.Mutex
 }
 
 func (d *dailySecret) hash(scopeKey, kind, raw string, now time.Time) string {
-	d.mu.Lock()
 	day := now.Unix() / 86400
-	if !d.init || day != d.day {
-		_, _ = rand.Read(d.key[:])
-		d.day = day
-		d.init = true
+	cur := d.current.Load()
+	if cur == nil || cur.day != day {
+		d.mu.Lock()
+		cur = d.current.Load()
+		if cur == nil || cur.day != day {
+			next := &dailyKey{day: day}
+			_, _ = rand.Read(next.key[:])
+			d.current.Store(next)
+			cur = next
+		}
+		d.mu.Unlock()
 	}
-	key := d.key
-	d.mu.Unlock()
 
-	mac := hmac.New(sha256.New, key[:])
+	mac := hmac.New(sha256.New, cur.key[:])
 	mac.Write([]byte(scopeKey))
 	mac.Write([]byte{0})
 	mac.Write([]byte(kind))
@@ -272,11 +284,136 @@ type tokenBucket struct {
 	last   time.Time
 }
 
-type scopeTable struct {
+type scopeShard struct {
 	mu        sync.Mutex
 	exact     map[string]*tokenBucket
-	cms       *countMinSketch
 	lastSweep time.Time
+}
+
+type scopeTable struct {
+	shards     [scopeTableShards]scopeShard
+	exactCount atomic.Int64
+	cmsMu      sync.Mutex
+	cms        *countMinSketch
+	cmsReady   atomic.Bool
+}
+
+func fnv64a(s string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h
+}
+
+func (t *scopeTable) shardIndex(key string) int {
+	return int(fnv64a(key) & (scopeTableShards - 1))
+}
+
+func (t *scopeTable) shardFor(key string) *scopeShard {
+	return &t.shards[t.shardIndex(key)]
+}
+
+func (t *scopeTable) tryReserveExact(exactCap int) bool {
+	for {
+		cur := t.exactCount.Load()
+		if cur >= int64(exactCap) {
+			return false
+		}
+		if t.exactCount.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (t *scopeTable) exactLen() int {
+	total := 0
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.Lock()
+		total += len(s.exact)
+		s.mu.Unlock()
+	}
+	return total
+}
+
+func (t *scopeTable) cmsActive() bool {
+	return t.cmsReady.Load()
+}
+
+func (t *scopeTable) forEachExactKey(fn func(string)) {
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.Lock()
+		for k := range s.exact {
+			fn(k)
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (t *scopeTable) cmsCheck(key string, now time.Time, hl time.Duration, limitU32 uint32) (allowed bool, remaining int, resetSec, retrySec int64) {
+	t.cmsMu.Lock()
+	if t.cms == nil {
+		t.cms = newCountMinSketch(now)
+		t.cmsReady.Store(true)
+	}
+	t.cms.decay(now, hl)
+	est := t.cms.estimate(key)
+	nextDecay := t.cms.nextDecaySeconds(now, hl)
+	t.cmsMu.Unlock()
+	if est < limitU32 {
+		return true, int(limitU32 - est - 1), nextDecay, 0
+	}
+	return false, 0, nextDecay, nextDecay
+}
+
+func (t *scopeTable) cmsCommitAdd(key string, delta uint32, now time.Time) {
+	t.cmsMu.Lock()
+	if t.cms == nil {
+		t.cms = newCountMinSketch(now)
+		t.cmsReady.Store(true)
+	}
+	t.cms.add(key, delta)
+	t.cmsMu.Unlock()
+}
+
+func (t *scopeTable) cmsPenalize(key string, penalty uint32, now time.Time, hl time.Duration, limitU32 uint32) (used bool, exhausted bool) {
+	if !t.cmsReady.Load() {
+		return false, false
+	}
+	t.cmsMu.Lock()
+	if t.cms == nil {
+		t.cmsMu.Unlock()
+		return false, false
+	}
+	t.cms.decay(now, hl)
+	est := t.cms.add(key, penalty)
+	t.cmsMu.Unlock()
+	return true, est >= limitU32
+}
+
+func (t *scopeTable) cmsPeek(key string, now time.Time, hl time.Duration, limitU32 uint32) (used bool, allowed bool, remaining int, resetSec int64) {
+	if !t.cmsReady.Load() {
+		return false, false, 0, 0
+	}
+	t.cmsMu.Lock()
+	if t.cms == nil {
+		t.cmsMu.Unlock()
+		return false, false, 0, 0
+	}
+	est := t.cms.estimate(key)
+	nextDecay := t.cms.nextDecaySeconds(now, hl)
+	t.cmsMu.Unlock()
+	if est < limitU32 {
+		return true, true, int(limitU32 - est), nextDecay
+	}
+	return true, false, 0, nextDecay
 }
 
 type botBucket struct {
@@ -285,10 +422,11 @@ type botBucket struct {
 }
 
 type limiter struct {
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	scopes    map[string]*scopeTable
 	exactCap  int
 	secret    dailySecret
+	botMu     sync.Mutex
 	botMinute int64
 	botCounts map[botBucket]int
 }
@@ -301,14 +439,20 @@ func (l *limiter) cap() int {
 }
 
 func (l *limiter) tableFor(scopeKey string) *scopeTable {
+	l.mu.RLock()
+	t := l.scopes[scopeKey]
+	l.mu.RUnlock()
+	if t != nil {
+		return t
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.scopes == nil {
 		l.scopes = map[string]*scopeTable{}
 	}
-	t := l.scopes[scopeKey]
+	t = l.scopes[scopeKey]
 	if t == nil {
-		t = &scopeTable{exact: map[string]*tokenBucket{}}
+		t = &scopeTable{}
 		l.scopes[scopeKey] = t
 	}
 	return t
@@ -379,16 +523,21 @@ type ratePeek struct {
 	matched    pathLimit
 }
 
-func (t *scopeTable) sweepIdle(now time.Time, rate float64, burst float64) {
-	if !t.lastSweep.IsZero() && now.Sub(t.lastSweep) < 10*time.Second {
+func (s *scopeShard) sweepIdle(now time.Time, rate float64, burst float64, exactCount *atomic.Int64) {
+	if !s.lastSweep.IsZero() && now.Sub(s.lastSweep) < 10*time.Second {
 		return
 	}
-	t.lastSweep = now
-	for k, b := range t.exact {
+	s.lastSweep = now
+	var removed int64
+	for k, b := range s.exact {
 		elapsed := now.Sub(b.last).Seconds()
 		if elapsed > 0 && b.tokens+elapsed*rate >= burst {
-			delete(t.exact, k)
+			delete(s.exact, k)
+			removed++
 		}
+	}
+	if removed > 0 {
+		exactCount.Add(-removed)
 	}
 }
 
@@ -455,23 +604,48 @@ func (l *limiter) evaluateRate(
 		})
 	}
 
-	// Acquire all involved scopeTable locks in sorted scope order to prevent deadlocks.
-	uniqueScopes := make([]string, 0, len(quotas))
+	// Acquire all involved scopeShard locks in sorted (scope, shard) order to prevent deadlocks.
+	type shardLock struct {
+		scope string
+		idx   int
+		shard *scopeShard
+	}
+	var (
+		lockBuf  [8]shardLock
+		tableBuf [8]*scopeTable
+		shardBuf [8]*scopeShard
+		locks    = lockBuf[:0]
+		qTables  = tableBuf[:0]
+		qShards  = shardBuf[:0]
+	)
 	for _, q := range quotas {
-		if !slices.Contains(uniqueScopes, q.scope) {
-			uniqueScopes = append(uniqueScopes, q.scope)
+		t := l.tableFor(q.scope)
+		idx := t.shardIndex(q.key)
+		sh := &t.shards[idx]
+		qTables = append(qTables, t)
+		qShards = append(qShards, sh)
+		dup := false
+		for _, lk := range locks {
+			if lk.scope == q.scope && lk.idx == idx {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			locks = append(locks, shardLock{scope: q.scope, idx: idx, shard: sh})
 		}
 	}
-	slices.Sort(uniqueScopes)
-	tables := make(map[string]*scopeTable, len(uniqueScopes))
-	for _, sc := range uniqueScopes {
-		t := l.tableFor(sc)
-		t.mu.Lock()
-		tables[sc] = t
+	if len(locks) > 1 {
+		slices.SortFunc(locks, func(a, b shardLock) int {
+			return cmp.Or(cmp.Compare(a.scope, b.scope), cmp.Compare(a.idx, b.idx))
+		})
+	}
+	for _, lk := range locks {
+		lk.shard.mu.Lock()
 	}
 	defer func() {
-		for i := len(uniqueScopes) - 1; i >= 0; i-- {
-			tables[uniqueScopes[i]].mu.Unlock()
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].shard.mu.Unlock()
 		}
 	}()
 
@@ -479,6 +653,7 @@ func (l *limiter) evaluateRate(
 
 	type checkState struct {
 		table     *scopeTable
+		shard     *scopeShard
 		useCMS    bool
 		tokens    float64
 		allowed   bool
@@ -486,22 +661,31 @@ func (l *limiter) evaluateRate(
 		resetSec  int64
 		retrySec  int64
 	}
-	states := make([]checkState, len(quotas))
+	var stateBuf [8]checkState
+	states := stateBuf[:0]
+	if len(quotas) > len(stateBuf) {
+		states = make([]checkState, 0, len(quotas))
+	}
 
 	var outcome rateOutcome
 	breachIdx := -1
 	breachPriority := 0 // 1=detect, 2=challenge, 3=block
 
 	for i, q := range quotas {
-		t := tables[q.scope]
+		t := qTables[i]
+		sh := qShards[i]
 		burstF := float64(q.burst)
-		st := checkState{table: t}
+		st := checkState{table: t, shard: sh}
 
-		b, exists := t.exact[q.key]
-		if !exists && len(t.exact) >= exactCap {
-			t.sweepIdle(now, q.rate, burstF)
+		b, exists := sh.exact[q.key]
+		useExact := exists
+		if !exists {
+			if t.exactCount.Load() >= int64(exactCap) {
+				sh.sweepIdle(now, q.rate, burstF, &t.exactCount)
+			}
+			useExact = t.exactCount.Load() < int64(exactCap)
 		}
-		if exists || len(t.exact) < exactCap {
+		if useExact {
 			var cur float64
 			if exists {
 				elapsed := max(0.0, now.Sub(b.last).Seconds())
@@ -528,26 +712,11 @@ func (l *limiter) evaluateRate(
 		} else {
 			// Exact table full: overflow to per-scope Count-Min Sketch (never fail closed).
 			st.useCMS = true
-			if t.cms == nil {
-				t.cms = newCountMinSketch(now)
-			}
 			hl := cmsHalfLife(q.windowSeconds)
-			t.cms.decay(now, hl)
-			est := t.cms.estimate(q.key)
-			limitU32 := uint32(q.burst)
-			if est < limitU32 {
-				st.allowed = true
-				st.remaining = int(limitU32 - est - 1)
-				st.resetSec = t.cms.nextDecaySeconds(now, hl)
-			} else {
-				st.allowed = false
-				st.remaining = 0
-				st.retrySec = t.cms.nextDecaySeconds(now, hl)
-				st.resetSec = st.retrySec
-			}
+			st.allowed, st.remaining, st.resetSec, st.retrySec = t.cmsCheck(q.key, now, hl, uint32(q.burst))
 		}
 
-		states[i] = st
+		states = append(states, st)
 
 		if !st.allowed && !q.cleared {
 			prio := 0
@@ -577,12 +746,20 @@ func (l *limiter) evaluateRate(
 				continue
 			}
 			if st.useCMS {
-				st.table.cms.add(q.key, 1)
+				st.table.cmsCommitAdd(q.key, 1, now)
 			} else {
-				b := st.table.exact[q.key]
+				b := st.shard.exact[q.key]
 				if b == nil {
-					b = &tokenBucket{}
-					st.table.exact[q.key] = b
+					if st.table.tryReserveExact(exactCap) {
+						if st.shard.exact == nil {
+							st.shard.exact = map[string]*tokenBucket{}
+						}
+						b = &tokenBucket{}
+						st.shard.exact[q.key] = b
+					} else {
+						st.table.cmsCommitAdd(q.key, 1, now)
+						continue
+					}
 				}
 				b.tokens = st.tokens - 1.0
 				b.last = now
@@ -636,9 +813,10 @@ func (l *limiter) penalize(targets []chargedTarget, penalty int, now time.Time) 
 	exhausted := false
 	for _, target := range targets {
 		t := l.tableFor(target.scope)
-		t.mu.Lock()
+		sh := t.shardFor(target.key)
+		sh.mu.Lock()
 		burstF := float64(target.burst)
-		if b, ok := t.exact[target.key]; ok {
+		if b, ok := sh.exact[target.key]; ok {
 			elapsed := max(0.0, now.Sub(b.last).Seconds())
 			cur := min(burstF, b.tokens+elapsed*target.rate)
 			cur = max(-burstF, cur-float64(penalty))
@@ -647,21 +825,21 @@ func (l *limiter) penalize(targets []chargedTarget, penalty int, now time.Time) 
 			if cur < 1.0 {
 				exhausted = true
 			}
-		} else if t.cms != nil {
-			hl := cmsHalfLife(target.windowSeconds)
-			t.cms.decay(now, hl)
-			est := t.cms.add(target.key, uint32(penalty))
-			if est >= uint32(target.burst) {
+		} else if used, cmsExhausted := t.cmsPenalize(target.key, uint32(penalty), now, cmsHalfLife(target.windowSeconds), uint32(target.burst)); used {
+			if cmsExhausted {
 				exhausted = true
 			}
-		} else if len(t.exact) < l.cap() {
+		} else if t.tryReserveExact(l.cap()) {
 			cur := max(-burstF, burstF-float64(penalty))
-			t.exact[target.key] = &tokenBucket{tokens: cur, last: now}
+			if sh.exact == nil {
+				sh.exact = map[string]*tokenBucket{}
+			}
+			sh.exact[target.key] = &tokenBucket{tokens: cur, last: now}
 			if cur < 1.0 {
 				exhausted = true
 			}
 		}
-		t.mu.Unlock()
+		sh.mu.Unlock()
 	}
 	return exhausted
 }
@@ -732,31 +910,54 @@ func (l *limiter) peek(
 		})
 	}
 
-	uniqueScopes := make([]string, 0, len(quotas))
-	for _, q := range quotas {
-		if !slices.Contains(uniqueScopes, q.scope) {
-			uniqueScopes = append(uniqueScopes, q.scope)
-		}
-	}
-	slices.Sort(uniqueScopes)
-
 	// Look up only already-existing scope tables without allocating new ones.
-	tables := make(map[string]*scopeTable, len(uniqueScopes))
-	lockedScopes := make([]string, 0, len(uniqueScopes))
-	l.mu.Lock()
-	for _, sc := range uniqueScopes {
-		if t := l.scopes[sc]; t != nil {
-			tables[sc] = t
-			lockedScopes = append(lockedScopes, sc)
+	type shardLock struct {
+		scope string
+		idx   int
+		shard *scopeShard
+	}
+	var (
+		lockBuf  [8]shardLock
+		tableBuf [8]*scopeTable
+		shardBuf [8]*scopeShard
+		locks    = lockBuf[:0]
+		qTables  = tableBuf[:0]
+		qShards  = shardBuf[:0]
+	)
+	l.mu.RLock()
+	for _, q := range quotas {
+		t := l.scopes[q.scope]
+		qTables = append(qTables, t)
+		if t == nil {
+			qShards = append(qShards, nil)
+			continue
+		}
+		idx := t.shardIndex(q.key)
+		sh := &t.shards[idx]
+		qShards = append(qShards, sh)
+		dup := false
+		for _, lk := range locks {
+			if lk.scope == q.scope && lk.idx == idx {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			locks = append(locks, shardLock{scope: q.scope, idx: idx, shard: sh})
 		}
 	}
-	l.mu.Unlock()
-	for _, sc := range lockedScopes {
-		tables[sc].mu.Lock()
+	l.mu.RUnlock()
+	if len(locks) > 1 {
+		slices.SortFunc(locks, func(a, b shardLock) int {
+			return cmp.Or(cmp.Compare(a.scope, b.scope), cmp.Compare(a.idx, b.idx))
+		})
+	}
+	for _, lk := range locks {
+		lk.shard.mu.Lock()
 	}
 	defer func() {
-		for i := len(lockedScopes) - 1; i >= 0; i-- {
-			tables[lockedScopes[i]].mu.Unlock()
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].shard.mu.Unlock()
 		}
 	}()
 
@@ -772,13 +973,14 @@ func (l *limiter) peek(
 	breachAction := ""
 
 	for i, q := range quotas {
-		t := tables[q.scope]
+		t := qTables[i]
+		sh := qShards[i]
 		burstF := float64(q.burst)
 		var st peekState
 
 		if t == nil {
 			st = peekState{allowed: true, remaining: q.burst, resetSec: 0}
-		} else if b, exists := t.exact[q.key]; exists {
+		} else if b, exists := sh.exact[q.key]; exists {
 			elapsed := max(0.0, now.Sub(b.last).Seconds())
 			cur := min(burstF, b.tokens+elapsed*q.rate)
 			if cur >= 1.0 {
@@ -792,18 +994,12 @@ func (l *limiter) peek(
 				st.remaining = 0
 				st.resetSec = max(1, int64(math.Ceil((1.0-cur)/q.rate)))
 			}
-		} else if len(t.exact) >= exactCap && t.cms != nil {
+		} else if t.exactCount.Load() >= int64(exactCap) {
 			hl := cmsHalfLife(q.windowSeconds)
-			est := t.cms.estimate(q.key)
-			limitU32 := uint32(q.burst)
-			if est < limitU32 {
-				st.allowed = true
-				st.remaining = int(limitU32 - est)
-				st.resetSec = t.cms.nextDecaySeconds(now, hl)
+			if used, allowed, rem, reset := t.cmsPeek(q.key, now, hl, uint32(q.burst)); used {
+				st = peekState{allowed: allowed, remaining: rem, resetSec: reset}
 			} else {
-				st.allowed = false
-				st.remaining = 0
-				st.resetSec = t.cms.nextDecaySeconds(now, hl)
+				st = peekState{allowed: true, remaining: q.burst, resetSec: 0}
 			}
 		} else {
 			st = peekState{allowed: true, remaining: q.burst, resetSec: 0}
@@ -859,8 +1055,8 @@ func (l *limiter) chargeBot(w http.ResponseWriter, p *policy, ip netip.Addr, now
 	if p.BotThrottlePerMinute <= 0 {
 		return false
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.botMu.Lock()
+	defer l.botMu.Unlock()
 	minute := now.Unix() / 60
 	if l.botCounts == nil || minute != l.botMinute {
 		l.botMinute = minute
