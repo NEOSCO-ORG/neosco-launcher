@@ -352,13 +352,16 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBe(true);
       await page.setViewportSize(initialSize);
       await page.getByRole("button", { name: "SecOps" }).click();
-      await expect(page.getByText(/No networks loaded/)).toBeVisible();
+      const countryData = page.locator(".release").filter({
+        has: page.getByText("Local country data", { exact: true }),
+      });
+      await expect(countryData.getByText(/No networks loaded/)).toBeVisible();
       await writeFile(
         join(env.NEOSCO_DATA_DIR, "geoip.csv"),
         "192.0.2.0/24,CA\n",
       );
       await page.getByRole("button", { name: "Refresh country data" }).click();
-      await expect(page.getByText(/1 network loaded/)).toBeVisible();
+      await expect(countryData.getByText(/1 network loaded/)).toBeVisible();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await page.getByRole("link", { name: "Error pages" }).click();
       await page.getByLabel("HTML template").fill("é".repeat(4097));
