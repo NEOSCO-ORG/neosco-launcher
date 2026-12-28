@@ -56,43 +56,58 @@ func TestInspectionAndReplay(t *testing.T) {
 		headers                         http.Header
 		want                            string
 		wantStatus                      int
+		wantBodyInspection              string
 	}{
-		{"detect", "application/json", `{"name":"fixture-marker","secret":"private-value"}`, "submit", "", nil, "detected", 200},
-		{"block", "text/plain", "fixture-marker", "submit", "", nil, "blocked", 403},
-		{"block", "application/x-www-form-urlencoded", "label=fixture%2Dmarker", "submit", "", nil, "blocked", 403},
+		{"detect", "application/json", `{"name":"fixture-marker","secret":"private-value"}`, "submit", "", nil, "detected", 200, "inspected"},
+		{"block", "text/plain", "fixture-marker", "submit", "", nil, "blocked", 403, "inspected"},
+		{"block", "application/x-www-form-urlencoded", "label=fixture%2Dmarker", "submit", "", nil, "blocked", 403, "inspected"},
+		{"block", "application/xml", `<root>fixture-marker</root>`, "submit", "", nil, "blocked", 403, "inspected"},
+		{"block", "application/soap+xml", `<soap>fixture-marker</soap>`, "submit", "", nil, "blocked", 403, "inspected"},
+		{"block", "application/graphql", `query { user(id: "fixture-marker") { name } }`, "submit", "", nil, "blocked", 403, "inspected"},
+		// Missing or malformed Content-Type with attack payload is inspected instead of silently skipped.
+		{"block", "", "fixture-marker", "submit", "", nil, "blocked", 403, "inspected"},
+		{"detect", "", "fixture-marker", "submit", "", nil, "detected", 200, "inspected"},
+		{"block", "invalid/content; type==bad", "fixture-marker", "submit", "", nil, "blocked", 403, "inspected"},
+		{"detect", "invalid/content; type==bad", "fixture-marker", "submit", "", nil, "detected", 200, "inspected"},
 		// Malformed percent-escapes (%ZZ and trailing %) alongside valid encodings must still be inspected in both block and detect modes.
-		{"block", "application/x-www-form-urlencoded", "_=%ZZ&q=%3Cscript%3E", "submit", "", nil, "blocked", 403},
-		{"detect", "application/x-www-form-urlencoded", "_=%ZZ&q=%3Cscript%3E", "submit", "", nil, "detected", 200},
-		{"block", "application/x-www-form-urlencoded", "q=union+select&_=%", "submit", "", nil, "blocked", 403},
-		{"detect", "application/x-www-form-urlencoded", "q=union%20select&_=%", "submit", "", nil, "detected", 200},
-		{"block", "text/plain", "benign", "submit", "_=%ZZ&q=union%20select&key=private-value", nil, "blocked", 403},
-		{"detect", "text/plain", "benign", "submit", "_=%ZZ&q=union%20select&key=private-value", nil, "detected", 200},
-		{"block", "text/plain", "benign", "submit", "q=%3Cscript%3E&key=private-value&_=%", nil, "blocked", 403},
-		{"detect", "text/plain", "benign", "submit", "q=%3Cscript%3E&key=private-value&_=%", nil, "detected", 200},
-		{"block", "application/octet-stream", "fixture-marker", "submit", "", nil, "allowed", 200},
-		{"block", "multipart/form-data; boundary=example", "fixture-marker", "submit", "", nil, "allowed", 200},
-		{"block", "text/plain", "fixture-marker", "skip", "", nil, "allowed", 200},
-		{"off", "text/plain", "fixture-marker", "submit", "", nil, "allowed", 200},
-		{"detect", "text/plain", strings.Repeat("a", inspectionLimit) + "fixture-marker", "submit", "", nil, "allowed", 200},
+		{"block", "application/x-www-form-urlencoded", "_=%ZZ&q=%3Cscript%3E", "submit", "", nil, "blocked", 403, "inspected"},
+		{"detect", "application/x-www-form-urlencoded", "_=%ZZ&q=%3Cscript%3E", "submit", "", nil, "detected", 200, "inspected"},
+		{"block", "application/x-www-form-urlencoded", "q=union+select&_=%", "submit", "", nil, "blocked", 403, "inspected"},
+		{"detect", "application/x-www-form-urlencoded", "q=union%20select&_=%", "submit", "", nil, "detected", 200, "inspected"},
+		{"block", "text/plain", "benign", "submit", "_=%ZZ&q=union%20select&key=private-value", nil, "blocked", 403, "inspected"},
+		{"detect", "text/plain", "benign", "submit", "_=%ZZ&q=union%20select&key=private-value", nil, "detected", 200, "inspected"},
+		{"block", "text/plain", "benign", "submit", "q=%3Cscript%3E&key=private-value&_=%", nil, "blocked", 403, "inspected"},
+		{"detect", "text/plain", "benign", "submit", "q=%3Cscript%3E&key=private-value&_=%", nil, "detected", 200, "inspected"},
+		{"block", "application/octet-stream", "fixture-marker", "submit", "", nil, "allowed", 200, "skipped-binary"},
+		{"block", "multipart/form-data; boundary=example", "fixture-marker", "submit", "", nil, "allowed", 200, "skipped-binary"},
+		{"block", "text/plain", "fixture-marker", "skip", "", nil, "allowed", 200, ""},
+		{"off", "text/plain", "fixture-marker", "submit", "", nil, "allowed", 200, ""},
+		{"detect", "text/plain", strings.Repeat("a", inspectionLimit) + "fixture-marker", "submit", "", nil, "detected", 200, "truncated"},
 		// Spoofed Upgrade headers must not bypass WAF inspection.
-		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Upgrade": {"test-marker"}}, "blocked", 403},
-		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Upgrade": {"test-marker"}}, "detected", 200},
-		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}, "blocked", 403},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Upgrade": {"test-marker"}}, "blocked", 403, "inspected"},
+		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Upgrade": {"test-marker"}}, "detected", 200, "inspected"},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}, "blocked", 403, "inspected"},
 		// Content-Encoding: identity (including mixed case and multiple headers) must be inspected normally.
-		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"identity"}}, "blocked", 403},
-		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"IDENTITY"}}, "detected", 200},
-		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"identity", " IDENTITY "}}, "blocked", 403},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"identity"}}, "blocked", 403, "inspected"},
+		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"IDENTITY"}}, "detected", 200, "inspected"},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"identity", " IDENTITY "}}, "blocked", 403, "inspected"},
 		// Supported compressed encodings are decompressed within inspectionLimit and replayed intact.
-		{"block", "application/json", gzipMarker, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 403},
-		{"detect", "application/json", gzipMarker, "submit", "", http.Header{"Content-Encoding": {"identity, GZIP"}}, "detected", 200},
-		{"block", "application/json", gzipBenign, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "allowed", 200},
-		{"block", "application/json", deflateMarker, "submit", "", http.Header{"Content-Encoding": {"deflate"}}, "blocked", 403},
-		{"detect", "text/plain", gzipBomb, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "allowed", 200},
-		// Unsupported, stacked, or corrupt Content-Encoding values fail closed in block mode and flag in detect mode.
-		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "blocked", 415},
-		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"x-custom"}}, "detected", 200},
-		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 415},
-		{"block", "application/json", gzipMarker, "submit", "", http.Header{"Content-Encoding": {"gzip, gzip"}}, "blocked", 415},
+		{"block", "application/json", gzipMarker, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 403, "inspected"},
+		{"detect", "application/json", gzipMarker, "submit", "", http.Header{"Content-Encoding": {"identity, GZIP"}}, "detected", 200, "inspected"},
+		{"block", "application/json", gzipBenign, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "allowed", 200, "inspected"},
+		{"block", "application/json", deflateMarker, "submit", "", http.Header{"Content-Encoding": {"deflate"}}, "blocked", 403, "inspected"},
+		{"detect", "text/plain", gzipBomb, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "detected", 200, "decompressed-overflow"},
+		// Unsupported, stacked, or corrupt Content-Encoding values fail closed in block mode and flag in detect mode regardless of Content-Type.
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "blocked", 415, ""},
+		{"detect", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"x-custom"}}, "detected", 200, ""},
+		{"block", "application/json", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 415, ""},
+		{"block", "application/json", gzipMarker, "submit", "", http.Header{"Content-Encoding": {"gzip, gzip"}}, "blocked", 415, ""},
+		{"block", "", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "blocked", 415, ""},
+		{"detect", "", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "detected", 200, ""},
+		{"block", "invalid/type; bad==", `{"name":"fixture-marker"}`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "blocked", 415, ""},
+		{"block", "application/octet-stream", `binary-data`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "blocked", 415, ""},
+		{"detect", "application/octet-stream", `binary-data`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "detected", 200, ""},
+		{"block", "application/octet-stream", `not-valid-gzip`, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 415, ""},
 	} {
 		e := &Engine{layers: map[string]string{"*": `{"waf":"` + tc.mode + `","rules":["sample:5:fixture-marker"],"exclude":["/skip"]}`}, cache: map[string]*policy{}}
 		query := tc.query
@@ -100,7 +115,9 @@ func TestInspectionAndReplay(t *testing.T) {
 			query = "key=private-value"
 		}
 		r := httptest.NewRequest("POST", "/"+tc.route+"?"+query, strings.NewReader(tc.body))
-		r.Header.Set("Content-Type", tc.media)
+		if tc.media != "" {
+			r.Header.Set("Content-Type", tc.media)
+		}
 		for k, vals := range tc.headers {
 			for _, v := range vals {
 				r.Header.Add(k, v)
@@ -121,8 +138,8 @@ func TestInspectionAndReplay(t *testing.T) {
 			t.Fatal("request changed")
 		}
 		view := e.Events(state.Identity{Global: true}, "")
-		if len(view.Events) != 1 || view.Events[0].Action != tc.want {
-			t.Fatal(view)
+		if len(view.Events) != 1 || view.Events[0].Action != tc.want || view.Events[0].BodyInspection != tc.wantBodyInspection {
+			t.Fatalf("unexpected event for mode=%s media=%s headers=%v: got %+v want action=%s bodyInspection=%s", tc.mode, tc.media, tc.headers, view.Events, tc.want, tc.wantBodyInspection)
 		}
 		data, _ := json.Marshal(view)
 		if strings.Contains(string(data), "private-") || strings.Contains(string(data), "fixture-marker") {
@@ -1016,5 +1033,241 @@ func TestSecLangPreviewWeakerAndCorruptRecovery(t *testing.T) {
 	}
 	if !e.lookup("lab", "one").Invalid || e.lookup("lab", "two").Invalid {
 		t.Fatalf("corrupt SecLang policy was not isolated")
+	}
+}
+
+func TestBodyInspectionLimitsAndOverflowGuardrails(t *testing.T) {
+	// Validation of bodyInspectBytes and bodyOverflow.
+	for _, raw := range []string{
+		`{"bodyInspectBytes":512}`,
+		`{"bodyInspectBytes":1048577}`,
+		`{"bodyOverflow":"invalid"}`,
+	} {
+		if _, _, err := merge(defaults(), "*", raw); err != ErrPolicy {
+			t.Fatalf("expected ErrPolicy for %s, got %v", raw, err)
+		}
+	}
+	if _, _, err := merge(defaults(), "*", `{"bodyInspectBytes":1048576,"bodyOverflow":"block"}`); err != nil {
+		t.Fatalf("expected 1 MiB bodyInspectBytes and block overflow to be accepted, got %v", err)
+	}
+
+	// weaker() flags lowering bodyInspectBytes and relaxing bodyOverflow.
+	base := defaults()
+	base.BodyInspectBytes = 262144
+	base.BodyOverflow = "block"
+	lowerInspect := base
+	lowerInspect.BodyInspectBytes = 131072
+	if !weaker(base, lowerInspect) {
+		t.Fatal("expected lowering bodyInspectBytes to be flagged as weaker")
+	}
+	higherInspect := base
+	higherInspect.BodyInspectBytes = 524288
+	if weaker(base, higherInspect) {
+		t.Fatal("expected raising bodyInspectBytes not to be flagged as weaker")
+	}
+	detectOverflow := base
+	detectOverflow.BodyOverflow = "detect"
+	if !weaker(base, detectOverflow) {
+		t.Fatal("expected relaxing bodyOverflow from block to detect to be weaker")
+	}
+	allowOverflow := defaults()
+	allowOverflow.BodyOverflow = "allow"
+	if !weaker(defaults(), allowOverflow) {
+		t.Fatal("expected relaxing bodyOverflow from detect to allow to be weaker")
+	}
+	stricterOverflow := defaults()
+	stricterOverflow.BodyOverflow = "block"
+	if weaker(defaults(), stricterOverflow) {
+		t.Fatal("expected tightening bodyOverflow from detect to block not to be weaker")
+	}
+
+	// Detect-first overflow, overflow blocking, allow mode, and decompressed overflow (gzip + deflate).
+	paddedRaw := strings.Repeat("a", 4096) + "<script>alert(1)</script>"
+	paddedGzip := gzipBytes(t, strings.Repeat("b", 8192)+"<script>alert(1)</script>")
+	paddedDeflate := zlibBytes(t, strings.Repeat("c", 8192)+"<script>alert(1)</script>")
+
+	cases := []struct {
+		name               string
+		policyJSON         string
+		media              string
+		encoding           string
+		body               string
+		wantAllowed        bool
+		wantStatus         int
+		wantAction         string
+		wantBodyInspection string
+		wantMatchID        string
+	}{
+		{
+			name:               "raw overflow detect mode allows and records body-truncated",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"detect","banAfter":1}`,
+			media:              "text/plain",
+			body:               paddedRaw,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "detected",
+			wantBodyInspection: "truncated",
+			wantMatchID:        "body-truncated",
+		},
+		{
+			name:               "raw overflow block mode fails closed with 413 when waf is block",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"block","banAfter":1}`,
+			media:              "text/plain",
+			body:               paddedRaw,
+			wantAllowed:        false,
+			wantStatus:         413,
+			wantAction:         "blocked",
+			wantBodyInspection: "truncated",
+			wantMatchID:        "body-truncated",
+		},
+		{
+			name:               "raw overflow block mode stays detect-only when waf is detect",
+			policyJSON:         `{"waf":"detect","bodyInspectBytes":4096,"bodyOverflow":"block","banAfter":1}`,
+			media:              "text/plain",
+			body:               paddedRaw,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "detected",
+			wantBodyInspection: "truncated",
+			wantMatchID:        "body-truncated",
+		},
+		{
+			name:               "raw overflow allow mode records truncated telemetry without detection",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"allow"}`,
+			media:              "text/plain",
+			body:               paddedRaw,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "allowed",
+			wantBodyInspection: "truncated",
+		},
+		{
+			name:               "larger bodyInspectBytes catches attack past 4096 bytes",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":16384,"bodyOverflow":"detect"}`,
+			media:              "text/plain",
+			body:               paddedRaw,
+			wantAllowed:        false,
+			wantStatus:         403,
+			wantAction:         "blocked",
+			wantBodyInspection: "inspected",
+			wantMatchID:        "script-element",
+		},
+		{
+			name:               "gzip decompressed overflow detect mode",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"detect","banAfter":1}`,
+			media:              "text/plain",
+			encoding:           "gzip",
+			body:               paddedGzip,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "detected",
+			wantBodyInspection: "decompressed-overflow",
+			wantMatchID:        "decompressed-overflow",
+		},
+		{
+			name:               "gzip decompressed overflow block mode",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"block"}`,
+			media:              "text/plain",
+			encoding:           "gzip",
+			body:               paddedGzip,
+			wantAllowed:        false,
+			wantStatus:         413,
+			wantAction:         "blocked",
+			wantBodyInspection: "decompressed-overflow",
+			wantMatchID:        "decompressed-overflow",
+		},
+		{
+			name:               "deflate decompressed overflow detect mode",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"detect","banAfter":1}`,
+			media:              "text/plain",
+			encoding:           "deflate",
+			body:               paddedDeflate,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "detected",
+			wantBodyInspection: "decompressed-overflow",
+			wantMatchID:        "decompressed-overflow",
+		},
+		{
+			name:               "deflate decompressed overflow block mode",
+			policyJSON:         `{"waf":"block","bodyInspectBytes":4096,"bodyOverflow":"block"}`,
+			media:              "text/plain",
+			encoding:           "deflate",
+			body:               paddedDeflate,
+			wantAllowed:        false,
+			wantStatus:         413,
+			wantAction:         "blocked",
+			wantBodyInspection: "decompressed-overflow",
+			wantMatchID:        "decompressed-overflow",
+		},
+		{
+			name:               "missing content-type benign body emits detect-only signal without block or ban",
+			policyJSON:         `{"waf":"block","banAfter":1}`,
+			media:              "",
+			body:               `hello benign body`,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "detected",
+			wantBodyInspection: "inspected",
+			wantMatchID:        "missing-content-type",
+		},
+		{
+			name:               "malformed content-type benign body emits detect-only signal without block or ban",
+			policyJSON:         `{"waf":"block","banAfter":1}`,
+			media:              "not/valid; ===",
+			body:               `hello benign body`,
+			wantAllowed:        true,
+			wantStatus:         200,
+			wantAction:         "detected",
+			wantBodyInspection: "inspected",
+			wantMatchID:        "malformed-content-type",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Engine{layers: map[string]string{"*": tc.policyJSON}, cache: map[string]*policy{}}
+			r := httptest.NewRequest("POST", "/submit", strings.NewReader(tc.body))
+			r.RemoteAddr = "192.0.2.55:12345"
+			if tc.media != "" {
+				r.Header.Set("Content-Type", tc.media)
+			}
+			if tc.encoding != "" {
+				r.Header.Set("Content-Encoding", tc.encoding)
+			}
+			w := httptest.NewRecorder()
+			gotAllowed := allowedRequest(e, w, r, "lab", "site", "submit")
+			if gotAllowed != tc.wantAllowed || w.Code != tc.wantStatus {
+				t.Fatalf("got allowed=%v status=%d, want allowed=%v status=%d", gotAllowed, w.Code, tc.wantAllowed, tc.wantStatus)
+			}
+			replayed, err := io.ReadAll(r.Body)
+			if err != nil || string(replayed) != tc.body {
+				t.Fatalf("upstream body replay mismatch: len=%d want=%d err=%v", len(replayed), len(tc.body), err)
+			}
+			view := e.Events(state.Identity{Global: true}, "")
+			if len(view.Events) != 1 {
+				t.Fatalf("expected 1 event, got %d", len(view.Events))
+			}
+			ev := view.Events[0]
+			if ev.Action != tc.wantAction || ev.BodyInspection != tc.wantBodyInspection {
+				t.Fatalf("unexpected event: action=%s bodyInspection=%s want action=%s bodyInspection=%s", ev.Action, ev.BodyInspection, tc.wantAction, tc.wantBodyInspection)
+			}
+			if tc.wantMatchID != "" {
+				found := false
+				for _, m := range ev.Matches {
+					if m.ID == tc.wantMatchID {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected match %q in %+v", tc.wantMatchID, ev.Matches)
+				}
+			}
+			if tc.wantAllowed {
+				if active, _ := e.SecuritySignals(time.Now()); len(active) != 0 {
+					t.Fatalf("detect-only event unexpectedly issued a ban: %+v", active)
+				}
+			}
+		})
 	}
 }

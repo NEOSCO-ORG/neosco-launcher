@@ -21,19 +21,45 @@ import (
 )
 
 const (
-	inspectionLimit       = 128 << 10
-	headerInspectionLimit = 32 << 10
-	maxCustomWAFRules     = 64
-	maxDisabledWAFRules   = 256
-	maxDecodePasses       = 3
-	maxSecLangRules       = 64
-	maxSecLangLineBytes   = 4096
+	minBodyInspectBytes     = 1 << 10
+	defaultBodyInspectBytes = 128 << 10
+	maxBodyInspectBytes     = 1 << 20
+	inspectionLimit         = defaultBodyInspectBytes
+	headerInspectionLimit   = 32 << 10
+	maxCustomWAFRules       = 64
+	maxDisabledWAFRules     = 256
+	maxDecodePasses         = 3
+	maxSecLangRules         = 64
+	maxSecLangLineBytes     = 4096
 
 	processorRuleBaseID = 990090
 	processorRuleEndID  = 990099
 )
 
-var errUnsupportedEncoding = errors.New("unsupported content encoding")
+var (
+	errUnsupportedEncoding = errors.New("unsupported content encoding")
+	errBodyLimit           = errors.New("request body limit exceeded")
+)
+
+func bodyOverflowRank(mode string) int {
+	switch mode {
+	case "allow":
+		return 0
+	case "detect":
+		return 1
+	case "block":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (p *policy) bodyInspectLimit() int {
+	if p.BodyInspectBytes >= minBodyInspectBytes && p.BodyInspectBytes <= maxBodyInspectBytes {
+		return p.BodyInspectBytes
+	}
+	return defaultBodyInspectBytes
+}
 
 type emptyFS struct{}
 
@@ -368,7 +394,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	if b == nil {
 		b = embeddedWAFBundle()
 	}
-	if wafRank(p.WAF) < 0 || p.Threshold < 1 || p.Threshold > 100 || p.WAFParanoia < 1 || p.WAFParanoia > 4 || len(p.Rules) > maxCustomWAFRules || len(p.WAFCategories) > maxWAFBundleCategories || len(p.WAFDisabledRules) > maxDisabledWAFRules {
+	if wafRank(p.WAF) < 0 || !slices.Contains([]string{"allow", "detect", "block"}, p.BodyOverflow) || p.BodyInspectBytes < minBodyInspectBytes || p.BodyInspectBytes > maxBodyInspectBytes || p.Threshold < 1 || p.Threshold > 100 || p.WAFParanoia < 1 || p.WAFParanoia > 4 || len(p.Rules) > maxCustomWAFRules || len(p.WAFCategories) > maxWAFBundleCategories || len(p.WAFDisabledRules) > maxDisabledWAFRules {
 		return ErrPolicy
 	}
 	if p.ChallengeTTL < 1 || p.ChallengeTTL > 1440 || p.ChallengeDifficulty < 1 || p.ChallengeDifficulty > 24 || (p.ChallengeFallback != "detect" && p.ChallengeFallback != "block") {
@@ -539,12 +565,13 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	case "block":
 		engineMode = "On"
 	}
+	limit := p.bodyInspectLimit()
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "SecRuleEngine %s\n", engineMode)
 	fmt.Fprintf(&sb, "SecRequestBodyAccess On\n")
-	fmt.Fprintf(&sb, "SecRequestBodyLimit %d\n", inspectionLimit)
-	fmt.Fprintf(&sb, "SecRequestBodyNoFilesLimit %d\n", inspectionLimit)
-	fmt.Fprintf(&sb, "SecRequestBodyInMemoryLimit %d\n", inspectionLimit)
+	fmt.Fprintf(&sb, "SecRequestBodyLimit %d\n", limit)
+	fmt.Fprintf(&sb, "SecRequestBodyNoFilesLimit %d\n", limit)
+	fmt.Fprintf(&sb, "SecRequestBodyInMemoryLimit %d\n", limit)
 	fmt.Fprintf(&sb, "SecRequestBodyLimitAction ProcessPartial\n")
 	fmt.Fprintf(&sb, "SecAuditEngine Off\n")
 	fmt.Fprintf(&sb, `SecRule REQUEST_HEADERS:Content-Type "^(?i)text/" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=RAW"`+"\n", processorRuleBaseID)
@@ -654,7 +681,22 @@ func isInspectableMediaType(contentType string) bool {
 		strings.HasSuffix(media, "+json") ||
 		media == "application/xml" ||
 		strings.HasSuffix(media, "+xml") ||
+		media == "application/graphql" ||
 		media == "application/x-www-form-urlencoded"
+}
+
+func classifyContentType(contentType string) (inspect bool, signal string) {
+	if strings.TrimSpace(contentType) == "" {
+		return true, "missing-content-type"
+	}
+	media, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return true, "malformed-content-type"
+	}
+	if isInspectableMediaType(media) {
+		return true, ""
+	}
+	return false, ""
 }
 
 func contentEncodings(h http.Header) []string {
@@ -671,7 +713,10 @@ func contentEncodings(h http.Header) []string {
 	return encodings
 }
 
-func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
+func decompressPrefix(encoding string, raw []byte, rawTruncated bool, limit int) ([]byte, bool, error) {
+	if limit <= 0 {
+		limit = defaultBodyInspectBytes
+	}
 	var (
 		zr  io.ReadCloser
 		err error
@@ -682,20 +727,23 @@ func decompressPrefix(encoding string, raw []byte) ([]byte, error) {
 	case "deflate":
 		zr, err = zlib.NewReader(bytes.NewReader(raw))
 	default:
-		return nil, errUnsupportedEncoding
+		return nil, false, errUnsupportedEncoding
 	}
 	if err != nil {
-		return nil, errUnsupportedEncoding
+		return nil, false, errUnsupportedEncoding
 	}
 	defer zr.Close()
-	out, err := io.ReadAll(io.LimitReader(zr, inspectionLimit))
-	if err != nil {
-		if len(raw) == inspectionLimit && len(out) > 0 && errors.Is(err, io.ErrUnexpectedEOF) {
-			return out, nil
-		}
-		return nil, errUnsupportedEncoding
+	out, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
+	if len(out) > limit {
+		return out[:limit], true, nil
 	}
-	return out, nil
+	if err != nil {
+		if rawTruncated && len(out) > 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+			return out, false, nil
+		}
+		return nil, false, errUnsupportedEncoding
+	}
+	return out, false, nil
 }
 
 func hexDigit(b byte) (byte, bool) {
@@ -739,40 +787,81 @@ func tolerantQueryUnescape(s string) string {
 	return b.String()
 }
 
-func bodyPrefixBytes(r *http.Request) ([]byte, bool, error) {
+type bodyInspectionResult struct {
+	body              []byte
+	hasBody           bool
+	status            string
+	contentTypeSignal string
+}
+
+func bodyPrefixBytes(r *http.Request, limit int) (bodyInspectionResult, error) {
 	if r.Body == nil || r.Body == http.NoBody || isProtocolUpgrade(r) {
-		return nil, false, nil
+		return bodyInspectionResult{}, nil
 	}
-	if !isInspectableMediaType(r.Header.Get("Content-Type")) {
-		return nil, false, nil
+	if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		return bodyInspectionResult{}, nil
+	}
+	if limit <= 0 {
+		limit = defaultBodyInspectBytes
 	}
 	encodings := contentEncodings(r.Header)
-	if len(encodings) > 0 {
-		if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
-			return nil, false, nil
-		}
-		if len(encodings) > 1 || (encodings[0] != "gzip" && encodings[0] != "x-gzip" && encodings[0] != "deflate") {
-			return nil, false, errUnsupportedEncoding
-		}
+	if len(encodings) > 1 || (len(encodings) == 1 && encodings[0] != "gzip" && encodings[0] != "x-gzip" && encodings[0] != "deflate") {
+		return bodyInspectionResult{}, errUnsupportedEncoding
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, inspectionLimit))
+	inspectBody, ctSignal := classifyContentType(r.Header.Get("Content-Type"))
+	if !inspectBody && len(encodings) == 0 {
+		return bodyInspectionResult{status: "skipped-binary"}, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	original := r.Body
 	var reader io.Reader = original
 	if err != nil {
 		reader = readFailure{err}
 	}
 	r.Body = replay{io.MultiReader(bytes.NewReader(raw), reader), original}
-	inspected := raw
-	if len(encodings) == 1 {
-		if len(raw) == 0 {
-			return nil, false, nil
-		}
-		inspected, err = decompressPrefix(encodings[0], raw)
-		if err != nil {
-			return nil, false, err
-		}
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		return bodyInspectionResult{}, errBodyLimit
 	}
-	return inspected, len(inspected) > 0, nil
+	if len(raw) == 0 {
+		return bodyInspectionResult{}, nil
+	}
+	rawTruncated := len(raw) > limit
+	rawForInspect := raw
+	if rawTruncated {
+		rawForInspect = raw[:limit]
+	}
+	if len(encodings) == 1 {
+		inspected, decompressedOverflow, derr := decompressPrefix(encodings[0], rawForInspect, rawTruncated, limit)
+		if derr != nil {
+			return bodyInspectionResult{}, derr
+		}
+		if !inspectBody {
+			return bodyInspectionResult{status: "skipped-binary"}, nil
+		}
+		status := "inspected"
+		if decompressedOverflow {
+			status = "decompressed-overflow"
+		} else if rawTruncated {
+			status = "truncated"
+		}
+		return bodyInspectionResult{
+			body:              inspected,
+			hasBody:           len(inspected) > 0,
+			status:            status,
+			contentTypeSignal: ctSignal,
+		}, nil
+	}
+	status := "inspected"
+	if rawTruncated {
+		status = "truncated"
+	}
+	return bodyInspectionResult{
+		body:              rawForInspect,
+		hasBody:           true,
+		status:            status,
+		contentTypeSignal: ctSignal,
+	}, nil
 }
 
 func decodePercentOnce(s string, plusToSpace bool) string {
@@ -849,19 +938,22 @@ func decodeJSONUnicodeOnce(s string) string {
 	return b.String()
 }
 
-func normalizeInput(raw string, formQuery bool) string {
+func normalizeInput(raw string, formQuery bool, limit int) string {
 	if raw == "" {
 		return ""
 	}
+	if limit <= 0 {
+		limit = defaultBodyInspectBytes
+	}
 	cur := raw
-	if len(cur) > inspectionLimit {
-		cur = cur[:inspectionLimit]
+	if len(cur) > limit {
+		cur = cur[:limit]
 	}
 	for pass := range maxDecodePasses {
 		next := decodePercentOnce(cur, formQuery && pass == 0)
 		next = decodeJSONUnicodeOnce(next)
-		if len(next) > inspectionLimit {
-			next = next[:inspectionLimit]
+		if len(next) > limit {
+			next = next[:limit]
 		}
 		if next == cur {
 			break
@@ -952,7 +1044,7 @@ func matchRawOrNorm(re *regexp.Regexp, raw string, formQuery bool) bool {
 	if re.MatchString(raw) {
 		return true
 	}
-	if norm := normalizeInput(raw, formQuery); norm != raw && re.MatchString(norm) {
+	if norm := normalizeInput(raw, formQuery, defaultBodyInspectBytes); norm != raw && re.MatchString(norm) {
 		return true
 	}
 	return false
@@ -1072,24 +1164,25 @@ func (p *policy) inspectRE2Detailed(method, path, query, body string, ip netip.A
 	if !p.hasActiveWAF() || p.isPathExcluded(path) {
 		return res
 	}
+	limit := p.bodyInspectLimit()
 	headerValues, cookieText := extractHeaderTargets(headers)
 	candidates := [4]inspectedTarget{
-		{mask: targetPath, raw: path, norm: normalizeInput(path, false)},
-		{mask: targetQuery, raw: query, norm: normalizeInput(query, true)},
-		{mask: targetBody, raw: body, norm: normalizeInput(body, false)},
-		{mask: targetCookies, raw: cookieText, norm: normalizeInput(cookieText, true)},
+		{mask: targetPath, raw: path, norm: normalizeInput(path, false, limit)},
+		{mask: targetQuery, raw: query, norm: normalizeInput(query, true, limit)},
+		{mask: targetBody, raw: body, norm: normalizeInput(body, false, limit)},
+		{mask: targetCookies, raw: cookieText, norm: normalizeInput(cookieText, true, limit)},
 	}
 	var extraBodyTargets []inspectedTarget
 	for _, extra := range extraBodies {
 		if extra != "" {
-			extraBodyTargets = append(extraBodyTargets, inspectedTarget{mask: targetBody, raw: extra, norm: normalizeInput(extra, false)})
+			extraBodyTargets = append(extraBodyTargets, inspectedTarget{mask: targetBody, raw: extra, norm: normalizeInput(extra, false, limit)})
 		}
 	}
 	var headerTargets []inspectedTarget
 	if len(headerValues) > 0 {
 		headerTargets = make([]inspectedTarget, len(headerValues))
 		for i, v := range headerValues {
-			headerTargets[i] = inspectedTarget{mask: targetHeaders, raw: v, norm: normalizeInput(v, false)}
+			headerTargets[i] = inspectedTarget{mask: targetHeaders, raw: v, norm: normalizeInput(v, false, limit)}
 		}
 	}
 	reqMeta := inspectRequest{
@@ -1233,14 +1326,17 @@ func splitSampleTarget(path, query string) (string, string) {
 	return path, cleanQuery
 }
 
-func (p *policy) inspectHTTPRequest(method, path string, ip netip.Addr, r *http.Request) (inspectResult, error) {
+func (p *policy) inspectHTTPRequest(method, path string, ip netip.Addr, r *http.Request) (inspectResult, bodyInspectionResult, error) {
 	if !p.hasActiveWAF() || p.isPathExcluded(path) {
-		return inspectResult{}, nil
+		return inspectResult{}, bodyInspectionResult{}, nil
 	}
 	if isProtocolUpgrade(r) {
-		return inspectResult{}, nil
+		return inspectResult{}, bodyInspectionResult{}, nil
 	}
-	body, hasBody, bodyErr := bodyPrefixBytes(r)
+	bodyInfo, bodyErr := bodyPrefixBytes(r, p.bodyInspectLimit())
+	if errors.Is(bodyErr, errBodyLimit) {
+		return inspectResult{}, bodyInfo, bodyErr
+	}
 	headers := r.Header.Clone()
 	if r.Host != "" && headers.Get("Host") == "" {
 		headers.Set("Host", r.Host)
@@ -1253,13 +1349,13 @@ func (p *policy) inspectHTTPRequest(method, path string, ip netip.Addr, r *http.
 	if r.URL != nil {
 		query = r.URL.RawQuery
 	}
-	res := p.inspectParts(method, path, query, proto, ip, headers, body, hasBody)
-	return res, bodyErr
+	res := p.inspectParts(method, path, query, proto, ip, headers, bodyInfo.body, bodyInfo.hasBody)
+	return res, bodyInfo, bodyErr
 }
 
-func (p *policy) inspectSample(method, path string, ip netip.Addr, s *Sample) inspectResult {
+func (p *policy) inspectSample(method, path string, ip netip.Addr, s *Sample) (inspectResult, bodyInspectionResult) {
 	if !p.hasActiveWAF() || p.isPathExcluded(path) {
-		return inspectResult{}
+		return inspectResult{}, bodyInspectionResult{}
 	}
 	samplePath, query := splitSampleTarget(s.Path, s.Query)
 	if path != "" {
@@ -1296,22 +1392,32 @@ func (p *policy) inspectSample(method, path string, ip netip.Addr, s *Sample) in
 			}
 		}
 	}
-	var body []byte
-	hasBody := false
+	var bodyInfo bodyInspectionResult
 	if s.Body != "" {
 		if headers.Get("Content-Type") == "" {
 			headers.Set("Content-Type", "text/plain")
 		}
-		if isInspectableMediaType(headers.Get("Content-Type")) {
+		inspectBody, ctSignal := classifyContentType(headers.Get("Content-Type"))
+		if inspectBody {
+			limit := p.bodyInspectLimit()
 			raw := []byte(s.Body)
-			if len(raw) > inspectionLimit {
-				raw = raw[:inspectionLimit]
+			status := "inspected"
+			if len(raw) > limit {
+				raw = raw[:limit]
+				status = "truncated"
 			}
-			body = raw
-			hasBody = true
+			bodyInfo = bodyInspectionResult{
+				body:              raw,
+				hasBody:           true,
+				status:            status,
+				contentTypeSignal: ctSignal,
+			}
+		} else {
+			bodyInfo = bodyInspectionResult{status: "skipped-binary"}
 		}
 	}
-	return p.inspectParts(method, samplePath, query, "HTTP/1.1", ip, headers, body, hasBody)
+	res := p.inspectParts(method, samplePath, query, "HTTP/1.1", ip, headers, bodyInfo.body, bodyInfo.hasBody)
+	return res, bodyInfo
 }
 
 func (p *policy) inspectParts(method, path, query, proto string, ip netip.Addr, headers http.Header, body []byte, hasBody bool) inspectResult {

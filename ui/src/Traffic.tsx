@@ -23,7 +23,7 @@ import { WafEditor, type TrafficView } from "./WafEditor";
 import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { queries, api, type Session, type Environment } from "./api";
+import { queries, api, ApiError, type Session, type Environment } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   Feedback,
@@ -108,6 +108,14 @@ const fields = {
   ruleOverrides: [
     "Per-rule WAF overrides",
     "Override enforcement mode for individual curated or custom rules without changing other rules.",
+  ],
+  bodyInspectBytes: [
+    "WAF body inspection limit",
+    "Maximum raw or decompressed body bytes inspected by the WAF (1,024 to 1,048,576 bytes). Default is 131,072 bytes (128 KiB).",
+  ],
+  bodyOverflow: [
+    "WAF body overflow action",
+    "Action when a raw or decompressed body exceeds the inspection limit. Detect logs an event without blocking; Block rejects when WAF is in block mode.",
   ],
   wafParanoia: [
     "WAF paranoia level",
@@ -219,7 +227,7 @@ const fields = {
   ],
   bodyBytes: [
     "Maximum body bytes",
-    "Zero disables the limit. A positive limit requires a known body length.",
+    "Zero disables the limit. Applies to both fixed-length and chunked request bodies.",
   ],
 };
 type Key = keyof typeof fields;
@@ -273,6 +281,8 @@ const groups: { title: string; keys: Key[] }[] = [
       "challengeDifficulty",
       "wafParanoia",
       "threshold",
+      "bodyInspectBytes",
+      "bodyOverflow",
       "wafCategories",
       "wafDisabledRules",
       "ruleOverrides",
@@ -305,6 +315,7 @@ const limits: Partial<Record<Key, [number, number]>> = {
   botThreshold: [1, 100],
   botThrottlePerMinute: [1, 1000000],
   botBanAfter: [0, 10000],
+  bodyInspectBytes: [1024, 1048576],
   wafParanoia: [1, 4],
   inFlight: [0, 65536],
   headerBytes: [256, 32768],
@@ -389,6 +400,58 @@ function parseKeyValueLines(
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
+type PolicyFieldDiff = {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+  beforeInherited?: boolean;
+  afterInherited?: boolean;
+};
+type PolicyRevisionEntry = {
+  id: number;
+  scope: string;
+  version: number;
+  actor: string;
+  createdAt: string;
+  action: "save" | "rollback";
+  restoredFrom?: number;
+  previousSettings: Record<string, unknown>;
+  settings: Record<string, unknown>;
+  diff: PolicyFieldDiff[];
+};
+type PolicyRevisionList = {
+  scope: string;
+  revision: string;
+  revisions: PolicyRevisionEntry[];
+};
+type RollbackView = {
+  targetVersion: number;
+  target: PolicyRevisionEntry;
+  diff: PolicyFieldDiff[];
+  view: View;
+  applied?: PolicyRevisionEntry;
+};
+function fieldLabel(field: string): string {
+  return field in fields ? fields[field as Key][0] : field;
+}
+function formatDiffValue(
+  field: string,
+  value: unknown,
+  inherited?: boolean,
+): string {
+  if (inherited) return "Inherited";
+  if (field in fields) return settingText(field as Key, value as Value);
+  if (Array.isArray(value)) return value.join(", ") || "No entries";
+  if (typeof value === "boolean") return value ? "Enabled" : "Disabled";
+  if (typeof value === "number") return value.toLocaleString();
+  if (typeof value === "string") return value || "Empty";
+  return JSON.stringify(value);
+}
+function formatRevisionTime(raw: string): string {
+  const iso = raw.includes("T") ? raw : raw.replace(" ", "T") + "Z";
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+}
 type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
@@ -402,7 +465,9 @@ function display(v: Value) {
         : "Disabled"
       : typeof v === "object" && v !== null
         ? formatRuleOverrides(v)
-        : v.toLocaleString();
+        : v == null
+          ? "Not set"
+          : v.toLocaleString();
 }
 
 function Editor({
@@ -595,7 +660,7 @@ function Editor({
       );
     },
   });
-  function reloadPolicy() {
+  function applyView(nextView: View) {
     cache.clear();
     restore(undefined);
     markDirty(false);
@@ -603,15 +668,19 @@ function Editor({
     confirmBlock(false);
     stage(undefined);
     mark(false);
-    setBaseRevision(current.revision);
+    setBaseRevision(nextView.revision);
     set(
       Object.fromEntries(
-        Object.keys(current.settings).map((key) => [key, true]),
+        Object.keys(nextView.settings).map((key) => [key, true]),
       ),
     );
-    reset(resetId + 1);
+    reset((n) => n + 1);
     edit.reset();
     simulate.reset();
+    update(nextView);
+  }
+  function reloadPolicy() {
+    applyView(current);
   }
   const reload = useMutation({
     mutationFn: () => api("traffic/countries", {}, session.csrf),
@@ -656,6 +725,7 @@ function Editor({
         setBaseRevision(result.revision);
         update(result);
         mark(true);
+        await queries.invalidateQueries({ queryKey: ["traffic-revisions"] });
         return;
       }
       if (!form) return;
@@ -740,6 +810,7 @@ function Editor({
               groups.map(({ title, keys }) => ["rules-" + keys[0], title]),
             ),
             sample: "Try a request",
+            history: "Revision history",
           }}
         />
         <div className="release">
@@ -894,7 +965,14 @@ function Editor({
           </div>
         )}
         <MethodOptions />
-        <div key={resetId} className="policy-groups">
+        <div
+          key={
+            resetId +
+            "-" +
+            (current.revision === baseRevision ? current.revision : "pending")
+          }
+          className="policy-groups"
+        >
           {groups.map((group) => (
             <fieldset
               id={"rules-" + group.keys[0]}
@@ -1067,6 +1145,16 @@ function Editor({
                               <option value="block">
                                 Block (HTTP 403, no ban)
                               </option>
+                            </select>
+                          ) : key === "bodyOverflow" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect</option>
+                              <option value="block">Block</option>
+                              <option value="allow">Allow</option>
                             </select>
                           ) : typeof current.effective[key] === "string" ? (
                             <select
@@ -1432,6 +1520,13 @@ function Editor({
           </section>
         )}
       </form>
+      <PolicyHistory
+        session={session}
+        scope={scope}
+        current={current}
+        onApplied={applyView}
+        onReload={reloadPolicy}
+      />
       <ConfirmDialog
         open={confirmDiscard}
         title="Discard unsaved rules"
@@ -1446,6 +1541,235 @@ function Editor({
         onClose={() => setConfirmDiscard(false)}
       />
     </>
+  );
+}
+
+function PolicyHistory({
+  session,
+  scope,
+  current,
+  onApplied,
+  onReload,
+}: {
+  session: Session;
+  scope: Scope;
+  current: View;
+  onApplied: (view: View) => void;
+  onReload: () => void;
+}) {
+  const [rollbackPreview, setRollbackPreview] = useState<RollbackView | null>(
+    null,
+  );
+  const [rollbackMessage, setRollbackMessage] = useState<string | null>(null);
+  const params = new URLSearchParams();
+  if (scope.environment) params.set("environment", scope.environment);
+  if (scope.app) params.set("app", scope.app);
+  const queryRoute = params.toString()
+    ? "traffic/revisions?" + params.toString()
+    : "traffic/revisions";
+
+  const historyQuery = useQuery({
+    queryKey: [
+      "traffic-revisions",
+      session.username,
+      scope.environment,
+      scope.app,
+    ],
+    queryFn: () => api<PolicyRevisionList>(queryRoute),
+    refetchOnWindowFocus: false,
+  });
+
+  const previewRollback = useMutation({
+    mutationFn: (version: number) =>
+      api<RollbackView>(
+        "traffic/rollback",
+        {
+          action: "preview",
+          ...scope,
+          version,
+          revision: current.revision,
+        },
+        session.csrf,
+      ),
+    onSuccess: (result) => {
+      setRollbackMessage(null);
+      setRollbackPreview(result);
+    },
+  });
+
+  const applyRollback = useMutation({
+    mutationFn: (target: RollbackView) =>
+      api<RollbackView>(
+        "traffic/rollback",
+        {
+          action: "apply",
+          ...scope,
+          version: target.targetVersion,
+          revision: target.view.revision,
+        },
+        session.csrf,
+      ),
+    onSuccess: async (result) => {
+      setRollbackPreview(null);
+      onApplied(result.view);
+      setRollbackMessage(`Policy rolled back to v${result.targetVersion}`);
+      await queries.invalidateQueries({ queryKey: ["traffic-revisions"] });
+    },
+  });
+
+  const rollbackError = applyRollback.error ?? previewRollback.error;
+  const isConflict =
+    rollbackError instanceof ApiError && rollbackError.code === "revision";
+
+  return (
+    <section id="history" tabIndex={-1} className="site">
+      <h2>Revision history</h2>
+      <p>
+        Saved policy changes for{" "}
+        {scope.app
+          ? scope.environment + "/" + scope.app
+          : scope.environment || "Global"}
+        . Inspect field-level diffs and preview any retained revision before
+        rolling back.
+      </p>
+      <StatusRegion as="p">{rollbackMessage}</StatusRegion>
+      <Feedback error={rollbackError} />
+      {isConflict && (
+        <div className="actions">
+          <button
+            type="button"
+            onClick={() => {
+              previewRollback.reset();
+              applyRollback.reset();
+              setRollbackPreview(null);
+              void queries.invalidateQueries({ queryKey: ["traffic"] });
+              void historyQuery.refetch();
+              onReload();
+            }}
+          >
+            Reload rules
+          </button>
+        </div>
+      )}
+      {rollbackPreview && (
+        <section className="release" aria-label="Rollback preview">
+          <strong>
+            Rollback preview · Restore v{rollbackPreview.targetVersion}
+          </strong>
+          {rollbackPreview.view.warning && (
+            <p role="alert">{rollbackPreview.view.warning}</p>
+          )}
+          <strong>Changes from current policy</strong>
+          {rollbackPreview.diff.length === 0 ? (
+            <span className="hint">
+              This revision matches the current active overrides.
+            </span>
+          ) : (
+            rollbackPreview.diff.map((d) => (
+              <p key={d.field}>
+                {fieldLabel(d.field)} ·{" "}
+                {formatDiffValue(d.field, d.before, d.beforeInherited)} →{" "}
+                {formatDiffValue(d.field, d.after, d.afterInherited)}
+              </p>
+            ))
+          )}
+          <strong>Routes in scope</strong>
+          {rollbackPreview.view.routes.filter((r) => r.app).length === 0 ? (
+            <span>No applications yet</span>
+          ) : (
+            rollbackPreview.view.routes
+              .filter((r) => r.app)
+              .map((r) => (
+                <span key={r.environment + "/" + r.app}>
+                  {r.environment}/{r.app} · {r.alias} {r.domain}
+                  {r.port ? " · port " + r.port : ""}
+                </span>
+              ))
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={applyRollback.isPending}
+              onClick={() => applyRollback.mutate(rollbackPreview)}
+            >
+              {applyRollback.isPending
+                ? "Rolling back…"
+                : `Confirm rollback to v${rollbackPreview.targetVersion}`}
+            </button>
+            <button
+              type="button"
+              disabled={applyRollback.isPending}
+              onClick={() => {
+                setRollbackPreview(null);
+                applyRollback.reset();
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
+      <QueryState
+        isPending={historyQuery.isPending}
+        isFetching={historyQuery.isFetching}
+        error={historyQuery.error}
+        data={historyQuery.data}
+        refetch={historyQuery.refetch}
+        loadingLabel="Loading revision history…"
+      >
+        {(list) => {
+          const revisions = Array.isArray(list?.revisions)
+            ? list.revisions
+            : [];
+          return revisions.length === 0 ? (
+            <p className="hint">No saved revisions for this scope yet.</p>
+          ) : (
+            <div className="policy-groups">
+              {revisions.map((rev) => (
+                <article className="release" key={rev.id}>
+                  <strong>
+                    v{rev.version} ·{" "}
+                    {rev.action === "rollback"
+                      ? `Rolled back from v${rev.restoredFrom}`
+                      : "Saved"}{" "}
+                    · {rev.actor}
+                  </strong>
+                  <span>{formatRevisionTime(rev.createdAt)}</span>
+                  {rev.diff.length === 0 ? (
+                    <span className="hint">
+                      No field override changes recorded.
+                    </span>
+                  ) : (
+                    rev.diff.map((d) => (
+                      <p key={d.field}>
+                        {fieldLabel(d.field)} ·{" "}
+                        {formatDiffValue(d.field, d.before, d.beforeInherited)}{" "}
+                        → {formatDiffValue(d.field, d.after, d.afterInherited)}
+                      </p>
+                    ))
+                  )}
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={
+                        previewRollback.isPending || applyRollback.isPending
+                      }
+                      onClick={() => {
+                        applyRollback.reset();
+                        previewRollback.mutate(rev.version);
+                      }}
+                    >
+                      Preview rollback to v{rev.version}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          );
+        }}
+      </QueryState>
+    </section>
   );
 }
 export function Traffic({ session, environments }: Props) {

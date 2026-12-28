@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,8 +97,8 @@ func TestSimulateWAFQueryHeadersCookiesAndBody(t *testing.T) {
 	if report.Result.Decision != "WAF block" || report.Result.Stage != "waf" || report.Result.Source != "lab/site" || report.Result.Score != 5 {
 		t.Fatalf("expected WAF block, got %+v", report.Result)
 	}
-	if bans := e.Blocklist(state.Identity{Global: true}, time.Now()); len(bans) != 0 {
-		t.Fatalf("simulation must not issue bans, got %+v", bans)
+	if left, _ := e.checkBan(e.lookup("lab", "site"), "lab", "site", netip.MustParseAddr("192.0.2.10"), time.Now()); left != 0 {
+		t.Fatalf("simulation must not issue bans, got %d seconds", left)
 	}
 	if window := e.Events(state.Identity{Global: true}, ""); len(window.Events) != 0 {
 		t.Fatalf("simulation must not emit traffic events, got %d", len(window.Events))

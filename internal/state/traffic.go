@@ -1,6 +1,24 @@
 package state
 
-import "database/sql"
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+const PolicyRevisionRetention = 50
+
+type PolicyRevision struct {
+	ID               int64  `json:"id"`
+	Scope            string `json:"scope"`
+	Version          int    `json:"version"`
+	Actor            string `json:"actor"`
+	CreatedAt        string `json:"createdAt"`
+	Action           string `json:"action"`
+	RestoredFrom     int    `json:"restoredFrom,omitempty"`
+	PreviousSettings string `json:"previousSettings"`
+	Settings         string `json:"settings"`
+}
 
 func (s *Store) Policies() (map[string]string, error) {
 	rows, err := s.readDB.Query("SELECT scope,settings FROM traffic_policy")
@@ -18,15 +36,148 @@ func (s *Store) Policies() (map[string]string, error) {
 	}
 	return result, rows.Err()
 }
+
 func (s *Store) SavePolicy(actor, scope, settings string) error {
-	return s.change(actor, "traffic.configure", scope, func(tx *sql.Tx) error {
-		if settings == "{}" {
-			_, err := tx.Exec("DELETE FROM traffic_policy WHERE scope=?", scope)
-			return err
+	_, err := s.SavePolicyRevision(actor, scope, settings, "save", 0)
+	return err
+}
+
+func (s *Store) SavePolicyRevision(actor, scope, settings, action string, restoredFrom int) (PolicyRevision, error) {
+	if action != "save" && action != "rollback" {
+		return PolicyRevision{}, ErrInvalid
+	}
+	if action == "rollback" && restoredFrom <= 0 {
+		return PolicyRevision{}, ErrInvalid
+	}
+	if action == "save" && restoredFrom != 0 {
+		return PolicyRevision{}, ErrInvalid
+	}
+	if settings == "" {
+		settings = "{}"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return PolicyRevision{}, err
+	}
+	defer tx.Rollback()
+
+	previous := "{}"
+	if err = tx.QueryRow("SELECT settings FROM traffic_policy WHERE scope=?", scope).Scan(&previous); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return PolicyRevision{}, err
+	}
+
+	var maxVersion int
+	if err = tx.QueryRow("SELECT COALESCE(MAX(version), 0) FROM traffic_policy_revisions WHERE scope=?", scope).Scan(&maxVersion); err != nil {
+		return PolicyRevision{}, err
+	}
+	nextVersion := maxVersion + 1
+
+	if settings == "{}" {
+		if _, err = tx.Exec("DELETE FROM traffic_policy WHERE scope=?", scope); err != nil {
+			return PolicyRevision{}, err
 		}
-		_, err := tx.Exec("INSERT INTO traffic_policy VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET settings=excluded.settings", scope, settings)
-		return err
-	})
+	} else {
+		if _, err = tx.Exec("INSERT INTO traffic_policy VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET settings=excluded.settings", scope, settings); err != nil {
+			return PolicyRevision{}, err
+		}
+	}
+
+	var restoredArg any
+	if restoredFrom > 0 {
+		restoredArg = restoredFrom
+	}
+	res, err := tx.Exec(
+		`INSERT INTO traffic_policy_revisions(scope,version,actor,action,restored_from,previous_settings,settings)
+		 VALUES(?,?,?,?,?,?,?)`,
+		scope, nextVersion, actor, action, restoredArg, previous, settings,
+	)
+	if err != nil {
+		return PolicyRevision{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return PolicyRevision{}, err
+	}
+	var createdAt string
+	if err = tx.QueryRow("SELECT created_at FROM traffic_policy_revisions WHERE id=?", id).Scan(&createdAt); err != nil {
+		return PolicyRevision{}, err
+	}
+
+	if _, err = tx.Exec(
+		`DELETE FROM traffic_policy_revisions
+		 WHERE scope=? AND version <= (
+		  SELECT version FROM traffic_policy_revisions
+		  WHERE scope=? ORDER BY version DESC LIMIT 1 OFFSET ?
+		 )`,
+		scope, scope, PolicyRevisionRetention,
+	); err != nil {
+		return PolicyRevision{}, err
+	}
+
+	auditAction := "traffic.configure"
+	auditTarget := fmt.Sprintf("%s#v%d", scope, nextVersion)
+	if action == "rollback" {
+		auditAction = "traffic.rollback"
+		auditTarget = fmt.Sprintf("%s#v%d<-v%d", scope, nextVersion, restoredFrom)
+	}
+	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,?,?)", actor, auditAction, auditTarget); err != nil {
+		return PolicyRevision{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return PolicyRevision{}, err
+	}
+	return PolicyRevision{
+		ID:               id,
+		Scope:            scope,
+		Version:          nextVersion,
+		Actor:            actor,
+		CreatedAt:        createdAt,
+		Action:           action,
+		RestoredFrom:     restoredFrom,
+		PreviousSettings: previous,
+		Settings:         settings,
+	}, nil
+}
+
+func (s *Store) PolicyRevisions(scope string, limit int) ([]PolicyRevision, error) {
+	if limit <= 0 || limit > PolicyRevisionRetention {
+		limit = PolicyRevisionRetention
+	}
+	rows, err := s.readDB.Query(
+		`SELECT id,scope,version,actor,created_at,action,COALESCE(restored_from,0),previous_settings,settings
+		 FROM traffic_policy_revisions
+		 WHERE scope=?
+		 ORDER BY version DESC
+		 LIMIT ?`,
+		scope, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []PolicyRevision{}
+	for rows.Next() {
+		var rev PolicyRevision
+		if err = rows.Scan(&rev.ID, &rev.Scope, &rev.Version, &rev.Actor, &rev.CreatedAt, &rev.Action, &rev.RestoredFrom, &rev.PreviousSettings, &rev.Settings); err != nil {
+			return nil, err
+		}
+		list = append(list, rev)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) PolicyRevision(scope string, version int) (PolicyRevision, error) {
+	var rev PolicyRevision
+	err := s.readDB.QueryRow(
+		`SELECT id,scope,version,actor,created_at,action,COALESCE(restored_from,0),previous_settings,settings
+		 FROM traffic_policy_revisions
+		 WHERE scope=? AND version=?`,
+		scope, version,
+	).Scan(&rev.ID, &rev.Scope, &rev.Version, &rev.Actor, &rev.CreatedAt, &rev.Action, &rev.RestoredFrom, &rev.PreviousSettings, &rev.Settings)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PolicyRevision{}, ErrMissing
+	}
+	return rev, err
 }
 
 type Ban struct {

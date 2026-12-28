@@ -3300,7 +3300,13 @@
                     "uniqueItems": true,
                     "items": {
                       "type": "string",
-                      "enum": ["path", "args", "workingDir", "readiness", "parallel"]
+                      "enum": [
+                        "path",
+                        "args",
+                        "workingDir",
+                        "readiness",
+                        "parallel"
+                      ]
                     },
                     "description": "Apply only the listed fields from the verified application package. Requires a global administrator and a forward deployment."
                   },
@@ -3336,7 +3342,10 @@
                   "type": "object",
                   "properties": {
                     "defaults": {
-                      "type": ["object", "null"]
+                      "type": [
+                        "object",
+                        "null"
+                      ]
                     }
                   }
                 }
@@ -4674,7 +4683,9 @@
                     "countryOptions": {
                       "type": "array",
                       "description": "Selectable two-letter region codes accepted by the policy validator.",
-                      "items": { "type": "string" }
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "curatedRules": {
                       "type": "array",
@@ -4682,10 +4693,18 @@
                       "items": {
                         "type": "object",
                         "properties": {
-                          "id": { "type": "string" },
-                          "score": { "type": "integer" },
-                          "description": { "type": "string" },
-                          "pattern": { "type": "string" }
+                          "id": {
+                            "type": "string"
+                          },
+                          "score": {
+                            "type": "integer"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "pattern": {
+                            "type": "string"
+                          }
                         }
                       }
                     },
@@ -4694,8 +4713,12 @@
                       "items": {
                         "type": "object",
                         "properties": {
-                          "id": { "type": "string" },
-                          "score": { "type": "integer" }
+                          "id": {
+                            "type": "string"
+                          },
+                          "score": {
+                            "type": "integer"
+                          }
                         }
                       }
                     },
@@ -4725,7 +4748,9 @@
                     "botOptions": {
                       "type": "array",
                       "description": "Selectable verified-bot crawler classes accepted by the policy validator.",
-                      "items": { "type": "string" }
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "botMatch": {
                       "type": "string"
@@ -4996,13 +5021,27 @@
                   "items": {
                     "type": "object",
                     "properties": {
-                      "environment": { "type": "string" },
-                      "app": { "type": "string" },
-                      "rule": { "type": "string" },
-                      "path": { "type": "string" },
-                      "actor": { "type": "string" },
-                      "acknowledgedAt": { "type": "integer" },
-                      "note": { "type": "string" }
+                      "environment": {
+                        "type": "string"
+                      },
+                      "app": {
+                        "type": "string"
+                      },
+                      "rule": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "actor": {
+                        "type": "string"
+                      },
+                      "acknowledgedAt": {
+                        "type": "integer"
+                      },
+                      "note": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
@@ -5022,14 +5061,18 @@
             "name": "Origin",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" },
+            "schema": {
+              "type": "string"
+            },
             "description": "Exact origin of the local console"
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" },
+            "schema": {
+              "type": "string"
+            },
             "description": "Current session csrf value"
           }
         ],
@@ -5040,17 +5083,35 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["environment", "app", "rule", "path"],
+                "required": [
+                  "environment",
+                  "app",
+                  "rule",
+                  "path"
+                ],
                 "properties": {
                   "action": {
                     "type": "string",
-                    "enum": ["acknowledge", "clear"]
+                    "enum": [
+                      "acknowledge",
+                      "clear"
+                    ]
                   },
-                  "environment": { "type": "string" },
-                  "app": { "type": "string" },
-                  "rule": { "type": "string" },
-                  "path": { "type": "string" },
-                  "note": { "type": "string" }
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "rule": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -5129,25 +5190,6 @@
                       },
                       "level": {
                         "type": "integer"
-                      },
-                      "source": {
-                        "type": "string",
-                        "enum": [
-                          "auto",
-                          "manual"
-                        ]
-                      },
-                      "ruleId": {
-                        "type": "string"
-                      },
-                      "score": {
-                        "type": "integer"
-                      },
-                      "reason": {
-                        "type": "string"
-                      },
-                      "actor": {
-                        "type": "string"
                       }
                     },
                     "additionalProperties": false
@@ -5163,7 +5205,7 @@
         "operationId": "listBans"
       },
       "post": {
-        "summary": "Unban one or more addresses, flush bans by scope or rule, or create a manual temporary ban",
+        "summary": "Remove one active ban and reset its escalation level",
         "parameters": [
           {
             "name": "Origin",
@@ -5190,44 +5232,12 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "id"
+                ],
                 "additionalProperties": false,
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "enum": [
-                      "unban",
-                      "bulk_unban",
-                      "flush",
-                      "ban"
-                    ]
-                  },
                   "id": {
-                    "type": "string"
-                  },
-                  "ids": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "environment": {
-                    "type": "string"
-                  },
-                  "app": {
-                    "type": "string"
-                  },
-                  "ruleId": {
-                    "type": "string"
-                  },
-                  "address": {
-                    "type": "string"
-                  },
-                  "minutes": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 1440
-                  },
-                  "reason": {
                     "type": "string"
                   }
                 }
@@ -5236,16 +5246,6 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "Bulk removal count or created manual ban",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
           "204": {
             "description": "Success"
           },
@@ -5722,7 +5722,9 @@
                     "target": {
                       "type": "string"
                     },
-                    "webhook": { "type": "boolean" },
+                    "webhook": {
+                      "type": "boolean"
+                    },
                     "paired": {
                       "type": "boolean"
                     }
@@ -6119,7 +6121,10 @@
                     },
                     "auth": {
                       "type": "string",
-                      "enum": ["bearer", "basic"]
+                      "enum": [
+                        "bearer",
+                        "basic"
+                      ]
                     },
                     "message": {
                       "type": "string",
@@ -6191,7 +6196,10 @@
                       },
                       "auth": {
                         "type": "string",
-                        "enum": ["bearer", "basic"]
+                        "enum": [
+                          "bearer",
+                          "basic"
+                        ]
                       },
                       "sample": {
                         "type": "integer",
@@ -6280,7 +6288,10 @@
                     },
                     "auth": {
                       "type": "string",
-                      "enum": ["bearer", "basic"]
+                      "enum": [
+                        "bearer",
+                        "basic"
+                      ]
                     },
                     "message": {
                       "type": "string",
@@ -6352,7 +6363,10 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["session", "events"],
+                "required": [
+                  "session",
+                  "events"
+                ],
                 "properties": {
                   "session": {
                     "type": "string",
@@ -6364,11 +6378,20 @@
                     "items": {
                       "type": "object",
                       "additionalProperties": false,
-                      "required": ["kind", "name"],
+                      "required": [
+                        "kind",
+                        "name"
+                      ],
                       "properties": {
                         "kind": {
                           "type": "string",
-                          "enum": ["pageview", "web_vital", "error", "request", "interaction"]
+                          "enum": [
+                            "pageview",
+                            "web_vital",
+                            "error",
+                            "request",
+                            "interaction"
+                          ]
                         },
                         "name": {
                           "type": "string",
@@ -7141,6 +7164,158 @@
         },
         "operationId": "controlEnvironment"
       }
+    },
+    "/traffic/revisions": {
+      "get": {
+        "operationId": "listTrafficRevisions",
+        "summary": "List saved policy revisions and field-level diffs for one scope",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Retained policy revisions for the requested scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "scope": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "string"
+                    },
+                    "revisions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/traffic/rollback": {
+      "post": {
+        "operationId": "rollbackTrafficPolicy",
+        "summary": "Preview or apply a policy rollback to a retained scope revision",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action",
+                  "version",
+                  "revision"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "preview",
+                      "apply"
+                    ]
+                  },
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "revision": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Rollback preview or applied policy view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "targetVersion": {
+                      "type": "integer"
+                    },
+                    "target": {
+                      "type": "object"
+                    },
+                    "diff": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "view": {
+                      "type": "object"
+                    },
+                    "applied": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7283,11 +7458,19 @@
             "items": {
               "type": "object",
               "properties": {
-                "key": { "type": "string" },
-                "displayName": { "type": "string" },
-                "status": { "type": "string" }
+                "key": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
               },
-              "required": ["key"],
+              "required": [
+                "key"
+              ],
               "additionalProperties": false
             }
           },
@@ -7687,7 +7870,10 @@
           "variables": {
             "type": "object",
             "maxProperties": 64,
-            "additionalProperties": { "type": "string", "maxLength": 4096 }
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 4096
+            }
           },
           "workingDir": {
             "type": "string",
@@ -7874,8 +8060,12 @@
       "Source": {
         "type": "object",
         "properties": {
-          "repository": { "type": "string" },
-          "preferred": { "type": "boolean" },
+          "repository": {
+            "type": "string"
+          },
+          "preferred": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,39}$"
@@ -8305,7 +8495,8 @@
           "bodyBytes": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 1099511627776
+            "maximum": 1099511627776,
+            "default": 10485760
           },
           "waf": {
             "type": "string",
@@ -8321,6 +8512,21 @@
             "minimum": 1,
             "maximum": 100,
             "default": 5
+          },
+          "bodyInspectBytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 1048576,
+            "default": 131072
+          },
+          "bodyOverflow": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "detect",
+              "block"
+            ],
+            "default": "detect"
           },
           "disabledRules": {
             "type": "array",
@@ -8595,7 +8801,7 @@
           },
           "memorySeconds": {
             "type": "integer",
-            "description": "10–3600 seconds while enabled, zero otherwise"
+            "description": "10\u20133600 seconds while enabled, zero otherwise"
           },
           "memoryRestart": {
             "type": "boolean",

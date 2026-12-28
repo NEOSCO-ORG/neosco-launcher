@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -75,6 +76,10 @@ type wafOutcome struct {
 	bodyErr     error
 	challenge   bool
 	exceptions  []string
+	bodyStatus  string
+	bodyLimit   bool
+	detected    bool
+	field       string
 }
 
 func (p *policy) evalAddress(ip netip.Addr) (field, reason string) {
@@ -122,18 +127,24 @@ func (p *policy) evalWAF(verb, requestPath string, ip netip.Addr, req *http.Requ
 		return wafOutcome{skipped: true, skipField: "exclude", skipNote: "path excluded from WAF", threshold: p.Threshold}
 	}
 	var (
-		res     inspectResult
-		bodyErr error
+		res      inspectResult
+		bodyInfo bodyInspectionResult
+		bodyErr  error
 	)
 	if req != nil {
-		res, bodyErr = p.inspectHTTPRequest(verb, requestPath, ip, req)
+		res, bodyInfo, bodyErr = p.inspectHTTPRequest(verb, requestPath, ip, req)
 	} else if sample != nil {
-		res = p.inspectSample(verb, requestPath, ip, sample)
+		res, bodyInfo = p.inspectSample(verb, requestPath, ip, sample)
 	} else {
 		res = p.inspectParts("GET", requestPath, query, "HTTP/1.1", ip, nil, []byte(body), body != "")
 	}
+	if errors.Is(bodyErr, errBodyLimit) {
+		return wafOutcome{bodyLimit: true, bodyStatus: bodyInfo.status, threshold: p.Threshold, blocked: true, field: "bodyBytes", reason: "body limit"}
+	}
 	matched, score := res.matches, res.score
 	blockScore, challengeScore := res.blockScore, res.challengeScore
+	baseRuleTriggered := blockScore >= p.Threshold || res.interrupted
+	detected := false
 	if bodyErr != nil {
 		matched = append(matched, Match{ID: "unsupported-encoding", Score: p.Threshold, Target: "encoding", Action: "deny"})
 		score += p.Threshold
@@ -144,6 +155,34 @@ func (p *policy) evalWAF(verb, requestPath string, ip netip.Addr, req *http.Requ
 			challengeScore += p.Threshold
 		}
 	}
+	if bodyInfo.contentTypeSignal != "" {
+		matched = append(matched, Match{ID: bodyInfo.contentTypeSignal, Score: 0, Target: "headers", Action: "detect"})
+		detected = true
+	}
+	overflowBlockReason := ""
+	if bodyInfo.status == "truncated" || bodyInfo.status == "decompressed-overflow" {
+		matchID := "body-truncated"
+		overflowReason := "body truncated"
+		if bodyInfo.status == "decompressed-overflow" {
+			matchID = "decompressed-overflow"
+			overflowReason = "decompressed overflow"
+		}
+		switch p.BodyOverflow {
+		case "block":
+			if p.WAF == "block" {
+				matched = append(matched, Match{ID: matchID, Score: p.Threshold, Target: "body", Action: "deny"})
+				score += p.Threshold
+				blockScore += p.Threshold
+				overflowBlockReason = overflowReason
+			} else {
+				matched = append(matched, Match{ID: matchID, Score: 0, Target: "body", Action: "detect"})
+				detected = true
+			}
+		case "detect":
+			matched = append(matched, Match{ID: matchID, Score: 0, Target: "body", Action: "detect"})
+			detected = true
+		}
+	}
 	out := wafOutcome{
 		matches:     matched,
 		score:       score,
@@ -151,18 +190,32 @@ func (p *policy) evalWAF(verb, requestPath string, ip netip.Addr, req *http.Requ
 		interrupted: res.interrupted,
 		bodyErr:     bodyErr,
 		exceptions:  res.exceptions,
+		bodyStatus:  bodyInfo.status,
+		detected:    detected,
+		field:       "waf",
 	}
 	if len(matched) > 0 || score > 0 || res.interrupted {
 		out.reason = "WAF match"
 		if bodyErr != nil && len(matched) == 1 {
 			out.reason = "unsupported content encoding"
+		} else if overflowBlockReason != "" && !baseRuleTriggered && bodyErr == nil {
+			out.reason = overflowBlockReason
+		} else if bodyInfo.status == "truncated" && len(matched) == 1 {
+			out.reason = "body truncated"
+		} else if bodyInfo.status == "decompressed-overflow" && len(matched) == 1 {
+			out.reason = "decompressed overflow"
+		} else if bodyInfo.contentTypeSignal != "" && len(matched) == 1 {
+			out.reason = strings.ReplaceAll(bodyInfo.contentTypeSignal, "-", " ")
 		}
 		if blockScore >= p.Threshold || (res.interrupted && p.WAF == "block") {
 			out.blocked = true
-			if bodyErr != nil && score == p.Threshold && !res.interrupted {
-				out.reason = "unsupported content encoding"
-			} else {
+			if baseRuleTriggered {
 				out.reason = "WAF block"
+			} else if bodyErr != nil {
+				out.reason = "unsupported content encoding"
+			} else if overflowBlockReason != "" {
+				out.field = "bodyOverflow"
+				out.reason = overflowBlockReason
 			}
 		} else if challengeScore >= p.Threshold {
 			out.challenge = true
@@ -308,6 +361,16 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			if res.skipped {
 				continue
 			}
+			if res.bodyStatus != "" {
+				event.BodyInspection = res.bodyStatus
+			}
+			if res.bodyLimit {
+				field, reason = res.field, res.reason
+				break
+			}
+			if res.detected {
+				v.detected = true
+			}
 			if len(res.exceptions) > 0 {
 				event.Exceptions = res.exceptions
 			}
@@ -316,7 +379,7 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				event.Threshold = res.threshold
 				event.Stage, event.Source, event.Reason = stage, p.source("waf"), res.reason
 				if res.blocked {
-					field, reason = "waf", res.reason
+					field, reason = res.field, res.reason
 					if res.reason == "WAF block" && v.req != nil && p.WAF == "block" {
 						if outcome := e.strike(event.Environment, event.App, ip, p, time.Now(), wafBanAttribution(event.Matches, event.Score, "WAF block")); outcome != "" {
 							reason = outcome

@@ -50,6 +50,7 @@ func (s *Store) DeleteEnvironment(actor, env string) error {
 		{query: "DELETE FROM secrets WHERE scope='alert' AND owner='launcher' AND field IN (SELECT name FROM alert_targets WHERE environment=?)", args: []any{env}},
 		{query: "DELETE FROM alert_targets WHERE environment=?", args: []any{env}},
 		{query: "DELETE FROM traffic_policy WHERE scope=? OR scope LIKE ?", args: []any{env, like}},
+		{query: "DELETE FROM traffic_policy_revisions WHERE scope=? OR scope LIKE ?", args: []any{env, like}},
 		{query: "DELETE FROM error_pages WHERE scope=? OR scope LIKE ?", args: []any{env, like}},
 		{query: "DELETE FROM placeholders WHERE environment=?", args: []any{env}},
 		{query: "DELETE FROM secrets WHERE (scope='process' AND owner LIKE ?) OR (scope IN ('database','source') AND owner=?)", args: []any{like, env}},
