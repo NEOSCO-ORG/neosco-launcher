@@ -44,12 +44,15 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 		event.Stage, event.Source, event.Reason = "exception", "*", "global address exception"
 		return "allowed"
 	}
-	if left := e.blocked(banKey{event.Environment, event.App, ip.String()}, time.Now()); left > 0 {
+	if left, detectOnly := e.checkBan(p, event.Environment, event.App, ip, time.Now()); left > 0 {
 		if v.writer != nil {
 			v.writer.Header().Set("Retry-After", strconv.FormatInt(left, 10))
 		}
 		event.Stage, event.Source = "blocklist", scope(event.Environment, event.App)
 		return "temporary ban"
+	} else if detectOnly {
+		v.detected = true
+		event.Stage, event.Source, event.Reason = "blocklist", scope(event.Environment, event.App), "temporary ban detect"
 	}
 	for _, stage := range p.Stages {
 		field, reason := "", ""
@@ -139,7 +142,7 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 					} else {
 						field, reason = "waf", "WAF block"
 						if v.req != nil {
-							if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
+							if outcome := e.strike(event.Environment, event.App, ip, p, time.Now(), wafBanAttribution(event.Matches, event.Score, "WAF block")); outcome != "" {
 								reason = outcome
 							}
 						}

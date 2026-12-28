@@ -38,6 +38,10 @@ const fields = {
     "Global address exceptions",
     "Bypass temporary bans and all six editable stages on every application. Enter only trusted IPs or CIDRs, one per line. Application authentication and maintenance still apply.",
   ],
+  banExempt: [
+    "Automatic ban exemptions",
+    "Skip automatic bans and strike tracking for these IPs or CIDRs at this scope. WAF, rate limits, and all other stages still apply.",
+  ],
   waf: [
     "WAF mode",
     "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
@@ -174,6 +178,7 @@ const groups: { title: string; keys: Key[] }[] = [
       "deny",
       "maintenanceBypass",
       "alwaysAllow",
+      "banExempt",
     ],
   },
   {
@@ -749,6 +754,7 @@ function Editor({
                               "allow",
                               "deny",
                               "alwaysAllow",
+                              "banExempt",
                               "maintenanceBypass",
                             ].includes(key) ? (
                             <NetworkList
@@ -1122,7 +1128,7 @@ export function Traffic({ session, environments }: Props) {
       {tab === "analytics" ? (
         <Analytics session={session} environments={environments} />
       ) : tab === "bans" ? (
-        <Blocklist session={session} />
+        <Blocklist session={session} environments={environments} />
       ) : tab === "live" ? (
         <LiveTraffic session={session} environments={environments} />
       ) : missingEnvironment || missingApp ? (

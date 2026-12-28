@@ -113,7 +113,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	if p.hasChallengeRule() && isChallengeSubmission(r) {
 		now := time.Now()
 		if !contains(p.exempt, ip) {
-			if left := e.blocked(banKey{env, app, ip.String()}, now); left > 0 {
+			if left, _ := e.checkBan(p, env, app, ip, now); left > 0 {
 				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
 				event.Stage, event.Source = "blocklist", key
 				return reject(403, "temporary ban")

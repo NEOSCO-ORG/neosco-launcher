@@ -4875,6 +4875,25 @@
                       },
                       "level": {
                         "type": "integer"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "auto",
+                          "manual"
+                        ]
+                      },
+                      "ruleId": {
+                        "type": "string"
+                      },
+                      "score": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "actor": {
+                        "type": "string"
                       }
                     },
                     "additionalProperties": false
@@ -4890,7 +4909,7 @@
         "operationId": "listBans"
       },
       "post": {
-        "summary": "Remove one active ban and reset its escalation level",
+        "summary": "Unban one or more addresses, flush bans by scope or rule, or create a manual temporary ban",
         "parameters": [
           {
             "name": "Origin",
@@ -4917,12 +4936,44 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "id"
-                ],
                 "additionalProperties": false,
                 "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "unban",
+                      "bulk_unban",
+                      "flush",
+                      "ban"
+                    ]
+                  },
                   "id": {
+                    "type": "string"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "ruleId": {
+                    "type": "string"
+                  },
+                  "address": {
+                    "type": "string"
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1440
+                  },
+                  "reason": {
                     "type": "string"
                   }
                 }
@@ -4931,6 +4982,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Bulk removal count or created manual ban",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
           "204": {
             "description": "Success"
           },
@@ -8117,6 +8178,13 @@
               "type": "string"
             },
             "description": "Global administrators only. Exempts the resolved address from temporary bans and all six stages."
+          },
+          "banExempt": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exempts matching IP addresses or CIDRs from automatic bans and strike recording at global, environment, or application scope while keeping WAF and rate stages active."
           }
         }
       },
