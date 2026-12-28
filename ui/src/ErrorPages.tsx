@@ -1,10 +1,14 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
-import { api, queries, type Session } from "./api";
+import { useEffect, useId, useState } from "react";
+import { ApiError, api, queries, type Session } from "./api";
 import { Feedback, QueryState, StatusRegion } from "./shared";
 
 type Scope = { environment: string; app: string };
-type Props = { session: Session; scope: Scope };
+type Props = {
+  session: Session;
+  scope: Scope;
+  onMissingScope?: () => void;
+};
 type View = {
   saved: { template: string; intercept: boolean };
   builtin: string;
@@ -22,7 +26,7 @@ const statuses = [
   [504, "Gateway timeout"],
 ] as const;
 
-export function ErrorPages({ session, scope }: Props) {
+export function ErrorPages({ session, scope, onMissingScope }: Props) {
   const [status, select] = useState(404);
   const key = [
     "error-pages",
@@ -43,6 +47,16 @@ export function ErrorPages({ session, scope }: Props) {
     refetchOnWindowFocus: false,
     gcTime: 0,
   });
+  const missingScope =
+    Boolean(scope.app) &&
+    page.error instanceof ApiError &&
+    page.error.code === "missing";
+  useEffect(() => {
+    if (missingScope) onMissingScope?.();
+  }, [missingScope, onMissingScope]);
+  if (missingScope && onMissingScope) {
+    return null;
+  }
   return (
     <section className="site">
       <div className="titlebar">
