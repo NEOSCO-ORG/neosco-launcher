@@ -192,6 +192,7 @@ export function Analytics({
         isFetching={analytics.isFetching}
         error={analytics.error}
         data={analytics.data}
+        dataUpdatedAt={dataUpdatedAt}
         refetch={analytics.refetch}
         loadingLabel="Loading analytics…"
         isEmpty={(d) => total(d.total) === 0}

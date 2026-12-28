@@ -770,6 +770,7 @@ export function Fleet({ session }: { session: Session }) {
           isFetching={spokes.isFetching}
           error={spokes.error}
           data={spokes.data}
+          dataUpdatedAt={spokes.dataUpdatedAt}
           refetch={spokes.refetch}
           loadingLabel="Loading linked launchers…"
           empty={<p>No linked launchers configured.</p>}
@@ -778,6 +779,10 @@ export function Fleet({ session }: { session: Session }) {
             <div className="rows">
               {items.map((spoke) => {
                 const status = statusByKey.get(spoke.key);
+                const overviewLoading =
+                  !status && (overview.isPending || overview.isFetching);
+                const overviewError =
+                  !status && !overviewLoading && overview.isError;
                 const severity = status
                   ? status.online && status.status
                     ? status.status.health === "unavailable"
@@ -788,7 +793,9 @@ export function Fleet({ session }: { session: Session }) {
                         ? "warning"
                         : "healthy"
                     : "error"
-                  : "";
+                  : overviewError
+                    ? "error"
+                    : "";
                 return (
                   <div className="release" key={spoke.key}>
                     <div className="titlebar">
@@ -828,7 +835,11 @@ export function Fleet({ session }: { session: Session }) {
                         ? status.online && status.status
                           ? `Online · version ${status.status.version} · ${status.status.health} · ${status.status.applications} apps (${status.status.running} running, ${status.status.unhealthy} unhealthy) · ${status.status.environments} environments · ${status.status.incidents} open incidents`
                           : `Offline · ${status.error ?? "no response"}`
-                        : "Status not checked yet"}
+                        : overviewLoading
+                          ? "Checking status…"
+                          : overviewError
+                            ? "Status unavailable"
+                            : "Status not checked yet"}
                     </span>
                     <small>
                       {spoke.allowHttp
@@ -875,6 +886,7 @@ export function Fleet({ session }: { session: Session }) {
           isFetching={links.isFetching}
           error={links.error}
           data={links.data}
+          dataUpdatedAt={links.dataUpdatedAt}
           refetch={links.refetch}
           loadingLabel="Loading inbound credentials…"
           empty={<p>No inbound link credentials.</p>}
