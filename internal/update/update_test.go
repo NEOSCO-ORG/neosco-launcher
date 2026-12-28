@@ -613,3 +613,79 @@ func TestFailedSwapRestartsOnlyVerifiedPreviousImage(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopArtifactSelectionAndDownload(t *testing.T) {
+	winBody := []byte("windows-installer-bytes")
+	winSum := sha256.Sum256(winBody)
+	winSHA := hex.EncodeToString(winSum[:])
+	macBody := []byte("macos-dmg-bytes")
+	macSum := sha256.Sum256(macBody)
+	macSHA := hex.EncodeToString(macSum[:])
+
+	m := Manifest{
+		Schema:  1,
+		Version: "0.7.7",
+		Commit:  strings.Repeat("b", 40),
+		Artifacts: []Artifact{
+			{OS: "*", Arch: "*", Path: "wildcard.bin", Size: 1, SHA256: winSHA},
+			{OS: "windowsdesktop", Arch: "amd64", Path: "neosco-launcher-0.7.7-windows-amd64-setup.exe", Size: int64(len(winBody)), SHA256: winSHA},
+			{OS: "darwindesktop", Arch: "universal", Path: "neosco-launcher-0.7.7-macos-universal.dmg", Size: int64(len(macBody)), SHA256: macSHA},
+		},
+	}
+	if _, err := SelectDesktopArtifact(m, "linux", "amd64"); !errors.Is(err, ErrArtifact) {
+		t.Fatalf("expected ErrArtifact on linux (must not match wildcard), got %v", err)
+	}
+	winArt, err := SelectDesktopArtifact(m, "windows", "amd64")
+	if err != nil || winArt.OS != "windowsdesktop" || winArt.Arch != "amd64" {
+		t.Fatalf("windows desktop select: %v %v", winArt, err)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		macArt, err := SelectDesktopArtifact(m, "darwin", arch)
+		if err != nil || macArt.OS != "darwindesktop" || macArt.Arch != "universal" {
+			t.Fatalf("darwin/%s desktop select: %v %v", arch, macArt, err)
+		}
+	}
+	missing := Manifest{Schema: 1, Version: "0.7.7", Commit: m.Commit, Artifacts: m.Artifacts[:1]}
+	if _, err := SelectDesktopArtifact(missing, "windows", "amd64"); !errors.Is(err, ErrArtifact) {
+		t.Fatalf("expected ErrArtifact when desktop entry absent, got %v", err)
+	}
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/neosco-launcher-0.7.7-windows-amd64-setup.exe":
+			_, _ = w.Write(winBody)
+		case "/neosco-launcher-0.7.7-macos-universal.dmg":
+			_, _ = w.Write(macBody)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	dataDir := t.TempDir()
+	winPath, err := DownloadDesktop(context.Background(), server.URL+"/update.json", winArt, server.Client().Transport, dataDir)
+	if err != nil || !strings.HasSuffix(winPath, ".exe") {
+		t.Fatalf("DownloadDesktop win: %q %v", winPath, err)
+	}
+	if err := VerifyFile(winPath, winArt.Size, winArt.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	macArt, _ := SelectDesktopArtifact(m, "darwin", "arm64")
+	macPath, err := DownloadDesktop(context.Background(), server.URL+"/update.json", macArt, server.Client().Transport, dataDir)
+	if err != nil || !strings.HasSuffix(macPath, ".dmg") {
+		t.Fatalf("DownloadDesktop mac: %q %v", macPath, err)
+	}
+	if err := VerifyFile(macPath, macArt.Size, macArt.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DownloadDesktop(context.Background(), server.URL+"/update.json", m.Artifacts[0], server.Client().Transport, dataDir); !errors.Is(err, ErrArtifact) {
+		t.Fatalf("expected ErrArtifact for non-desktop artifact, got %v", err)
+	}
+	res := CheckDesktop(context.Background(), "0.7.6", server.URL+"/update.json", nil, server.Client().Transport, time.Unix(100, 0))
+	if res.Supported {
+		if res.KeyConfigured || res.Error == "" {
+			t.Fatalf("expected missing key error on supported platform: %+v", res)
+		}
+	} else if res.Error == "" {
+		t.Fatalf("expected unsupported error on %s/%s: %+v", runtime.GOOS, runtime.GOARCH, res)
+	}
+}

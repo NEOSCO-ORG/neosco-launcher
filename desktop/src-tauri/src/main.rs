@@ -6,10 +6,11 @@ use neosco_launcher_desktop::downloads::{
     suggested_name_from_url, DownloadRecord,
 };
 use neosco_launcher_desktop::lifecycle::{
-    control_service, enter_console, failed_state, inspect_engine, inspect_service,
-    install_service_with_recovery, open_in_browser, prepare_engine, preview_admin_recovery,
-    quit_engine, recover_admin_access, AdminRecoveryPreview, AdminRecoveryResult, DesktopPhase,
-    EnginePaths, EngineProcess, Host, Prepared, QuitChoice, ServiceAction,
+    apply_desktop_update, check_desktop_update, control_service, enter_console, failed_state,
+    inspect_engine, inspect_service, install_service_with_recovery, open_in_browser,
+    prepare_engine, preview_admin_recovery, quit_engine, recover_admin_access,
+    AdminRecoveryPreview, AdminRecoveryResult, DesktopPhase, DesktopUpdateCheck,
+    DesktopUpdateOutcome, EnginePaths, EngineProcess, Host, Prepared, QuitChoice, ServiceAction,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
@@ -52,6 +53,7 @@ struct Inner {
     busy: bool,
     action_error: Option<String>,
     theme: String,
+    last_update_check: Option<DesktopUpdateCheck>,
 }
 
 struct Controller {
@@ -111,6 +113,8 @@ struct DesktopView {
     action_error: Option<String>,
     desktop_version: String,
     theme: String,
+    desktop_update: Option<DesktopUpdateCheck>,
+    desktop_update_supported: bool,
 }
 
 fn normalize_theme(value: &str) -> &'static str {
@@ -231,6 +235,7 @@ impl Controller {
                 busy: false,
                 action_error: None,
                 theme: load_persisted_theme(None),
+                last_update_check: None,
             }),
             tray_available: AtomicBool::new(false),
             allow_exit: AtomicBool::new(false),
@@ -325,6 +330,8 @@ impl Controller {
             action_error: inner.action_error.clone(),
             desktop_version: env!("CARGO_PKG_VERSION").into(),
             theme: inner.theme.clone(),
+            desktop_update: inner.last_update_check.clone(),
+            desktop_update_supported: inner.host.desktop_update_supported(),
         }
     }
 
@@ -343,6 +350,8 @@ impl Controller {
                     action_error: None,
                     desktop_version: env!("CARGO_PKG_VERSION").into(),
                     theme: "system".into(),
+                    desktop_update: None,
+                    desktop_update_supported: SystemHost::default().desktop_update_supported(),
                 }
             }
         }
@@ -760,6 +769,109 @@ impl Controller {
         }
     }
 
+    fn check_update(&self) -> Result<DesktopUpdateCheck, String> {
+        let (paths, mut host) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            if inner.busy {
+                return Err("Wait for the current desktop operation to finish.".into());
+            }
+            let paths = match inner.paths.clone() {
+                Some(paths) => paths,
+                None => {
+                    drop(inner);
+                    ensure_paths()?
+                }
+            };
+            (paths, SystemHost::default())
+        };
+        let check = check_desktop_update(&mut host, &paths)?;
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.paths.get_or_insert(paths.clone());
+            inner.last_update_check = Some(check.clone());
+            if check.error.is_none() {
+                inner.action_error = None;
+            }
+        }
+        write_desktop_log(
+            &paths,
+            &format!(
+                "desktop update check available={} installer={} version={}",
+                check.available,
+                check.installer_available,
+                check.version.as_deref().unwrap_or("none")
+            ),
+        );
+        Ok(check)
+    }
+
+    fn apply_update(
+        &self,
+        version: String,
+        sha256: String,
+    ) -> Result<DesktopUpdateOutcome, String> {
+        let (paths, had_paths, discovery, owned, mut host) = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            if inner.busy {
+                return Err("Wait for the current desktop operation to finish.".into());
+            }
+            let (paths, had_paths) = match inner.paths.clone() {
+                Some(paths) => (paths, true),
+                None => (fallback_paths(), false),
+            };
+            let discovery = inner.discovery.clone();
+            let owned = inner
+                .state
+                .as_ref()
+                .map(|state| state.engine_owned)
+                .unwrap_or(false);
+            inner.busy = true;
+            (paths, had_paths, discovery, owned, inner.host.clone())
+        };
+        let mut guard = BusyGuard::new(self);
+        let paths = if had_paths {
+            paths
+        } else {
+            ensure_paths().unwrap_or(paths)
+        };
+        let result = apply_desktop_update(
+            &mut host,
+            &paths,
+            discovery.as_ref(),
+            owned,
+            &version,
+            &sha256,
+        );
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+        inner.busy = false;
+        guard.disarm();
+        match result {
+            Ok(outcome) => {
+                inner.action_error = None;
+                drop(inner);
+                write_desktop_log(
+                    &paths,
+                    &format!("desktop update applying version={}", outcome.version),
+                );
+                Ok(outcome)
+            }
+            Err(err) => {
+                inner.action_error = Some(err.clone());
+                drop(inner);
+                write_desktop_log(&paths, &format!("desktop update failed: {err}"));
+                Err(err)
+            }
+        }
+    }
+
     fn quit(&self, choice: QuitChoice, reviewed_pid: Option<u32>) -> Result<(), String> {
         let (paths, discovery, owned, mut host) = {
             let mut inner = self
@@ -1106,6 +1218,17 @@ fn apply_window_handlers<R: Runtime, M: Manager<R>>(
                 }
                 return false;
             }
+            if url.path() == "/neosco-launcher/desktop/update" {
+                if let Some(app) = &main_app {
+                    let origin = url.origin().ascii_serialization();
+                    if nav_controller.engine_origin().as_deref() == Some(&origin) {
+                        if let Err(err) = show_status_window_with_options(app, true) {
+                            nav_controller.desktop_log(&err);
+                        }
+                    }
+                }
+                return false;
+            }
             allow_navigation(url, &nav_controller, main_app.is_some())
         })
         .on_new_window(move |url, _features| {
@@ -1145,25 +1268,42 @@ fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn show_status_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    show_status_window_with_options(app, false)
+}
+
+fn show_status_window_with_options<R: Runtime>(
+    app: &AppHandle<R>,
+    check_update: bool,
+) -> Result<(), String> {
     let controller = app.state::<Shared>().inner().clone();
     let theme = controller.theme();
     if let Some(window) = app.get_webview_window("status") {
         apply_theme_to_window(&window, &theme);
+        if check_update {
+            if let Ok(url) = window.url() {
+                if is_app_url(&url) {
+                    let _ = window.eval(
+                        "window.dispatchEvent(new CustomEvent('neosco-desktop-update-request'));",
+                    );
+                }
+            }
+        }
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
         return Ok(());
     }
-    let builder = WebviewWindowBuilder::new(
-        app,
-        "status",
-        WebviewUrl::App("index.html?mode=status".into()),
-    )
-    .initialization_script(theme_init_script(&theme))
-    .title("Neosco Launcher Desktop")
-    .inner_size(STATUS_WINDOW_SIZE.0, STATUS_WINDOW_SIZE.1)
-    .min_inner_size(560.0, 520.0)
-    .center();
+    let target = if check_update {
+        "index.html?mode=status&checkUpdate=1"
+    } else {
+        "index.html?mode=status"
+    };
+    let builder = WebviewWindowBuilder::new(app, "status", WebviewUrl::App(target.into()))
+        .initialization_script(theme_init_script(&theme))
+        .title("Neosco Launcher Desktop")
+        .inner_size(STATUS_WINDOW_SIZE.0, STATUS_WINDOW_SIZE.1)
+        .min_inner_size(560.0, 520.0)
+        .center();
     apply_window_handlers(builder, controller, None)
         .build()
         .map_err(|err| format!("Could not open the desktop status window: {err}"))?;
@@ -1387,6 +1527,33 @@ fn desktop_open_status(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn desktop_check_update(controller: State<'_, Shared>) -> Result<DesktopUpdateCheck, String> {
+    let shared: Shared = Arc::clone(controller.inner());
+    tauri::async_runtime::spawn_blocking(move || shared.check_update())
+        .await
+        .map_err(|err| format!("Update check failed: {err}"))?
+}
+
+#[tauri::command]
+async fn desktop_apply_update(
+    app: AppHandle,
+    controller: State<'_, Shared>,
+    version: String,
+    sha256: String,
+) -> Result<DesktopUpdateOutcome, String> {
+    let shared: Shared = Arc::clone(controller.inner());
+    let outcome =
+        tauri::async_runtime::spawn_blocking(move || shared.apply_update(version, sha256))
+            .await
+            .map_err(|err| format!("Update failed: {err}"))??;
+    if outcome.exiting {
+        controller.mark_exit_allowed();
+        app.exit(0);
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
 fn desktop_cancel_quit(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("quit") {
         window
@@ -1549,6 +1716,8 @@ fn main() {
             desktop_quit,
             desktop_open_quit,
             desktop_open_status,
+            desktop_check_update,
+            desktop_apply_update,
             desktop_cancel_quit
         ])
         .setup(move |app| {

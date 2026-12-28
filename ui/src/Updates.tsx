@@ -99,6 +99,11 @@ export function Updates({ session }: { session: Session }) {
     !data.check.error &&
     data.check.available;
   const github = data?.url === releases + "/latest/download/update.json";
+  const inDesktop =
+    typeof window !== "undefined" &&
+    Boolean(
+      (window as Window & { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__,
+    );
   const portable = !data?.desktopManaged && !data?.packageManaged;
   const candidate =
     available && data?.check?.version && data.check.sha256
@@ -275,6 +280,17 @@ export function Updates({ session }: { session: Session }) {
                       )}
                       {data.check.notes && <p>{data.check.notes}</p>}
                     </>
+                  )}
+                  {candidate && data.desktopManaged && inDesktop && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() =>
+                        location.assign("/neosco-launcher/desktop/update")
+                      }
+                    >
+                      Update desktop app
+                    </button>
                   )}
                   {candidate && data.desktopManaged && github && (
                     <a

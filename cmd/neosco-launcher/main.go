@@ -107,13 +107,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return serviceCommand(ctx, args, out)
 	case "stop-all":
 		return stopAllCommand(args, out)
+	case "desktop-update":
+		return desktopUpdateCommand(ctx, args, out)
 	}
 	switch command {
 	case "--version", "version":
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|reset-admin-allowlist|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|reset-admin-allowlist|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|desktop-update check|download|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
 		return nil
 	case "serve", "setup-code", "login-url", "rotate-key", "reset-override", "reset-admin-allowlist", "recover", "backup", "restore":
 	default:

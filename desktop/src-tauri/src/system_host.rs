@@ -1,10 +1,13 @@
 use crate::discovery::{self, Discovery};
 use crate::http;
+#[cfg(any(target_os = "macos", windows, test))]
+use crate::lifecycle::DesktopUpdateMode;
 #[cfg(any(target_os = "macos", test))]
 use crate::lifecycle::ServiceAction;
 use crate::lifecycle::{
-    tail_file, AdminRecoveryPreview, AdminRecoveryResult, ApiFailure, EnginePaths, EngineProcess,
-    Host, LaunchSpec, LoginLink, ReadyInfo, StopSummary,
+    tail_file, AdminRecoveryPreview, AdminRecoveryResult, ApiFailure, DesktopUpdateCheck,
+    DesktopUpdatePlan, EnginePaths, EngineProcess, Host, LaunchSpec, LoginLink, ReadyInfo,
+    StopSummary,
 };
 use serde::Deserialize;
 use std::env;
@@ -173,6 +176,226 @@ impl Host for SystemHost {
             target_os = "macos",
             target_os = "windows"
         ))
+    }
+
+    fn desktop_update_supported(&self) -> bool {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+
+    fn check_desktop_update(&mut self, paths: &EnginePaths) -> Result<DesktopUpdateCheck, String> {
+        let output = run_command(
+            &paths.engine_binary,
+            &[
+                "desktop-update",
+                "check",
+                "--data-dir",
+                &paths.data_dir.to_string_lossy(),
+            ],
+            Duration::from_secs(20),
+        )
+        .map_err(|err| format!("Could not check for updates: {err}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if detail.is_empty() {
+                "Could not check for desktop updates.".into()
+            } else {
+                detail
+            });
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Engine returned an invalid desktop update check response.".to_string())
+    }
+
+    fn download_desktop_update(
+        &mut self,
+        paths: &EnginePaths,
+        version: &str,
+        sha256: &str,
+    ) -> Result<DesktopUpdatePlan, String> {
+        let output = run_command(
+            &paths.engine_binary,
+            &[
+                "desktop-update",
+                "download",
+                "--data-dir",
+                &paths.data_dir.to_string_lossy(),
+                "--version",
+                version,
+                "--sha256",
+                sha256,
+            ],
+            Duration::from_secs(180),
+        )
+        .map_err(|err| format!("Could not download update: {err}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if detail.is_empty() {
+                "Could not download and verify the desktop installer.".into()
+            } else {
+                detail
+            });
+        }
+        let mut plan: DesktopUpdatePlan = serde_json::from_slice(&output.stdout).map_err(|_| {
+            "Engine returned an invalid desktop update download response.".to_string()
+        })?;
+        let expected_ext = if cfg!(windows) {
+            "exe"
+        } else if cfg!(target_os = "macos") {
+            "dmg"
+        } else {
+            return Err(
+                "One-click desktop updates are only available for Windows and macOS desktop packages."
+                    .into(),
+            );
+        };
+        plan.path = verify_staged_installer_path(&paths.data_dir, &plan.path, expected_ext)?;
+        Ok(plan)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn apply_desktop_update(
+        &mut self,
+        paths: &EnginePaths,
+        plan: &DesktopUpdatePlan,
+        mode: DesktopUpdateMode,
+    ) -> Result<(), String> {
+        let exe = env::current_exe()
+            .map_err(|err| format!("Cannot locate the running desktop app: {err}"))?;
+        let app = resolve_macos_app_bundle(&exe)?;
+        let dmg = verify_staged_installer_path(&paths.data_dir, &plan.path, "dmg")?;
+        let scratch = paths.data_dir.join("updates");
+        fs::create_dir_all(&scratch)
+            .map_err(|err| format!("Cannot prepare update scratch directory: {err}"))?;
+        let shell_command = macos_update_command(&dmg, &app, &plan.version, &mode, &scratch)?;
+        let needs_admin =
+            !matches!(mode, DesktopUpdateMode::UserMode) || !dir_is_writable(app.parent());
+        let output = if needs_admin {
+            let script = format!(
+                "do shell script {} with administrator privileges",
+                apple_script_string(&shell_command).replace('\n', "\\n")
+            );
+            run_command(
+                Path::new("/usr/bin/osascript"),
+                &["-e", &script],
+                Duration::from_secs(240),
+            )?
+        } else {
+            run_command(
+                Path::new("/bin/sh"),
+                &["-c", &shell_command],
+                Duration::from_secs(240),
+            )?
+        };
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if needs_admin
+                && (stderr.contains("(-128)")
+                    || stderr.to_ascii_lowercase().contains("user canceled"))
+            {
+                return Err(
+                    "Administrator authorization was cancelled. The installed app was not changed."
+                        .into(),
+                );
+            }
+            return Err("macOS could not replace the desktop app. Check administrator permission, service status, and logs before retrying.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn relaunch_desktop(&mut self) -> Result<(), String> {
+        let exe = env::current_exe()
+            .map_err(|err| format!("Cannot locate the running desktop app: {err}"))?;
+        let app = resolve_macos_app_bundle(&exe)?;
+        let script = macos_relaunch_script(std::process::id(), &app)?;
+        use std::os::unix::process::CommandExt;
+        Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|err| {
+                format!("Updated successfully, but could not relaunch the app: {err}")
+            })?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn apply_desktop_update(
+        &mut self,
+        paths: &EnginePaths,
+        plan: &DesktopUpdatePlan,
+        mode: DesktopUpdateMode,
+    ) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        let exe = env::current_exe()
+            .map_err(|err| format!("Cannot locate the running desktop app: {err}"))?;
+        let install_dir = resolve_windows_install_dir(&exe)?;
+        let installer = verify_staged_installer_path(&paths.data_dir, &plan.path, "exe")?;
+        if matches!(mode, DesktopUpdateMode::WindowsServiceRunning) {
+            let stop_script = windows_elevated_service_script(
+                &install_dir.join("neosco-launcher.exe"),
+                "stop",
+                &paths.data_dir,
+            )?;
+            let stop_out = run_command(
+                Path::new("powershell.exe"),
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    stop_script.as_str(),
+                ],
+                Duration::from_secs(180),
+            )?;
+            if !stop_out.status.success() {
+                let text = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&stop_out.stdout),
+                    String::from_utf8_lossy(&stop_out.stderr)
+                )
+                .to_ascii_lowercase();
+                if text.contains("canceled by the user")
+                    || text.contains("cancelled by the user")
+                    || text.contains("1223")
+                {
+                    return Err("Administrator authorization was cancelled. The installed app was not changed.".into());
+                }
+                return Err("Could not stop the Windows service before updating. Check service status and permissions.".into());
+            }
+            let upgrade_script =
+                windows_service_upgrade_script(&installer, &install_dir, &paths.data_dir)?;
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    upgrade_script.as_str(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|err| format!("Could not start the Windows desktop updater: {err}"))?;
+            return Ok(());
+        }
+        let args = windows_installer_args(&install_dir, true)?;
+        Command::new(&installer)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .map_err(|err| format!("Could not start the verified installer: {err}"))?;
+        Ok(())
     }
 
     fn expected_version(&mut self, engine: &Path) -> Result<String, String> {
@@ -853,6 +1076,211 @@ pub fn write_desktop_log(paths: &EnginePaths, message: &str) {
     crate::lifecycle::append_desktop_log(&paths.desktop_log, &line);
 }
 
+fn verify_staged_installer_path(
+    data_dir: &Path,
+    path: &Path,
+    expected_ext: &str,
+) -> Result<PathBuf, String> {
+    let staged_root = fs::canonicalize(data_dir.join("updates").join("staged"))
+        .map_err(|_| "Staged update directory is missing.".to_string())?;
+    let canonical = fs::canonicalize(path)
+        .map_err(|_| "Downloaded desktop installer could not be located.".to_string())?;
+    if !canonical.starts_with(&staged_root) || !canonical.is_file() {
+        return Err(
+            "Downloaded desktop installer is outside the private staging directory.".into(),
+        );
+    }
+    let ext_ok = canonical
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext));
+    if !ext_ok {
+        return Err("Downloaded desktop installer has an unexpected file type.".into());
+    }
+    Ok(canonical)
+}
+
+#[cfg(target_os = "macos")]
+fn dir_is_writable(dir: Option<&Path>) -> bool {
+    let Some(dir) = dir else { return false };
+    let probe = dir.join(format!(".neosco-write-check-{}", std::process::id()));
+    match OpenOptions::new().create_new(true).write(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_macos_app_bundle(exe: &Path) -> Result<PathBuf, String> {
+    let contents = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| "Cannot determine the installed Neosco Launcher app bundle.".to_string())?;
+    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+        return Err("Run Neosco Launcher from its installed .app bundle to update.".into());
+    }
+    let app = contents
+        .parent()
+        .ok_or_else(|| "Cannot determine the installed Neosco Launcher app bundle.".to_string())?;
+    if app.extension().and_then(|e| e.to_str()) != Some("app") {
+        return Err("Run Neosco Launcher from its installed .app bundle to update.".into());
+    }
+    let app_str = app.to_string_lossy();
+    if app_str.starts_with("/Volumes/") {
+        return Err(
+            "Move Neosco Launcher out of the disk image into Applications before updating.".into(),
+        );
+    }
+    if !app.join("Contents/MacOS/neosco-launcher-desktop").is_file()
+        || !app.join("Contents/Resources/neosco-launcher").is_file()
+    {
+        return Err("The installed .app bundle is incomplete.".into());
+    }
+    Ok(app.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_update_command(
+    dmg: &Path,
+    app: &Path,
+    version: &str,
+    mode: &DesktopUpdateMode,
+    scratch_dir: &Path,
+) -> Result<String, String> {
+    let (service_state, reviewed_pid) = match mode {
+        DesktopUpdateMode::MacServiceRunning { pid } if *pid > 0 => ("running", pid.to_string()),
+        DesktopUpdateMode::MacServiceRunning { .. } => {
+            return Err("Invalid Mac service process ID.".into());
+        }
+        DesktopUpdateMode::MacServiceStopped => ("stopped", "0".to_string()),
+        _ => ("none", "0".to_string()),
+    };
+    let dmg = dmg
+        .to_str()
+        .ok_or_else(|| "installer path is not valid UTF-8".to_string())?;
+    let app = app
+        .to_str()
+        .ok_or_else(|| "application path is not valid UTF-8".to_string())?;
+    let scratch = scratch_dir
+        .to_str()
+        .ok_or_else(|| "scratch directory path is not valid UTF-8".to_string())?;
+    let script = include_str!("macos_desktop_update.sh").replace("\r\n", "\n");
+    Ok(format!(
+        "set -- {} {} {} {} {} {}\n{}",
+        shell_quote(dmg)?,
+        shell_quote(app)?,
+        shell_quote(version)?,
+        shell_quote(service_state)?,
+        shell_quote(&reviewed_pid)?,
+        shell_quote(scratch)?,
+        script
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_relaunch_script(pid: u32, app: &Path) -> Result<String, String> {
+    let app = app
+        .to_str()
+        .ok_or_else(|| "application path is not valid UTF-8".to_string())?;
+    Ok(format!(
+        "i=0; while /bin/kill -0 {pid} 2>/dev/null && [ $i -lt 50 ]; do /bin/sleep 0.1; i=$((i+1)); done; exec /usr/bin/open -n {}",
+        shell_quote(app)?
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_install_dir(exe: &Path) -> Result<PathBuf, String> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "Cannot determine the Neosco Launcher install directory.".to_string())?;
+    let desktop = dir.join("neosco-launcher-desktop.exe");
+    let engine = dir.join("neosco-launcher.exe");
+    if !desktop.is_file() || !engine.is_file() {
+        return Err(
+            "Run Neosco Launcher from an installed Windows desktop folder to update.".into(),
+        );
+    }
+    let _ = ps_quote(&dir.to_string_lossy())?;
+    Ok(dir.to_path_buf())
+}
+
+#[cfg(any(windows, test))]
+fn windows_installer_args(install_dir: &Path, relaunch: bool) -> Result<Vec<String>, String> {
+    let dir = install_dir
+        .to_str()
+        .ok_or_else(|| "install directory path is not valid UTF-8".to_string())?;
+    if dir.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err("path contains control characters".into());
+    }
+    let mut args = vec!["/S".to_string(), "/WAIT".to_string()];
+    if relaunch {
+        args.push("/RELAUNCH".to_string());
+    }
+    // NSIS requires /D= as the final, unquoted parameter.
+    args.push(format!("/D={dir}"));
+    Ok(args)
+}
+
+#[cfg(any(windows, test))]
+fn windows_elevated_service_script(
+    engine: &Path,
+    action: &str,
+    data_dir: &Path,
+) -> Result<String, String> {
+    let engine = engine
+        .to_str()
+        .ok_or_else(|| "engine path is not valid UTF-8".to_string())?;
+    let data_dir = data_dir
+        .to_str()
+        .ok_or_else(|| "data directory path is not valid UTF-8".to_string())?;
+    let arg_data = format!("\"{}\"", data_dir.replace('"', "\\\""));
+    Ok(format!(
+        "$p = Start-Process -FilePath {} -ArgumentList @('service',{},'--data-dir',{}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
+        ps_quote(engine)?,
+        ps_quote(action)?,
+        ps_quote(&arg_data)?
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn windows_service_upgrade_script(
+    installer: &Path,
+    install_dir: &Path,
+    data_dir: &Path,
+) -> Result<String, String> {
+    let installer_str = installer
+        .to_str()
+        .ok_or_else(|| "installer path is not valid UTF-8".to_string())?;
+    let dir_str = install_dir
+        .to_str()
+        .ok_or_else(|| "install directory path is not valid UTF-8".to_string())?;
+    let engine = install_dir.join("neosco-launcher.exe");
+    let engine_str = engine
+        .to_str()
+        .ok_or_else(|| "engine path is not valid UTF-8".to_string())?;
+    let desktop = install_dir.join("neosco-launcher-desktop.exe");
+    let desktop_str = desktop
+        .to_str()
+        .ok_or_else(|| "desktop path is not valid UTF-8".to_string())?;
+    let data_str = data_dir
+        .to_str()
+        .ok_or_else(|| "data directory path is not valid UTF-8".to_string())?;
+    let arg_data = format!("\"{}\"", data_str.replace('"', "\\\""));
+    let d_arg = format!("/D={dir_str}");
+    Ok(format!(
+        "$i = Start-Process -FilePath {} -ArgumentList @('/S','/WAIT',{}) -Wait -PassThru; \
+if ($i.ExitCode -eq 0) {{ Start-Process -FilePath {} -ArgumentList @('service','start','--data-dir',{}) -Verb RunAs -WindowStyle Hidden -Wait | Out-Null }}; \
+Start-Process -FilePath {}",
+        ps_quote(installer_str)?,
+        ps_quote(&d_arg)?,
+        ps_quote(engine_str)?,
+        ps_quote(&arg_data)?,
+        ps_quote(desktop_str)?
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,5 +1410,126 @@ mod tests {
             median < Duration::from_millis(20),
             "expected median latency below 20ms (legacy 25ms floor), got {median:?} (total {total:?})"
         );
+    }
+
+    #[test]
+    fn verify_staged_installer_rejects_escape_and_wrong_extension() {
+        let root = env::temp_dir().join(format!("neosco-stage-test-{}", std::process::id()));
+        let staged = root.join("updates").join("staged");
+        let outside = root.join("other");
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let good_dmg = staged.join("desktop-0123456789abcdef.dmg");
+        let bad_ext = staged.join("desktop-0123456789abcdef.bin");
+        let escaped = outside.join("desktop-0123456789abcdef.dmg");
+        fs::write(&good_dmg, b"dmg").unwrap();
+        fs::write(&bad_ext, b"bin").unwrap();
+        fs::write(&escaped, b"dmg").unwrap();
+
+        assert!(verify_staged_installer_path(&root, &good_dmg, "dmg").is_ok());
+        assert!(verify_staged_installer_path(&root, &bad_ext, "dmg").is_err());
+        assert!(verify_staged_installer_path(&root, &escaped, "dmg").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn macos_update_helpers_validate_bundle_and_quote_safely() {
+        let root = env::temp_dir().join(format!("neosco-mac-upd-test-{}", std::process::id()));
+        let app = root.join("Neosco Launcher.app");
+        let macos = app.join("Contents/MacOS");
+        let res = app.join("Contents/Resources");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&res).unwrap();
+        let shell = macos.join("neosco-launcher-desktop");
+        let engine = res.join("neosco-launcher");
+        fs::write(&shell, b"shell").unwrap();
+        fs::write(&engine, b"engine").unwrap();
+
+        assert_eq!(resolve_macos_app_bundle(&shell).unwrap(), app);
+        assert!(resolve_macos_app_bundle(Path::new(
+            "/Volumes/Neosco Launcher/Neosco Launcher.app/Contents/MacOS/neosco-launcher-desktop"
+        ))
+        .is_err());
+        assert!(resolve_macos_app_bundle(Path::new("/tmp/plain/neosco-launcher-desktop")).is_err());
+
+        let cmd = macos_update_command(
+            Path::new("/data/updates/staged/desktop-1.dmg"),
+            &app,
+            "0.7.7",
+            &DesktopUpdateMode::MacServiceRunning { pid: 4242 },
+            Path::new("/data/updates"),
+        )
+        .unwrap();
+        assert!(cmd.contains("'running' '4242'"));
+        assert!(cmd.contains("system/com.neosco.launcher"));
+        assert!(macos_update_command(
+            Path::new("/data/desktop.dmg"),
+            &app,
+            "0.7.7",
+            &DesktopUpdateMode::MacServiceRunning { pid: 0 },
+            Path::new("/data/updates"),
+        )
+        .is_err());
+        let stopped_cmd = macos_update_command(
+            Path::new("/data/desktop.dmg"),
+            &app,
+            "0.7.7",
+            &DesktopUpdateMode::MacServiceStopped,
+            Path::new("/data/updates"),
+        )
+        .unwrap();
+        assert!(stopped_cmd.contains("'stopped' '0'"));
+        let relaunch =
+            macos_relaunch_script(1234, Path::new("/Applications/Neosco's App.app")).unwrap();
+        assert!(relaunch.contains("while /bin/kill -0 1234"));
+        assert!(relaunch.contains("open -n '/Applications/Neosco'\\''s App.app'"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_update_helpers_validate_dir_and_format_nsis_args() {
+        let root = env::temp_dir().join(format!("neosco-win-upd-test-{}", std::process::id()));
+        let dir = root.join("Neosco Launcher");
+        fs::create_dir_all(&dir).unwrap();
+        let shell = dir.join("neosco-launcher-desktop.exe");
+        let engine = dir.join("neosco-launcher.exe");
+        fs::write(&shell, b"shell").unwrap();
+        fs::write(&engine, b"engine").unwrap();
+
+        assert_eq!(resolve_windows_install_dir(&shell).unwrap(), dir);
+        let args =
+            windows_installer_args(Path::new("C:\\Program Files\\Neosco Launcher"), true).unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "/S",
+                "/WAIT",
+                "/RELAUNCH",
+                "/D=C:\\Program Files\\Neosco Launcher"
+            ]
+        );
+        assert!(windows_installer_args(Path::new("C:\\bad\npath"), true).is_err());
+
+        let stop_script = windows_elevated_service_script(
+            Path::new("C:\\Program Files\\Neosco\\neosco-launcher.exe"),
+            "stop",
+            Path::new("C:\\Users\\Operator's Data\\neosco"),
+        )
+        .unwrap();
+        assert!(stop_script.contains("'service','stop','--data-dir'"));
+        assert!(stop_script.contains("Operator''s Data"));
+
+        let script = windows_service_upgrade_script(
+            Path::new("C:\\data\\updates\\staged\\desktop-1.exe"),
+            Path::new("C:\\Users\\Op\\AppData\\Local\\Programs\\Neosco Launcher"),
+            Path::new("C:\\Users\\Op\\AppData\\Roaming\\neosco-launcher\\v1"),
+        )
+        .unwrap();
+        assert!(script.contains(
+            "'/S','/WAIT','/D=C:\\Users\\Op\\AppData\\Local\\Programs\\Neosco Launcher'"
+        ));
+        assert!(script.contains("'service','start','--data-dir'"));
+        assert!(script.contains("neosco-launcher-desktop.exe"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

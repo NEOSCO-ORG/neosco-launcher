@@ -36,8 +36,39 @@ func TestUpdateConfigState(t *testing.T) {
 	if err != nil || cfg.URL != "https://example.test/latest.json" || cfg.IntervalHours != 12 {
 		t.Fatal("saved update config", cfg, err)
 	}
+	// ReadUpdateURL must work without acquiring engine.lock while Store is open.
+	if got := ReadUpdateURL(filepath.Join(filepath.Dir(t.TempDir()), "nonexistent")); got != "" {
+		t.Fatalf("expected empty URL for missing dir, got %q", got)
+	}
 	events, err := s.Audit()
 	if err != nil || len(events) == 0 || events[0].Action != "update.configure" || !strings.Contains(events[0].Target, "12h") {
 		t.Fatal("update config audit", events, err)
+	}
+}
+
+func TestReadUpdateURLWithoutLock(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if got := ReadUpdateURL(dir); got != "" {
+		t.Fatalf("expected empty URL before init, got %q", got)
+	}
+	s, err := Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetUpdateSettings("owner", "https://updates.example.test/update.json", 6); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	// While Store is open and holding engine.lock:
+	if got := ReadUpdateURL(dir); got != "https://updates.example.test/update.json" {
+		s.Close()
+		t.Fatalf("ReadUpdateURL while open = %q", got)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// While Store is closed (offline):
+	if got := ReadUpdateURL(dir); got != "https://updates.example.test/update.json" {
+		t.Fatalf("ReadUpdateURL while closed = %q", got)
 	}
 }

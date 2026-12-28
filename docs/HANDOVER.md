@@ -1953,3 +1953,42 @@ CI on `main` passed green: `Desktop package acceptance` (`52059713546`, 3/3 on
 `desktop/src-tauri/tauri.conf.json`, and `desktop/src-tauri/Cargo.lock`, with
 release notes at `docs/releases/v0.7.6.md`.
 
+## Signed one-click desktop updates
+
+Added explicit, operator-confirmed desktop updates on Windows and macOS (zero
+new Rust crates; all Ed25519 signature, redirect-policy, and SHA-256
+verification reuses the bundled Go engine):
+
+- **Manifest & release signing**: `internal/update` adds
+  `DesktopArtifactTarget`, `SelectDesktopArtifact`, `DesktopCheckResult`,
+  `CheckDesktop`, and `DownloadDesktop` using `windowsdesktop`/`amd64` and
+  `darwindesktop`/`universal` artifact entries (100% compatible with older
+  `update.json` consumers using `DisallowUnknownFields`). `cmd/release` signs
+  `neosco-launcher-<ver>-windows-amd64-setup.exe` and
+  `neosco-launcher-<ver>-macos-universal.dmg` alongside the five engine
+  binaries (7 total entries).
+- **Offline-capable CLI & state**: `internal/state.ReadUpdateURL` reads the
+  saved `update_url` in read-only mode without `engine.lock`.
+  `cmd/neosco-launcher/desktop_update.go` adds `desktop-update check` and
+  `desktop-update download --version --sha256`.
+- **Windows NSIS**: `packaging/windows.nsi` accepts `/WAIT` (75×200 ms close
+  wait) and `/RELAUNCH` while keeping default `/S` busy-refusal behavior
+  unchanged (`5` attempts, exit code `2`).
+- **Desktop shell**: `desktop/src-tauri` adds `macos_desktop_update.sh`,
+  `check_desktop_update`/`apply_desktop_update` in `lifecycle.rs` and
+  `system_host.rs` (handling `MacServiceRunning`, `MacServiceStopped`,
+  `WindowsServiceRunning`, and `UserMode` safely with administrator prompts
+  only when needed), `desktop_check_update`/`desktop_apply_update` Tauri
+  commands, and the `/neosco-launcher/desktop/update` console navigation
+  bridge. Downloads and verification always finish before stopping any running
+  engine or service.
+- **Console & desktop UI**: `ui/src/Updates.tsx` shows **Update desktop app**
+  inside the desktop shell (`window.__NEOSCO_DESKTOP__`) alongside the existing
+  release link. `desktop/src-tauri/ui/main.js` adds **Check for updates**,
+  inline **Update to &lt;version&gt;** controls (and fallback release links
+  when installer metadata is absent), and an accessible confirmation dialog
+  on both **Desktop Status and Service** (`Updates and ownership`, supporting
+  `?mode=status&checkUpdate=1` and `neosco-desktop-update-request`) and the
+  service-stopped / notice screens.
+
+
