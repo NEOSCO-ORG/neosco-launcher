@@ -155,15 +155,75 @@ func (s *Server) trafficBans(w http.ResponseWriter, r *http.Request, v session) 
 		respond(w, 200, s.host.Traffic.Blocklist(v.identity, time.Now()))
 		return
 	}
-	var req struct{ ID string }
+	var req struct {
+		Action      string   `json:"action"`
+		ID          string   `json:"id"`
+		IDs         []string `json:"ids"`
+		Environment string   `json:"environment"`
+		App         string   `json:"app"`
+		RuleID      string   `json:"ruleId"`
+		Address     string   `json:"address"`
+		Minutes     int      `json:"minutes"`
+		Reason      string   `json:"reason"`
+	}
 	if !decode(w, r, &req) {
 		return
 	}
-	if err := s.host.Traffic.Unban(v.identity, req.ID, time.Now()); err != nil {
-		appError(w, err)
-		return
+	now := time.Now()
+	action := req.Action
+	if action == "" {
+		if len(req.IDs) > 0 {
+			action = "bulk_unban"
+		} else {
+			action = "unban"
+		}
 	}
-	w.WriteHeader(204)
+	switch action {
+	case "unban":
+		if err := s.host.Traffic.Unban(v.identity, req.ID, now); err != nil {
+			appError(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	case "bulk_unban":
+		removed, err := s.host.Traffic.UnbanMany(v.identity, req.IDs, now)
+		switch {
+		case err == nil:
+			respond(w, 200, map[string]int{"removed": removed})
+		case errors.Is(err, traffic.ErrBanForbidden):
+			denied(w)
+		case errors.Is(err, traffic.ErrBanInput):
+			fail(w, 400, "ids", err.Error())
+		default:
+			appError(w, err)
+		}
+	case "flush":
+		removed, err := s.host.Traffic.FlushBans(v.identity, req.Environment, req.App, req.RuleID, now)
+		switch {
+		case err == nil:
+			respond(w, 200, map[string]int{"removed": removed})
+		case errors.Is(err, traffic.ErrBanForbidden):
+			denied(w)
+		case errors.Is(err, traffic.ErrBanInput):
+			fail(w, 400, "scope", err.Error())
+		default:
+			appError(w, err)
+		}
+	case "ban":
+		ban, err := s.host.Traffic.CreateManualBan(v.identity, req.Environment, req.App, req.Address, req.Minutes, req.Reason, now)
+		switch {
+		case err == nil:
+			respond(w, 200, ban)
+		case errors.Is(err, traffic.ErrBanForbidden):
+			denied(w)
+		case errors.Is(err, traffic.ErrBanInput):
+			fail(w, 400, "ban", err.Error())
+		default:
+			appError(w, err)
+		}
+	default:
+		fail(w, 400, "action", traffic.ErrBanInput.Error())
+	}
 }
 
 func (s *Server) errorPages(w http.ResponseWriter, r *http.Request, v session) {

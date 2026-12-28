@@ -73,6 +73,10 @@ const fields = {
     "Verify crawlers with reverse DNS",
     "Optional cached forward-confirmed reverse DNS fallback when a crawler IP is not in the local CIDR cache. Disabled by default.",
   ],
+  banExempt: [
+    "Automatic ban exemptions",
+    "Skip automatic bans and strike tracking for these IPs or CIDRs at this scope. WAF, rate limits, and all other stages still apply.",
+  ],
   waf: [
     "WAF mode",
     "Detect records matches without blocking. Challenge serves a local Proof-of-Work interstitial to browsers. Block rejects scores at or above the threshold.",
@@ -237,6 +241,7 @@ const groups: { title: string; keys: Key[] }[] = [
       "deny",
       "maintenanceBypass",
       "alwaysAllow",
+      "banExempt",
     ],
   },
   {
@@ -1112,6 +1117,7 @@ function Editor({
                               "allow",
                               "deny",
                               "alwaysAllow",
+                              "banExempt",
                               "maintenanceBypass",
                             ].includes(key) ? (
                             <NetworkList
@@ -1876,7 +1882,7 @@ export function Traffic({ session, environments }: Props) {
       {tab === "analytics" ? (
         <Analytics session={session} environments={environments} />
       ) : tab === "bans" ? (
-        <Blocklist session={session} />
+        <Blocklist session={session} environments={environments} />
       ) : tab === "live" ? (
         <LiveTraffic session={session} environments={environments} />
       ) : missingEnvironment || missingApp ? (

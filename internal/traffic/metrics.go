@@ -139,7 +139,7 @@ func (e *Engine) SecOpsMetrics(now time.Time) SecOpsMetrics {
 	banCounts := map[scopeKey]int{}
 	e.bans.mu.RLock()
 	nowUnix := now.Unix()
-	for _, b := range e.bans.entries {
+	for _, b := range e.bans.active {
 		if b.Expires > nowUnix {
 			banCounts[scopeKey{env: b.Environment, app: b.App}]++
 		}

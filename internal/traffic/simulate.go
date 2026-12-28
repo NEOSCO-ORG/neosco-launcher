@@ -328,21 +328,29 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 	}
 
 	if !stopped {
-		if left := e.blocked(banKey{input.Environment, input.App, ip.String()}, now); left > 0 {
+		if left, detectOnly := e.checkBan(p, input.Environment, input.App, ip, now); left > 0 {
 			banScope := scope(input.Environment, input.App)
+			outcome := "blocked"
+			reason := "temporary ban"
+			if detectOnly {
+				outcome = "detected"
+				reason = "temporary ban (detect)"
+			}
 			report.Stages = append(report.Stages, StageTrace{
 				Stage:        "blocklist",
 				Kind:         "fixed",
-				Outcome:      "blocked",
+				Outcome:      outcome,
 				Source:       banScope,
-				Reason:       "temporary ban",
+				Reason:       reason,
 				ResetSeconds: left,
 			})
-			report.Result.Decision = "temporary ban"
-			report.Result.Stage = "blocklist"
-			report.Result.Source = banScope
-			report.Result.Reason = "temporary ban"
-			stopped = true
+			if !detectOnly {
+				report.Result.Decision = "temporary ban"
+				report.Result.Stage = "blocklist"
+				report.Result.Source = banScope
+				report.Result.Reason = "temporary ban"
+				stopped = true
+			}
 			stoppedAt = "blocklist"
 		} else {
 			report.Stages = append(report.Stages, StageTrace{

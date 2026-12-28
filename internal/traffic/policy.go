@@ -25,6 +25,7 @@ import (
 type Settings struct {
 	Stages               []string          `json:"stages"`
 	AlwaysAllow          []string          `json:"alwaysAllow"`
+	BanExempt            []string          `json:"banExempt"`
 	AllowedPaths         []string          `json:"allowedPaths"`
 	AllowCountries       []string          `json:"allowCountries"`
 	DenyCountries        []string          `json:"denyCountries"`
@@ -194,6 +195,7 @@ type Engine struct {
 type policy struct {
 	origins      map[string]string
 	exempt       []netip.Prefix
+	banExempt    []netip.Prefix
 	limits       []pathLimit
 	rateRules    []compiledRateRule
 	rules        []rule
@@ -219,6 +221,7 @@ func defaults() Settings {
 	return Settings{
 		Stages:               slices.Clone(stages),
 		AlwaysAllow:          []string{},
+		BanExempt:            []string{},
 		AllowedPaths:         []string{},
 		AllowCountries:       []string{},
 		DenyCountries:        []string{},
@@ -270,7 +273,7 @@ func New(db *state.Store) (*Engine, error) {
 		db:     db,
 		layers: layers,
 		cache:  map[string]*policy{},
-		bans:   bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}},
+		bans:   newBans(),
 		acks:   acknowledgments{entries: map[ackKey]state.Acknowledgment{}},
 	}
 	if err = e.Pages.load(db); err != nil {
@@ -337,6 +340,9 @@ func compileWithBundle(s Settings, b *wafBundle) (*policy, error) {
 	}
 	var err error
 	if p.exempt, err = prefixes(s.AlwaysAllow); err != nil {
+		return nil, err
+	}
+	if p.banExempt, err = prefixes(s.BanExempt); err != nil {
 		return nil, err
 	}
 	if p.bypass, err = prefixes(s.Bypass); err != nil {
@@ -455,6 +461,11 @@ func weaker(old, next Settings) bool {
 	if !slices.Equal(old.AlwaysAllow, next.AlwaysAllow) || !slices.Equal(old.Stages, next.Stages) {
 		return true
 	}
+	for _, v := range next.BanExempt {
+		if !slices.Contains(old.BanExempt, v) {
+			return true
+		}
+	}
 	if len(old.AllowedPaths) > 0 && !slices.Equal(old.AllowedPaths, next.AllowedPaths) || len(old.AllowCountries) > 0 && !slices.Equal(old.AllowCountries, next.AllowCountries) {
 		return true
 	}
@@ -556,17 +567,16 @@ func (e *Engine) Reload() error {
 	if err = e.loadAcknowledgments(); err != nil {
 		return err
 	}
-	loaded, err := e.fetchBans(time.Now())
-	if err != nil {
-		return err
+	return e.loadBans(time.Now())
+}
+
+func (p *policy) hasEnforcingRateRule() bool {
+	for _, r := range p.rateRules {
+		if r.action != "detect" {
+			return true
+		}
 	}
-	e.bans.write.Lock()
-	e.bans.mu.Lock()
-	e.bans.entries = loaded
-	e.bans.attempts = map[banKey]strikes{}
-	e.bans.mu.Unlock()
-	e.bans.write.Unlock()
-	return nil
+	return false
 }
 
 func (e *Engine) lookup(env, app string) *policy {

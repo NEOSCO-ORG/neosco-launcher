@@ -187,10 +187,15 @@ type Ban struct {
 	Address     string `json:"address"`
 	Expires     int64  `json:"expires"`
 	Level       int    `json:"level"`
+	Source      string `json:"source"`
+	RuleID      string `json:"ruleId,omitempty"`
+	Score       int    `json:"score,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Actor       string `json:"actor,omitempty"`
 }
 
 func (s *Store) RecentBans(since int64) ([]Ban, error) {
-	rows, err := s.readDB.Query("SELECT id,environment,app,address,expires,level FROM temporary_bans WHERE expires>?", since)
+	rows, err := s.readDB.Query("SELECT id,environment,app,address,expires,level,source,rule_id,score,reason,actor FROM temporary_bans WHERE expires>?", since)
 	if err != nil {
 		return nil, err
 	}
@@ -198,17 +203,28 @@ func (s *Store) RecentBans(since int64) ([]Ban, error) {
 	var list []Ban
 	for rows.Next() {
 		var b Ban
-		if err = rows.Scan(&b.ID, &b.Environment, &b.App, &b.Address, &b.Expires, &b.Level); err != nil {
+		if err = rows.Scan(&b.ID, &b.Environment, &b.App, &b.Address, &b.Expires, &b.Level, &b.Source, &b.RuleID, &b.Score, &b.Reason, &b.Actor); err != nil {
 			return nil, err
+		}
+		if b.Source == "" {
+			b.Source = "auto"
 		}
 		list = append(list, b)
 	}
 	return list, rows.Err()
 }
 func (s *Store) Ban(b Ban) error {
-	return s.change("launcher", "traffic.ban", b.Environment+"/"+b.App+"/"+b.ID, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO temporary_bans(id,environment,app,address,expires,level) VALUES(?,?,?,?,?,?)
- ON CONFLICT(environment,app,address) DO UPDATE SET id=excluded.id,expires=excluded.expires,level=excluded.level`, b.ID, b.Environment, b.App, b.Address, b.Expires, b.Level)
+	if b.Source == "" {
+		b.Source = "auto"
+	}
+	actor := "launcher"
+	if b.Source == "manual" && b.Actor != "" {
+		actor = b.Actor
+	}
+	return s.change(actor, "traffic.ban", b.Environment+"/"+b.App+"/"+b.ID, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO temporary_bans(id,environment,app,address,expires,level,source,rule_id,score,reason,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(environment,app,address) DO UPDATE SET id=excluded.id,expires=excluded.expires,level=excluded.level,source=excluded.source,rule_id=excluded.rule_id,score=excluded.score,reason=excluded.reason,actor=excluded.actor`,
+			b.ID, b.Environment, b.App, b.Address, b.Expires, b.Level, b.Source, b.RuleID, b.Score, b.Reason, b.Actor)
 		return err
 	})
 }
@@ -220,6 +236,19 @@ func (s *Store) Unban(actor string, b Ban) error {
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrMissing
+		}
+		return nil
+	})
+}
+func (s *Store) UnbanMany(actor, target string, bans []Ban) error {
+	if len(bans) == 0 {
+		return nil
+	}
+	return s.change(actor, "traffic.unban", target, func(tx *sql.Tx) error {
+		for _, b := range bans {
+			if _, err := tx.Exec("DELETE FROM temporary_bans WHERE id=? AND environment=? AND app=?", b.ID, b.Environment, b.App); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

@@ -126,6 +126,7 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 		})
 	}
 	bans, bursts := s.host.Traffic.SecuritySignals(now)
+	breakers := s.host.Traffic.BanCircuitBreakers(now)
 	apps, err := s.db.Applications("")
 	if err == nil {
 		var probeApps []state.Application
@@ -138,6 +139,10 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 				state.IncidentReport{
 					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "Temporary traffic ban", Critical: true},
 					Failed:   bans[key],
+				},
+				state.IncidentReport{
+					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "Automatic ban circuit breaker open", Critical: true},
+					Failed:   breakers[key],
 				},
 				state.IncidentReport{
 					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "WAF detection burst"},

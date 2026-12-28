@@ -104,7 +104,11 @@ func (a *Admission) ObserveStatus(status int) {
 		Reason:      fmt.Sprintf("upstream %d penalty", status),
 	}
 	if exhausted {
-		if outcome := a.engine.strikeRate(a.env, a.app, a.ip, a.policy, now); outcome != "" {
+		attr := banAttribution{
+			ruleID: "rate:" + a.rateTargets[0].field,
+			reason: fmt.Sprintf("upstream %d penalty", status),
+		}
+		if outcome := a.engine.strikeRate(a.env, a.app, a.ip, a.policy, now, attr); outcome != "" {
 			ev.Action = "blocked"
 			ev.Reason = outcome
 		}
