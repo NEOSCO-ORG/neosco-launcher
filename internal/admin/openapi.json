@@ -4850,6 +4850,9 @@
                       "path": {
                         "type": "string"
                       },
+                      "userAgent": {
+                        "type": "string"
+                      },
                       "query": {
                         "type": "string"
                       },
@@ -4925,7 +4928,19 @@
                             }
                           }
                         },
+                        "exceptions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "bodyInspection": {
+                          "type": "string"
+                        },
                         "countryMatch": {
+                          "type": "string"
+                        },
+                        "botMatch": {
                           "type": "string"
                         },
                         "matchedLimit": {
@@ -4995,6 +5010,15 @@
                                 }
                               }
                             }
+                          },
+                          "exceptions": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "bodyInspection": {
+                            "type": "string"
                           }
                         }
                       }

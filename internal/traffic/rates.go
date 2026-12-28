@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"net/http"
 	"net/netip"
@@ -369,14 +370,33 @@ type rateOutcome struct {
 }
 
 type ratePeek struct {
-	configured bool
-	action     string // "", "detect", "challenge", "block"
-	blocked    string
-	field      string
-	limit      int
-	remaining  int
-	reset      int64
-	matched    pathLimit
+	configured  bool
+	action      string // "", "detect", "challenge", "block"
+	blocked     string
+	field       string
+	limit       int
+	remaining   int
+	reset       int64
+	matched     pathLimit
+	matchedRule compiledRateRule
+}
+
+type botPeek struct {
+	limit     int
+	remaining int
+	reset     int64
+	exceeded  bool
+}
+
+func (p *policy) formatMatchedLimit(verb, requestPath string) string {
+	var parts []string
+	if rule := p.matchLimit(requestPath); rule.limit > 0 {
+		parts = append(parts, fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit))
+	}
+	for _, r := range p.matchRateRules(verb, requestPath) {
+		parts = append(parts, fmt.Sprintf("%s (%s) · %d per %ds (burst %d, %s)", r.id, r.pathPrefix, r.limit, r.windowSeconds, r.burst, r.action))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (t *scopeTable) sweepIdle(now time.Time, rate float64, burst float64) {
@@ -847,10 +867,56 @@ func (l *limiter) peek(
 		reset:      max(0, chosenState.resetSec),
 		matched:    route,
 	}
+	if chosen.field == "rateRules" {
+		ruleOffset := 0
+		if p.PerMinute > 0 {
+			ruleOffset++
+		}
+		if route.limit > 0 {
+			ruleOffset++
+		}
+		if idx := chosenIdx - ruleOffset; idx >= 0 && idx < len(rules) {
+			res.matchedRule = rules[idx]
+		}
+	}
 	if breachAction == "block" || breachAction == "challenge" {
 		res.blocked = chosen.field
 	}
 	return res
+}
+
+// peekBot inspects current bot throttle quota headroom without mutating
+// botCounts or botMinute.
+func (l *limiter) peekBot(p *policy, ip netip.Addr, now time.Time, app string) botPeek {
+	if p.BotThrottlePerMinute <= 0 {
+		return botPeek{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	minute := now.Unix() / 60
+	used := 0
+	exists := false
+	countLen := 0
+	if l.botCounts != nil && minute == l.botMinute {
+		key := botBucket{"bot:" + app, ip}
+		used, exists = l.botCounts[key]
+		countLen = len(l.botCounts)
+	}
+	remaining := max(0, p.BotThrottlePerMinute-used)
+	needed := 0
+	if !exists {
+		needed = 1
+	}
+	accept := remaining > 0 && countLen+needed <= 65536
+	if !accept {
+		remaining = 0
+	}
+	return botPeek{
+		limit:     p.BotThrottlePerMinute,
+		remaining: remaining,
+		reset:     60 - now.Unix()%60,
+		exceeded:  !accept,
+	}
 }
 
 // chargeBot enforces the stricter per-IP minute quota for clients flagged by

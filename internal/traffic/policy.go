@@ -104,30 +104,35 @@ type SimulationInput struct {
 }
 
 type SampleResult struct {
-	Decision     string  `json:"decision"`
-	Stage        string  `json:"stage,omitempty"`
-	Source       string  `json:"source,omitempty"`
-	Reason       string  `json:"reason,omitempty"`
-	Score        int     `json:"score,omitempty"`
-	Threshold    int     `json:"threshold,omitempty"`
-	Matches      []Match `json:"matches,omitempty"`
-	CountryMatch string  `json:"countryMatch,omitempty"`
-	MatchedLimit string  `json:"matchedLimit,omitempty"`
+	Decision       string   `json:"decision"`
+	Stage          string   `json:"stage,omitempty"`
+	Source         string   `json:"source,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	Score          int      `json:"score,omitempty"`
+	Threshold      int      `json:"threshold,omitempty"`
+	Matches        []Match  `json:"matches,omitempty"`
+	Exceptions     []string `json:"exceptions,omitempty"`
+	BodyInspection string   `json:"bodyInspection,omitempty"`
+	CountryMatch   string   `json:"countryMatch,omitempty"`
+	BotMatch       string   `json:"botMatch,omitempty"`
+	MatchedLimit   string   `json:"matchedLimit,omitempty"`
 }
 
 type StageTrace struct {
-	Stage        string  `json:"stage"`
-	Kind         string  `json:"kind"`
-	Outcome      string  `json:"outcome"`
-	Source       string  `json:"source,omitempty"`
-	Reason       string  `json:"reason,omitempty"`
-	Detail       string  `json:"detail,omitempty"`
-	Limit        int     `json:"limit,omitempty"`
-	Remaining    int     `json:"remaining,omitempty"`
-	ResetSeconds int64   `json:"resetSeconds,omitempty"`
-	Score        int     `json:"score,omitempty"`
-	Threshold    int     `json:"threshold,omitempty"`
-	Matches      []Match `json:"matches,omitempty"`
+	Stage          string   `json:"stage"`
+	Kind           string   `json:"kind"`
+	Outcome        string   `json:"outcome"`
+	Source         string   `json:"source,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	Detail         string   `json:"detail,omitempty"`
+	Limit          int      `json:"limit,omitempty"`
+	Remaining      int      `json:"remaining,omitempty"`
+	ResetSeconds   int64    `json:"resetSeconds,omitempty"`
+	Score          int      `json:"score,omitempty"`
+	Threshold      int      `json:"threshold,omitempty"`
+	Matches        []Match  `json:"matches,omitempty"`
+	Exceptions     []string `json:"exceptions,omitempty"`
+	BodyInspection string   `json:"bodyInspection,omitempty"`
 }
 
 type SimulationReport struct {

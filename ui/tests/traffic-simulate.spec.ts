@@ -112,6 +112,24 @@ test("Try a request simulates L7 payloads via POST /traffic/simulate with full s
     // Capture screenshot of the Try a request simulator and stage trace.
     await report.scrollIntoViewIfNeeded();
     await page.screenshot({ path: "/tmp/traffic-simulate-trace.png" });
+
+    // Also verify User-Agent flows end to end into the bot stage evaluation.
+    await page.getByRole("checkbox", { name: "Bot mitigation mode" }).check();
+    await page.getByLabel("Bot mitigation mode override").selectOption("block");
+    await page.getByLabel("User-Agent").fill("curl/8.5.0");
+    await page.getByLabel("Query string").fill("");
+    await page.getByLabel("Request body").fill("");
+    await page.getByRole("button", { name: "Simulate request" }).click();
+
+    await expect(
+      report.getByText("Simulation decision · bot block"),
+    ).toBeVisible();
+    await expect(report.getByText(/Bot score · \d+ \/ 50/)).toBeVisible();
+    await expect(
+      report.getByText("bot-automation-ua", { exact: true }),
+    ).toBeVisible();
+    await report.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: "/tmp/traffic-simulate-bot.png" });
   } finally {
     engine.kill("SIGTERM");
     await closed.catch(() => undefined);

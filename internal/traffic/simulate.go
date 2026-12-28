@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -100,7 +98,7 @@ func buildSampleRequest(sample *Sample) (*http.Request, string, error) {
 	if len(sample.Body) > inspectionLimit {
 		return nil, "", ErrSample
 	}
-	if strings.ContainsAny(sample.ContentType, "\r\n") || strings.ContainsAny(sample.Forwarded, "\r\n") {
+	if strings.ContainsAny(sample.ContentType, "\r\n") || strings.ContainsAny(sample.Forwarded, "\r\n") || strings.ContainsAny(sample.UserAgent, "\r\n") {
 		return nil, "", ErrSample
 	}
 	var body io.ReadCloser = http.NoBody
@@ -142,6 +140,9 @@ func buildSampleRequest(sample *Sample) (*http.Request, string, error) {
 	}
 	if sample.Forwarded != "" {
 		req.Header.Add("X-Forwarded-For", sample.Forwarded)
+	}
+	if sample.UserAgent != "" && len(req.Header.Values("User-Agent")) == 0 {
+		req.Header.Set("User-Agent", sample.UserAgent)
 	}
 	cookieKeys := make([]string, 0, len(sample.Cookies))
 	for k := range sample.Cookies {
@@ -256,11 +257,11 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 	}
 
 	report := SimulationReport{
-		Result: SampleResult{Decision: "allowed"},
+		Result: SampleResult{
+			Decision:     "allowed",
+			MatchedLimit: p.formatMatchedLimit(verb, pathPart),
+		},
 		Stages: make([]StageTrace, 0, len(p.Stages)+4),
-	}
-	if rule := p.matchLimit(pathPart); rule.limit > 0 {
-		report.Result.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
 	}
 
 	forwarded := strings.Join(req.Header.Values("X-Forwarded-For"), ",")
@@ -286,6 +287,20 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 		report.Result.Reason = fixedDecision
 		stopped = true
 		stoppedAt = "fixed"
+		report.Stages = append(report.Stages,
+			StageTrace{
+				Stage:   "exception",
+				Kind:    "fixed",
+				Outcome: "skipped",
+				Detail:  "Not evaluated after fixed",
+			},
+			StageTrace{
+				Stage:   "blocklist",
+				Kind:    "fixed",
+				Outcome: "skipped",
+				Detail:  "Not evaluated after fixed",
+			},
+		)
 	} else {
 		report.Stages = append(report.Stages, StageTrace{
 			Stage:   "fixed",
@@ -296,105 +311,46 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 	}
 
 	canContinueStages := !p.Invalid && ip.IsValid()
-	if !stopped {
-		if contains(p.exempt, ip) {
-			report.Stages = append(report.Stages, StageTrace{
-				Stage:   "exception",
-				Kind:    "fixed",
-				Outcome: "bypassed",
-				Source:  "*",
-				Reason:  "global address exception",
-			})
-			report.Result.Decision = "global address exception"
-			report.Result.Stage = "exception"
-			report.Result.Source = "*"
-			report.Result.Reason = "global address exception"
-			stopped = true
-			stoppedAt = "exception"
-		} else {
-			report.Stages = append(report.Stages, StageTrace{
-				Stage:   "exception",
-				Kind:    "fixed",
-				Outcome: "passed",
-			})
-		}
-	} else {
-		report.Stages = append(report.Stages, StageTrace{
-			Stage:   "exception",
-			Kind:    "fixed",
-			Outcome: "skipped",
-			Detail:  "Not evaluated after " + stoppedAt,
-		})
+	ev := Event{
+		Environment: input.Environment,
+		App:         input.App,
 	}
+	eval := evaluation{
+		ip:        ip,
+		method:    verb,
+		path:      pathPart,
+		userAgent: req.Header.Get("User-Agent"),
+		event:     &ev,
+		req:       req,
+		now:       now,
+		dryRun:    true,
+		traceAll:  input.TraceAll && canContinueStages,
+		stopped:   stopped,
+		stoppedAt: stoppedAt,
+		traces:    report.Stages,
+	}
+	primaryDecision := e.evaluate(p, &eval)
+	report.Stages = eval.traces
+
+	report.Result.Score = ev.Score
+	report.Result.Threshold = ev.Threshold
+	report.Result.Matches = ev.Matches
+	report.Result.Exceptions = ev.Exceptions
+	report.Result.BodyInspection = ev.BodyInspection
+	report.Result.CountryMatch = eval.country
+	report.Result.BotMatch = eval.botMatch
 
 	if !stopped {
-		if left, detectOnly := e.checkBan(p, input.Environment, input.App, ip, now); left > 0 {
-			banScope := scope(input.Environment, input.App)
-			outcome := "blocked"
-			reason := "temporary ban"
-			if detectOnly {
-				outcome = "detected"
-				reason = "temporary ban (detect)"
+		if eval.stopped {
+			if ev.Stage == "exception" {
+				report.Result.Decision = ev.Reason
+			} else {
+				report.Result.Decision = primaryDecision
 			}
-			report.Stages = append(report.Stages, StageTrace{
-				Stage:        "blocklist",
-				Kind:         "fixed",
-				Outcome:      outcome,
-				Source:       banScope,
-				Reason:       reason,
-				ResetSeconds: left,
-			})
-			if !detectOnly {
-				report.Result.Decision = "temporary ban"
-				report.Result.Stage = "blocklist"
-				report.Result.Source = banScope
-				report.Result.Reason = "temporary ban"
-				stopped = true
-			}
-			stoppedAt = "blocklist"
-		} else {
-			report.Stages = append(report.Stages, StageTrace{
-				Stage:   "blocklist",
-				Kind:    "fixed",
-				Outcome: "passed",
-			})
-		}
-	} else {
-		report.Stages = append(report.Stages, StageTrace{
-			Stage:   "blocklist",
-			Kind:    "fixed",
-			Outcome: "skipped",
-			Detail:  "Not evaluated after " + stoppedAt,
-		})
-	}
-
-	appScope := scope(input.Environment, input.App)
-	for _, stage := range p.Stages {
-		if stopped && (!input.TraceAll || !canContinueStages) {
-			report.Stages = append(report.Stages, StageTrace{
-				Stage:   stage,
-				Kind:    "stage",
-				Outcome: "skipped",
-				Detail:  "Not evaluated after " + stoppedAt,
-			})
-			continue
-		}
-
-		trace := e.simulateStage(p, stage, ip, verb, pathPart, appScope, req, now, &report.Result)
-		report.Stages = append(report.Stages, trace)
-
-		if !stopped && trace.Outcome == "blocked" {
-			report.Result.Decision = trace.Reason
-			report.Result.Stage = stage
-			report.Result.Source = trace.Source
-			report.Result.Reason = trace.Reason
-			stopped = true
-			stoppedAt = stage
-		}
-	}
-
-	if !stopped {
-		if p.preflight(req) {
+			report.Result.Stage = ev.Stage
+			report.Result.Source = ev.Source
+			report.Result.Reason = ev.Reason
+		} else if p.preflight(req) {
 			rec := httptest.NewRecorder()
 			p.prepare(rec, req)
 			if !p.permitPreflight(rec, req) {
@@ -424,134 +380,31 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 				report.Result.Source = src
 				report.Result.Reason = "CORS preflight"
 			}
-		} else if report.Result.Score >= p.Threshold && report.Result.Threshold > 0 {
-			report.Result.Decision = "allowed with WAF detection"
-			report.Result.Stage = "waf"
-			report.Result.Source = p.source("waf")
-			if report.Result.Reason == "" {
-				report.Result.Reason = "WAF match"
+		} else if eval.detected || (ev.Threshold > 0 && ev.Score >= ev.Threshold && ev.Reason != "challenge cleared") {
+			switch ev.Stage {
+			case "waf":
+				report.Result.Decision = "allowed with WAF detection"
+			case "bot":
+				report.Result.Decision = "allowed with bot detection"
+			case "rate":
+				report.Result.Decision = "allowed with rate detection"
+			case "blocklist":
+				report.Result.Decision = "allowed with temporary ban detection"
+			default:
+				report.Result.Decision = "allowed with detection"
 			}
+			report.Result.Stage = ev.Stage
+			report.Result.Source = ev.Source
+			report.Result.Reason = ev.Reason
+		} else if ev.Reason == "challenge cleared" {
+			report.Result.Decision = "allowed"
+			report.Result.Stage = ev.Stage
+			report.Result.Source = ev.Source
+			report.Result.Reason = ev.Reason
+		} else if ev.Reason != "" {
+			report.Result.Reason = ev.Reason
 		}
 	}
 
 	return report
-}
-
-func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pathPart, appScope string, req *http.Request, now time.Time, result *SampleResult) StageTrace {
-	trace := StageTrace{Stage: stage, Kind: "stage", Outcome: "passed"}
-	switch stage {
-	case "address":
-		if field, reason := p.evalAddress(ip); reason != "" {
-			trace.Outcome = "blocked"
-			trace.Source = p.source(field)
-			trace.Reason = reason
-		}
-	case "method":
-		if field, reason := p.evalMethod(verb); reason != "" {
-			trace.Outcome = "blocked"
-			trace.Source = p.source(field)
-			trace.Reason = reason
-		}
-	case "path":
-		if field, reason := p.evalPath(verb, pathPart); reason != "" {
-			trace.Outcome = "blocked"
-			trace.Source = p.source(field)
-			trace.Reason = reason
-		}
-	case "country":
-		field, reason, _, match := e.evalCountry(p, ip)
-		if match != "" {
-			result.CountryMatch = match
-			trace.Detail = match
-		}
-		if reason != "" {
-			trace.Outcome = "blocked"
-			trace.Source = p.source(field)
-			trace.Reason = reason
-		} else if len(p.AllowCountries)+len(p.DenyCountries) == 0 {
-			trace.Outcome = "skipped"
-			trace.Detail = "No country rules configured"
-		} else if strings.HasPrefix(match, "Country check skipped") {
-			trace.Outcome = "skipped"
-		}
-	case "rate":
-		cleared := false
-		if p.hasChallengeRule() {
-			clientHash := e.rates.clientKeyHash(appScope, ip, now)
-			cleared = e.challenge.hasValidClearance(req, appScope, clientHash, now)
-		}
-		peek := e.rates.peek(req, p, ip, verb, now, appScope, pathPart, cleared)
-		if !peek.configured {
-			trace.Outcome = "skipped"
-			trace.Detail = "No rate limit configured"
-			return trace
-		}
-		trace.Limit = peek.limit
-		trace.Remaining = peek.remaining
-		trace.ResetSeconds = peek.reset
-		trace.Source = p.source(peek.field)
-		if peek.field == "pathLimits" && peek.matched.limit > 0 {
-			trace.Detail = "Path " + peek.matched.prefix
-		}
-		switch peek.action {
-		case "block":
-			trace.Outcome = "blocked"
-			trace.Reason = "rate limit"
-		case "challenge":
-			trace.Outcome = "blocked"
-			if isBrowserChallengeEligible(req) && !p.preflight(req) {
-				trace.Reason = "rate challenge"
-			} else {
-				trace.Reason = "rate limit"
-			}
-		case "detect":
-			trace.Outcome = "detected"
-			trace.Reason = "rate limit detect"
-		}
-	case "waf":
-		res := p.evalWAF(verb, pathPart, ip, req, nil, "", "")
-		trace.Threshold = res.threshold
-		if res.skipped {
-			trace.Outcome = "skipped"
-			trace.Source = p.source(res.skipField)
-			trace.Detail = res.skipNote
-			return trace
-		}
-		trace.Score = res.score
-		trace.Matches = res.matches
-		trace.Source = p.source("waf")
-		if len(res.matches) > 0 || res.score > 0 || res.interrupted {
-			result.Score = res.score
-			result.Threshold = res.threshold
-			result.Matches = res.matches
-			if result.Reason == "" {
-				result.Reason = res.reason
-			}
-		}
-		if res.blocked {
-			trace.Outcome = "blocked"
-			trace.Reason = res.reason
-			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)
-		} else if res.challenge {
-			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)
-			switch {
-			case p.challengeDisposition(verb, req) == "challenge":
-				trace.Outcome = "blocked"
-				trace.Reason = "WAF challenge"
-			case p.challengeDisposition(verb, req) == "block":
-				trace.Outcome = "blocked"
-				trace.Reason = "WAF block"
-			default:
-				trace.Outcome = "detected"
-				trace.Reason = "WAF challenge fallback"
-			}
-		} else if len(res.matches) > 0 || res.score > 0 || res.interrupted {
-			trace.Outcome = "detected"
-			trace.Reason = res.reason
-			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)
-		} else {
-			trace.Detail = fmt.Sprintf("Score 0 / %d (%s mode)", res.threshold, p.WAF)
-		}
-	}
-	return trace
 }

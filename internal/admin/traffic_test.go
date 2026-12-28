@@ -176,6 +176,32 @@ func TestTrafficSimulateEndpoint(t *testing.T) {
 		t.Fatalf("unexpected simulation report: %+v", report)
 	}
 
+	// User-Agent flows through /traffic/simulate into bot stage evaluation.
+	botPayload, err := json.Marshal(traffic.SimulationInput{
+		Environment: "lab",
+		Settings: traffic.Patch{
+			"botMode":      json.RawMessage(`"block"`),
+			"botThreshold": json.RawMessage(`50`),
+		},
+		Sample: &traffic.Sample{
+			Address:   "192.0.2.10",
+			Method:    "GET",
+			Path:      "/",
+			UserAgent: "curl/8.5.0",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botRes := request(t, s, "traffic/simulate", string(botPayload), owner, csrf, 200)
+	var botReport traffic.SimulationReport
+	if err = json.Unmarshal(botRes.Body.Bytes(), &botReport); err != nil {
+		t.Fatal(err)
+	}
+	if botReport.Result.Decision != "bot block" || botReport.Result.Stage != "bot" || botReport.Result.Score < 50 {
+		t.Fatalf("expected bot block from userAgent simulation, got %+v", botReport.Result)
+	}
+
 	// Body exceeding 128 KiB returns 400.
 	oversized, err := json.Marshal(traffic.SimulationInput{
 		Environment: "lab",

@@ -363,7 +363,10 @@ type SampleResult = {
   score?: number;
   threshold?: number;
   matches?: SimulationMatch[];
+  exceptions?: string[];
+  bodyInspection?: string;
   countryMatch?: string;
+  botMatch?: string;
   matchedLimit?: string;
 };
 type StageTrace = {
@@ -379,6 +382,8 @@ type StageTrace = {
   score?: number;
   threshold?: number;
   matches?: SimulationMatch[];
+  exceptions?: string[];
+  bodyInspection?: string;
 };
 type SimulationReport = {
   result: SampleResult;
@@ -642,6 +647,8 @@ function Editor({
       };
       const forwarded = String(form.get("forwarded") ?? "").trim();
       if (forwarded) sample.forwarded = forwarded;
+      const userAgent = String(form.get("userAgent") ?? "").trim();
+      if (userAgent) sample.userAgent = userAgent;
       const query = simQuery.trim();
       if (query) sample.query = query;
       const contentType = simContentType.trim();
@@ -1383,13 +1390,29 @@ function Editor({
               {simulate.data.result.countryMatch && (
                 <span>{simulate.data.result.countryMatch}</span>
               )}
+              {simulate.data.result.botMatch && (
+                <span>{simulate.data.result.botMatch}</span>
+              )}
               {simulate.data.result.matchedLimit && (
                 <span>Path limit · {simulate.data.result.matchedLimit}</span>
+              )}
+              {simulate.data.result.exceptions &&
+                simulate.data.result.exceptions.length > 0 && (
+                  <span>
+                    WAF exceptions ·{" "}
+                    {simulate.data.result.exceptions.join(", ")}
+                  </span>
+                )}
+              {simulate.data.result.bodyInspection && (
+                <span>Body · {simulate.data.result.bodyInspection}</span>
               )}
               {!!simulate.data.result.threshold &&
                 !!simulate.data.result.score && (
                   <span>
-                    WAF score · {simulate.data.result.score} /{" "}
+                    {simulate.data.result.stage === "bot"
+                      ? "Bot score"
+                      : "WAF score"}{" "}
+                    · {simulate.data.result.score} /{" "}
                     {simulate.data.result.threshold}
                   </span>
                 )}
@@ -1397,7 +1420,11 @@ function Editor({
             {simulate.data.result.matches &&
               simulate.data.result.matches.length > 0 && (
                 <div className="sim-matches">
-                  <strong>Matched WAF rules</strong>
+                  <strong>
+                    {simulate.data.result.stage === "bot"
+                      ? "Matched bot signals"
+                      : "Matched WAF rules"}
+                  </strong>
                   <ul>
                     {simulate.data.result.matches.map((m) => (
                       <li key={m.id}>
@@ -1430,6 +1457,16 @@ function Editor({
                         : ""}
                     </span>
                   ) : null}
+                  {item.exceptions && item.exceptions.length > 0 && (
+                    <span className="sim-detail">
+                      Exceptions: {item.exceptions.join(", ")}
+                    </span>
+                  )}
+                  {item.bodyInspection && (
+                    <span className="sim-detail">
+                      Body: {item.bodyInspection}
+                    </span>
+                  )}
                   {item.matches && item.matches.length > 0 && (
                     <span className="sim-detail">
                       Rules:{" "}
