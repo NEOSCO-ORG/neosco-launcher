@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { useAccessibleDescription } from "./shared";
 
@@ -35,7 +35,7 @@ type Choices = {
   changed: () => void;
 };
 
-export function Countries({
+export const Countries = memo(function Countries({
   name,
   title,
   initial,
@@ -53,10 +53,12 @@ export function Countries({
       })
       .sort((a, b) => a.label.localeCompare(b.label, "en")),
   );
-  const q = countrySearch(search);
-  const visible = countries.filter(
-    ({ code, search }) => code.toLowerCase() === q || search.includes(q),
-  );
+  const visible = useMemo(() => {
+    const q = countrySearch(search);
+    return countries.filter(
+      ({ code, search: s }) => code.toLowerCase() === q || s.includes(q),
+    );
+  }, [countries, search]);
   function toggle(code: string) {
     set(
       selected.includes(code)
@@ -121,7 +123,7 @@ export function Countries({
       </small>
     </div>
   );
-}
+});
 
 const methods = [
   "GET",
@@ -473,7 +475,7 @@ export function formatWAFExceptions(exceptions: WAFException[]) {
     .join("; ");
 }
 
-export function RuleOverridesEditor({
+export const RuleOverridesEditor = memo(function RuleOverridesEditor({
   name,
   initial,
   customRules,
@@ -487,24 +489,30 @@ export function RuleOverridesEditor({
   const [overrides, setOverrides] = useState<Record<string, string>>(() => ({
     ...initial,
   }));
-  const parsedCustom = customRules
-    .map((line) => line.split(":")[0]?.trim())
-    .filter((id): id is string => !!id);
-  const knownIds = new Set([
-    ...curatedWAFRules.map((r) => r.id),
-    ...parsedCustom,
-  ]);
-  const extraIds = Object.keys(overrides).filter((id) => !knownIds.has(id));
-  const rows: { id: string; source: string }[] = [
-    ...curatedWAFRules.map((r) => ({
-      id: r.id,
-      source: `Curated (+${r.score})`,
-    })),
-    ...parsedCustom
-      .filter((id) => !curatedWAFRules.some((r) => r.id === id))
-      .map((id) => ({ id, source: "Custom" })),
-    ...extraIds.map((id) => ({ id, source: "Override" })),
-  ];
+  const rows = useMemo(() => {
+    const parsedCustom = customRules
+      .map((line) => line.split(":")[0]?.trim())
+      .filter((id): id is string => !!id);
+    const knownIds = new Set([
+      ...curatedWAFRules.map((r) => r.id),
+      ...parsedCustom,
+    ]);
+    const extraIds = Object.keys(overrides).filter((id) => !knownIds.has(id));
+    return [
+      ...curatedWAFRules.map((r) => ({
+        id: r.id,
+        source: `Curated (+${r.score})`,
+      })),
+      ...parsedCustom
+        .filter((id) => !curatedWAFRules.some((r) => r.id === id))
+        .map((id) => ({ id, source: "Custom" })),
+      ...extraIds.map((id) => ({ id, source: "Override" })),
+    ];
+  }, [customRules, overrides]);
+  const serializedOverrides = useMemo(
+    () => JSON.stringify(overrides),
+    [overrides],
+  );
   const update = (id: string, mode: string) => {
     const next = { ...overrides };
     if (!mode) {
@@ -517,7 +525,7 @@ export function RuleOverridesEditor({
   };
   return (
     <div className="results summary-table">
-      <input type="hidden" name={name} value={JSON.stringify(overrides)} />
+      <input type="hidden" name={name} value={serializedOverrides} />
       <table>
         <thead>
           <tr>
@@ -553,7 +561,7 @@ export function RuleOverridesEditor({
       </table>
     </div>
   );
-}
+});
 
 type ExceptionDraft = {
   id: string;
@@ -603,7 +611,7 @@ function fromDraft(draft: ExceptionDraft): WAFException {
   return out;
 }
 
-export function WAFExceptionsEditor({
+export const WAFExceptionsEditor = memo(function WAFExceptionsEditor({
   name,
   initial,
   changed,
@@ -615,10 +623,13 @@ export function WAFExceptionsEditor({
   const [rows, setRows] = useState<ExceptionDraft[]>(() =>
     initial.map(toDraft),
   );
-  const encoded = rows.map(fromDraft);
+  const encodedJson = useMemo(
+    () => JSON.stringify(rows.map(fromDraft)),
+    [rows],
+  );
   return (
     <>
-      <input type="hidden" name={name} value={JSON.stringify(encoded)} />
+      <input type="hidden" name={name} value={encodedJson} />
       {rows.map((row, i) => {
         const update = (patch: Partial<ExceptionDraft>) => {
           setRows(
@@ -722,7 +733,7 @@ export function WAFExceptionsEditor({
       </button>
     </>
   );
-}
+});
 
 export type WAFCategoryOption = {
   id: string;
@@ -842,13 +853,19 @@ function parseSecLangInput(raw: string): { lines: string[]; issues: string[] } {
   return { lines, issues };
 }
 
-export function SecLangEditor({ name, title, initial, changed }: Choices) {
+export const SecLangEditor = memo(function SecLangEditor({
+  name,
+  title,
+  initial,
+  changed,
+}: Choices) {
   const [text, setText] = useState(() => initial.join("\n"));
   const summaryDescription = useAccessibleDescription();
-  const parsed = parseSecLangInput(text);
+  const parsed = useMemo(() => parseSecLangInput(text), [text]);
+  const joinedLines = useMemo(() => parsed.lines.join("\n"), [parsed.lines]);
   return (
     <div className="seclang-editor">
-      <input type="hidden" name={name} value={parsed.lines.join("\n")} />
+      <input type="hidden" name={name} value={joinedLines} />
       <textarea
         aria-label={title + " override"}
         {...summaryDescription.controlProps}
@@ -871,4 +888,4 @@ export function SecLangEditor({ name, title, initial, changed }: Choices) {
       {parsed.issues.length > 0 && <p role="alert">{parsed.issues[0]}</p>}
     </div>
   );
-}
+});

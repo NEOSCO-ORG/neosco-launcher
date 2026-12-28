@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { api, queries, type Session } from "./api";
@@ -399,10 +405,44 @@ export function WafEditor({
     .filter(Boolean);
   const ruleOptions = [...curatedRules.map((r) => r.id), ...customRuleIds];
 
-  useLayoutEffect(() => {
+  const [editTick, tick] = useState(0);
+  const changed = useCallback(() => {
+    markDirty(true);
+    tick((n) => n + 1);
+    markSaved(false);
+    setConfirmApply(false);
+    stage(undefined);
+  }, []);
+
+  const syncStateRef = useRef({
+    dirty,
+    stale,
+    editTick,
+    enabled,
+    baseRevision,
+    current,
+    cache,
+  });
+  syncStateRef.current = {
+    dirty,
+    stale,
+    editTick,
+    enabled,
+    baseRevision,
+    current,
+    cache,
+  };
+  const lastSyncedRef = useRef<{
+    editTick: number;
+    enabled: Partial<Record<WafKey, boolean>>;
+    baseRevision: string;
+  } | null>(null);
+
+  const flushDraft = useCallback(() => {
+    const state = syncStateRef.current;
     if (
-      !dirty ||
-      stale ||
+      !state.dirty ||
+      state.stale ||
       !formRef.current ||
       formRef.current.querySelector("fieldset:disabled")
     ) {
@@ -411,9 +451,9 @@ export function WafEditor({
     const form = new FormData(formRef.current);
     const settings: Partial<Record<WafKey, Value>> = {};
     for (const key of wafKeys) {
-      if (!enabled[key]) continue;
+      if (!state.enabled[key]) continue;
       const raw = String(form.get(key) ?? "");
-      const initial = current.effective[key];
+      const initial = state.current.effective[key];
       settings[key] = Array.isArray(initial)
         ? raw.split("\n").filter(Boolean)
         : typeof initial === "number"
@@ -428,20 +468,40 @@ export function WafEditor({
         String(form.get(k) ?? ""),
       ]),
     );
-    cache.write({ revision: baseRevision, settings, sample });
-  });
+    state.cache.write({ revision: state.baseRevision, settings, sample });
+    lastSyncedRef.current = {
+      editTick: state.editTick,
+      enabled: state.enabled,
+      baseRevision: state.baseRevision,
+    };
+  }, []);
 
-  const [, tick] = useState(0);
-  function changed() {
-    markDirty(true);
-    tick((n) => n + 1);
-    markSaved(false);
-    setConfirmApply(false);
-    stage(undefined);
-  }
+  useEffect(() => {
+    flushDraft();
+  }, [editTick, dirty, stale, enabled, baseRevision, flushDraft]);
+
+  useLayoutEffect(
+    () => () => {
+      const state = syncStateRef.current;
+      const synced = lastSyncedRef.current;
+      if (
+        state.dirty &&
+        !state.stale &&
+        (!synced ||
+          synced.editTick !== state.editTick ||
+          synced.enabled !== state.enabled ||
+          synced.baseRevision !== state.baseRevision)
+      ) {
+        flushDraft();
+      }
+    },
+    [flushDraft],
+  );
 
   function reloadPolicy() {
     cache.clear();
+    syncStateRef.current.dirty = false;
+    lastSyncedRef.current = null;
     restore(undefined);
     setStagedNotice("");
     markDirty(false);
@@ -500,6 +560,8 @@ export function WafEditor({
         setConfirmApply(false);
         stage(undefined);
         cache.clear();
+        syncStateRef.current.dirty = false;
+        lastSyncedRef.current = null;
         restore(undefined);
         setStagedNotice("");
         markDirty(false);

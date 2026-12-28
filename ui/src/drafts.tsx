@@ -1,4 +1,10 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useLauncherRoute } from "./navigation";
 
 // Keep drafts only for this mounted session. Never persist SQL, rules or credentials.
@@ -10,9 +16,12 @@ export function SessionDrafts({ children }: { children: ReactNode }) {
 export function useDraft<T>(...scope: string[]) {
   const store = useContext(Drafts)!;
   const key = JSON.stringify([useLauncherRoute().launcher, ...scope]);
-  return {
-    read: () => store.get(key) as T | undefined,
-    write: (value: T) => store.set(key, value),
-    clear: () => store.delete(key),
-  };
+  return useMemo(
+    () => ({
+      read: () => store.get(key) as T | undefined,
+      write: (value: T) => store.set(key, value),
+      clear: () => store.delete(key),
+    }),
+    [store, key],
+  );
 }
