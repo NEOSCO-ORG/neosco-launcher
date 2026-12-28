@@ -2,7 +2,7 @@ import { navigateRoute } from "./navigation";
 import { KeyField, PublicAPI, BaseURL } from "./FormFields";
 import { appAddress } from "./appAddress";
 import { deploymentAction } from "./deploymentAction";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
@@ -324,7 +324,7 @@ function DeploymentForm({
         session.csrf,
       ),
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     onInspectingChange(inspect.isPending);
     return () => onInspectingChange(false);
   }, [inspect.isPending, onInspectingChange]);
