@@ -186,10 +186,13 @@ export function Updates({ session }: { session: Session }) {
             )}
             {data.desktopManaged && (
               <p className="hint">
-                This engine is part of the desktop app. Install the complete
-                desktop package to update both together.
+                {launcher.isRemote
+                  ? `The engine on ${launcher.label} is part of that host's desktop app. Install the complete desktop package on ${launcher.label} to update both together.`
+                  : "This engine is part of the desktop app. Install the complete desktop package to update both together."}
                 {data.serviceManager &&
-                  " Stop the host service before replacing the app and start it again before reopening."}
+                  (launcher.isRemote
+                    ? ` Stop the host service on ${launcher.label} before replacing the app and start it again before reopening.`
+                    : " Stop the host service before replacing the app and start it again before reopening.")}
               </p>
             )}
             {data.packageManaged && (

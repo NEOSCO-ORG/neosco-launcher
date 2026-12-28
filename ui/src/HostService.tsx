@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, queries, type Session } from "./api";
+import { useLauncherContext } from "./LauncherContext";
 import {
   ConfirmDialog,
   Feedback,
@@ -26,6 +27,7 @@ type Summary = {
 };
 
 export function HostService({ session }: { session: Session }) {
+  const launcher = useLauncherContext();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const service = useQuery({
     queryKey: ["host-service", session.username],
@@ -77,8 +79,12 @@ export function HostService({ session }: { session: Session }) {
             {data.desktopManaged && (
               <p className="hint">
                 {data.mode === "service"
-                  ? "Closing the desktop app or stopping applications leaves the host service and its ports running."
-                  : "You can install the host service from the desktop status window."}
+                  ? launcher.isRemote
+                    ? `Closing the desktop app on ${launcher.label} or stopping applications leaves its host service and ports running.`
+                    : "Closing the desktop app or stopping applications leaves the host service and its ports running."
+                  : launcher.isRemote
+                    ? `Install or manage the desktop host service directly on ${launcher.label}.`
+                    : "You can install the host service from the desktop status window."}
               </p>
             )}
             <div className="release">

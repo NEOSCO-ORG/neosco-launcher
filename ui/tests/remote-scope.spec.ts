@@ -642,3 +642,205 @@ test("header switcher shows retryable degraded state when fleet/spokes fails on 
     await fixture.close();
   }
 });
+
+test("remote HostService and desktop-managed Updates scope hints to spoke label while local mode preserves existing copy", async ({
+  page,
+}) => {
+  const spokes = [
+    {
+      key: "edge-eu-1",
+      name: "edge-eu-1",
+      url: "https://edge-eu-1.example.test:9443",
+      allowHttp: false,
+      hasCredential: true,
+      created: 1700000000,
+      updated: 1700000000,
+    },
+  ];
+  let remoteMode: "user" | "service" = "user";
+
+  const makeService = (mode: "user" | "service") => ({
+    mode,
+    manager: mode === "service" ? "systemd" : "",
+    serviceName: "neosco-launcher",
+    executable: "/usr/local/bin/neosco-launcher",
+    dataDir: "/var/lib/neosco-launcher",
+    desktopManaged: true,
+    startup: { restore: 1, always: 0, manual: 0 },
+    installCommand: "sudo neosco-launcher service install",
+    applicationCount: 0,
+  });
+
+  const makeUpdates = (current: string) => ({
+    current,
+    url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+    intervalHours: 24,
+    keyConfigured: true,
+    desktopManaged: true,
+    packageManaged: false,
+    serviceManager: "systemd",
+  });
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, spokes);
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/service") {
+      sendJson(res, 200, makeService(remoteMode));
+      return true;
+    }
+    if (path === "service") {
+      sendJson(res, 200, makeService("user"));
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/updates") {
+      sendJson(res, 200, makeUpdates("0.9.1+spoke"));
+      return true;
+    }
+    if (path === "updates") {
+      sendJson(res, 200, makeUpdates(session.version));
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.baseUrl}/installation?launcher=edge-eu-1`);
+
+    const hostSection = page
+      .locator("section.site")
+      .filter({ has: page.locator("#service") });
+    const updatesSection = page
+      .locator("section.site")
+      .filter({ has: page.locator("#launcher-updates") });
+
+    // Remote user-mode desktopManaged hint names edge-eu-1 and does not point to local desktop status window.
+    await expect(hostSection).toContainText(
+      "Install or manage the desktop host service directly on edge-eu-1.",
+    );
+    await expect(hostSection).not.toContainText("desktop status window");
+
+    // Remote desktopManaged Updates hint names edge-eu-1 for both desktop app and service manager restart.
+    await expect(updatesSection).toContainText(
+      "The engine on edge-eu-1 is part of that host's desktop app. Install the complete desktop package on edge-eu-1 to update both together. Stop the host service on edge-eu-1 before replacing the app and start it again before reopening.",
+    );
+
+    // Remote service-mode desktopManaged hint also scopes to edge-eu-1.
+    remoteMode = "service";
+    await page.reload();
+    await expect(hostSection).toContainText(
+      "Closing the desktop app on edge-eu-1 or stopping applications leaves its host service and ports running.",
+    );
+
+    // Switch back to Local launcher and confirm local copy is unchanged.
+    await page.getByLabel("Active launcher").selectOption("");
+    await expect(hostSection).toContainText(
+      "You can install the host service from the desktop status window.",
+    );
+    await expect(updatesSection).toContainText(
+      "This engine is part of the desktop app. Install the complete desktop package to update both together. Stop the host service before replacing the app and start it again before reopening.",
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("remote LiveTraffic scopes intro copy and degraded connection banners to spoke label while local mode keeps existing copy", async ({
+  page,
+}) => {
+  const spokes = [
+    {
+      key: "edge-eu-1",
+      name: "edge-eu-1",
+      url: "https://edge-eu-1.example.test:9443",
+      allowHttp: false,
+      hasCredential: true,
+      created: 1700000000,
+      updated: 1700000000,
+    },
+  ];
+  let trafficStreamMode: "fail" | "unauthorized" = "fail";
+  let remoteTrafficStreamCalls = 0;
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, spokes);
+      return true;
+    }
+    if (
+      path === "traffic/acknowledgments" ||
+      path === "fleet/proxy/edge-eu-1/traffic/acknowledgments"
+    ) {
+      sendJson(res, 200, []);
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/traffic/events") {
+      remoteTrafficStreamCalls++;
+      if (trafficStreamMode === "fail") {
+        res.writeHead(502);
+        res.end("upstream unavailable");
+        return true;
+      }
+      res.writeHead(401);
+      res.end("unauthorized");
+      return true;
+    }
+    if (path === "traffic/events") {
+      res.writeHead(502);
+      res.end("local stream unavailable");
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.baseUrl}/secops/live?launcher=edge-eu-1`);
+
+    const liveSection = page.locator("section.site").filter({
+      has: page.getByRole("heading", { name: "Live traffic" }),
+    });
+    await expect(liveSection).toContainText(
+      "Admission decisions from the last 2,000 requests on edge-eu-1.",
+    );
+    await expect(liveSection).not.toContainText("on this launcher");
+
+    const liveBanner = liveSection.locator(".connection-banner");
+    await expect(liveBanner).toBeVisible();
+    await expect(liveBanner).toContainText("Reconnecting");
+    await expect(liveBanner).toContainText("edge-eu-1 · ");
+    await expect(liveBanner).not.toContainText("Local launcher");
+
+    // Offline state should also prefix with edge-eu-1.
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(liveBanner).toContainText("Offline");
+    await expect(liveBanner).toContainText(
+      "edge-eu-1 · Live traffic stream is offline.",
+    );
+    await expect(liveBanner).not.toContainText("Local launcher");
+
+    // Unauthorized state should also prefix with edge-eu-1.
+    trafficStreamMode = "unauthorized";
+    const beforeUnauthorized = remoteTrafficStreamCalls;
+    await liveBanner.getByRole("button", { name: "Reconnect" }).click();
+    await expect
+      .poll(() => remoteTrafficStreamCalls)
+      .toBeGreaterThan(beforeUnauthorized);
+    await expect(liveBanner).toContainText("Session expired");
+    await expect(liveBanner).toContainText(
+      "edge-eu-1 · Sign in again or retry to restore live traffic updates.",
+    );
+    await expect(liveBanner).not.toContainText("Local launcher");
+
+    // Switch back to Local launcher and confirm local intro copy and Local launcher banner prefix.
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.getByLabel("Active launcher").selectOption("");
+    await expect(liveSection).toContainText(
+      "Admission decisions from the last 2,000 requests on this launcher.",
+    );
+    await expect(liveBanner).toBeVisible();
+    await expect(liveBanner).toContainText("Local launcher · ");
+  } finally {
+    await fixture.close();
+  }
+});
