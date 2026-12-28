@@ -305,8 +305,11 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			if res.skipped {
 				continue
 			}
-			event.Matches, event.Score, event.Exceptions = res.matches, res.score, res.exceptions
+			if len(res.exceptions) > 0 {
+				event.Exceptions = res.exceptions
+			}
 			if len(res.matches) > 0 || res.score > 0 || res.interrupted {
+				event.Matches, event.Score = res.matches, res.score
 				event.Threshold = res.threshold
 				event.Stage, event.Source, event.Reason = stage, p.source("waf"), res.reason
 				if res.blocked {
