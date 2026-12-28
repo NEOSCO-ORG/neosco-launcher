@@ -63,12 +63,7 @@ func isBuiltinRuleID(id string) bool {
 	if id == "unsupported-encoding" {
 		return true
 	}
-	for _, r := range curated {
-		if r.id == id {
-			return true
-		}
-	}
-	return false
+	return isCuratedRuleID(nil, id)
 }
 
 func normalizeStageLabel(action, stage string) string {

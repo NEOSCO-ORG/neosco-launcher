@@ -539,8 +539,8 @@ func TestRuleScopedExclusionsAndCuratedRules(t *testing.T) {
 	if view.Invalid {
 		t.Fatal("expected valid policy")
 	}
-	if len(view.CuratedRules) != 4 {
-		t.Fatalf("expected 4 curated rules, got %d", len(view.CuratedRules))
+	if want := len(embeddedWAFBundle().rules); len(view.CuratedRules) != want {
+		t.Fatalf("expected %d curated rules, got %d", want, len(view.CuratedRules))
 	}
 	// active-uri is suppressed on /editor/preview
 	matches, score := p.inspect("/editor/preview", "url=javascript:alert(1)", "")
@@ -554,7 +554,7 @@ func TestRuleScopedExclusionsAndCuratedRules(t *testing.T) {
 	}
 	// active-uri still triggers on other paths
 	matches, score = p.inspect("/other", "url=javascript:alert(1)", "")
-	if len(matches) != 1 || matches[0].ID != "active-uri" || score != 3 {
+	if len(matches) != 1 || matches[0].ID != "active-uri" || score != 5 {
 		t.Fatalf("expected active-uri on /other, got %v (score %d)", matches, score)
 	}
 	// legacy whole-path exclude still suppresses all rules on /legacy-skip
