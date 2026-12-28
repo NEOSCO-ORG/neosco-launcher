@@ -1,8 +1,62 @@
-import { useId, useState, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useId,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { X } from "lucide-react";
 import { TargetNodeBadge } from "./LauncherContext";
 import { ModalDialog } from "./ModalDialog";
 import { Feedback } from "./shared";
+
+export type UseDestructiveConfirmOptions<T> = {
+  shouldConfirm?: (payload: T) => boolean;
+  onExecute: (payload: T, confirmed: boolean) => void;
+  onReset?: () => void;
+};
+
+export type UseDestructiveConfirmResult<T> = {
+  pending: T | null;
+  open: boolean;
+  request: (payload: T) => void;
+  cancel: () => void;
+  confirm: () => void;
+  clear: () => void;
+};
+
+export function useDestructiveConfirm<T>({
+  shouldConfirm,
+  onExecute,
+  onReset,
+}: UseDestructiveConfirmOptions<T>): UseDestructiveConfirmResult<T> {
+  const [pending, setPending] = useState<T | null>(null);
+  const clear = useCallback(() => setPending(null), []);
+  const request = (payload: T) => {
+    if (shouldConfirm ? shouldConfirm(payload) : true) {
+      onReset?.();
+      setPending(payload);
+      return;
+    }
+    onExecute(payload, false);
+  };
+  const cancel = () => {
+    onReset?.();
+    setPending(null);
+  };
+  const confirm = () => {
+    if (pending === null) return;
+    onExecute(pending, true);
+  };
+  return {
+    pending,
+    open: pending !== null,
+    request,
+    cancel,
+    confirm,
+    clear,
+  };
+}
 
 export type ConfirmDialogProps = {
   open: boolean;
