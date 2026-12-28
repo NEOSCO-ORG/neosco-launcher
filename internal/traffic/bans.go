@@ -159,13 +159,12 @@ func (e *Engine) SecuritySignals(now time.Time) (map[string]bool, map[string]boo
 	}
 	e.bans.mu.Unlock()
 	e.db.ExpireBans(cutoff)
-	h := &e.history
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	entries, _, _, _ := e.history.snapshot()
+	cutoffMilli := now.Add(-time.Minute).UnixMilli()
 	counts := map[string]int{}
-	for i := uint64(0); i < min(h.sequence, uint64(capacity)); i++ {
-		event := h.events[(h.sequence-i-1)%capacity]
-		if event.At < now.Add(-time.Minute).UnixMilli() {
+	for i := len(entries) - 1; i >= 0; i-- {
+		event := entries[i].event
+		if event.At < cutoffMilli {
 			break
 		}
 		if event.Threshold == 0 || event.Score < event.Threshold {
