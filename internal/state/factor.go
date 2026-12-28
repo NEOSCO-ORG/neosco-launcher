@@ -39,6 +39,8 @@ func (s *Store) Enroll(user string, seed []byte, code string, now time.Time) ([]
 	}
 	s.vault.RLock()
 	defer s.vault.RUnlock()
+	s.identitiesMu.Lock()
+	defer s.identitiesMu.Unlock()
 	codes := make([]string, 10)
 	err := s.change(user, "totp.enable", user, func(tx *sql.Tx) error {
 		result, err := tx.Exec("UPDATE users SET last_step=?,revision=revision+1 WHERE username=? AND last_step IS NULL", step, user)
@@ -63,6 +65,9 @@ func (s *Store) Enroll(user string, seed []byte, code string, now time.Time) ([]
 	if err != nil {
 		return nil, err
 	}
+	if err = s.refreshIdentitiesLocked(); err != nil {
+		return nil, err
+	}
 	return codes, nil
 }
 
@@ -77,8 +82,10 @@ func (s *Store) ConsumeFactor(user, code string, now time.Time, disable bool) er
 	}
 	if disable {
 		action = "totp.disable"
+		s.identitiesMu.Lock()
+		defer s.identitiesMu.Unlock()
 	}
-	return s.change(user, action, user, func(tx *sql.Tx) error {
+	if err := s.change(user, action, user, func(tx *sql.Tx) error {
 		var result sql.Result
 		var err error
 		if len(code) == 6 {
@@ -105,7 +112,13 @@ func (s *Store) ConsumeFactor(user, code string, now time.Time, disable bool) er
 			return clearFactor(tx, user)
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if disable {
+		return s.refreshIdentitiesLocked()
+	}
+	return nil
 }
 
 func clearFactor(tx *sql.Tx, user string) error {
@@ -120,7 +133,9 @@ func clearFactor(tx *sql.Tx, user string) error {
 }
 
 func (s *Store) Recover(a Account) error {
-	return s.change("local-console", "user.recover", a.Username, func(tx *sql.Tx) error {
+	s.identitiesMu.Lock()
+	defer s.identitiesMu.Unlock()
+	if err := s.change("local-console", "user.recover", a.Username, func(tx *sql.Tx) error {
 		res, err := tx.Exec("UPDATE users SET salt=?,hash=? WHERE username=? AND disabled=0 AND global_admin=1", a.Salt, a.Hash, a.Username)
 		if err != nil {
 			return err
@@ -129,5 +144,8 @@ func (s *Store) Recover(a Account) error {
 			return ErrMissing
 		}
 		return clearFactor(tx, a.Username)
-	})
+	}); err != nil {
+		return err
+	}
+	return s.refreshIdentitiesLocked()
 }
