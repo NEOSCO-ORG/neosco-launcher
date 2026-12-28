@@ -333,7 +333,7 @@ func (s *Server) current(r *http.Request) session {
 		s.sessionsMu.Unlock()
 		return session{}
 	}
-	_, identity, err := s.db.Lookup(v.user)
+	identity, err := s.db.LookupIdentity(v.user)
 	if err != nil || identity.Disabled || identity.Revision != v.identity.Revision {
 		s.sessionsMu.Lock()
 		if cur, exists := s.sessions[c.Value]; exists && cur.identity.Revision == v.identity.Revision {
@@ -498,7 +498,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, identity, err = s.db.Lookup(req.Username)
+	identity, err = s.db.LookupIdentity(req.Username)
 	if err != nil || s.db.Record(req.Username, "login", "launcher") != nil {
 		fail(w, 500, "state", "Unable to open session.")
 		return

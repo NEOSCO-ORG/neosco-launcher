@@ -3,6 +3,7 @@ package state
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"unicode/utf8"
 )
 
@@ -41,6 +42,78 @@ func (u Identity) Role(env string) string {
 	return u.Roles[env]
 }
 
+type identitySnapshot struct {
+	users map[string]Identity
+}
+
+func (s *Store) loadIdentitySnapshot() (*identitySnapshot, error) {
+	users := make(map[string]Identity)
+	rows, err := s.db.Query("SELECT username,global_admin,disabled,revision,last_step IS NOT NULL FROM users")
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var u Identity
+		u.Roles = map[string]string{}
+		if err = rows.Scan(&u.Username, &u.Global, &u.Disabled, &u.Revision, &u.TOTP); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		users[u.Username] = u
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	roleRows, err := s.db.Query("SELECT username,environment,role FROM roles")
+	if err != nil {
+		return nil, err
+	}
+	for roleRows.Next() {
+		var username, env, role string
+		if err = roleRows.Scan(&username, &env, &role); err != nil {
+			roleRows.Close()
+			return nil, err
+		}
+		if u, ok := users[username]; ok {
+			u.Roles[env] = role
+		}
+	}
+	if err = errors.Join(roleRows.Err(), roleRows.Close()); err != nil {
+		return nil, err
+	}
+	return &identitySnapshot{users: users}, nil
+}
+
+func (s *Store) refreshIdentities() error {
+	s.identitiesMu.Lock()
+	defer s.identitiesMu.Unlock()
+	return s.refreshIdentitiesLocked()
+}
+
+func (s *Store) refreshIdentitiesLocked() error {
+	snap, err := s.loadIdentitySnapshot()
+	if err != nil {
+		return err
+	}
+	s.identities.Store(snap)
+	return nil
+}
+
+func (s *Store) LookupIdentity(username string) (Identity, error) {
+	snap := s.identities.Load()
+	if snap == nil {
+		return Identity{}, sql.ErrNoRows
+	}
+	u, ok := snap.users[username]
+	if !ok {
+		return Identity{}, sql.ErrNoRows
+	}
+	roles := make(map[string]string, len(u.Roles))
+	maps.Copy(roles, u.Roles)
+	u.Roles = roles
+	return u, nil
+}
+
 func (s *Store) Lookup(username string) (Account, Identity, error) {
 	var a Account
 	var u Identity
@@ -50,6 +123,9 @@ func (s *Store) Lookup(username string) (Account, Identity, error) {
 		return a, u, err
 	}
 	u.Username = a.Username
+	if u.Global {
+		return a, u, nil
+	}
 	rows, err := s.readDB.Query("SELECT environment,role FROM roles WHERE username=?", username)
 	if err != nil {
 		return a, u, err
@@ -124,7 +200,9 @@ func (s *Store) ConfigureUser(actor string, u Identity, credentials *Account, cr
 	} else if u.Disabled {
 		action = "user.disable"
 	}
-	return s.change(actor, action, u.Username, func(tx *sql.Tx) error {
+	s.identitiesMu.Lock()
+	defer s.identitiesMu.Unlock()
+	if err := s.change(actor, action, u.Username, func(tx *sql.Tx) error {
 		if create {
 			result, err := tx.Exec("INSERT INTO users(username,salt,hash,global_admin,disabled) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING", u.Username, credentials.Salt, credentials.Hash, u.Global, u.Disabled)
 			if err != nil {
@@ -159,7 +237,10 @@ func (s *Store) ConfigureUser(actor string, u Identity, credentials *Account, cr
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return s.refreshIdentitiesLocked()
 }
 
 func (s *Store) EditEnvironment(actor, key, name string, stable *bool, group *string) error {
