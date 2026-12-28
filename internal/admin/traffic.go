@@ -271,7 +271,28 @@ func (s *Server) reloadWAFBundle(w http.ResponseWriter, r *http.Request, v sessi
 	if !decode(w, r, &struct{}{}) {
 		return
 	}
-	_ = s.host.Traffic.RefreshWAFBundle(r.Context(), v.user)
+	if err := s.host.Traffic.RefreshWAFBundle(r.Context(), v.user); err != nil {
+		msg := s.host.Traffic.WAFStatus().Error
+		if msg == "" {
+			msg = err.Error()
+		}
+		switch {
+		case errors.Is(err, traffic.ErrWAFBundleIncompatible):
+			fail(w, 409, "waf_bundle_incompatible", msg)
+		case errors.Is(err, traffic.ErrWAFBundleRollback):
+			fail(w, 409, "waf_bundle_rollback", msg)
+		case errors.Is(err, traffic.ErrWAFBundleSignature),
+			errors.Is(err, traffic.ErrWAFBundleSchema),
+			errors.Is(err, traffic.ErrWAFBundleRegex):
+			fail(w, 422, "waf_bundle", msg)
+		case errors.Is(err, traffic.ErrWAFBundleURL),
+			errors.Is(err, traffic.ErrWAFBundleKey):
+			fail(w, 400, "waf_bundle", msg)
+		default:
+			fail(w, 502, "waf_bundle", msg)
+		}
+		return
+	}
 	respond(w, 200, s.host.Traffic.WAFStatus())
 }
 
