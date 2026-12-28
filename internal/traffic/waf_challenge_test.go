@@ -259,14 +259,18 @@ func TestChallengeFlowClearanceAndCookieSecurity(t *testing.T) {
 	if goodW.Code != http.StatusSeeOther || goodW.Header().Get("Location") != "/lab/site/search?q=%3Cscript%3E" {
 		t.Fatalf("unexpected redirect: status=%d location=%q", goodW.Code, goodW.Header().Get("Location"))
 	}
+	wantCookieHTTP := clearanceCookieNameFor(challengeKindWAF, scope("lab", "site"), false)
+	wantCookieHTTPS := clearanceCookieNameFor(challengeKindWAF, scope("lab", "site"), true)
 	cookies := goodW.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != challengeCookieHTTP || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode {
+	if len(cookies) != 1 || cookies[0].Name != wantCookieHTTP || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode {
 		t.Fatalf("unexpected clearance cookie: %+v", cookies)
 	}
 	clearance := cookies[0]
 
-	// 4. Open-redirect attempt on verify endpoint is sanitized to "/".
-	openForm := url.Values{"token": {token}, "nonce": {nonce}, "redirect": {"//evil.example/phish"}}
+	// 4. Open-redirect attempt on verify endpoint (with a fresh PoW token) is sanitized to "/".
+	token2 := e.issueChallengeToken("lab", "site", netip.MustParseAddr("192.0.2.10"), 8, time.Now())
+	nonce2 := solveWAFPoWForTest(t, token2)
+	openForm := url.Values{"token": {token2}, "nonce": {nonce2}, "redirect": {"//evil.example/phish"}}
 	openReq := httptest.NewRequest("POST", "/lab/site/.well-known/neosco-challenge", strings.NewReader(openForm.Encode()))
 	openReq.RemoteAddr = "192.0.2.10:1234"
 	openReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -277,11 +281,11 @@ func TestChallengeFlowClearanceAndCookieSecurity(t *testing.T) {
 		t.Fatalf("open redirect was not sanitized: %d %q", openW.Code, openW.Header().Get("Location"))
 	}
 	httpsCookies := openW.Result().Cookies()
-	if len(httpsCookies) != 1 || httpsCookies[0].Name != challengeCookieHTTPS || !httpsCookies[0].Secure || !httpsCookies[0].HttpOnly {
+	if len(httpsCookies) != 1 || httpsCookies[0].Name != wantCookieHTTPS || !httpsCookies[0].Secure || !httpsCookies[0].HttpOnly {
 		t.Fatalf("expected __Host- Secure cookie on HTTPS, got %+v", httpsCookies)
 	}
 
-	// 5. Subsequent request with valid clearance cookie skips interstitial and logs "challenge cleared".
+	// 5. Subsequent request with valid clearance cookie skips interstitial and logs action="detected" reason="challenge cleared".
 	req2 := httptest.NewRequest("GET", "/lab/site/search?q=%3Cscript%3E", nil)
 	req2.RemoteAddr = "192.0.2.10:1234"
 	req2.Header.Set("Accept", "text/html")
@@ -292,16 +296,16 @@ func TestChallengeFlowClearanceAndCookieSecurity(t *testing.T) {
 	}
 	events := e.Events(state.Identity{Global: true}, "").Events
 	last := events[len(events)-1]
-	if last.Action != "allowed" || last.Reason != "challenge cleared" {
-		t.Fatalf("expected action=allowed reason='challenge cleared', got %+v", last)
+	if last.Action != "detected" || last.Reason != "challenge cleared" {
+		t.Fatalf("expected action=detected reason='challenge cleared', got %+v", last)
 	}
 
 	// 6. Tampered, expired, wrong-scope, and wrong-IP cookies are rejected and re-challenged.
 	clientIP := netip.MustParseAddr("192.0.2.10")
 	badCookies := []*http.Cookie{
-		{Name: challengeCookieHTTP, Value: clearance.Value + "tampered"},
-		{Name: challengeCookieHTTP, Value: e.issueClearanceValue("lab", "site", clientIP, -1, time.Now())},
-		{Name: challengeCookieHTTP, Value: e.issueClearanceValue("lab", "other", clientIP, 10, time.Now())},
+		{Name: wantCookieHTTP, Value: clearance.Value + "tampered"},
+		{Name: wantCookieHTTP, Value: e.issueClearanceValue("lab", "site", clientIP, -1, time.Now())},
+		{Name: wantCookieHTTP, Value: e.issueClearanceValue("lab", "other", clientIP, 10, time.Now())},
 	}
 	for i, c := range badCookies {
 		r := httptest.NewRequest("GET", "/lab/site/search?q=%3Cscript%3E", nil)

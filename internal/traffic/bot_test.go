@@ -217,10 +217,16 @@ func TestBotEnforcementModesThrottleChallengeBlockAndBans(t *testing.T) {
 	}
 	token := m[1]
 	// Solve PoW locally.
+	parts := strings.Split(token, ".")
+	if len(parts) != 4 {
+		t.Fatalf("unexpected bot challenge token format: %q", token)
+	}
+	seed := parts[0]
 	solution := ""
 	for n := range 1_000_000 {
 		cand := strconv.Itoa(n)
-		if botHasLeadingZeroBits(sha256.Sum256([]byte(token+":"+cand)), botChallengeDifficulty) {
+		sum := sha256.Sum256([]byte(seed + ":" + cand))
+		if hasLeadingZeroBits(sum[:], defaultBotChallengeDifficulty) {
 			solution = cand
 			break
 		}
@@ -240,9 +246,10 @@ func TestBotEnforcementModesThrottleChallengeBlockAndBans(t *testing.T) {
 		t.Fatalf("expected 204 for valid PoW solution, got %d", verifyRec.Code)
 	}
 	cookies := verifyRec.Result().Cookies()
+	wantBotCookie := clearanceCookieNameFor(challengeKindBot, scope("lab", "site"), false)
 	var clearance *http.Cookie
 	for _, c := range cookies {
-		if c.Name == botClearanceCookie {
+		if c.Name == wantBotCookie {
 			clearance = c
 			break
 		}

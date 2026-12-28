@@ -1,123 +1,39 @@
 package traffic
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	challengeVerifyPath  = "/.well-known/neosco-challenge"
-	challengeCookieHTTP  = "neosco_waf_clear"
-	challengeCookieHTTPS = "__Host-neosco_waf_clear"
 	challengeSolveWindow = 5 * time.Minute
 )
 
-func (e *Engine) challengeSecret() []byte {
-	e.challengeOnce.Do(func() {
-		_, _ = rand.Read(e.challengeKey[:])
-	})
-	return e.challengeKey[:]
-}
-
-func (e *Engine) signChallenge(parts ...string) string {
-	mac := hmac.New(sha256.New, e.challengeSecret())
-	for i, part := range parts {
-		if i > 0 {
-			mac.Write([]byte{0})
-		}
-		mac.Write([]byte(part))
-	}
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func (e *Engine) verifyMAC(expectedHex string, parts ...string) bool {
-	got, err := hex.DecodeString(expectedHex)
-	if err != nil {
-		return false
-	}
-	want, err := hex.DecodeString(e.signChallenge(parts...))
-	if err != nil {
-		return false
-	}
-	return hmac.Equal(got, want)
-}
-
 func (e *Engine) issueChallengeToken(env, app string, ip netip.Addr, difficulty int, now time.Time) string {
-	var raw [16]byte
-	_, _ = rand.Read(raw[:])
-	seed := hex.EncodeToString(raw[:])
-	exp := strconv.FormatInt(now.Add(challengeSolveWindow).Unix(), 10)
-	diff := strconv.Itoa(difficulty)
-	mac := e.signChallenge("pow", scope(env, app), ip.String(), seed, exp, diff)
-	return seed + "." + exp + "." + diff + "." + mac
+	return e.challenge.issueToken(challengeKindWAF, scope(env, app), ip, difficulty, challengeSolveWindow, now)
 }
 
 func (e *Engine) verifyChallengeSolution(env, app string, ip netip.Addr, minDifficulty int, token, nonce string, now time.Time) bool {
-	if nonce == "" || len(nonce) > 64 {
-		return false
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	seed, expRaw, diffRaw, macHex := parts[0], parts[1], parts[2], parts[3]
-	if len(seed) != 32 {
-		return false
-	}
-	exp, err := strconv.ParseInt(expRaw, 10, 64)
-	if err != nil || now.Unix() > exp {
-		return false
-	}
-	diff, err := strconv.Atoi(diffRaw)
-	if err != nil || diff < minDifficulty || diff < 1 || diff > 24 {
-		return false
-	}
-	if !e.verifyMAC(macHex, "pow", scope(env, app), ip.String(), seed, expRaw, diffRaw) {
-		return false
-	}
-	sum := sha256.Sum256([]byte(seed + ":" + nonce))
-	return hasLeadingZeroBits(sum[:], diff)
+	return e.challenge.verifySolution(challengeKindWAF, scope(env, app), ip, minDifficulty, token, nonce, now)
 }
 
 func (e *Engine) issueClearanceValue(env, app string, ip netip.Addr, ttlMinutes int, now time.Time) string {
-	exp := strconv.FormatInt(now.Add(time.Duration(ttlMinutes)*time.Minute).Unix(), 10)
-	mac := e.signChallenge("clear", scope(env, app), ip.String(), exp)
-	return exp + "." + mac
+	ttl := clampClearanceTTL(challengeKindWAF, time.Duration(ttlMinutes)*time.Minute)
+	if ttlMinutes <= 0 {
+		ttl = time.Duration(ttlMinutes) * time.Minute
+	}
+	return e.challenge.issueClearanceValue(challengeKindWAF, scope(env, app), ip, ttl, now)
 }
 
 func (e *Engine) hasValidClearance(r *http.Request, env, app string, ip netip.Addr, now time.Time) bool {
-	if r == nil || !ip.IsValid() {
-		return false
-	}
-	for _, name := range []string{challengeCookieHTTPS, challengeCookieHTTP} {
-		c, err := r.Cookie(name)
-		if err != nil || c.Value == "" {
-			continue
-		}
-		expRaw, macHex, ok := strings.Cut(c.Value, ".")
-		if !ok {
-			continue
-		}
-		exp, err := strconv.ParseInt(expRaw, 10, 64)
-		if err != nil || now.Unix() > exp {
-			continue
-		}
-		if e.verifyMAC(macHex, "clear", scope(env, app), ip.String(), expRaw) {
-			return true
-		}
-	}
-	return false
+	return e.challenge.hasValidClearance(r, challengeKindWAF, scope(env, app), ip, maxWAFChallengeTTL, now)
 }
 
 func isSafeRelativeRedirect(target string) bool {
@@ -131,8 +47,14 @@ func isSafeRelativeRedirect(target string) bool {
 }
 
 func isSecureRequest(r *http.Request, p *policy, peer string) bool {
+	if r == nil {
+		return false
+	}
 	if r.TLS != nil {
 		return true
+	}
+	if p == nil {
+		return false
 	}
 	peerIP, err := netip.ParseAddr(peer)
 	if err == nil && contains(p.trusted, peerIP.Unmap()) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
@@ -155,9 +77,7 @@ func challengeActionPath(fullPath, rest string) string {
 }
 
 func (e *Engine) writeChallengePage(w http.ResponseWriter, r *http.Request, env, app, rest string, ip netip.Addr, p *policy, now time.Time) {
-	var nonceBytes [16]byte
-	_, _ = rand.Read(nonceBytes[:])
-	cspNonce := hex.EncodeToString(nonceBytes[:])
+	cspNonce := writeChallengeHeaders(w)
 
 	token := e.issueChallengeToken(env, app, ip, p.ChallengeDifficulty, now)
 	action := challengeActionPath(r.URL.Path, rest)
@@ -166,15 +86,6 @@ func (e *Engine) writeChallengePage(w http.ResponseWriter, r *http.Request, env,
 		returnTo = "/"
 	}
 
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Add("Vary", "Accept")
-	h.Set("Content-Security-Policy", fmt.Sprintf(
-		"default-src 'none'; script-src 'nonce-%s'; style-src 'nonce-%s'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-		cspNonce, cspNonce,
-	))
 	w.WriteHeader(http.StatusForbidden)
 	if r.Method == "HEAD" {
 		return
@@ -260,6 +171,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 		w.Header().Set("Allow", "POST")
 		event.Action = "challenged"
 		event.Reason = "challenge method not allowed"
+		event.Status = http.StatusMethodNotAllowed
 		e.Pages.Write(w, r, env, app, http.StatusMethodNotAllowed, false)
 		return
 	}
@@ -267,6 +179,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	if err != nil {
 		event.Action = "challenged"
 		event.Reason = "challenge failed"
+		event.Status = http.StatusForbidden
 		e.Pages.Write(w, r, env, app, http.StatusForbidden, false)
 		return
 	}
@@ -274,6 +187,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	if err != nil {
 		event.Action = "challenged"
 		event.Reason = "challenge failed"
+		event.Status = http.StatusForbidden
 		e.Pages.Write(w, r, env, app, http.StatusForbidden, false)
 		return
 	}
@@ -286,24 +200,14 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	if !e.verifyChallengeSolution(env, app, ip, p.ChallengeDifficulty, token, nonce, now) {
 		event.Action = "challenged"
 		event.Reason = "challenge failed"
+		event.Status = http.StatusForbidden
 		e.Pages.Write(w, r, env, app, http.StatusForbidden, false)
 		return
 	}
-	secure := isSecureRequest(r, p, peer)
-	cookieName := challengeCookieHTTP
-	if secure {
-		cookieName = challengeCookieHTTPS
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
-		Value:    e.issueClearanceValue(env, app, ip, p.ChallengeTTL, now),
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   p.ChallengeTTL * 60,
-	})
+	ttl := time.Duration(p.ChallengeTTL) * time.Minute
+	http.SetCookie(w, e.challenge.issueClearanceCookie(r, p, peer, challengeKindWAF, scope(env, app), ip, ttl, now))
 	event.Action = "allowed"
 	event.Reason = "challenge verified"
+	event.Status = http.StatusSeeOther
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }

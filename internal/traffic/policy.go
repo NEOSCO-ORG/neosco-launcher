@@ -23,55 +23,56 @@ import (
 )
 
 type Settings struct {
-	Stages               []string          `json:"stages"`
-	AlwaysAllow          []string          `json:"alwaysAllow"`
-	BanExempt            []string          `json:"banExempt"`
-	AllowedPaths         []string          `json:"allowedPaths"`
-	AllowCountries       []string          `json:"allowCountries"`
-	DenyCountries        []string          `json:"denyCountries"`
-	PathLimits           []string          `json:"pathLimits"`
-	RateRules            []RateRule        `json:"rateRules"`
-	Bypass               []string          `json:"maintenanceBypass"`
-	InFlight             int               `json:"inFlight"`
-	HeaderBytes          int               `json:"headerBytes"`
-	ReadSeconds          int               `json:"readSeconds"`
-	BrowserHeaders       bool              `json:"browserHeaders"`
-	ManageCORS           bool              `json:"manageCors"`
-	Origins              []string          `json:"origins"`
-	BanAfter             int               `json:"banAfter"`
-	BanMinutes           int               `json:"banMinutes"`
-	WAF                  string            `json:"waf"`
-	ChallengeTTL         int               `json:"challengeTTL"`
-	ChallengeDifficulty  int               `json:"challengeDifficulty"`
-	ChallengeFallback    string            `json:"challengeFallback"`
-	Threshold            int               `json:"threshold"`
-	BodyInspectBytes     int               `json:"bodyInspectBytes"`
-	BodyOverflow         string            `json:"bodyOverflow"`
-	WAFParanoia          int               `json:"wafParanoia"`
-	WAFCategories        []string          `json:"wafCategories"`
-	WAFDisabledRules     []string          `json:"wafDisabledRules"`
-	DisabledRules        []string          `json:"disabledRules"`
-	Rules                []string          `json:"rules"`
-	RuleOverrides        map[string]string `json:"ruleOverrides"`
-	SecLangRules         []string          `json:"secLangRules"`
-	Exclude              []string          `json:"exclude"`
-	WAFExceptions        []WAFException    `json:"wafExceptions"`
-	BotMode              string            `json:"botMode"`
-	BotThreshold         int               `json:"botThreshold"`
-	BotExclude           []string          `json:"botExclude"`
-	VerifiedBots         []string          `json:"verifiedBots"`
-	BotThrottlePerMinute int               `json:"botThrottlePerMinute"`
-	BotBanAfter          int               `json:"botBanAfter"`
-	BotReverseDNS        bool              `json:"botReverseDns"`
-	Trusted              []string          `json:"trusted"`
-	RequireProxy         bool              `json:"requireProxy"`
-	Allow                []string          `json:"allow"`
-	Deny                 []string          `json:"deny"`
-	Methods              []string          `json:"methods"`
-	Paths                []string          `json:"paths"`
-	URLBytes             int               `json:"urlBytes"`
-	BodyBytes            int64             `json:"bodyBytes"`
-	PerMinute            int               `json:"perMinute"`
+	Stages                 []string          `json:"stages"`
+	AlwaysAllow            []string          `json:"alwaysAllow"`
+	BanExempt              []string          `json:"banExempt"`
+	AllowedPaths           []string          `json:"allowedPaths"`
+	AllowCountries         []string          `json:"allowCountries"`
+	DenyCountries          []string          `json:"denyCountries"`
+	PathLimits             []string          `json:"pathLimits"`
+	RateRules              []RateRule        `json:"rateRules"`
+	Bypass                 []string          `json:"maintenanceBypass"`
+	InFlight               int               `json:"inFlight"`
+	HeaderBytes            int               `json:"headerBytes"`
+	ReadSeconds            int               `json:"readSeconds"`
+	BrowserHeaders         bool              `json:"browserHeaders"`
+	ManageCORS             bool              `json:"manageCors"`
+	Origins                []string          `json:"origins"`
+	BanAfter               int               `json:"banAfter"`
+	BanMinutes             int               `json:"banMinutes"`
+	WAF                    string            `json:"waf"`
+	ChallengeTTL           int               `json:"challengeTTL"`
+	ChallengeDifficulty    int               `json:"challengeDifficulty"`
+	ChallengeFallback      string            `json:"challengeFallback"`
+	Threshold              int               `json:"threshold"`
+	BodyInspectBytes       int               `json:"bodyInspectBytes"`
+	BodyOverflow           string            `json:"bodyOverflow"`
+	WAFParanoia            int               `json:"wafParanoia"`
+	WAFCategories          []string          `json:"wafCategories"`
+	WAFDisabledRules       []string          `json:"wafDisabledRules"`
+	DisabledRules          []string          `json:"disabledRules"`
+	Rules                  []string          `json:"rules"`
+	RuleOverrides          map[string]string `json:"ruleOverrides"`
+	SecLangRules           []string          `json:"secLangRules"`
+	Exclude                []string          `json:"exclude"`
+	WAFExceptions          []WAFException    `json:"wafExceptions"`
+	BotMode                string            `json:"botMode"`
+	BotThreshold           int               `json:"botThreshold"`
+	BotExclude             []string          `json:"botExclude"`
+	VerifiedBots           []string          `json:"verifiedBots"`
+	BotThrottlePerMinute   int               `json:"botThrottlePerMinute"`
+	BotBanAfter            int               `json:"botBanAfter"`
+	BotReverseDNS          bool              `json:"botReverseDns"`
+	BotChallengeDifficulty int               `json:"botChallengeDifficulty"`
+	Trusted                []string          `json:"trusted"`
+	RequireProxy           bool              `json:"requireProxy"`
+	Allow                  []string          `json:"allow"`
+	Deny                   []string          `json:"deny"`
+	Methods                []string          `json:"methods"`
+	Paths                  []string          `json:"paths"`
+	URLBytes               int               `json:"urlBytes"`
+	BodyBytes              int64             `json:"bodyBytes"`
+	PerMinute              int               `json:"perMinute"`
 }
 type Patch map[string]json.RawMessage
 type Input struct {
@@ -173,7 +174,6 @@ type Engine struct {
 	botSources       []BotSource
 	botTransport     http.RoundTripper
 	botRDNS          botRDNSCache
-	botChallenge     botChallengeState
 	wafSourceURL     string
 	wafPublicKeys    []ed25519.PublicKey
 	wafTransport     http.RoundTripper
@@ -188,9 +188,7 @@ type Engine struct {
 	layers           map[string]string
 	cache            map[string]*policy
 	rates            limiter
-	challenge        challengeManager
-	challengeOnce    sync.Once
-	challengeKey     [32]byte
+	challenge        challengeService
 }
 type policy struct {
 	origins      map[string]string
@@ -219,49 +217,50 @@ const defaultBodyBytes int64 = 10 << 20
 
 func defaults() Settings {
 	return Settings{
-		Stages:               slices.Clone(stages),
-		AlwaysAllow:          []string{},
-		BanExempt:            []string{},
-		AllowedPaths:         []string{},
-		AllowCountries:       []string{},
-		DenyCountries:        []string{},
-		PathLimits:           []string{},
-		RateRules:            []RateRule{},
-		Bypass:               []string{},
-		HeaderBytes:          32768,
-		ReadSeconds:          120,
-		Origins:              []string{},
-		BanMinutes:           5,
-		WAF:                  "detect",
-		ChallengeTTL:         15,
-		ChallengeDifficulty:  16,
-		ChallengeFallback:    "detect",
-		Threshold:            5,
-		BodyInspectBytes:     defaultBodyInspectBytes,
-		BodyOverflow:         "detect",
-		WAFParanoia:          1,
-		WAFCategories:        defaultWAFCategories(),
-		WAFDisabledRules:     []string{},
-		DisabledRules:        []string{},
-		Rules:                []string{},
-		RuleOverrides:        map[string]string{},
-		SecLangRules:         []string{},
-		Exclude:              []string{},
-		WAFExceptions:        []WAFException{},
-		BotMode:              "detect",
-		BotThreshold:         50,
-		BotExclude:           []string{},
-		VerifiedBots:         []string{"googlebot", "bingbot"},
-		BotThrottlePerMinute: 10,
-		BotBanAfter:          0,
-		BotReverseDNS:        false,
-		Trusted:              []string{},
-		Allow:                []string{},
-		Deny:                 []string{},
-		Methods:              []string{},
-		Paths:                []string{},
-		URLBytes:             8192,
-		BodyBytes:            defaultBodyBytes,
+		Stages:                 slices.Clone(stages),
+		AlwaysAllow:            []string{},
+		BanExempt:              []string{},
+		AllowedPaths:           []string{},
+		AllowCountries:         []string{},
+		DenyCountries:          []string{},
+		PathLimits:             []string{},
+		RateRules:              []RateRule{},
+		Bypass:                 []string{},
+		HeaderBytes:            32768,
+		ReadSeconds:            120,
+		Origins:                []string{},
+		BanMinutes:             5,
+		WAF:                    "detect",
+		ChallengeTTL:           15,
+		ChallengeDifficulty:    16,
+		ChallengeFallback:      "block",
+		Threshold:              5,
+		BodyInspectBytes:       defaultBodyInspectBytes,
+		BodyOverflow:           "detect",
+		WAFParanoia:            1,
+		WAFCategories:          defaultWAFCategories(),
+		WAFDisabledRules:       []string{},
+		DisabledRules:          []string{},
+		Rules:                  []string{},
+		RuleOverrides:          map[string]string{},
+		SecLangRules:           []string{},
+		Exclude:                []string{},
+		WAFExceptions:          []WAFException{},
+		BotMode:                "detect",
+		BotThreshold:           50,
+		BotExclude:             []string{},
+		VerifiedBots:           []string{"googlebot", "bingbot"},
+		BotThrottlePerMinute:   10,
+		BotBanAfter:            0,
+		BotReverseDNS:          false,
+		BotChallengeDifficulty: defaultBotChallengeDifficulty,
+		Trusted:                []string{},
+		Allow:                  []string{},
+		Deny:                   []string{},
+		Methods:                []string{},
+		Paths:                  []string{},
+		URLBytes:               8192,
+		BodyBytes:              defaultBodyBytes,
 	}
 }
 func New(db *state.Store) (*Engine, error) {
@@ -276,6 +275,11 @@ func New(db *state.Store) (*Engine, error) {
 		bans:   newBans(),
 		acks:   acknowledgments{entries: map[ackKey]state.Acknowledgment{}},
 	}
+	challengeKey, err := db.ChallengeKey()
+	if err != nil {
+		return nil, err
+	}
+	e.challenge.setKey(challengeKey)
 	if err = e.Pages.load(db); err != nil {
 		return nil, err
 	}
@@ -478,7 +482,7 @@ func weaker(old, next Settings) bool {
 	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || next.BodyInspectBytes < old.BodyInspectBytes || bodyOverflowRank(next.BodyOverflow) < bodyOverflowRank(old.BodyOverflow) || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
 	}
-	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS {
+	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS || next.BotChallengeDifficulty < old.BotChallengeDifficulty {
 		return true
 	}
 	for _, entry := range []struct{ a, b []string }{{next.BotExclude, old.BotExclude}, {next.VerifiedBots, old.VerifiedBots}} {

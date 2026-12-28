@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -149,5 +150,44 @@ func TestBanMigrationAndAttributionRoundTrip(t *testing.T) {
 	}
 	if len(migrated) != 1 || migrated[0].ID != "pre49" || migrated[0].Source != "auto" || migrated[0].Level != 3 || migrated[0].RuleID != "" || migrated[0].Reason != "" {
 		t.Fatalf("migrated row mismatch: %+v", migrated)
+	}
+}
+
+func TestChallengeKeyPersistenceAndRotation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s1, err := Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k1, err := s1.ChallengeKey()
+	if err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	if len(k1) != 32 {
+		s1.Close()
+		t.Fatalf("ChallengeKey length = %d, want 32", len(k1))
+	}
+	k2, err := s1.ChallengeKey()
+	if err != nil || !bytes.Equal(k1, k2) {
+		s1.Close()
+		t.Fatalf("second ChallengeKey call returned different key (err=%v)", err)
+	}
+	if err = s1.RotateKey("owner"); err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	if err = s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	k3, err := s2.ChallengeKey()
+	if err != nil || !bytes.Equal(k1, k3) {
+		t.Fatalf("ChallengeKey did not survive restart and key rotation (err=%v)", err)
 	}
 }

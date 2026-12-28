@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -18,82 +19,193 @@ import (
 )
 
 const (
+	challengeKindWAF  = "waf"
+	challengeKindRate = "rate"
+	challengeKindBot  = "bot"
+
 	defaultChallengeDifficulty = 14 // ~16k SHA-256 hashes (<100ms in modern browsers)
 	challengeTokenTTL          = 2 * time.Minute
 	clearanceCookieTTL         = 5 * time.Minute
+	maxWAFChallengeTTL         = 60 * time.Minute
 	challengeQueryParam        = "__neosco_challenge"
+	maxReplayEntries           = 16384
 )
 
-type challengeManager struct {
+type replayCache struct {
+	mu        sync.Mutex
+	entries   map[string]int64
+	lastSweep time.Time
+	maxSize   int
+}
+
+func (c *replayCache) consume(key string, expUnix int64, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]int64)
+	}
+	nowUnix := now.Unix()
+	limit := c.maxSize
+	if limit <= 0 {
+		limit = maxReplayEntries
+	}
+	if c.lastSweep.IsZero() || now.Sub(c.lastSweep) >= time.Minute || len(c.entries) >= limit {
+		for k, exp := range c.entries {
+			if exp < nowUnix {
+				delete(c.entries, k)
+			}
+		}
+		c.lastSweep = now
+	}
+	if exp, seen := c.entries[key]; seen && exp >= nowUnix {
+		return false
+	}
+	if len(c.entries) >= limit {
+		var oldestKey string
+		var oldestExp int64
+		first := true
+		for k, exp := range c.entries {
+			if first || exp < oldestExp {
+				oldestKey, oldestExp, first = k, exp, false
+			}
+		}
+		if !first {
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[key] = expUnix
+	return true
+}
+
+type challengeService struct {
 	mu         sync.Mutex
 	secret     [32]byte
 	ready      bool
 	difficulty int
+	replays    replayCache
 }
 
-func (m *challengeManager) getSecretAndDifficulty() ([32]byte, int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.ready {
-		_, _ = rand.Read(m.secret[:])
-		m.ready = true
+func (s *challengeService) setKey(key []byte) {
+	if len(key) != 32 {
+		return
 	}
-	diff := m.difficulty
+	s.mu.Lock()
+	copy(s.secret[:], key)
+	s.ready = true
+	s.mu.Unlock()
+}
+
+func (s *challengeService) secretKey() [32]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ready {
+		_, _ = rand.Read(s.secret[:])
+		s.ready = true
+	}
+	return s.secret
+}
+
+func (s *challengeService) rateDifficulty() int {
+	s.mu.Lock()
+	diff := s.difficulty
+	s.mu.Unlock()
 	if diff <= 0 {
-		diff = defaultChallengeDifficulty
+		return defaultChallengeDifficulty
 	}
-	return m.secret, diff
+	return diff
+}
+
+func scopeCookieTag(appScope string) string {
+	sum := sha256.Sum256([]byte("neosco-clearance:" + appScope))
+	return hex.EncodeToString(sum[:4])
 }
 
 func clearanceCookieName(appScope string) string {
-	sum := sha256.Sum256([]byte("neosco-clearance:" + appScope))
-	return "__neosco_clearance_" + hex.EncodeToString(sum[:4])
+	return "__neosco_clearance_" + scopeCookieTag(appScope)
 }
 
-func challengeMAC(secret [32]byte, parts ...string) string {
-	mac := hmac.New(sha256.New, secret[:])
-	for _, part := range parts {
-		mac.Write([]byte(part))
-		mac.Write([]byte{0})
+func clearanceCookieBaseName(kind, appScope string) string {
+	tag := scopeCookieTag(appScope)
+	switch kind {
+	case challengeKindWAF:
+		return "neosco_waf_clear_" + tag
+	case challengeKindBot:
+		return "neosco_bot_clear_" + tag
+	default:
+		return "__neosco_clearance_" + tag
 	}
-	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-func (m *challengeManager) issueToken(appScope, clientKeyHash string, now time.Time) (string, int) {
-	secret, diff := m.getSecretAndDifficulty()
-	var nonceBytes [12]byte
-	_, _ = rand.Read(nonceBytes[:])
-	nonce := hex.EncodeToString(nonceBytes[:])
-	exp := strconv.FormatInt(now.Add(challengeTokenTTL).Unix(), 10)
-	diffStr := strconv.Itoa(diff)
-	sig := challengeMAC(secret, "pow", nonce, appScope, clientKeyHash, diffStr, exp)
-	return nonce + "." + exp + "." + diffStr + "." + sig, diff
+func clearanceCookieNameFor(kind, appScope string, secure bool) string {
+	base := clearanceCookieBaseName(kind, appScope)
+	if secure {
+		return "__Host-" + base
+	}
+	return base
 }
 
-func (m *challengeManager) verifyTokenAndSolution(token, solution, appScope, clientKeyHash string, now time.Time) bool {
-	if len(token) > 256 || len(solution) == 0 || len(solution) > 64 {
+func (s *challengeService) sign(parts ...string) string {
+	secret := s.secretKey()
+	mac := hmac.New(sha256.New, secret[:])
+	for i, part := range parts {
+		if i > 0 {
+			mac.Write([]byte{0})
+		}
+		mac.Write([]byte(part))
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *challengeService) verifyMAC(expectedHex string, parts ...string) bool {
+	got, err := hex.DecodeString(expectedHex)
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(s.sign(parts...))
+	if err != nil {
+		return false
+	}
+	return hmac.Equal(got, want)
+}
+
+func (s *challengeService) issueToken(kind, appScope string, ip netip.Addr, difficulty int, solveWindow time.Duration, now time.Time) string {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
+	seed := hex.EncodeToString(raw[:])
+	exp := strconv.FormatInt(now.Add(solveWindow).Unix(), 10)
+	diff := strconv.Itoa(difficulty)
+	sig := s.sign("pow", kind, appScope, ip.String(), seed, exp, diff)
+	return seed + "." + exp + "." + diff + "." + sig
+}
+
+func (s *challengeService) verifySolution(kind, appScope string, ip netip.Addr, minDifficulty int, token, solution string, now time.Time) bool {
+	if len(token) == 0 || len(token) > 256 || len(solution) == 0 || len(solution) > 64 || !ip.IsValid() {
 		return false
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 4 {
 		return false
 	}
-	nonce, expStr, diffStr, sig := parts[0], parts[1], parts[2], parts[3]
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || exp < now.Unix() {
+	seed, expRaw, diffRaw, sig := parts[0], parts[1], parts[2], parts[3]
+	if len(seed) != 32 {
 		return false
 	}
-	diff, err := strconv.Atoi(diffStr)
-	if err != nil || diff < 1 || diff > 32 {
+	exp, err := strconv.ParseInt(expRaw, 10, 64)
+	if err != nil || now.Unix() > exp {
 		return false
 	}
-	secret, _ := m.getSecretAndDifficulty()
-	expectedSig := challengeMAC(secret, "pow", nonce, appScope, clientKeyHash, diffStr, expStr)
-	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
+	diff, err := strconv.Atoi(diffRaw)
+	if err != nil || diff < minDifficulty || diff < 1 || diff > 24 {
 		return false
 	}
-	sum := sha256.Sum256([]byte(token + ":" + solution))
-	return hasLeadingZeroBits(sum[:], diff)
+	if !s.verifyMAC(sig, "pow", kind, appScope, ip.String(), seed, expRaw, diffRaw) {
+		return false
+	}
+	sum := sha256.Sum256([]byte(seed + ":" + solution))
+	if !hasLeadingZeroBits(sum[:], diff) {
+		return false
+	}
+	return s.replays.consume(kind+":"+seed, exp, now)
 }
 
 func hasLeadingZeroBits(digest []byte, bits int) bool {
@@ -117,40 +229,79 @@ func hasLeadingZeroBits(digest []byte, bits int) bool {
 	return digest[fullBytes]&mask == 0
 }
 
-func (m *challengeManager) issueClearanceCookie(r *http.Request, appScope, clientKeyHash string, now time.Time) *http.Cookie {
-	secret, _ := m.getSecretAndDifficulty()
-	exp := strconv.FormatInt(now.Add(clearanceCookieTTL).Unix(), 10)
-	sig := challengeMAC(secret, "clear", appScope, clientKeyHash, exp)
+func clampClearanceTTL(kind string, ttl time.Duration) time.Duration {
+	if ttl < time.Minute {
+		ttl = time.Minute
+	}
+	if kind == challengeKindWAF && ttl > maxWAFChallengeTTL {
+		ttl = maxWAFChallengeTTL
+	}
+	return ttl
+}
+
+func (s *challengeService) issueClearanceValue(kind, appScope string, ip netip.Addr, ttl time.Duration, now time.Time) string {
+	exp := strconv.FormatInt(now.Add(ttl).Unix(), 10)
+	sig := s.sign("clear", kind, appScope, ip.String(), exp)
+	return exp + "." + sig
+}
+
+func (s *challengeService) issueClearanceCookie(r *http.Request, p *policy, peer, kind, appScope string, ip netip.Addr, ttl time.Duration, now time.Time) *http.Cookie {
+	ttl = clampClearanceTTL(kind, ttl)
+	secure := isSecureRequest(r, p, peer)
 	return &http.Cookie{
-		Name:     clearanceCookieName(appScope),
-		Value:    exp + "." + sig,
+		Name:     clearanceCookieNameFor(kind, appScope, secure),
+		Value:    s.issueClearanceValue(kind, appScope, ip, ttl, now),
 		Path:     "/",
-		MaxAge:   int(clearanceCookieTTL.Seconds()),
+		MaxAge:   int(ttl.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   r != nil && r.TLS != nil,
+		Secure:   secure,
 	}
 }
 
-func (m *challengeManager) hasValidClearance(r *http.Request, appScope, clientKeyHash string, now time.Time) bool {
-	if r == nil || clientKeyHash == "" {
+func (s *challengeService) hasValidClearance(r *http.Request, kind, appScope string, ip netip.Addr, maxTTL time.Duration, now time.Time) bool {
+	if r == nil || !ip.IsValid() {
 		return false
 	}
-	c, err := r.Cookie(clearanceCookieName(appScope))
-	if err != nil || c.Value == "" {
-		return false
+	base := clearanceCookieBaseName(kind, appScope)
+	for _, name := range []string{"__Host-" + base, base} {
+		c, err := r.Cookie(name)
+		if err != nil || c.Value == "" {
+			continue
+		}
+		expStr, sig, ok := strings.Cut(c.Value, ".")
+		if !ok {
+			continue
+		}
+		exp, err := strconv.ParseInt(expStr, 10, 64)
+		if err != nil || now.Unix() > exp {
+			continue
+		}
+		if maxTTL > 0 && exp > now.Unix()+int64(maxTTL.Seconds()) {
+			continue
+		}
+		if s.verifyMAC(sig, "clear", kind, appScope, ip.String(), expStr) {
+			return true
+		}
 	}
-	expStr, sig, ok := strings.Cut(c.Value, ".")
-	if !ok {
-		return false
-	}
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || exp < now.Unix() {
-		return false
-	}
-	secret, _ := m.getSecretAndDifficulty()
-	expected := challengeMAC(secret, "clear", appScope, clientKeyHash, expStr)
-	return hmac.Equal([]byte(sig), []byte(expected))
+	return false
+}
+
+func writeChallengeHeaders(w http.ResponseWriter) string {
+	var nonceBytes [16]byte
+	_, _ = rand.Read(nonceBytes[:])
+	cspNonce := hex.EncodeToString(nonceBytes[:])
+
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", fmt.Sprintf(
+		"default-src 'none'; script-src 'nonce-%s'; style-src 'nonce-%s'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+		cspNonce, cspNonce,
+	))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Add("Vary", "Accept")
+	return cspNonce
 }
 
 // isBrowserChallengeEligible returns true only for browser-compatible HTML
@@ -236,7 +387,7 @@ func challengeSubmitURL(r *http.Request) string {
 	return u.RequestURI()
 }
 
-func (m *challengeManager) handleSubmission(w http.ResponseWriter, r *http.Request, appScope, clientKeyHash string, now time.Time) bool {
+func (s *challengeService) handleRateSubmission(w http.ResponseWriter, r *http.Request, p *policy, peer, appScope string, ip netip.Addr, now time.Time) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 	if err != nil {
 		return false
@@ -248,10 +399,10 @@ func (m *challengeManager) handleSubmission(w http.ResponseWriter, r *http.Reque
 	token := values.Get("token")
 	solution := values.Get("solution")
 	returnTo := safeReturnPath(values.Get("returnTo"))
-	if !m.verifyTokenAndSolution(token, solution, appScope, clientKeyHash, now) {
+	if !s.verifySolution(challengeKindRate, appScope, ip, s.rateDifficulty(), token, solution, now) {
 		return false
 	}
-	http.SetCookie(w, m.issueClearanceCookie(r, appScope, clientKeyHash, now))
+	http.SetCookie(w, s.issueClearanceCookie(r, p, peer, challengeKindRate, appScope, ip, clearanceCookieTTL, now))
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Header.Get("X-Neosco-Challenge") == "fetch" {
 		w.Header().Set("Content-Type", "application/json")
@@ -264,24 +415,16 @@ func (m *challengeManager) handleSubmission(w http.ResponseWriter, r *http.Reque
 	return true
 }
 
-func (m *challengeManager) writeInterstitial(w http.ResponseWriter, r *http.Request, appScope, clientKeyHash string, now time.Time) {
-	token, diff := m.issueToken(appScope, clientKeyHash, now)
-	var nonceBytes [16]byte
-	_, _ = rand.Read(nonceBytes[:])
-	cspNonce := hex.EncodeToString(nonceBytes[:])
+func (s *challengeService) writeRateInterstitial(w http.ResponseWriter, r *http.Request, appScope string, ip netip.Addr, now time.Time) {
+	diff := s.rateDifficulty()
+	token := s.issueToken(challengeKindRate, appScope, ip, diff, challengeTokenTTL, now)
+	cspNonce := writeChallengeHeaders(w)
 
 	returnTo := "/"
 	if r != nil && r.URL != nil {
 		returnTo = safeReturnPath(r.URL.RequestURI())
 	}
 	actionURL := challengeSubmitURL(r)
-
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", fmt.Sprintf("default-src 'none'; script-src 'nonce-%s'; style-src 'nonce-%s'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", cspNonce, cspNonce))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-store")
-	h.Add("Vary", "Accept")
 
 	page := fmt.Sprintf(`<!doctype html>
 <html lang="en">
@@ -360,13 +503,14 @@ if(bits===0)return true;
 return ((H[w]>>>0)>>>(32-bits))===0;
 }
 var token=document.getElementById("pow-token").value;
+var seed=token.split(".")[0];
 var diff=%d;
 var status=document.getElementById("status");
 var n=0;
 function step(){
 var end=n+2000;
 for(;n<end;n++){
-if(hasZeroBits(sha256(token+":"+n),diff)){
+if(hasZeroBits(sha256(seed+":"+n),diff)){
 document.getElementById("pow-solution").value=String(n);
 status.textContent="Verification complete. Redirecting…";
 document.getElementById("pow-form").submit();

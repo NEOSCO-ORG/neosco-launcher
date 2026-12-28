@@ -1,12 +1,62 @@
 package state
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
 )
 
 const PolicyRevisionRetention = 50
+
+var challengeKeyRef = ref{"traffic", "launcher", "challenge-key"}
+
+// ChallengeKey returns the launcher's persisted 32-byte HMAC signing key for
+// PoW challenges and clearance cookies, generating and sealing a new key in
+// the vault on first use.
+func (s *Store) ChallengeKey() ([]byte, error) {
+	s.vault.RLock()
+	defer s.vault.RUnlock()
+
+	rtx, err := s.readDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	key, err := s.vault.get(rtx, challengeKeyRef)
+	_ = rtx.Rollback()
+	if err == nil && len(key) == 32 {
+		return key, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	key, err = s.vault.get(tx, challengeKeyRef)
+	if err == nil && len(key) == 32 {
+		return key, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	key = make([]byte, 32)
+	if _, err = rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err = s.vault.put(tx, challengeKeyRef, key); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
 
 type PolicyRevision struct {
 	ID               int64  `json:"id"`

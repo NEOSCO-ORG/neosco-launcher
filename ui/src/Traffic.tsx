@@ -73,6 +73,10 @@ const fields = {
     "Verify crawlers with reverse DNS",
     "Optional cached forward-confirmed reverse DNS fallback when a crawler IP is not in the local CIDR cache. Disabled by default.",
   ],
+  botChallengeDifficulty: [
+    "Bot challenge difficulty (bits)",
+    "Leading zero bits (1 to 24) required for the local SHA-256 Proof-of-Work bot challenge.",
+  ],
   banExempt: [
     "Automatic ban exemptions",
     "Skip automatic bans and strike tracking for these IPs or CIDRs at this scope. WAF, rate limits, and all other stages still apply.",
@@ -270,6 +274,7 @@ const groups: { title: string; keys: Key[] }[] = [
       "botThrottlePerMinute",
       "botBanAfter",
       "botReverseDns",
+      "botChallengeDifficulty",
     ],
   },
   {
@@ -315,6 +320,7 @@ const limits: Partial<Record<Key, [number, number]>> = {
   botThreshold: [1, 100],
   botThrottlePerMinute: [1, 1000000],
   botBanAfter: [0, 10000],
+  botChallengeDifficulty: [1, 24],
   bodyInspectBytes: [1024, 1048576],
   wafParanoia: [1, 4],
   inFlight: [0, 65536],

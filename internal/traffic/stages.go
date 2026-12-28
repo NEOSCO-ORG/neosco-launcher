@@ -287,8 +287,7 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				appScope := scope(event.Environment, event.App)
 				cleared := false
 				if p.hasChallengeRule() {
-					clientHash := e.rates.clientKeyHash(appScope, ip, now)
-					cleared = e.challenge.hasValidClearance(v.req, appScope, clientHash, now)
+					cleared = e.challenge.hasValidClearance(v.req, challengeKindRate, appScope, ip, clearanceCookieTTL, now)
 				}
 				outcome := e.rates.evaluateRate(v.writer, v.req, p, ip, v.method, now, appScope, v.path, cleared)
 				v.rateTargets = outcome.targets

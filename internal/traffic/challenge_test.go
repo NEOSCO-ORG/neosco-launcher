@@ -16,9 +16,10 @@ import (
 )
 
 func solvePoWForTest(token string, difficulty int) string {
+	seed := strings.Split(token, ".")[0]
 	for n := 0; ; n++ {
 		sol := strconv.Itoa(n)
-		sum := sha256.Sum256([]byte(token + ":" + sol))
+		sum := sha256.Sum256([]byte(seed + ":" + sol))
 		if hasLeadingZeroBits(sum[:], difficulty) {
 			return sol
 		}
@@ -28,7 +29,7 @@ func solvePoWForTest(token string, difficulty int) string {
 func TestProofOfWorkChallengeFlowAndBrowserFallback(t *testing.T) {
 	e := &Engine{
 		cache:     map[string]*policy{},
-		challenge: challengeManager{difficulty: 8}, // fast deterministic PoW for unit tests
+		challenge: challengeService{difficulty: 8}, // fast deterministic PoW for unit tests
 		layers: map[string]string{
 			"*": `{"manageCors":true,"origins":["https://app.example"],"rateRules":[{"id":"chal","pathPrefix":"/app","rate":1,"burst":1,"windowSeconds":60,"keyBy":"ip","action":"challenge"}]}`,
 		},

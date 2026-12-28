@@ -54,6 +54,7 @@ async function mountSecOpsMock(
     botThrottlePerMinute: 30,
     botBanAfter: 0,
     botReverseDns: false,
+    botChallengeDifficulty: 12,
     waf: "challenge",
     challengeFallback: "detect",
     challengeTTL: 30,

@@ -109,52 +109,42 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		}
 	}()
 	if "/"+rest == challengeVerifyPath {
-		if !contains(p.exempt, ip) {
-			if left, _ := e.checkBan(p, env, app, ip, time.Now()); left > 0 {
-				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
-				event.Stage, event.Source = "blocklist", key
-				return reject(403, "temporary ban")
-			}
+		now := time.Now()
+		if !e.preVerifyChallenge(w, r, p, env, app, rest, key, verb, ip, &event, now, reject) {
+			return nil
 		}
-		e.handleChallengeVerify(w, r, env, app, ip, peer, p, &event, time.Now())
+		e.handleChallengeVerify(w, r, env, app, ip, peer, p, &event, now)
 		return nil
 	}
 	if p.hasChallengeRule() && isChallengeSubmission(r) {
 		now := time.Now()
-		if !contains(p.exempt, ip) {
-			if left, _ := e.checkBan(p, env, app, ip, now); left > 0 {
-				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
-				event.Stage, event.Source = "blocklist", key
-				return reject(403, "temporary ban")
-			}
-			if contains(p.deny, ip) || (len(p.allow) > 0 && !contains(p.allow, ip)) {
-				event.Stage, event.Source = "address", p.source("deny")
-				return reject(403, "address restriction")
-			}
+		if !e.preVerifyChallenge(w, r, p, env, app, rest, key, verb, ip, &event, now, reject) {
+			return nil
 		}
-		clientHash := e.rates.clientKeyHash(key, ip, now)
-		if e.challenge.handleSubmission(w, r, key, clientHash, now) {
+		if e.challenge.handleRateSubmission(w, r, p, peer, key, ip, now) {
 			event.Action = "allowed"
 			event.Stage = "rate"
 			event.Source = p.source("rateRules")
 			event.Reason = "challenge passed"
+			event.Status = http.StatusSeeOther
 			return nil
 		}
 		event.Stage = "rate"
 		event.Source = p.source("rateRules")
 		return reject(403, "challenge failed")
 	}
-	if p.BodyBytes > 0 && r.Body != nil && r.Body != http.NoBody && !isProtocolUpgrade(r) {
-		r.Body = http.MaxBytesReader(w, r.Body, p.BodyBytes)
-	}
-	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if p.BotMode == "challenge" {
 		if tok, sol := r.Header.Get(botChallengeHeaderTok), r.Header.Get(botChallengeHeaderSol); tok != "" || sol != "" {
+			now := time.Now()
+			if !e.preVerifyChallenge(w, r, p, env, app, rest, key, verb, ip, &event, now, reject) {
+				return nil
+			}
 			event.Stage, event.Source = "bot", p.source("botMode")
-			if e.verifyBotChallengeSolution(env, app, ip, tok, sol, time.Now()) {
-				e.issueClearanceCookie(w, r, env, app, ip, time.Now())
+			if e.verifyBotChallengeSolution(env, app, ip, p.BotChallengeDifficulty, tok, sol, now) {
+				e.issueBotClearanceCookie(w, r, p, peer, env, app, ip, now)
 				event.Action = "allowed"
 				event.Reason = "bot challenge passed"
+				event.Status = http.StatusNoContent
 				w.Header().Set("Cache-Control", "no-store")
 				w.WriteHeader(http.StatusNoContent)
 				return nil
@@ -162,6 +152,10 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			return reject(http.StatusForbidden, "bot challenge failed")
 		}
 	}
+	if p.BodyBytes > 0 && r.Body != nil && r.Body != http.NoBody && !isProtocolUpgrade(r) {
+		r.Body = http.MaxBytesReader(w, r.Body, p.BodyBytes)
+	}
+	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if result := e.evaluate(p, &eval); result != "allowed" {
 		if result == "WAF challenge" {
 			event.Action = "challenged"
@@ -172,14 +166,15 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		}
 		if result == "bot challenge" {
 			event.Reason = result
-			e.writeBotChallenge(w, r, env, app, ip, time.Now())
+			event.Status = http.StatusTooManyRequests
+			e.writeBotChallenge(w, r, p, env, app, ip, time.Now())
 			return nil
 		}
 		if result == "rate challenge" {
 			now := time.Now()
 			event.Reason = result
-			clientHash := e.rates.clientKeyHash(key, ip, now)
-			e.challenge.writeInterstitial(w, r, key, clientHash, now)
+			event.Status = http.StatusTooManyRequests
+			e.challenge.writeRateInterstitial(w, r, key, ip, now)
 			return nil
 		}
 		return reject(refusalCode(w, p, result), result)
@@ -196,7 +191,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	}
 	event.Action = "allowed"
 	event.Status = http.StatusOK
-	if (event.Threshold > 0 && event.Score >= event.Threshold && event.Reason != "challenge cleared") || eval.detected {
+	if (event.Threshold > 0 && event.Score >= event.Threshold) || eval.detected {
 		event.Action = "detected"
 	}
 	admission.rateTargets = eval.rateTargets
@@ -206,6 +201,47 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	}
 	keep = true
 	return admission
+}
+
+func (e *Engine) preVerifyChallenge(
+	w http.ResponseWriter,
+	r *http.Request,
+	p *policy,
+	env, app, rest, key, verb string,
+	ip netip.Addr,
+	event *Event,
+	now time.Time,
+	reject func(int, string) *Admission,
+) bool {
+	if contains(p.exempt, ip) {
+		return true
+	}
+	if left, _ := e.checkBan(p, env, app, ip, now); left > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
+		event.Stage, event.Source = "blocklist", key
+		reject(http.StatusForbidden, "temporary ban")
+		return false
+	}
+	if field, reason := p.evalAddress(ip); reason != "" {
+		event.Stage, event.Source = "address", p.source(field)
+		reject(http.StatusForbidden, reason)
+		return false
+	}
+	if field, reason, code, _ := e.evalCountry(p, ip); reason != "" {
+		if code != "" && code != "unmapped" {
+			event.Country = code
+		}
+		event.Stage, event.Source = "country", p.source(field)
+		reject(http.StatusForbidden, reason)
+		return false
+	}
+	outcome := e.rates.evaluateRate(w, r, p, ip, verb, now, key, "/"+rest, true)
+	if outcome.action == "block" {
+		event.Stage, event.Source = "rate", p.source(outcome.field)
+		reject(http.StatusTooManyRequests, "rate limit")
+		return false
+	}
+	return true
 }
 
 func refusalCode(w http.ResponseWriter, p *policy, decision string) int {

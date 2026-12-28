@@ -1,11 +1,6 @@
 package traffic
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"fmt"
 	"html"
 	"net/http"
@@ -14,17 +9,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
 const (
-	botClearanceCookie     = "__neosco_clearance"
-	botClearanceTTL        = 15 * time.Minute
-	botChallengeTTL        = 2 * time.Minute
-	botChallengeDifficulty = 12 // leading zero bits in SHA-256 (~4096 hashes, <20ms in browser)
-	botChallengeHeaderTok  = "X-Neosco-Challenge-Token"
-	botChallengeHeaderSol  = "X-Neosco-Challenge-Solution"
+	botClearanceTTL               = 15 * time.Minute
+	botChallengeTTL               = 2 * time.Minute
+	defaultBotChallengeDifficulty = 12 // leading zero bits in SHA-256 (~4096 hashes, <20ms in browser)
+	botChallengeHeaderTok         = "X-Neosco-Challenge-Token"
+	botChallengeHeaderSol         = "X-Neosco-Challenge-Solution"
 )
 
 var botModes = []string{"off", "detect", "throttle", "challenge", "block"}
@@ -51,6 +44,7 @@ func (p *policy) compileBot() error {
 		p.BotThreshold < 1 || p.BotThreshold > 100 ||
 		p.BotThrottlePerMinute < 1 || p.BotThrottlePerMinute > 1000000 ||
 		p.BotBanAfter < 0 || p.BotBanAfter > 10000 ||
+		p.BotChallengeDifficulty < 1 || p.BotChallengeDifficulty > 24 ||
 		len(p.BotExclude) > 64 {
 		return ErrPolicy
 	}
@@ -304,120 +298,25 @@ func isHTMLRequest(r *http.Request) bool {
 	return strings.Contains(accept, "text/html") || strings.Contains(accept, "application/xhtml+xml")
 }
 
-type botChallengeState struct {
-	mu     sync.Mutex
-	secret [32]byte
-	ready  bool
+func (e *Engine) verifyBotChallengeSolution(env, app string, ip netip.Addr, minDifficulty int, token, solution string, now time.Time) bool {
+	return e.challenge.verifySolution(challengeKindBot, scope(env, app), ip, minDifficulty, token, solution, now)
 }
 
-func (e *Engine) botChallengeSecret() []byte {
-	e.botChallenge.mu.Lock()
-	defer e.botChallenge.mu.Unlock()
-	if !e.botChallenge.ready {
-		_, _ = rand.Read(e.botChallenge.secret[:])
-		e.botChallenge.ready = true
-	}
-	out := make([]byte, 32)
-	copy(out, e.botChallenge.secret[:])
-	return out
-}
-
-func (e *Engine) signChallengeToken(env, app string, ip netip.Addr, now time.Time) string {
-	nonce := rand.Text()
-	exp := strconv.FormatInt(now.Add(botChallengeTTL).Unix(), 10)
-	payload := nonce + "." + exp
-	sig := e.challengeMAC("challenge", env, app, ip, payload)
-	return payload + "." + sig
-}
-
-func (e *Engine) verifyBotChallengeSolution(env, app string, ip netip.Addr, token, solution string, now time.Time) bool {
-	if token == "" || solution == "" || len(token) > 256 || len(solution) > 64 {
-		return false
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	exp, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || exp < now.Unix() {
-		return false
-	}
-	expected := e.challengeMAC("challenge", env, app, ip, parts[0]+"."+parts[1])
-	if subtle.ConstantTimeCompare([]byte(parts[2]), []byte(expected)) != 1 {
-		return false
-	}
-	return botHasLeadingZeroBits(sha256.Sum256([]byte(token+":"+solution)), botChallengeDifficulty)
-}
-
-func botHasLeadingZeroBits(sum [32]byte, bits int) bool {
-	full := bits / 8
-	rem := bits % 8
-	for i := range full {
-		if sum[i] != 0 {
-			return false
-		}
-	}
-	if rem > 0 {
-		mask := byte(0xff << (8 - rem))
-		if sum[full]&mask != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func (e *Engine) issueClearanceCookie(w http.ResponseWriter, r *http.Request, env, app string, ip netip.Addr, now time.Time) {
-	exp := strconv.FormatInt(now.Add(botClearanceTTL).Unix(), 10)
-	sig := e.challengeMAC("clearance", env, app, ip, exp)
-	http.SetCookie(w, &http.Cookie{
-		Name:     botClearanceCookie,
-		Value:    exp + "." + sig,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   r != nil && r.TLS != nil,
-		MaxAge:   int(botClearanceTTL.Seconds()),
-	})
+func (e *Engine) issueBotClearanceCookie(w http.ResponseWriter, r *http.Request, p *policy, peer, env, app string, ip netip.Addr, now time.Time) {
+	http.SetCookie(w, e.challenge.issueClearanceCookie(r, p, peer, challengeKindBot, scope(env, app), ip, botClearanceTTL, now))
 }
 
 func (e *Engine) hasValidBotClearance(r *http.Request, env, app string, ip netip.Addr, now time.Time) bool {
-	if r == nil {
-		return false
-	}
-	c, err := r.Cookie(botClearanceCookie)
-	if err != nil || c.Value == "" {
-		return false
-	}
-	expStr, sig, ok := strings.Cut(c.Value, ".")
-	if !ok {
-		return false
-	}
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || exp < now.Unix() {
-		return false
-	}
-	expected := e.challengeMAC("clearance", env, app, ip, expStr)
-	return subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) == 1
+	return e.challenge.hasValidClearance(r, challengeKindBot, scope(env, app), ip, botClearanceTTL, now)
 }
 
-func (e *Engine) challengeMAC(kind, env, app string, ip netip.Addr, payload string) string {
-	mac := hmac.New(sha256.New, e.botChallengeSecret())
-	mac.Write([]byte(kind))
-	mac.Write([]byte{0})
-	mac.Write([]byte(env))
-	mac.Write([]byte{0})
-	mac.Write([]byte(app))
-	mac.Write([]byte{0})
-	mac.Write(ip.AsSlice())
-	mac.Write([]byte{0})
-	mac.Write([]byte(payload))
-	return hex.EncodeToString(mac.Sum(nil)[:16])
-}
-
-func (e *Engine) writeBotChallenge(w http.ResponseWriter, r *http.Request, env, app string, ip netip.Addr, now time.Time) {
-	token := e.signChallengeToken(env, app, ip, now)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+func (e *Engine) writeBotChallenge(w http.ResponseWriter, r *http.Request, p *policy, env, app string, ip netip.Addr, now time.Time) {
+	diff := p.BotChallengeDifficulty
+	if diff <= 0 {
+		diff = defaultBotChallengeDifficulty
+	}
+	token := e.challenge.issueToken(challengeKindBot, scope(env, app), ip, diff, botChallengeTTL, now)
+	cspNonce := writeChallengeHeaders(w)
 	w.Header().Set("X-Bot-Challenge", "1")
 	w.WriteHeader(http.StatusTooManyRequests)
 	if r != nil && r.Method == http.MethodHead {
@@ -429,16 +328,18 @@ func (e *Engine) writeBotChallenge(w http.ResponseWriter, r *http.Request, env, 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Checking your browser…</title>
-<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:12vh auto;padding:0 1.5rem;line-height:1.5;color:#111}code{font-size:.9em}</style>
+<style nonce="%s">body{font-family:system-ui,sans-serif;max-width:34rem;margin:12vh auto;padding:0 1.5rem;line-height:1.5;color:#111}code{font-size:.9em}</style>
 </head>
 <body>
 <h1>Checking your browser</h1>
 <p id="status">Verifying automated-traffic challenge locally…</p>
 <noscript><p>JavaScript is required to complete this browser check.</p></noscript>
-<script>
+<script nonce="%s">
 (async function(){
   var token = %q;
-  var bits = %d;
+  var parts = token.split(".");
+  var seed = parts[0];
+  var bits = parseInt(parts[2], 10);
   var enc = new TextEncoder();
   function ok(buf){
     var b = new Uint8Array(buf), full = bits >> 3, rem = bits & 7;
@@ -448,7 +349,7 @@ func (e *Engine) writeBotChallenge(w http.ResponseWriter, r *http.Request, env, 
   }
   for (var n = 0; n < 2000000; n++) {
     var sol = String(n);
-    var digest = await crypto.subtle.digest("SHA-256", enc.encode(token + ":" + sol));
+    var digest = await crypto.subtle.digest("SHA-256", enc.encode(seed + ":" + sol));
     if (ok(digest)) {
       var res = await fetch(window.location.href, {
         method: "GET",
@@ -466,5 +367,5 @@ func (e *Engine) writeBotChallenge(w http.ResponseWriter, r *http.Request, env, 
 })();
 </script>
 </body>
-</html>`, html.EscapeString(token), botChallengeDifficulty, botChallengeHeaderTok, botChallengeHeaderSol)
+</html>`, cspNonce, cspNonce, html.EscapeString(token), botChallengeHeaderTok, botChallengeHeaderSol)
 }

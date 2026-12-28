@@ -8601,6 +8601,12 @@
             "type": "boolean",
             "default": false
           },
+          "botChallengeDifficulty": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 24,
+            "default": 12
+          },
           "banAfter": {
             "type": "integer",
             "minimum": 0,

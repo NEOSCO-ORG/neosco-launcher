@@ -477,8 +477,7 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 	case "rate":
 		cleared := false
 		if p.hasChallengeRule() {
-			clientHash := e.rates.clientKeyHash(appScope, ip, now)
-			cleared = e.challenge.hasValidClearance(req, appScope, clientHash, now)
+			cleared = e.challenge.hasValidClearance(req, challengeKindRate, appScope, ip, clearanceCookieTTL, now)
 		}
 		peek := e.rates.peek(req, p, ip, verb, now, appScope, pathPart, cleared)
 		if !peek.configured {
