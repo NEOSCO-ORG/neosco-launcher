@@ -19,11 +19,15 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
+func embeddedPublishedAt(offset time.Duration) string {
+	return embeddedWAFBundle().publishedAtTime.Add(offset).UTC().Format(time.RFC3339)
+}
+
 func testWAFBundle(version, ruleID, pattern string) WAFBundle {
 	return WAFBundle{
 		Schema:      1,
 		Version:     version,
-		PublishedAt: "2026-12-26T12:00:00Z",
+		PublishedAt: embeddedPublishedAt(12 * time.Hour),
 		Categories: []WAFCategory{
 			{ID: "sqli", Name: "SQL Injection"},
 			{ID: "xss", Name: "Cross-Site Scripting"},
@@ -375,7 +379,7 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	compatBundle := WAFBundle{
 		Schema:      1,
 		Version:     "2026.12.10",
-		PublishedAt: "2026-12-27T00:00:00Z",
+		PublishedAt: embeddedPublishedAt(24 * time.Hour),
 		Categories: []WAFCategory{
 			{ID: "xss", Name: "Cross-Site Scripting"},
 		},
@@ -399,7 +403,7 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	removedRuleBundle := WAFBundle{
 		Schema:      1,
 		Version:     "2026.12.11",
-		PublishedAt: "2026-12-27T01:00:00Z",
+		PublishedAt: embeddedPublishedAt(25 * time.Hour),
 		Categories:  []WAFCategory{{ID: "xss", Name: "Cross-Site Scripting"}},
 		Rules: []WAFRule{
 			{
@@ -421,7 +425,7 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	collidingBundle := WAFBundle{
 		Schema:      1,
 		Version:     "2026.12.12",
-		PublishedAt: "2026-12-27T02:00:00Z",
+		PublishedAt: embeddedPublishedAt(26 * time.Hour),
 		Categories:  []WAFCategory{{ID: "xss", Name: "Cross-Site Scripting"}},
 		Rules: []WAFRule{
 			{
@@ -563,13 +567,13 @@ func TestWAFBundleAntiRollback(t *testing.T) {
 		return raw
 	}
 
-	// Embedded baseline is version "2026.12.0", publishedAt "2026-12-26T00:00:00Z".
-	olderThanEmbeddedTime := makeSigned("2026.12.5", "2026-12-25T23:59:59Z", "old-time")
-	olderThanEmbeddedVer := makeSigned("2026.11.99", "2026-12-27T00:00:00Z", "old-ver")
+	// Relative to the embedded baseline publishedAt so baseline updates keep anti-rollback assertions accurate.
+	olderThanEmbeddedTime := makeSigned("2026.12.5", embeddedPublishedAt(-time.Second), "old-time")
+	olderThanEmbeddedVer := makeSigned("2026.11.99", embeddedPublishedAt(24*time.Hour), "old-ver")
 	missingPublishedAt := makeSigned("2026.12.5", "", "missing-ts")
-	v10 := makeSigned("2026.12.10", "2026-12-27T12:00:00Z", "v10-rule")
-	v9LowerNumeric := makeSigned("2026.12.9", "2026-12-28T00:00:00Z", "v9-rule")
-	v11EarlierTime := makeSigned("2026.12.11", "2026-12-27T11:59:59Z", "v11-old-ts")
+	v10 := makeSigned("2026.12.10", embeddedPublishedAt(36*time.Hour), "v10-rule")
+	v9LowerNumeric := makeSigned("2026.12.9", embeddedPublishedAt(48*time.Hour), "v9-rule")
+	v11EarlierTime := makeSigned("2026.12.11", embeddedPublishedAt(36*time.Hour-time.Second), "v11-old-ts")
 
 	var responseBody atomic.Value
 	responseBody.Store(olderThanEmbeddedTime)
@@ -691,7 +695,7 @@ func TestWAFBundleCuratedRulesAndNewRemoteCategories(t *testing.T) {
 	bundle := WAFBundle{
 		Schema:      1,
 		Version:     "2026.12.20",
-		PublishedAt: "2026-12-27T06:00:00Z",
+		PublishedAt: embeddedPublishedAt(30 * time.Hour),
 		Categories: []WAFCategory{
 			{ID: "xss", Name: "Cross-Site Scripting"},
 			{ID: "graphql", Name: "GraphQL Abuse"},
