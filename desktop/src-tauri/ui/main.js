@@ -891,11 +891,77 @@ function serviceControls(state) {
   <div role="status" aria-live="polite" id="service-progress"></div>`;
 }
 
+function confirmDesktopDialog({
+  title,
+  subtitle = "",
+  effect = "",
+  bodyHtml = "",
+  note = "",
+  checkboxLabel = "",
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  danger = false,
+  triggerButton = null,
+  canCancel = () => true,
+  idPrefix = "review",
+}) {
+  if (document.querySelector("dialog[open]")) return Promise.resolve(false);
+  const opener =
+    triggerButton instanceof HTMLElement
+      ? triggerButton
+      : document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+  const dialog = document.createElement("dialog");
+  const titleId = `${idPrefix}-title`;
+  const effectId = `${idPrefix}-effect`;
+  const checkboxId = `${idPrefix}-confirm-check`;
+  dialog.setAttribute("aria-labelledby", titleId);
+  if (effect) {
+    dialog.setAttribute("aria-describedby", effectId);
+  }
+  const hasCheckbox = Boolean(checkboxLabel);
+  dialog.innerHTML = `<form method="dialog">
+    <h2 id="${titleId}">${escapeHtml(title)}</h2>
+    ${subtitle ? `<div class="service-build">${subtitle}</div>` : ""}
+    ${effect ? `<p id="${effectId}">${escapeHtml(effect)}</p>` : ""}
+    ${bodyHtml}
+    ${note ? `<p>${escapeHtml(note)}</p>` : ""}
+    ${hasCheckbox ? `<label class="toggle"><input type="checkbox" id="${checkboxId}" />${escapeHtml(checkboxLabel)}</label>` : ""}
+    <div class="actions">
+      <button type="submit" value="cancel" autofocus>${escapeHtml(cancelLabel)}</button>
+      <button type="submit" class="${danger ? "danger" : "primary"}" value="confirm"${hasCheckbox ? " disabled" : ""}>${escapeHtml(confirmLabel)}</button>
+    </div>
+  </form>`;
+  document.body.append(dialog);
+  const cancelBtn = dialog.querySelector('button[value="cancel"]');
+  const confirmBtn = dialog.querySelector('button[value="confirm"]');
+  const checkbox = hasCheckbox ? dialog.querySelector(`#${checkboxId}`) : null;
+  if (checkbox && confirmBtn) {
+    checkbox.addEventListener("change", () => {
+      confirmBtn.disabled = !checkbox.checked;
+    });
+  }
+  dialog.addEventListener("cancel", (event) => {
+    if (!canCancel()) {
+      event.preventDefault();
+    }
+  });
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (opener && opener.isConnected) {
+        opener.focus();
+      }
+      resolve(dialog.returnValue === "confirm" && (!checkbox || checkbox.checked));
+    }, { once: true });
+    dialog.showModal();
+    cancelBtn?.focus();
+  });
+}
+
 function reviewService(state, action, button) {
   if (action === "start") return Promise.resolve(true);
-  const dialog = document.createElement("dialog");
-  dialog.setAttribute("aria-labelledby", "review-title");
-  dialog.setAttribute("aria-describedby", "review-effect");
   const stop = action === "stop";
   const install = action === "install";
   const effect = stop
@@ -909,26 +975,18 @@ function reviewService(state, action, button) {
   const note = install
     ? "Application processes stay running. Your system will prompt for administrator privileges."
     : "Application processes stay running. macOS will ask for administrator permission.";
-  dialog.innerHTML = `<form method="dialog">
-    <h2 id="review-title">${serviceLabels[action]}?</h2>
-    <div class="service-build">${versionLine}</div>
-    <p id="review-effect">${effect}</p>
-    <p>${note}</p>
-    <div class="actions">
-      <button type="submit" value="cancel" autofocus>Cancel</button>
-      <button type="submit" class="${stop ? "danger" : "primary"}" value="confirm">Confirm ${action}</button>
-    </div>
-  </form>`;
-  document.body.append(dialog);
-  return new Promise((resolve) => {
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      if (button && button.isConnected) {
-        button.focus();
-      }
-      resolve(dialog.returnValue === "confirm");
-    }, { once: true });
-    dialog.showModal();
+  return confirmDesktopDialog({
+    title: `${serviceLabels[action]}?`,
+    subtitle: versionLine,
+    effect,
+    note,
+    checkboxLabel: stop
+      ? "I understand that stopping the host service closes the console and public listener"
+      : "",
+    confirmLabel: `Confirm ${action}`,
+    danger: stop,
+    triggerButton: button,
+    idPrefix: "review",
   });
 }
 

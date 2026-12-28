@@ -174,8 +174,19 @@ test("service controls follow current state and retain a cancellation message", 
   await page.getByRole("button", { name: "Confirm restart" }).click();
   await expect(page.getByRole("alert")).toContainText("cancelled");
   await page.getByRole("button", { name: "Stop service" }).click();
-  await expect(page.getByRole("dialog")).toContainText("stays installed");
-  await page.getByRole("button", { name: "Confirm stop" }).click();
+  const stopDialog = page.getByRole("dialog", { name: "Stop service?" });
+  await expect(stopDialog).toContainText("stays installed");
+  const confirmStopBtn = stopDialog.getByRole("button", {
+    name: "Confirm stop",
+  });
+  await expect(confirmStopBtn).toBeDisabled();
+  await stopDialog
+    .getByLabel(
+      "I understand that stopping the host service closes the console and public listener",
+    )
+    .check();
+  await expect(confirmStopBtn).toBeEnabled();
+  await confirmStopBtn.click();
   await expect(
     page.getByRole("button", { name: "Start service" }),
   ).toBeVisible();
@@ -1515,4 +1526,81 @@ test("update confirmation dialog scrolls in 560x530 windows without horizontal o
   const releaseLink = page.getByRole("link", { name: /Open GitHub Releases/ });
   await expect(releaseLink).toBeVisible();
   await expect(releaseLink).toHaveCSS("color", "rgb(155, 186, 255)");
+});
+
+test("desktop reviewService enforces stop acknowledgment checkbox, focus restoration, and open-dialog blocking", async ({
+  page,
+}) => {
+  let current: object = ready;
+  const calls = await desktop(page, (command, args) => {
+    if (command === "desktop_control_service") {
+      current = (args.request as Args).action === "stop" ? stopped : ready;
+    }
+    return current;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const stopBtn = page.getByRole("button", { name: "Stop service" });
+  const restartBtn = page.getByRole("button", { name: "Restart service" });
+  await expect(stopBtn).toBeVisible();
+
+  // Open Stop service review dialog: Cancel focused, Confirm stop disabled until checkbox checked, zero IPC calls
+  await stopBtn.click();
+  const dialog = page.getByRole("dialog", { name: "Stop service?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("console and public listener will close");
+  const cancelBtn = dialog.getByRole("button", { name: "Cancel" });
+  const confirmBtn = dialog.getByRole("button", { name: "Confirm stop" });
+  const checkbox = dialog.getByRole("checkbox", {
+    name: "I understand that stopping the host service closes the console and public listener",
+  });
+  await expect(cancelBtn).toBeFocused();
+  await expect(confirmBtn).toHaveClass(/danger/);
+  await expect(checkbox).not.toBeChecked();
+  await expect(confirmBtn).toBeDisabled();
+  expect(
+    calls.filter((c) => c.command === "desktop_control_service"),
+  ).toHaveLength(0);
+
+  // Open-dialog guard blocks stacking a second modal dialog when one is already open
+  await restartBtn.click({ force: true });
+  await expect(page.locator("dialog[open]")).toHaveCount(1);
+  expect(
+    calls.filter((c) => c.command === "desktop_control_service"),
+  ).toHaveLength(0);
+
+  // Cancel closes dialog, performs zero IPC calls, and restores focus to Stop service
+  await cancelBtn.click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    calls.filter((c) => c.command === "desktop_control_service"),
+  ).toHaveLength(0);
+  await expect(stopBtn).toBeFocused();
+
+  // Escape closes dialog, performs zero IPC calls, and restores focus to Stop service
+  await stopBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(
+    calls.filter((c) => c.command === "desktop_control_service"),
+  ).toHaveLength(0);
+  await expect(stopBtn).toBeFocused();
+
+  // Checking the acknowledgment checkbox enables Confirm stop and invokes desktop_control_service
+  await stopBtn.click();
+  await expect(checkbox).not.toBeChecked();
+  await expect(confirmBtn).toBeDisabled();
+  await checkbox.check();
+  await expect(confirmBtn).toBeEnabled();
+  await confirmBtn.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Start service", exact: true }),
+  ).toBeVisible();
+  expect(
+    calls
+      .filter((c) => c.command === "desktop_control_service")
+      .map((c) => (c.args.request as Args).action),
+  ).toEqual(["stop"]);
 });
