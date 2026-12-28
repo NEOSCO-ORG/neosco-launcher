@@ -1,10 +1,13 @@
 package traffic
 
 import (
+	"fmt"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -399,4 +402,501 @@ func TestPerAppCapCircuitBreakerAndHistorySeparation(t *testing.T) {
 	if len(list) != 1 || list[0].Address != "192.0.2.1" || list[0].Level != 2 {
 		t.Fatalf("expected level 2 escalated ban, got %+v", list)
 	}
+}
+
+func TestConcurrentFlushBansWinsOverInFlightStrike(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "one", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"banMinutes":10,"waf":"block"}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := state.Identity{Username: "owner", Roles: map[string]string{"lab": "admin"}}
+	p := e.lookup("lab", "one")
+	ip := netip.MustParseAddr("192.0.2.70")
+	now := time.Now()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	e.bans.mu.Lock()
+	e.bans.afterDBBan = func(state.Ban) {
+		close(entered)
+		<-release
+	}
+	e.bans.mu.Unlock()
+
+	outcomeCh := make(chan string, 1)
+	go func() {
+		outcomeCh <- e.strike("lab", "one", ip, p, now)
+	}()
+
+	<-entered
+	// FlushBans runs while strikeWithLimit is paused after e.db.Ban (outside b.mu).
+	if _, err := e.FlushBans(admin, "lab", "one", "", now); err != nil {
+		t.Fatalf("FlushBans failed: %v", err)
+	}
+	close(release)
+
+	if outcome := <-outcomeCh; outcome != "" {
+		t.Fatalf("expected superseded strike to return empty outcome, got %q", outcome)
+	}
+	if left, _ := e.checkBan(p, "lab", "one", ip, now); left != 0 {
+		t.Fatalf("expected IP to remain unbanned after FlushBans, got left=%d", left)
+	}
+	if list := e.Blocklist(admin, now); len(list) != 0 {
+		t.Fatalf("expected empty blocklist after FlushBans, got %+v", list)
+	}
+	e.bans.mu.RLock()
+	if count := e.bans.appCounts["lab/one"]; count != 0 {
+		e.bans.mu.RUnlock()
+		t.Fatalf("expected appCounts=0, got %d", count)
+	}
+	if len(e.bans.pending) != 0 || len(e.bans.globalExpiry) != 0 {
+		e.bans.mu.RUnlock()
+		t.Fatalf("expected empty pending and globalExpiry")
+	}
+	e.bans.mu.RUnlock()
+}
+
+func TestConcurrentUnbanWinsOverInFlightStrike(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "one", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"banMinutes":2,"waf":"block"}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := state.Identity{Username: "owner", Roles: map[string]string{"lab": "admin"}}
+	p := e.lookup("lab", "one")
+	ip := netip.MustParseAddr("192.0.2.71")
+	now := time.Now()
+
+	if out := e.strike("lab", "one", ip, p, now); out != "temporary ban started" {
+		t.Fatalf("initial ban failed: %q", out)
+	}
+	list := e.Blocklist(admin, now)
+	if len(list) != 1 {
+		t.Fatalf("expected 1 ban, got %+v", list)
+	}
+	initialID := list[0].ID
+	expiry := time.Unix(list[0].Expires, 0)
+
+	unbanEntered := make(chan struct{})
+	unbanRelease := make(chan struct{})
+	banEntered := make(chan struct{})
+	banRelease := make(chan struct{})
+
+	e.bans.mu.Lock()
+	e.bans.afterDBUnban = func(state.Ban) {
+		close(unbanEntered)
+		<-unbanRelease
+	}
+	e.bans.afterDBBan = func(state.Ban) {
+		close(banEntered)
+		<-banRelease
+	}
+	e.bans.mu.Unlock()
+
+	unbanErrCh := make(chan error, 1)
+	go func() {
+		unbanErrCh <- e.Unban(admin, initialID, now)
+	}()
+	<-unbanEntered
+
+	strikeOutcomeCh := make(chan string, 1)
+	go func() {
+		strikeOutcomeCh <- e.strike("lab", "one", ip, p, expiry)
+	}()
+	<-banEntered
+
+	// Complete Unban first so it increments the key generation before strike commits.
+	close(unbanRelease)
+	if err := <-unbanErrCh; err != nil {
+		t.Fatalf("Unban failed: %v", err)
+	}
+	close(banRelease)
+	if out := <-strikeOutcomeCh; out != "" {
+		t.Fatalf("expected superseded strike to return empty outcome, got %q", out)
+	}
+	if left, _ := e.checkBan(p, "lab", "one", ip, expiry); left != 0 {
+		t.Fatalf("expected Unban to win over in-flight strike, got left=%d", left)
+	}
+	if got := e.Blocklist(admin, expiry); len(got) != 0 {
+		t.Fatalf("expected empty blocklist, got %+v", got)
+	}
+}
+
+func TestConcurrentManualBanWinsOverInFlightStrike(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "one", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"banMinutes":5,"waf":"block"}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := state.Identity{Username: "owner", Roles: map[string]string{"lab": "admin"}}
+	p := e.lookup("lab", "one")
+	ip := netip.MustParseAddr("192.0.2.72")
+	now := time.Now()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	e.bans.mu.Lock()
+	e.bans.afterDBBan = func(state.Ban) {
+		close(entered)
+		<-release
+	}
+	e.bans.mu.Unlock()
+
+	outcomeCh := make(chan string, 1)
+	go func() {
+		outcomeCh <- e.strike("lab", "one", ip, p, now)
+	}()
+	<-entered
+
+	manual, err := e.CreateManualBan(admin, "lab", "one", ip.String(), 30, "Manual override", now)
+	if err != nil {
+		t.Fatalf("CreateManualBan failed: %v", err)
+	}
+	close(release)
+
+	if out := <-outcomeCh; out != "" {
+		t.Fatalf("expected auto strike superseded by manual ban, got %q", out)
+	}
+	list := e.Blocklist(admin, now)
+	if len(list) != 1 || list[0].ID != manual.ID || list[0].Source != "manual" {
+		t.Fatalf("expected manual ban to win, got %+v", list)
+	}
+	e.bans.mu.RLock()
+	if count := e.bans.appCounts["lab/one"]; count != 1 {
+		e.bans.mu.RUnlock()
+		t.Fatalf("expected appCounts=1, got %d", count)
+	}
+	e.bans.mu.RUnlock()
+}
+
+func TestDuplicateConcurrentStrikesDeduplicatedByPending(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "one", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"banMinutes":5,"waf":"block"}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := state.Identity{Username: "owner", Roles: map[string]string{"lab": "admin"}}
+	p := e.lookup("lab", "one")
+	ip := netip.MustParseAddr("192.0.2.73")
+	now := time.Now()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var dbBanCalls atomic.Int32
+	e.bans.mu.Lock()
+	e.bans.beforeDBBan = func(state.Ban) {
+		if dbBanCalls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	e.bans.mu.Unlock()
+
+	firstOutcome := make(chan string, 1)
+	go func() {
+		firstOutcome <- e.strike("lab", "one", ip, p, now)
+	}()
+	<-entered
+
+	// Concurrent duplicate strikes for the same key must return immediately without extra DB writes.
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out := e.strike("lab", "one", ip, p, now); out != "" {
+				t.Errorf("expected duplicate concurrent strike to return empty, got %q", out)
+			}
+		}()
+	}
+	wg.Wait()
+	close(release)
+
+	if out := <-firstOutcome; out != "temporary ban started" {
+		t.Fatalf("expected first strike to start ban, got %q", out)
+	}
+	if calls := dbBanCalls.Load(); calls != 1 {
+		t.Fatalf("expected exactly 1 DB ban commit, got %d", calls)
+	}
+	if list := e.Blocklist(admin, now); len(list) != 1 {
+		t.Fatalf("expected 1 active ban, got %+v", list)
+	}
+	e.bans.mu.RLock()
+	if count := e.bans.appCounts["lab/one"]; count != 1 {
+		e.bans.mu.RUnlock()
+		t.Fatalf("expected appCounts=1, got %d", count)
+	}
+	e.bans.mu.RUnlock()
+}
+
+func TestHeapReapingFreesCapacityImmediatelyOnExpiry(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range []string{"one", "two"} {
+		if err = db.ConfigureApp("owner", "lab", app, state.Config{Kind: "static"}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"banMinutes":1,"waf":"block"}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.SetAppBanCap(3)
+	admin := state.Identity{Username: "owner", Roles: map[string]string{"lab": "admin"}}
+	now := time.Now().Truncate(time.Second)
+
+	// Insert 3 bans with staggered expiry: +1m, +2m, +3m (inserted out of order to exercise heap).
+	if out := e.strikeWithLimit("lab", "one", netip.MustParseAddr("192.0.2.13"), 1, 3, now); out != "temporary ban started" {
+		t.Fatalf("ban +3m: %q", out)
+	}
+	if out := e.strikeWithLimit("lab", "one", netip.MustParseAddr("192.0.2.11"), 1, 1, now); out != "temporary ban started" {
+		t.Fatalf("ban +1m: %q", out)
+	}
+	if out := e.strikeWithLimit("lab", "one", netip.MustParseAddr("192.0.2.12"), 1, 2, now); out != "temporary ban started" {
+		t.Fatalf("ban +2m: %q", out)
+	}
+
+	// At +30s, none have expired: circuit breaker must be open.
+	if out := e.strikeWithLimit("lab", "one", netip.MustParseAddr("192.0.2.14"), 1, 2, now.Add(30*time.Second)); out != "ban circuit breaker open" {
+		t.Fatalf("expected circuit breaker open at +30s, got %q", out)
+	}
+
+	// At +1m, exactly the earliest ban (192.0.2.11) expires and frees 1 slot immediately.
+	at1m := now.Add(1 * time.Minute)
+	if out := e.strikeWithLimit("lab", "one", netip.MustParseAddr("192.0.2.14"), 1, 5, at1m); out != "temporary ban started" {
+		t.Fatalf("expected immediate capacity after earliest expiry, got %q", out)
+	}
+	// Now cap is full again (192.0.2.12, 192.0.2.13, 192.0.2.14).
+	if out := e.strikeWithLimit("lab", "one", netip.MustParseAddr("192.0.2.15"), 1, 5, at1m); out != "ban circuit breaker open" {
+		t.Fatalf("expected circuit breaker open again after filling freed slot, got %q", out)
+	}
+
+	// Add a ban on app two expiring at +2m, then call BanCircuitBreakers at +2m to exercise global heap reaping.
+	if out := e.strikeWithLimit("lab", "two", netip.MustParseAddr("192.0.2.21"), 1, 1, at1m); out != "temporary ban started" {
+		t.Fatalf("app two ban: %q", out)
+	}
+	at2m := now.Add(2 * time.Minute)
+	breakers := e.BanCircuitBreakers(at2m)
+	if breakers["lab/one"] {
+		t.Fatalf("expected lab/one circuit breaker to clear after +2m expiry, got %+v", breakers)
+	}
+
+	list := e.Blocklist(admin, at2m)
+	if len(list) != 2 {
+		t.Fatalf("expected 2 remaining active bans (192.0.2.13 and 192.0.2.14), got %+v", list)
+	}
+	e.bans.mu.RLock()
+	if len(e.bans.globalExpiry) != len(e.bans.active) || len(e.bans.expiryItems) != len(e.bans.active) {
+		e.bans.mu.RUnlock()
+		t.Fatalf("heap/map size mismatch: active=%d globalHeap=%d items=%d", len(e.bans.active), len(e.bans.globalExpiry), len(e.bans.expiryItems))
+	}
+	e.bans.mu.RUnlock()
+}
+
+func BenchmarkBanTrippedAppStrikeWith10kGlobalBans(b *testing.B) {
+	db, err := state.Open(filepath.Join(b.TempDir(), "state"), "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		b.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":1,"banMinutes":10,"waf":"block"}`); err != nil {
+		b.Fatal(err)
+	}
+	now := time.Now()
+	expires := now.Add(30 * time.Minute).Unix()
+	for appIdx := range 20 {
+		app := fmt.Sprintf("app-%02d", appIdx)
+		if err := db.ConfigureApp("owner", "lab", app, state.Config{Kind: "static"}, true); err != nil {
+			b.Fatal(err)
+		}
+		for i := range defaultAppBanCap {
+			ip := netip.AddrFrom4([4]byte{10, byte(appIdx), byte(i >> 8), byte(i)})
+			if err := db.Ban(state.Ban{
+				ID:          fmt.Sprintf("ban-%02d-%03d", appIdx, i),
+				Environment: "lab",
+				App:         app,
+				Address:     ip.String(),
+				Level:       1,
+				Expires:     expires + int64(i),
+				Source:      "auto",
+				Reason:      "WAF block",
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	e, err := New(db)
+	if err != nil {
+		b.Fatal(err)
+	}
+	pSibling := e.lookup("lab", "app-01")
+	trippedIP := netip.MustParseAddr("198.51.100.1")
+	healthyIP := netip.MustParseAddr("198.51.100.2")
+
+	// Confirm app-00 is tripped before timing.
+	if out := e.strikeWithLimit("lab", "app-00", trippedIP, 1, 10, now); out != "ban circuit breaker open" {
+		b.Fatalf("expected circuit breaker open, got %q", out)
+	}
+
+	b.Run("Strike", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if out := e.strikeWithLimit("lab", "app-00", trippedIP, 1, 10, now); out != "ban circuit breaker open" {
+				b.Fatalf("expected circuit breaker open, got %q", out)
+			}
+		}
+	})
+
+	b.Run("ConcurrentCheckBan", func(b *testing.B) {
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = e.strikeWithLimit("lab", "app-00", trippedIP, 1, 10, now)
+				}
+			}
+		}()
+		b.ReportAllocs()
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				_, _ = e.checkBan(pSibling, "lab", "app-01", healthyIP, now)
+			}
+		})
+		b.StopTimer()
+		close(stop)
+		wg.Wait()
+	})
+}
+
+func BenchmarkBanConcurrentPreThresholdStrikesDuringDBBan(b *testing.B) {
+	db, err := state.Open(filepath.Join(b.TempDir(), "state"), "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		b.Fatal(err)
+	}
+	for _, app := range []string{"app-attack", "app-healthy"} {
+		if err = db.ConfigureApp("owner", "lab", app, state.Config{Kind: "static"}, true); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err = db.SavePolicy("owner", "lab", `{"banAfter":5,"banMinutes":10,"waf":"block"}`); err != nil {
+		b.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		b.Fatal(err)
+	}
+	e.SetAppBanCap(100000)
+	pHealthy := e.lookup("lab", "app-healthy")
+	now := time.Now()
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var seq uint32
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				n := seq
+				seq++
+				ip := netip.AddrFrom4([4]byte{10, byte(n >> 16), byte(n >> 8), byte(n)})
+				_ = e.strikeWithLimit("lab", "app-attack", ip, 1, 10, now)
+			}
+		}
+	}()
+
+	var workerSeq atomic.Uint32
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		id := workerSeq.Add(1)
+		ip := netip.AddrFrom4([4]byte{192, 0, 2, byte(id)})
+		for pb.Next() {
+			_, _ = e.checkBan(pHealthy, "lab", "app-healthy", ip, now)
+			_ = e.strikeWithLimit("lab", "app-healthy", ip, 1_000_000_000, 10, now)
+		}
+	})
+	b.StopTimer()
+	close(stop)
+	wg.Wait()
 }
