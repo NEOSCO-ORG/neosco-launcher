@@ -595,6 +595,7 @@ function Editor({
   function changed() {
     markDirty(true);
     confirmBlock(false);
+    setConfirmApply(false);
     tick((n) => n + 1);
     mark(false);
     stage(undefined);
@@ -666,6 +667,7 @@ function Editor({
     markDirty(false);
     warn([]);
     confirmBlock(false);
+    setConfirmApply(false);
     stage(undefined);
     mark(false);
     setBaseRevision(nextView.revision);
@@ -716,6 +718,7 @@ function Editor({
           },
           session.csrf,
         );
+        setConfirmApply(false);
         stage(undefined);
         cache.clear();
         restore(undefined);
@@ -768,6 +771,26 @@ function Editor({
     },
   });
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmApply, setConfirmApply] = useState(false);
+  const scopeLabel = scope.app
+    ? `${scope.environment}/${scope.app}`
+    : scope.environment || "Global";
+  const isGlobalScope = !scope.environment && !scope.app;
+  const disablesWaf = Boolean(
+    draft &&
+    draft.view.effective.waf === "off" &&
+    (current.effective.waf !== "off" ||
+      (draft.settings.waf === "off" && current.settings.waf !== "off")),
+  );
+  const disablesBot = Boolean(
+    draft &&
+    draft.view.effective.botMode === "off" &&
+    (current.effective.botMode !== "off" ||
+      (draft.settings.botMode === "off" && current.settings.botMode !== "off")),
+  );
+  const needsApplyConfirm = Boolean(
+    draft && (isGlobalScope || disablesWaf || disablesBot),
+  );
   return (
     <>
       <form
@@ -1513,7 +1536,14 @@ function Editor({
               type="button"
               className="primary"
               disabled={edit.isPending || (blocksAll && !confirmed)}
-              onClick={() => edit.mutate(null)}
+              onClick={() => {
+                if (needsApplyConfirm) {
+                  edit.reset();
+                  setConfirmApply(true);
+                } else {
+                  edit.mutate(null);
+                }
+              }}
             >
               Apply policy
             </button>
@@ -1524,8 +1554,52 @@ function Editor({
         session={session}
         scope={scope}
         current={current}
+        dirty={dirty}
         onApplied={applyView}
         onReload={reloadPolicy}
+      />
+      <ConfirmDialog
+        open={Boolean(confirmApply && draft && !stale)}
+        title={
+          disablesWaf || disablesBot
+            ? "Confirm protection downgrade"
+            : "Apply Global policy"
+        }
+        ariaLabel="Confirm policy apply"
+        message={`Apply security policy changes to ${isGlobalScope ? "Global (all environments)" : scopeLabel}?`}
+        impact={
+          draft && (
+            <>
+              {isGlobalScope && (
+                <p role="alert" className="warning">
+                  Global scope changes apply to all environments and
+                  applications without explicit overrides.
+                </p>
+              )}
+              {disablesWaf && (
+                <p role="alert" className="warning">
+                  This update turns WAF protection off for {scopeLabel}.
+                </p>
+              )}
+              {disablesBot && (
+                <p role="alert" className="warning">
+                  This update turns bot mitigation off for {scopeLabel}.
+                </p>
+              )}
+              {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
+            </>
+          )
+        }
+        confirmLabel="Apply policy"
+        pendingLabel="Applying…"
+        danger
+        isPending={edit.isPending}
+        error={confirmApply ? edit.error : null}
+        onConfirm={() => edit.mutate(null)}
+        onClose={() => {
+          setConfirmApply(false);
+          if (!edit.isPending) edit.reset();
+        }}
       />
       <ConfirmDialog
         open={confirmDiscard}
@@ -1548,19 +1622,25 @@ function PolicyHistory({
   session,
   scope,
   current,
+  dirty,
   onApplied,
   onReload,
 }: {
   session: Session;
   scope: Scope;
   current: View;
+  dirty: boolean;
   onApplied: (view: View) => void;
   onReload: () => void;
 }) {
   const [rollbackPreview, setRollbackPreview] = useState<RollbackView | null>(
     null,
   );
+  const [confirmRollback, setConfirmRollback] = useState(false);
   const [rollbackMessage, setRollbackMessage] = useState<string | null>(null);
+  const scopeLabel = scope.app
+    ? `${scope.environment}/${scope.app}`
+    : scope.environment || "Global";
   const params = new URLSearchParams();
   if (scope.environment) params.set("environment", scope.environment);
   if (scope.app) params.set("app", scope.app);
@@ -1593,6 +1673,7 @@ function PolicyHistory({
       ),
     onSuccess: (result) => {
       setRollbackMessage(null);
+      setConfirmRollback(false);
       setRollbackPreview(result);
     },
   });
@@ -1610,6 +1691,7 @@ function PolicyHistory({
         session.csrf,
       ),
     onSuccess: async (result) => {
+      setConfirmRollback(false);
       setRollbackPreview(null);
       onApplied(result.view);
       setRollbackMessage(`Policy rolled back to v${result.targetVersion}`);
@@ -1620,6 +1702,21 @@ function PolicyHistory({
   const rollbackError = applyRollback.error ?? previewRollback.error;
   const isConflict =
     rollbackError instanceof ApiError && rollbackError.code === "revision";
+  const rollbackAllowed = rollbackPreview?.view.effective.allowCountries as
+    string[] | undefined;
+  const rollbackDenied = rollbackPreview?.view.effective.denyCountries as
+    string[] | undefined;
+  const rollbackConflicts =
+    Array.isArray(rollbackAllowed) && Array.isArray(rollbackDenied)
+      ? rollbackAllowed.filter((code) => rollbackDenied.includes(code))
+      : [];
+  const rollbackBlocksAll =
+    Array.isArray(rollbackAllowed) &&
+    rollbackAllowed.length > 0 &&
+    rollbackConflicts.length === rollbackAllowed.length;
+  const rollbackRoutes = rollbackPreview
+    ? rollbackPreview.view.routes.filter((r) => r.app)
+    : [];
 
   return (
     <section id="history" tabIndex={-1} className="site">
@@ -1691,16 +1788,20 @@ function PolicyHistory({
               type="button"
               className="primary"
               disabled={applyRollback.isPending}
-              onClick={() => applyRollback.mutate(rollbackPreview)}
+              onClick={() => {
+                applyRollback.reset();
+                setConfirmRollback(true);
+              }}
             >
               {applyRollback.isPending
                 ? "Rolling back…"
-                : `Confirm rollback to v${rollbackPreview.targetVersion}`}
+                : `Rollback to v${rollbackPreview.targetVersion}`}
             </button>
             <button
               type="button"
               disabled={applyRollback.isPending}
               onClick={() => {
+                setConfirmRollback(false);
                 setRollbackPreview(null);
                 applyRollback.reset();
               }}
@@ -1710,6 +1811,89 @@ function PolicyHistory({
           </div>
         </section>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmRollback && rollbackPreview)}
+        title={
+          rollbackPreview
+            ? `Rollback policy to v${rollbackPreview.targetVersion}`
+            : ""
+        }
+        ariaLabel="Confirm policy rollback"
+        formKey={rollbackPreview?.targetVersion ?? "closed"}
+        message={
+          rollbackPreview
+            ? `Restore policy revision v${rollbackPreview.targetVersion} for ${scopeLabel}?`
+            : ""
+        }
+        impact={
+          rollbackPreview && (
+            <>
+              {dirty && (
+                <p role="alert" className="warning">
+                  You have unsaved local edits for {scopeLabel}. Rolling back
+                  will discard your unsaved draft.
+                </p>
+              )}
+              {rollbackPreview.view.warning && (
+                <p role="alert">{rollbackPreview.view.warning}</p>
+              )}
+              {rollbackConflicts.length > 0 && (
+                <p role="alert">
+                  Denied countries take priority. Blocked —{" "}
+                  {countryList(rollbackConflicts)}.
+                </p>
+              )}
+              <strong>Changed fields</strong>
+              {rollbackPreview.diff.length === 0 ? (
+                <p className="hint">
+                  This revision matches the current active overrides.
+                </p>
+              ) : (
+                rollbackPreview.diff.map((d) => (
+                  <p key={d.field}>
+                    {fieldLabel(d.field)} ·{" "}
+                    {formatDiffValue(d.field, d.before, d.beforeInherited)} →{" "}
+                    {formatDiffValue(d.field, d.after, d.afterInherited)}
+                  </p>
+                ))
+              )}
+              <strong>Affected routes</strong>
+              {rollbackRoutes.length === 0 ? (
+                <p>No applications yet</p>
+              ) : (
+                rollbackRoutes.map((r) => (
+                  <p key={r.environment + "/" + r.app}>
+                    {r.environment}/{r.app} · {r.alias} {r.domain}
+                    {r.port ? " · port " + r.port : ""}
+                  </p>
+                ))
+              )}
+            </>
+          )
+        }
+        checkboxLabel={
+          rollbackBlocksAll
+            ? "I understand that every allowed country will be blocked when country checks run."
+            : undefined
+        }
+        confirmLabel={
+          rollbackPreview
+            ? `Confirm rollback to v${rollbackPreview.targetVersion}`
+            : "Confirm rollback"
+        }
+        pendingLabel="Rolling back…"
+        danger
+        isPending={applyRollback.isPending}
+        error={confirmRollback ? applyRollback.error : null}
+        onConfirm={() => {
+          if (!rollbackPreview) return;
+          applyRollback.mutate(rollbackPreview);
+        }}
+        onClose={() => {
+          setConfirmRollback(false);
+          if (!applyRollback.isPending && !isConflict) applyRollback.reset();
+        }}
+      />
       <QueryState
         isPending={historyQuery.isPending}
         isFetching={historyQuery.isFetching}

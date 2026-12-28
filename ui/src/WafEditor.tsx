@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { api, type Session } from "./api";
+import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useDraft } from "./drafts";
 import { MethodOptions, PolicyRows, type WAFException } from "./PolicyInputs";
@@ -373,7 +373,19 @@ export function WafEditor({
   );
   const [resetId, reset] = useState(0);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmApply, setConfirmApply] = useState(false);
   const stale = baseRevision !== current.revision;
+  const scopeLabel = scope.app
+    ? `${scope.environment}/${scope.app}`
+    : scope.environment || "Global";
+  const isGlobalScope = !scope.environment && !scope.app;
+  const disablesWaf = Boolean(
+    draft &&
+    draft.view.effective.waf === "off" &&
+    (current.effective.waf !== "off" ||
+      (draft.settings.waf === "off" && current.settings.waf !== "off")),
+  );
+  const needsApplyConfirm = Boolean(draft && (isGlobalScope || disablesWaf));
 
   const curatedRules = current.curatedRules ?? [];
   const customRuleIds = (
@@ -424,6 +436,7 @@ export function WafEditor({
     markDirty(true);
     tick((n) => n + 1);
     markSaved(false);
+    setConfirmApply(false);
     stage(undefined);
   }
 
@@ -432,6 +445,7 @@ export function WafEditor({
     restore(undefined);
     setStagedNotice("");
     markDirty(false);
+    setConfirmApply(false);
     stage(undefined);
     markSaved(false);
     setBaseRevision(current.revision);
@@ -483,6 +497,7 @@ export function WafEditor({
           },
           session.csrf,
         );
+        setConfirmApply(false);
         stage(undefined);
         cache.clear();
         restore(undefined);
@@ -491,6 +506,7 @@ export function WafEditor({
         setBaseRevision(result.revision);
         update(result);
         markSaved(true);
+        await queries.invalidateQueries({ queryKey: ["traffic-revisions"] });
         return;
       }
       if (!form) return;
@@ -603,6 +619,7 @@ export function WafEditor({
                             defaultValue={String(value)}
                           >
                             <option value="detect">Detect</option>
+                            <option value="challenge">Challenge</option>
                             <option value="block">Block</option>
                             <option value="off">Off</option>
                           </select>
@@ -866,13 +883,56 @@ export function WafEditor({
               type="button"
               className="primary"
               disabled={edit.isPending}
-              onClick={() => edit.mutate(null)}
+              onClick={() => {
+                if (needsApplyConfirm) {
+                  edit.reset();
+                  setConfirmApply(true);
+                } else {
+                  edit.mutate(null);
+                }
+              }}
             >
               Apply policy
             </button>
           </section>
         )}
       </form>
+      <ConfirmDialog
+        open={Boolean(confirmApply && draft && !stale)}
+        title={
+          disablesWaf ? "Disable WAF protection" : "Apply Global WAF policy"
+        }
+        ariaLabel="Confirm WAF policy apply"
+        message={`Apply WAF policy changes to ${isGlobalScope ? "Global (all environments)" : scopeLabel}?`}
+        impact={
+          draft && (
+            <>
+              {isGlobalScope && (
+                <p role="alert" className="warning">
+                  Global scope changes apply to all environments and
+                  applications without explicit overrides.
+                </p>
+              )}
+              {disablesWaf && (
+                <p role="alert" className="warning">
+                  This update turns WAF protection off for {scopeLabel}.
+                </p>
+              )}
+              {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
+            </>
+          )
+        }
+        confirmLabel="Apply policy"
+        pendingLabel="Applying…"
+        danger
+        isPending={edit.isPending}
+        error={confirmApply ? edit.error : null}
+        onConfirm={() => edit.mutate(null)}
+        onClose={() => {
+          setConfirmApply(false);
+          if (!edit.isPending) edit.reset();
+        }}
+      />
       <ConfirmDialog
         open={confirmDiscard}
         title="Discard unsaved WAF rules"
