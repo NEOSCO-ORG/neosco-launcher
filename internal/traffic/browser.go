@@ -76,6 +76,9 @@ type Admission struct {
 	env         string
 	app         string
 	ip          netip.Addr
+	method      string
+	path        string
+	host        string
 	policy      *policy
 	rateTargets []chargedTarget
 	reserved    bool
@@ -90,8 +93,10 @@ func (a *Admission) Close() {
 }
 
 // ObserveStatus applies token penalties and opt-in app-scoped ban strikes when
-// an upstream response returns 401, 403, 404, or 5xx. It is safe to call from
-// both proxy ModifyResponse and serveApplication; only the first call acts.
+// an upstream response returns 401, 403, or 404. Upstream 5xx responses are
+// ignored so backend outages never drain user quotas or trigger bans. It is
+// safe to call from both proxy ModifyResponse and serveApplication; only the
+// first call acts.
 func (a *Admission) ObserveStatus(status int) {
 	if a == nil || a.engine == nil || a.policy == nil {
 		return
@@ -100,10 +105,10 @@ func (a *Admission) ObserveStatus(status int) {
 		return
 	}
 	penalty := 0
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
 		penalty = 2
-	case status == http.StatusNotFound || status >= http.StatusInternalServerError:
+	case http.StatusNotFound:
 		penalty = 1
 	default:
 		return
@@ -111,25 +116,35 @@ func (a *Admission) ObserveStatus(status int) {
 	if contains(a.policy.exempt, a.ip) || len(a.rateTargets) == 0 {
 		return
 	}
+	target, ok := selectPenaltyTarget(a.rateTargets)
+	if !ok {
+		return
+	}
 	now := time.Now()
-	exhausted := a.engine.rates.penalize(a.rateTargets, penalty, now)
+	if !a.engine.rates.penalizeTarget(target, penalty, now) {
+		return
+	}
 	ev := Event{
 		Environment: a.env,
 		App:         a.app,
 		Stage:       "rate",
-		Source:      a.policy.source(a.rateTargets[0].field),
+		Source:      a.policy.source(target.field),
 		Action:      "detected",
-		Reason:      fmt.Sprintf("upstream %d penalty", status),
+		Reason:      fmt.Sprintf("upstream %d penalty (%s)", status, target.ruleID),
+		Method:      a.method,
+		Path:        a.path,
+		Host:        a.host,
+		Status:      status,
+		Matches:     []Match{{ID: target.ruleID, Target: target.field, Action: "detect"}},
 	}
-	if exhausted {
-		attr := banAttribution{
-			ruleID: "rate:" + a.rateTargets[0].field,
-			reason: fmt.Sprintf("upstream %d penalty", status),
-		}
-		if outcome := a.engine.strikeRate(a.env, a.app, a.ip, a.policy, now, attr); outcome != "" {
-			ev.Action = "blocked"
-			ev.Reason = outcome
-		}
+	attr := banAttribution{
+		ruleID: target.ruleID,
+		reason: fmt.Sprintf("upstream %d penalty", status),
+	}
+	if outcome := a.engine.strikeRate(a.env, a.app, a.ip, a.policy, now, attr); outcome != "" {
+		ev.Action = "blocked"
+		ev.Reason = outcome
+		ev.Matches[0].Action = "block"
 	}
 	a.engine.history.record(ev, a.ip, now)
 }

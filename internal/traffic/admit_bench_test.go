@@ -106,7 +106,9 @@ func TestLimiterShardedConcurrentAccessAndDailySecret(t *testing.T) {
 					return
 				}
 				_ = l.peek(r, p, ip, http.MethodGet, day1, "lab/one", "/api/data", false)
-				_ = l.penalize(out.targets, 1, day1)
+				if target, ok := selectPenaltyTarget(out.targets); ok {
+					_ = l.penalizeTarget(target, 1, day1)
+				}
 				_ = l.chargeBot(httptest.NewRecorder(), p, ip, day1, "lab/one")
 			}
 		}(g)

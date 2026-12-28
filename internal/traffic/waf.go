@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"mime"
@@ -941,6 +942,118 @@ func decodeJSONUnicodeOnce(s string) string {
 	return b.String()
 }
 
+func decodeJSONEscapesOnce(s string) string {
+	if !strings.Contains(s, `\/`) && !strings.Contains(s, `\"`) {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '/' || s[i+1] == '"') {
+			if !changed {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+				changed = true
+			}
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		if changed {
+			b.WriteByte(s[i])
+		}
+		i++
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func decodeHTMLEntitiesOnce(s string) string {
+	if !strings.ContainsRune(s, '&') {
+		return s
+	}
+	return html.UnescapeString(s)
+}
+
+func foldSQLCommentsOnce(s string) string {
+	if !strings.Contains(s, "/*") {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); {
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end >= 0 {
+				if !changed {
+					b.Grow(len(s))
+					b.WriteString(s[:i])
+					changed = true
+				}
+				b.WriteByte(' ')
+				i += 2 + end + 2
+				continue
+			}
+			if changed {
+				b.WriteString(s[i:])
+			}
+			break
+		}
+		if changed {
+			b.WriteByte(s[i])
+		}
+		i++
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+func isSchemeChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+}
+
+func collapseSlashesOnce(s string) string {
+	if !strings.Contains(s, "//") {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(s); {
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '/' {
+			if i >= 2 && s[i-1] == ':' && isSchemeChar(s[i-2]) {
+				if changed {
+					b.WriteString("//")
+				}
+				i += 2
+				continue
+			}
+			if !changed {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+				changed = true
+			}
+			b.WriteByte('/')
+			i += 2
+			for i < len(s) && s[i] == '/' {
+				i++
+			}
+			continue
+		}
+		if changed {
+			b.WriteByte(s[i])
+		}
+		i++
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
 func normalizeInput(raw string, formQuery bool, limit int) string {
 	if raw == "" {
 		return ""
@@ -955,6 +1068,10 @@ func normalizeInput(raw string, formQuery bool, limit int) string {
 	for pass := range maxDecodePasses {
 		next := decodePercentOnce(cur, formQuery && pass == 0)
 		next = decodeJSONUnicodeOnce(next)
+		next = decodeJSONEscapesOnce(next)
+		next = decodeHTMLEntitiesOnce(next)
+		next = foldSQLCommentsOnce(next)
+		next = collapseSlashesOnce(next)
 		if len(next) > limit {
 			next = next[:limit]
 		}

@@ -20,8 +20,11 @@ import (
 )
 
 const (
-	defaultExactCap  = 4096
-	scopeTableShards = 64
+	defaultExactCap       = 4096
+	defaultPerIPExactCap  = 16
+	clearedRateMultiplier = 4
+	dailySecretGrace      = 10 * time.Minute
+	scopeTableShards      = 64
 )
 
 var (
@@ -246,8 +249,11 @@ func (p *policy) matchRateRules(verb, requestPath string) []compiledRateRule {
 }
 
 type dailyKey struct {
-	day int64
-	key [32]byte
+	day     int64
+	key     [32]byte
+	prevDay int64
+	prevKey [32]byte
+	hasPrev bool
 }
 
 type dailySecret struct {
@@ -255,22 +261,44 @@ type dailySecret struct {
 	mu      sync.Mutex
 }
 
-func (d *dailySecret) hash(scopeKey, kind, raw string, now time.Time) string {
-	day := now.Unix() / 86400
-	cur := d.current.Load()
-	if cur == nil || cur.day != day {
+func utcDayAndSecond(now time.Time) (int64, int64) {
+	sec := now.Unix()
+	day := sec / 86400
+	rem := sec % 86400
+	if rem < 0 {
+		day--
+		rem += 86400
+	}
+	return day, rem
+}
+
+func (d *dailySecret) keysFor(now time.Time) (cur [32]byte, prev [32]byte, hasPrev bool) {
+	day, secOfDay := utcDayAndSecond(now)
+	snap := d.current.Load()
+	if snap == nil || snap.day != day {
 		d.mu.Lock()
-		cur = d.current.Load()
-		if cur == nil || cur.day != day {
+		snap = d.current.Load()
+		if snap == nil || snap.day != day {
 			next := &dailyKey{day: day}
+			if snap != nil && day == snap.day+1 {
+				next.prevKey = snap.key
+				next.prevDay = snap.day
+				next.hasPrev = true
+			}
 			_, _ = rand.Read(next.key[:])
 			d.current.Store(next)
-			cur = next
+			snap = next
 		}
 		d.mu.Unlock()
 	}
+	if snap.hasPrev && snap.prevDay == day-1 && secOfDay < int64(dailySecretGrace/time.Second) {
+		return snap.key, snap.prevKey, true
+	}
+	return snap.key, [32]byte{}, false
+}
 
-	mac := hmac.New(sha256.New, cur.key[:])
+func hashWithKey(key [32]byte, scopeKey, kind, raw string) string {
+	mac := hmac.New(sha256.New, key[:])
 	mac.Write([]byte(scopeKey))
 	mac.Write([]byte{0})
 	mac.Write([]byte(kind))
@@ -279,9 +307,26 @@ func (d *dailySecret) hash(scopeKey, kind, raw string, now time.Time) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
+func (d *dailySecret) hash(scopeKey, kind, raw string, now time.Time) string {
+	cur, _, _ := d.keysFor(now)
+	return hashWithKey(cur, scopeKey, kind, raw)
+}
+
+func (d *dailySecret) hashes(scopeKey, kind, raw string, now time.Time) []string {
+	cur, prev, hasPrev := d.keysFor(now)
+	if hasPrev {
+		return []string{
+			hashWithKey(cur, scopeKey, kind, raw),
+			hashWithKey(prev, scopeKey, kind, raw),
+		}
+	}
+	return []string{hashWithKey(cur, scopeKey, kind, raw)}
+}
+
 type tokenBucket struct {
 	tokens float64
 	last   time.Time
+	owner  string
 }
 
 type scopeShard struct {
@@ -293,6 +338,8 @@ type scopeShard struct {
 type scopeTable struct {
 	shards     [scopeTableShards]scopeShard
 	exactCount atomic.Int64
+	ipMu       sync.Mutex
+	ipCounts   map[string]int
 	cmsMu      sync.Mutex
 	cms        *countMinSketch
 	cmsReady   atomic.Bool
@@ -319,16 +366,45 @@ func (t *scopeTable) shardFor(key string) *scopeShard {
 	return &t.shards[t.shardIndex(key)]
 }
 
-func (t *scopeTable) tryReserveExact(exactCap int) bool {
+func (t *scopeTable) canInsertExact(owner string, exactCap, perIPCap int) bool {
+	if t.exactCount.Load() >= int64(exactCap) {
+		return false
+	}
+	if owner != "" {
+		t.ipMu.Lock()
+		n := t.ipCounts[owner]
+		t.ipMu.Unlock()
+		if n >= perIPCap {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *scopeTable) tryReserveExact(owner string, exactCap, perIPCap int) bool {
 	for {
 		cur := t.exactCount.Load()
 		if cur >= int64(exactCap) {
 			return false
 		}
 		if t.exactCount.CompareAndSwap(cur, cur+1) {
-			return true
+			break
 		}
 	}
+	if owner != "" {
+		t.ipMu.Lock()
+		if t.ipCounts[owner] >= perIPCap {
+			t.ipMu.Unlock()
+			t.exactCount.Add(-1)
+			return false
+		}
+		if t.ipCounts == nil {
+			t.ipCounts = map[string]int{}
+		}
+		t.ipCounts[owner]++
+		t.ipMu.Unlock()
+	}
+	return true
 }
 
 func (t *scopeTable) exactLen() int {
@@ -340,6 +416,36 @@ func (t *scopeTable) exactLen() int {
 		s.mu.Unlock()
 	}
 	return total
+}
+
+func (t *scopeTable) ownerCount(owner string) int {
+	if owner == "" {
+		return 0
+	}
+	t.ipMu.Lock()
+	n := t.ipCounts[owner]
+	t.ipMu.Unlock()
+	return n
+}
+
+func (t *scopeTable) hasExactKey(key string) bool {
+	s := t.shardFor(key)
+	s.mu.Lock()
+	_, ok := s.exact[key]
+	s.mu.Unlock()
+	return ok
+}
+
+func (t *scopeTable) exactTokens(key string) (float64, bool) {
+	s := t.shardFor(key)
+	s.mu.Lock()
+	b, ok := s.exact[key]
+	var tokens float64
+	if ok {
+		tokens = b.tokens
+	}
+	s.mu.Unlock()
+	return tokens, ok
 }
 
 func (t *scopeTable) cmsActive() bool {
@@ -370,6 +476,24 @@ func (t *scopeTable) cmsCheck(key string, now time.Time, hl time.Duration, limit
 	if est < limitU32 {
 		return true, int(limitU32 - est - 1), nextDecay, 0
 	}
+	return false, 0, nextDecay, nextDecay
+}
+
+func (t *scopeTable) cmsCharge(key string, now time.Time, hl time.Duration, limitU32 uint32) (allowed bool, remaining int, resetSec, retrySec int64) {
+	t.cmsMu.Lock()
+	if t.cms == nil {
+		t.cms = newCountMinSketch(now)
+		t.cmsReady.Store(true)
+	}
+	t.cms.decay(now, hl)
+	est := t.cms.estimate(key)
+	nextDecay := t.cms.nextDecaySeconds(now, hl)
+	if est < limitU32 {
+		t.cms.add(key, 1)
+		t.cmsMu.Unlock()
+		return true, int(limitU32 - est - 1), nextDecay, 0
+	}
+	t.cmsMu.Unlock()
 	return false, 0, nextDecay, nextDecay
 }
 
@@ -416,19 +540,11 @@ func (t *scopeTable) cmsPeek(key string, now time.Time, hl time.Duration, limitU
 	return true, false, 0, nextDecay
 }
 
-type botBucket struct {
-	scope string
-	ip    netip.Addr
-}
-
 type limiter struct {
-	mu        sync.RWMutex
-	scopes    map[string]*scopeTable
-	exactCap  int
-	secret    dailySecret
-	botMu     sync.Mutex
-	botMinute int64
-	botCounts map[botBucket]int
+	mu       sync.RWMutex
+	scopes   map[string]*scopeTable
+	exactCap int
+	secret   dailySecret
 }
 
 func (l *limiter) cap() int {
@@ -436,6 +552,14 @@ func (l *limiter) cap() int {
 		return l.exactCap
 	}
 	return defaultExactCap
+}
+
+func (l *limiter) perIPCap() int {
+	exactCap := l.cap()
+	if exactCap < 4 {
+		return max(1, exactCap)
+	}
+	return max(1, min(defaultPerIPExactCap, exactCap/4))
 }
 
 func (l *limiter) tableFor(scopeKey string) *scopeTable {
@@ -462,6 +586,10 @@ func (l *limiter) clientKeyHash(appScope string, ip netip.Addr, now time.Time) s
 	return l.secret.hash(appScope, "client-ip", ip.String(), now)
 }
 
+func (l *limiter) clientKeyHashes(appScope string, ip netip.Addr, now time.Time) []string {
+	return l.secret.hashes(appScope, "client-ip", ip.String(), now)
+}
+
 func (l *limiter) extractKey(r *http.Request, ip netip.Addr, verb string, rule compiledRateRule, appScope string, now time.Time) string {
 	switch rule.keyKind {
 	case "ip+method":
@@ -469,14 +597,16 @@ func (l *limiter) extractKey(r *http.Request, ip netip.Addr, verb string, rule c
 	case "header":
 		if r != nil {
 			if val := strings.TrimSpace(r.Header.Get(rule.keyName)); val != "" {
-				return "hdr:" + rule.keyName + ":" + l.secret.hash(appScope, "header:"+rule.keyName, val, now)
+				ipHash := l.clientKeyHash(appScope, ip, now)
+				return "hdr:" + rule.keyName + ":" + ipHash + ":" + l.secret.hash(appScope, "header:"+rule.keyName, ipHash+"\x00"+val, now)
 			}
 		}
 		return "ip:" + ip.String()
 	case "cookie":
 		if r != nil {
 			if c, err := r.Cookie(rule.keyName); err == nil && c.Value != "" {
-				return "ck:" + rule.keyName + ":" + l.secret.hash(appScope, "cookie:"+rule.keyName, c.Value, now)
+				ipHash := l.clientKeyHash(appScope, ip, now)
+				return "ck:" + rule.keyName + ":" + ipHash + ":" + l.secret.hash(appScope, "cookie:"+rule.keyName, ipHash+"\x00"+c.Value, now)
 			}
 		}
 		return "ip:" + ip.String()
@@ -488,22 +618,62 @@ func (l *limiter) extractKey(r *http.Request, ip netip.Addr, verb string, rule c
 type rateQuota struct {
 	scope         string
 	key           string
+	owner         string
 	field         string
+	ruleID        string
 	action        string
 	rate          float64
 	limit         int
 	burst         int
 	windowSeconds int
-	cleared       bool
+	kind          int // 1=perMinute, 2=pathLimits, 3=rateRules
+	prefixLen     int
+	hasMethods    bool
 }
 
 type chargedTarget struct {
 	scope         string
 	key           string
+	owner         string
 	field         string
+	ruleID        string
 	rate          float64
 	burst         int
 	windowSeconds int
+	kind          int
+	prefixLen     int
+	hasMethods    bool
+}
+
+func selectPenaltyTarget(targets []chargedTarget) (chargedTarget, bool) {
+	if len(targets) == 0 {
+		return chargedTarget{}, false
+	}
+	best := targets[0]
+	for _, cand := range targets[1:] {
+		if cand.kind != best.kind {
+			if cand.kind > best.kind {
+				best = cand
+			}
+			continue
+		}
+		if cand.prefixLen != best.prefixLen {
+			if cand.prefixLen > best.prefixLen {
+				best = cand
+			}
+			continue
+		}
+		if cand.hasMethods != best.hasMethods {
+			if cand.hasMethods {
+				best = cand
+			}
+			continue
+		}
+		if cand.burst < best.burst {
+			best = cand
+		}
+	}
+	return best, true
 }
 
 type rateOutcome struct {
@@ -523,27 +693,126 @@ type ratePeek struct {
 	matched    pathLimit
 }
 
-func (s *scopeShard) sweepIdle(now time.Time, rate float64, burst float64, exactCount *atomic.Int64) {
+func (s *scopeShard) sweepIdle(now time.Time, rate float64, burst float64, t *scopeTable) {
 	if !s.lastSweep.IsZero() && now.Sub(s.lastSweep) < 10*time.Second {
 		return
 	}
 	s.lastSweep = now
 	var removed int64
+	var removedOwners map[string]int
 	for k, b := range s.exact {
 		elapsed := now.Sub(b.last).Seconds()
 		if elapsed > 0 && b.tokens+elapsed*rate >= burst {
 			delete(s.exact, k)
 			removed++
+			if b.owner != "" {
+				if removedOwners == nil {
+					removedOwners = map[string]int{}
+				}
+				removedOwners[b.owner]++
+			}
 		}
 	}
 	if removed > 0 {
-		exactCount.Add(-removed)
+		t.exactCount.Add(-removed)
+	}
+	if len(removedOwners) > 0 {
+		t.ipMu.Lock()
+		for owner, n := range removedOwners {
+			if rem := t.ipCounts[owner] - n; rem > 0 {
+				t.ipCounts[owner] = rem
+			} else {
+				delete(t.ipCounts, owner)
+			}
+		}
+		t.ipMu.Unlock()
 	}
 }
 
 func cmsHalfLife(windowSeconds int) time.Duration {
 	half := max(1, windowSeconds/2)
 	return time.Duration(half) * time.Second
+}
+
+func (l *limiter) buildQuotas(
+	r *http.Request,
+	p *policy,
+	ip netip.Addr,
+	verb string,
+	now time.Time,
+	app string,
+	requestPath string,
+	cleared bool,
+) ([]rateQuota, pathLimit) {
+	route := p.matchLimit(requestPath)
+	rules := p.matchRateRules(verb, requestPath)
+	if p.PerMinute == 0 && route.limit == 0 && len(rules) == 0 {
+		return nil, route
+	}
+
+	owner := ip.String()
+	quotas := make([]rateQuota, 0, 2+len(rules))
+	if p.PerMinute > 0 {
+		quotas = append(quotas, rateQuota{
+			scope:         p.rateScope,
+			key:           "ip:" + owner,
+			owner:         owner,
+			field:         "perMinute",
+			ruleID:        "rate:perMinute",
+			action:        "block",
+			rate:          float64(p.PerMinute) / 60.0,
+			limit:         p.PerMinute,
+			burst:         p.PerMinute,
+			windowSeconds: 60,
+			kind:          1,
+		})
+	}
+	if route.limit > 0 {
+		quotas = append(quotas, rateQuota{
+			scope:         app + ":" + route.prefix,
+			key:           "ip:" + owner,
+			owner:         owner,
+			field:         "pathLimits",
+			ruleID:        "rate:pathLimits:" + route.prefix,
+			action:        "block",
+			rate:          float64(route.limit) / 60.0,
+			limit:         route.limit,
+			burst:         route.limit,
+			windowSeconds: 60,
+			kind:          2,
+			prefixLen:     len(route.prefix),
+		})
+	}
+	for _, rule := range rules {
+		scopeName := app + ":rule:" + rule.id
+		action := rule.action
+		rate := rule.rate
+		limit := rule.limit
+		burst := rule.burst
+		if rule.action == "challenge" && cleared {
+			scopeName += ":cleared"
+			action = "block"
+			rate *= float64(clearedRateMultiplier)
+			limit *= clearedRateMultiplier
+			burst *= clearedRateMultiplier
+		}
+		quotas = append(quotas, rateQuota{
+			scope:         scopeName,
+			key:           l.extractKey(r, ip, verb, rule, app, now),
+			owner:         owner,
+			field:         "rateRules",
+			ruleID:        "rate:" + rule.id,
+			action:        action,
+			rate:          rate,
+			limit:         limit,
+			burst:         burst,
+			windowSeconds: rule.windowSeconds,
+			kind:          3,
+			prefixLen:     len(rule.pathPrefix),
+			hasMethods:    len(rule.methods) > 0,
+		})
+	}
+	return quotas, route
 }
 
 // evaluateRate checks all applicable quotas (perMinute, pathLimits, and rateRules)
@@ -559,49 +828,9 @@ func (l *limiter) evaluateRate(
 	requestPath string,
 	cleared bool,
 ) rateOutcome {
-	route := p.matchLimit(requestPath)
-	rules := p.matchRateRules(verb, requestPath)
-	if p.PerMinute == 0 && route.limit == 0 && len(rules) == 0 {
+	quotas, _ := l.buildQuotas(r, p, ip, verb, now, app, requestPath, cleared)
+	if len(quotas) == 0 {
 		return rateOutcome{}
-	}
-
-	quotas := make([]rateQuota, 0, 2+len(rules))
-	if p.PerMinute > 0 {
-		quotas = append(quotas, rateQuota{
-			scope:         p.rateScope,
-			key:           "ip:" + ip.String(),
-			field:         "perMinute",
-			action:        "block",
-			rate:          float64(p.PerMinute) / 60.0,
-			limit:         p.PerMinute,
-			burst:         p.PerMinute,
-			windowSeconds: 60,
-		})
-	}
-	if route.limit > 0 {
-		quotas = append(quotas, rateQuota{
-			scope:         app + ":" + route.prefix,
-			key:           "ip:" + ip.String(),
-			field:         "pathLimits",
-			action:        "block",
-			rate:          float64(route.limit) / 60.0,
-			limit:         route.limit,
-			burst:         route.limit,
-			windowSeconds: 60,
-		})
-	}
-	for _, rule := range rules {
-		quotas = append(quotas, rateQuota{
-			scope:         app + ":rule:" + rule.id,
-			key:           l.extractKey(r, ip, verb, rule, app, now),
-			field:         "rateRules",
-			action:        rule.action,
-			rate:          rule.rate,
-			limit:         rule.limit,
-			burst:         rule.burst,
-			windowSeconds: rule.windowSeconds,
-			cleared:       rule.action == "challenge" && cleared,
-		})
 	}
 
 	// Acquire all involved scopeShard locks in sorted (scope, shard) order to prevent deadlocks.
@@ -650,6 +879,7 @@ func (l *limiter) evaluateRate(
 	}()
 
 	exactCap := l.cap()
+	perIPCap := l.perIPCap()
 
 	type checkState struct {
 		table     *scopeTable
@@ -678,14 +908,10 @@ func (l *limiter) evaluateRate(
 		st := checkState{table: t, shard: sh}
 
 		b, exists := sh.exact[q.key]
-		useExact := exists
-		if !exists {
-			if t.exactCount.Load() >= int64(exactCap) {
-				sh.sweepIdle(now, q.rate, burstF, &t.exactCount)
-			}
-			useExact = t.exactCount.Load() < int64(exactCap)
+		if !exists && !t.canInsertExact(q.owner, exactCap, perIPCap) {
+			sh.sweepIdle(now, q.rate, burstF, t)
 		}
-		if useExact {
+		if exists || t.canInsertExact(q.owner, exactCap, perIPCap) {
 			var cur float64
 			if exists {
 				elapsed := max(0.0, now.Sub(b.last).Seconds())
@@ -710,7 +936,7 @@ func (l *limiter) evaluateRate(
 				st.resetSec = st.retrySec
 			}
 		} else {
-			// Exact table full: overflow to per-scope Count-Min Sketch (never fail closed).
+			// Exact table or per-IP slot cap reached: overflow to per-scope Count-Min Sketch (never fail closed).
 			st.useCMS = true
 			hl := cmsHalfLife(q.windowSeconds)
 			st.allowed, st.remaining, st.resetSec, st.retrySec = t.cmsCheck(q.key, now, hl, uint32(q.burst))
@@ -718,7 +944,7 @@ func (l *limiter) evaluateRate(
 
 		states = append(states, st)
 
-		if !st.allowed && !q.cleared {
+		if !st.allowed {
 			prio := 0
 			switch q.action {
 			case "block":
@@ -750,11 +976,11 @@ func (l *limiter) evaluateRate(
 			} else {
 				b := st.shard.exact[q.key]
 				if b == nil {
-					if st.table.tryReserveExact(exactCap) {
+					if st.table.tryReserveExact(q.owner, exactCap, perIPCap) {
 						if st.shard.exact == nil {
 							st.shard.exact = map[string]*tokenBucket{}
 						}
-						b = &tokenBucket{}
+						b = &tokenBucket{owner: q.owner}
 						st.shard.exact[q.key] = b
 					} else {
 						st.table.cmsCommitAdd(q.key, 1, now)
@@ -773,10 +999,15 @@ func (l *limiter) evaluateRate(
 			outcome.targets = append(outcome.targets, chargedTarget{
 				scope:         q.scope,
 				key:           q.key,
+				owner:         q.owner,
 				field:         q.field,
+				ruleID:        q.ruleID,
 				rate:          q.rate,
 				burst:         q.burst,
 				windowSeconds: q.windowSeconds,
+				kind:          q.kind,
+				prefixLen:     q.prefixLen,
+				hasMethods:    q.hasMethods,
 			})
 		}
 	}
@@ -804,44 +1035,37 @@ func (l *limiter) evaluateRate(
 	return outcome
 }
 
-// penalize drains extra penalty tokens from active rate targets after upstream
-// 401/403/404/5xx errors. Returns true if any target is now exhausted.
-func (l *limiter) penalize(targets []chargedTarget, penalty int, now time.Time) bool {
-	if penalty <= 0 || len(targets) == 0 {
+// penalizeTarget drains extra penalty tokens from a single matched rate target
+// after upstream 401/403/404 errors. Returns true if the target is now exhausted.
+func (l *limiter) penalizeTarget(target chargedTarget, penalty int, now time.Time) bool {
+	if penalty <= 0 || target.scope == "" {
 		return false
 	}
-	exhausted := false
-	for _, target := range targets {
-		t := l.tableFor(target.scope)
-		sh := t.shardFor(target.key)
-		sh.mu.Lock()
-		burstF := float64(target.burst)
-		if b, ok := sh.exact[target.key]; ok {
-			elapsed := max(0.0, now.Sub(b.last).Seconds())
-			cur := min(burstF, b.tokens+elapsed*target.rate)
-			cur = max(-burstF, cur-float64(penalty))
-			b.tokens = cur
-			b.last = now
-			if cur < 1.0 {
-				exhausted = true
-			}
-		} else if used, cmsExhausted := t.cmsPenalize(target.key, uint32(penalty), now, cmsHalfLife(target.windowSeconds), uint32(target.burst)); used {
-			if cmsExhausted {
-				exhausted = true
-			}
-		} else if t.tryReserveExact(l.cap()) {
-			cur := max(-burstF, burstF-float64(penalty))
-			if sh.exact == nil {
-				sh.exact = map[string]*tokenBucket{}
-			}
-			sh.exact[target.key] = &tokenBucket{tokens: cur, last: now}
-			if cur < 1.0 {
-				exhausted = true
-			}
-		}
-		sh.mu.Unlock()
+	t := l.tableFor(target.scope)
+	sh := t.shardFor(target.key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	burstF := float64(target.burst)
+	if b, ok := sh.exact[target.key]; ok {
+		elapsed := max(0.0, now.Sub(b.last).Seconds())
+		cur := min(burstF, b.tokens+elapsed*target.rate)
+		cur = max(-burstF, cur-float64(penalty))
+		b.tokens = cur
+		b.last = now
+		return cur < 1.0
 	}
-	return exhausted
+	if used, cmsExhausted := t.cmsPenalize(target.key, uint32(penalty), now, cmsHalfLife(target.windowSeconds), uint32(target.burst)); used {
+		return cmsExhausted
+	}
+	if t.tryReserveExact(target.owner, l.cap(), l.perIPCap()) {
+		cur := max(-burstF, burstF-float64(penalty))
+		if sh.exact == nil {
+			sh.exact = map[string]*tokenBucket{}
+		}
+		sh.exact[target.key] = &tokenBucket{tokens: cur, last: now, owner: target.owner}
+		return cur < 1.0
+	}
+	return false
 }
 
 // charge preserves the legacy direct call signature used by unit tests.
@@ -865,49 +1089,9 @@ func (l *limiter) peek(
 	requestPath string,
 	cleared bool,
 ) ratePeek {
-	route := p.matchLimit(requestPath)
-	rules := p.matchRateRules(verb, requestPath)
-	if p.PerMinute == 0 && route.limit == 0 && len(rules) == 0 {
+	quotas, route := l.buildQuotas(r, p, ip, verb, now, app, requestPath, cleared)
+	if len(quotas) == 0 {
 		return ratePeek{matched: route}
-	}
-
-	quotas := make([]rateQuota, 0, 2+len(rules))
-	if p.PerMinute > 0 {
-		quotas = append(quotas, rateQuota{
-			scope:         p.rateScope,
-			key:           "ip:" + ip.String(),
-			field:         "perMinute",
-			action:        "block",
-			rate:          float64(p.PerMinute) / 60.0,
-			limit:         p.PerMinute,
-			burst:         p.PerMinute,
-			windowSeconds: 60,
-		})
-	}
-	if route.limit > 0 {
-		quotas = append(quotas, rateQuota{
-			scope:         app + ":" + route.prefix,
-			key:           "ip:" + ip.String(),
-			field:         "pathLimits",
-			action:        "block",
-			rate:          float64(route.limit) / 60.0,
-			limit:         route.limit,
-			burst:         route.limit,
-			windowSeconds: 60,
-		})
-	}
-	for _, rule := range rules {
-		quotas = append(quotas, rateQuota{
-			scope:         app + ":rule:" + rule.id,
-			key:           l.extractKey(r, ip, verb, rule, app, now),
-			field:         "rateRules",
-			action:        rule.action,
-			rate:          rule.rate,
-			limit:         rule.limit,
-			burst:         rule.burst,
-			windowSeconds: rule.windowSeconds,
-			cleared:       rule.action == "challenge" && cleared,
-		})
 	}
 
 	// Look up only already-existing scope tables without allocating new ones.
@@ -962,6 +1146,7 @@ func (l *limiter) peek(
 	}()
 
 	exactCap := l.cap()
+	perIPCap := l.perIPCap()
 	type peekState struct {
 		allowed   bool
 		remaining int
@@ -994,7 +1179,7 @@ func (l *limiter) peek(
 				st.remaining = 0
 				st.resetSec = max(1, int64(math.Ceil((1.0-cur)/q.rate)))
 			}
-		} else if t.exactCount.Load() >= int64(exactCap) {
+		} else if !t.canInsertExact(q.owner, exactCap, perIPCap) && t.cmsActive() {
 			hl := cmsHalfLife(q.windowSeconds)
 			if used, allowed, rem, reset := t.cmsPeek(q.key, now, hl, uint32(q.burst)); used {
 				st = peekState{allowed: allowed, remaining: rem, resetSec: reset}
@@ -1006,7 +1191,7 @@ func (l *limiter) peek(
 		}
 
 		states[i] = st
-		if !st.allowed && !q.cleared {
+		if !st.allowed {
 			prio := 0
 			switch q.action {
 			case "block":
@@ -1051,39 +1236,85 @@ func (l *limiter) peek(
 
 // chargeBot enforces the stricter per-IP minute quota for clients flagged by
 // the bot stage in throttle mode (or non-HTML fallback from challenge mode).
+// Uses per-app scopeTable token buckets with Count-Min Sketch overflow so apps
+// are isolated and high-cardinality bot floods never fail closed.
 func (l *limiter) chargeBot(w http.ResponseWriter, p *policy, ip netip.Addr, now time.Time, app string) bool {
 	if p.BotThrottlePerMinute <= 0 {
 		return false
 	}
-	l.botMu.Lock()
-	defer l.botMu.Unlock()
-	minute := now.Unix() / 60
-	if l.botCounts == nil || minute != l.botMinute {
-		l.botMinute = minute
-		l.botCounts = map[botBucket]int{}
+	t := l.tableFor("bot:" + app)
+	owner := ip.String()
+	key := "ip:" + owner
+	sh := t.shardFor(key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	rate := float64(p.BotThrottlePerMinute) / 60.0
+	burst := p.BotThrottlePerMinute
+	burstF := float64(burst)
+	exactCap := l.cap()
+	perIPCap := l.perIPCap()
+
+	b, exists := sh.exact[key]
+	if !exists && !t.canInsertExact(owner, exactCap, perIPCap) {
+		sh.sweepIdle(now, rate, burstF, t)
 	}
-	key := botBucket{"bot:" + app, ip}
-	used, exists := l.botCounts[key]
-	remaining := p.BotThrottlePerMinute - used
-	needed := 0
-	if !exists {
-		needed = 1
-	}
-	accept := remaining > 0 && len(l.botCounts)+needed <= 65536
-	if accept {
-		l.botCounts[key]++
-		remaining--
+
+	var (
+		allowed   bool
+		remaining int
+		resetSec  int64
+		retrySec  int64
+	)
+	if exists || t.canInsertExact(owner, exactCap, perIPCap) {
+		var cur float64
+		if exists {
+			elapsed := max(0.0, now.Sub(b.last).Seconds())
+			cur = min(burstF, b.tokens+elapsed*rate)
+		} else {
+			cur = burstF
+		}
+		if cur >= 1.0 {
+			after := cur - 1.0
+			if b == nil {
+				if t.tryReserveExact(owner, exactCap, perIPCap) {
+					if sh.exact == nil {
+						sh.exact = map[string]*tokenBucket{}
+					}
+					b = &tokenBucket{owner: owner}
+					sh.exact[key] = b
+				}
+			}
+			if b != nil {
+				allowed = true
+				b.tokens = after
+				b.last = now
+				remaining = int(math.Floor(max(0, after)))
+				if after >= burstF {
+					resetSec = 0
+				} else {
+					resetSec = max(1, int64(math.Ceil((burstF-after)/rate)))
+				}
+			} else {
+				allowed, remaining, resetSec, retrySec = t.cmsCharge(key, now, cmsHalfLife(60), uint32(burst))
+			}
+		} else {
+			allowed = false
+			remaining = 0
+			retrySec = max(1, int64(math.Ceil((1.0-cur)/rate)))
+			resetSec = retrySec
+		}
 	} else {
-		remaining = 0
+		allowed, remaining, resetSec, retrySec = t.cmsCharge(key, now, cmsHalfLife(60), uint32(burst))
 	}
-	seconds := strconv.FormatInt(60-now.Unix()%60, 10)
+
 	if w != nil {
-		w.Header().Set("RateLimit-Limit", strconv.Itoa(p.BotThrottlePerMinute))
-		w.Header().Set("RateLimit-Remaining", strconv.Itoa(remaining))
-		w.Header().Set("RateLimit-Reset", seconds)
-		if !accept {
-			w.Header().Set("Retry-After", seconds)
+		w.Header().Set("RateLimit-Limit", strconv.Itoa(burst))
+		w.Header().Set("RateLimit-Remaining", strconv.Itoa(max(0, remaining)))
+		w.Header().Set("RateLimit-Reset", strconv.FormatInt(max(0, resetSec), 10))
+		if !allowed {
+			w.Header().Set("Retry-After", strconv.FormatInt(max(1, retrySec), 10))
 		}
 	}
-	return !accept
+	return !allowed
 }

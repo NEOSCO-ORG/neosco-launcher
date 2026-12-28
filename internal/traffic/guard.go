@@ -105,7 +105,18 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		}
 		reserved = true
 	}
-	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p, reserved: reserved}
+	admission := &Admission{
+		engine:   e,
+		key:      key,
+		env:      env,
+		app:      app,
+		ip:       ip,
+		method:   event.Method,
+		path:     event.Path,
+		host:     event.Host,
+		policy:   p,
+		reserved: reserved,
+	}
 	keep := false
 	if reserved {
 		defer func() {
@@ -138,8 +149,8 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 				return reject(403, "address restriction")
 			}
 		}
-		clientHash := e.rates.clientKeyHash(key, ip, now)
-		if e.challenge.handleSubmission(w, r, key, clientHash, now) {
+		clientHashes := e.rates.clientKeyHashes(key, ip, now)
+		if e.challenge.handleSubmission(w, r, key, clientHashes, now) {
 			event.Action = "allowed"
 			event.Stage = "rate"
 			event.Source = p.source("rateRules")

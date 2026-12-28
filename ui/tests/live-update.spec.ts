@@ -117,6 +117,28 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
     await expect(liveStatus).toHaveText("Updates paused.");
     await expect(liveControl.locator(".live-status")).toContainText("Paused");
 
+    // Snapshot the frozen event card and spy on toLocaleString before paused SSE batches arrive.
+    await page.evaluate(() => {
+      const card = document.querySelector("article.release");
+      if (!card) throw new Error("Expected a visible event card");
+      const propsKey = Object.keys(card).find((k) =>
+        k.startsWith("__reactProps$"),
+      );
+      const win = window as unknown as Record<string, unknown>;
+      win.__frozenCard = card;
+      win.__frozenPropsKey = propsKey ?? null;
+      win.__frozenProps = propsKey
+        ? (card as unknown as Record<string, unknown>)[propsKey]
+        : null;
+      win.__pausedLocaleCalls = 0;
+      const orig = Date.prototype.toLocaleString;
+      win.__origToLocaleString = orig;
+      Date.prototype.toLocaleString = function (...args: unknown[]) {
+        win.__pausedLocaleCalls = (win.__pausedLocaleCalls as number) + 1;
+        return orig.apply(this, args as Parameters<Date["toLocaleString"]>);
+      };
+    });
+
     // Send 2 new requests while paused; visible DOM rows must not change.
     expect((await page.request.get(appUrl)).status()).toBe(200);
     expect((await page.request.get(appUrl)).status()).toBe(200);
@@ -125,6 +147,31 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
       "2 new events",
     );
     await expect(page.locator("article.release")).toHaveCount(1);
+
+    // Verify the frozen event card was not re-rendered during paused pending updates.
+    const pausedRenderCheck = await page.evaluate(() => {
+      const win = window as unknown as Record<string, unknown>;
+      if (typeof win.__origToLocaleString === "function") {
+        Date.prototype.toLocaleString =
+          win.__origToLocaleString as Date["toLocaleString"];
+      }
+      const card = document.querySelector("article.release");
+      const propsKey = win.__frozenPropsKey as string | null;
+      const currentProps =
+        card && propsKey
+          ? (card as unknown as Record<string, unknown>)[propsKey]
+          : null;
+      return {
+        sameNode: card === win.__frozenCard,
+        hasReactProps: propsKey !== null,
+        sameReactProps: currentProps === win.__frozenProps,
+        localeCalls: win.__pausedLocaleCalls as number,
+      };
+    });
+    expect(pausedRenderCheck.sameNode).toBe(true);
+    expect(pausedRenderCheck.hasReactProps).toBe(true);
+    expect(pausedRenderCheck.sameReactProps).toBe(true);
+    expect(pausedRenderCheck.localeCalls).toBe(0);
     // Live region must not chatter on incoming buffered events.
     await expect(liveStatus).toHaveText("Updates paused.");
     if (process.env.CAPTURE_SCREENSHOTS) {
