@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"container/heap"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -37,25 +38,100 @@ type banAttribution struct {
 	score  int
 	reason string
 }
+type pendingBan struct {
+	appScope string
+	ruleID   string
+}
+type banHeapItem struct {
+	key       banKey
+	appScope  string
+	expires   int64
+	globalIdx int
+	appIdx    int
+}
+
+type globalExpiryHeap []*banHeapItem
+
+func (h globalExpiryHeap) Len() int           { return len(h) }
+func (h globalExpiryHeap) Less(i, j int) bool { return h[i].expires < h[j].expires }
+func (h globalExpiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].globalIdx = i
+	h[j].globalIdx = j
+}
+func (h *globalExpiryHeap) Push(x any) {
+	item := x.(*banHeapItem)
+	item.globalIdx = len(*h)
+	*h = append(*h, item)
+}
+func (h *globalExpiryHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	item.globalIdx = -1
+	*h = old[:n-1]
+	return item
+}
+
+type appExpiryHeap []*banHeapItem
+
+func (h appExpiryHeap) Len() int           { return len(h) }
+func (h appExpiryHeap) Less(i, j int) bool { return h[i].expires < h[j].expires }
+func (h appExpiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].appIdx = i
+	h[j].appIdx = j
+}
+func (h *appExpiryHeap) Push(x any) {
+	item := x.(*banHeapItem)
+	item.appIdx = len(*h)
+	*h = append(*h, item)
+}
+func (h *appExpiryHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	item.appIdx = -1
+	*h = old[:n-1]
+	return item
+}
 
 type bans struct {
-	write     sync.Mutex
-	mu        sync.RWMutex
-	active    map[banKey]state.Ban
-	history   map[banKey]escalationRecord
-	appCounts map[string]int
-	tripped   map[string]bool
-	attempts  map[banKey]strikes
-	appCap    int
+	mu               sync.RWMutex
+	active           map[banKey]state.Ban
+	history          map[banKey]escalationRecord
+	appCounts        map[string]int
+	tripped          map[string]bool
+	attempts         map[banKey]strikes
+	pending          map[banKey]pendingBan
+	pendingAppCounts map[string]int
+	gen              map[banKey]uint64
+	epoch            uint64
+	expiryItems      map[banKey]*banHeapItem
+	globalExpiry     globalExpiryHeap
+	appExpiry        map[string]*appExpiryHeap
+	appCap           int
+
+	// Test hooks read under mu and invoked outside mu.
+	beforeDBBan  func(state.Ban)
+	afterDBBan   func(state.Ban)
+	afterDBUnban func(state.Ban)
 }
 
 func newBans() bans {
 	return bans{
-		active:    map[banKey]state.Ban{},
-		history:   map[banKey]escalationRecord{},
-		appCounts: map[string]int{},
-		tripped:   map[string]bool{},
-		attempts:  map[banKey]strikes{},
+		active:           map[banKey]state.Ban{},
+		history:          map[banKey]escalationRecord{},
+		appCounts:        map[string]int{},
+		tripped:          map[string]bool{},
+		attempts:         map[banKey]strikes{},
+		pending:          map[banKey]pendingBan{},
+		pendingAppCounts: map[string]int{},
+		gen:              map[banKey]uint64{},
+		expiryItems:      map[banKey]*banHeapItem{},
+		appExpiry:        map[string]*appExpiryHeap{},
 	}
 }
 
@@ -74,6 +150,21 @@ func (b *bans) ensureLocked() {
 	}
 	if b.attempts == nil {
 		b.attempts = map[banKey]strikes{}
+	}
+	if b.pending == nil {
+		b.pending = map[banKey]pendingBan{}
+	}
+	if b.pendingAppCounts == nil {
+		b.pendingAppCounts = map[string]int{}
+	}
+	if b.gen == nil {
+		b.gen = map[banKey]uint64{}
+	}
+	if b.expiryItems == nil {
+		b.expiryItems = map[banKey]*banHeapItem{}
+	}
+	if b.appExpiry == nil {
+		b.appExpiry = map[string]*appExpiryHeap{}
 	}
 }
 
@@ -108,41 +199,112 @@ func wafBanAttribution(matches []Match, score int, fallbackReason string) banAtt
 	}
 }
 
+func (b *bans) decrementAppCountLocked(appScope string) {
+	if b.appCounts[appScope] > 1 {
+		b.appCounts[appScope]--
+	} else {
+		delete(b.appCounts, appScope)
+	}
+}
+
+func (b *bans) upsertActiveLocked(k banKey, appScope string, entry state.Ban) {
+	if _, existed := b.active[k]; !existed {
+		b.appCounts[appScope]++
+	}
+	b.active[k] = entry
+	if item, exists := b.expiryItems[k]; exists {
+		item.expires = entry.Expires
+		if item.globalIdx >= 0 {
+			heap.Fix(&b.globalExpiry, item.globalIdx)
+		}
+		if appH := b.appExpiry[item.appScope]; appH != nil && item.appIdx >= 0 {
+			heap.Fix(appH, item.appIdx)
+		}
+		return
+	}
+	item := &banHeapItem{
+		key:       k,
+		appScope:  appScope,
+		expires:   entry.Expires,
+		globalIdx: -1,
+		appIdx:    -1,
+	}
+	b.expiryItems[k] = item
+	heap.Push(&b.globalExpiry, item)
+	appH := b.appExpiry[appScope]
+	if appH == nil {
+		appH = &appExpiryHeap{}
+		b.appExpiry[appScope] = appH
+	}
+	heap.Push(appH, item)
+}
+
+func (b *bans) removeExpiryLocked(k banKey) {
+	item, exists := b.expiryItems[k]
+	if !exists {
+		return
+	}
+	if item.globalIdx >= 0 {
+		heap.Remove(&b.globalExpiry, item.globalIdx)
+	}
+	if appH := b.appExpiry[item.appScope]; appH != nil && item.appIdx >= 0 {
+		heap.Remove(appH, item.appIdx)
+		if len(*appH) == 0 {
+			delete(b.appExpiry, item.appScope)
+		}
+	}
+	delete(b.expiryItems, k)
+}
+
 func (b *bans) reapExpiredAppLocked(appScope string, now time.Time) {
+	appH := b.appExpiry[appScope]
+	if appH == nil || len(*appH) == 0 {
+		return
+	}
 	nowUnix := now.Unix()
+	if (*appH)[0].expires > nowUnix {
+		return
+	}
 	cutoff := now.Add(-24 * time.Hour).Unix()
-	for k, entry := range b.active {
-		if scope(k.env, k.app) != appScope || entry.Expires > nowUnix {
-			continue
+	for len(*appH) > 0 && (*appH)[0].expires <= nowUnix {
+		item := heap.Pop(appH).(*banHeapItem)
+		if item.globalIdx >= 0 {
+			heap.Remove(&b.globalExpiry, item.globalIdx)
 		}
-		if entry.Expires > cutoff {
-			b.history[k] = escalationRecord{expires: entry.Expires, level: entry.Level}
+		delete(b.expiryItems, item.key)
+		if entry, ok := b.active[item.key]; ok {
+			if entry.Expires > cutoff {
+				b.history[item.key] = escalationRecord{expires: entry.Expires, level: entry.Level}
+			}
+			delete(b.active, item.key)
+			b.decrementAppCountLocked(appScope)
 		}
-		delete(b.active, k)
-		if b.appCounts[appScope] > 1 {
-			b.appCounts[appScope]--
-		} else {
-			delete(b.appCounts, appScope)
-		}
+	}
+	if len(*appH) == 0 {
+		delete(b.appExpiry, appScope)
 	}
 }
 
 func (b *bans) reapExpiredLocked(now time.Time) {
 	nowUnix := now.Unix()
-	cutoff := now.Add(-24 * time.Hour).Unix()
-	for k, entry := range b.active {
-		if entry.Expires > nowUnix {
-			continue
-		}
-		if entry.Expires > cutoff {
-			b.history[k] = escalationRecord{expires: entry.Expires, level: entry.Level}
-		}
-		delete(b.active, k)
-		appScope := scope(k.env, k.app)
-		if b.appCounts[appScope] > 1 {
-			b.appCounts[appScope]--
-		} else {
-			delete(b.appCounts, appScope)
+	if len(b.globalExpiry) > 0 && b.globalExpiry[0].expires <= nowUnix {
+		cutoff := now.Add(-24 * time.Hour).Unix()
+		for len(b.globalExpiry) > 0 && b.globalExpiry[0].expires <= nowUnix {
+			item := heap.Pop(&b.globalExpiry).(*banHeapItem)
+			if appH := b.appExpiry[item.appScope]; appH != nil && item.appIdx >= 0 {
+				heap.Remove(appH, item.appIdx)
+				if len(*appH) == 0 {
+					delete(b.appExpiry, item.appScope)
+				}
+			}
+			delete(b.expiryItems, item.key)
+			if entry, ok := b.active[item.key]; ok {
+				if entry.Expires > cutoff {
+					b.history[item.key] = escalationRecord{expires: entry.Expires, level: entry.Level}
+				}
+				delete(b.active, item.key)
+				b.decrementAppCountLocked(item.appScope)
+			}
 		}
 	}
 	capLimit := b.capLimit()
@@ -156,12 +318,14 @@ func (b *bans) reapExpiredLocked(now time.Time) {
 func (b *bans) removeActiveLocked(k banKey) {
 	if _, ok := b.active[k]; ok {
 		delete(b.active, k)
-		appScope := scope(k.env, k.app)
-		if b.appCounts[appScope] > 1 {
-			b.appCounts[appScope]--
+		appScope := ""
+		if item, exists := b.expiryItems[k]; exists {
+			appScope = item.appScope
 		} else {
-			delete(b.appCounts, appScope)
+			appScope = scope(k.env, k.app)
 		}
+		b.removeExpiryLocked(k)
+		b.decrementAppCountLocked(appScope)
 		if b.appCounts[appScope] < b.capLimit() {
 			delete(b.tripped, appScope)
 		}
@@ -180,10 +344,17 @@ func (e *Engine) loadBans(now time.Time) error {
 	history := make(map[banKey]escalationRecord, len(list))
 	appCounts := map[string]int{}
 	tripped := map[string]bool{}
-	e.bans.write.Lock()
-	defer e.bans.write.Unlock()
+	expiryItems := make(map[banKey]*banHeapItem)
+	globalExpiry := make(globalExpiryHeap, 0, len(list))
+	appExpiry := map[string]*appExpiryHeap{}
+
 	e.bans.mu.Lock()
 	defer e.bans.mu.Unlock()
+	e.bans.ensureLocked()
+	e.bans.epoch++
+	for k := range e.bans.pending {
+		e.bans.gen[k]++
+	}
 	capLimit := e.bans.capLimit()
 	for _, entry := range list {
 		if entry.Source == "" {
@@ -198,12 +369,34 @@ func (e *Engine) loadBans(now time.Time) error {
 			if appCounts[appScope] >= capLimit {
 				tripped[appScope] = true
 			}
+			appH := appExpiry[appScope]
+			if appH == nil {
+				appH = &appExpiryHeap{}
+				appExpiry[appScope] = appH
+			}
+			item := &banHeapItem{
+				key:       k,
+				appScope:  appScope,
+				expires:   entry.Expires,
+				globalIdx: len(globalExpiry),
+				appIdx:    len(*appH),
+			}
+			expiryItems[k] = item
+			globalExpiry = append(globalExpiry, item)
+			*appH = append(*appH, item)
 		}
+	}
+	heap.Init(&globalExpiry)
+	for _, appH := range appExpiry {
+		heap.Init(appH)
 	}
 	e.bans.active = active
 	e.bans.history = history
 	e.bans.appCounts = appCounts
 	e.bans.tripped = tripped
+	e.bans.expiryItems = expiryItems
+	e.bans.globalExpiry = globalExpiry
+	e.bans.appExpiry = appExpiry
 	e.bans.attempts = map[banKey]strikes{}
 	return nil
 }
@@ -309,8 +502,6 @@ func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMi
 	k := banKey{env, app, ip.String()}
 	appScope := scope(env, app)
 	b := &e.bans
-	b.write.Lock()
-	defer b.write.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureLocked()
@@ -324,18 +515,20 @@ func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMi
 			b.history[k] = escalationRecord{expires: prev.Expires, level: prev.Level}
 		}
 		delete(b.active, k)
-		if b.appCounts[appScope] > 1 {
-			b.appCounts[appScope]--
-		} else {
-			delete(b.appCounts, appScope)
-		}
+		b.removeExpiryLocked(k)
+		b.decrementAppCountLocked(appScope)
+	}
+	if _, inFlight := b.pending[k]; inFlight {
+		return ""
 	}
 
 	capLimit := b.capLimit()
-	if b.tripped[appScope] || b.appCounts[appScope] >= capLimit {
+	if b.tripped[appScope] || b.appCounts[appScope]+b.pendingAppCounts[appScope] >= capLimit {
 		b.reapExpiredAppLocked(appScope, now)
-		if b.appCounts[appScope] >= capLimit {
-			b.tripped[appScope] = true
+		if b.appCounts[appScope]+b.pendingAppCounts[appScope] >= capLimit {
+			if b.appCounts[appScope] >= capLimit {
+				b.tripped[appScope] = true
+			}
 			return "ban circuit breaker open"
 		}
 		delete(b.tripped, appScope)
@@ -352,9 +545,9 @@ func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMi
 	}
 	delete(b.attempts, k)
 
-	if len(b.active) >= globalBanCap {
+	if len(b.active)+len(b.pending) >= globalBanCap {
 		b.reapExpiredLocked(now)
-		if len(b.active) >= globalBanCap {
+		if len(b.active)+len(b.pending) >= globalBanCap {
 			return "ban capacity reached"
 		}
 	}
@@ -376,16 +569,44 @@ func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMi
 		Score:       attr.score,
 		Reason:      attr.reason,
 	}
+	startEpoch := b.epoch
+	startGen := b.gen[k]
+	b.pending[k] = pendingBan{appScope: appScope, ruleID: next.RuleID}
+	b.pendingAppCounts[appScope]++
+	beforeHook := b.beforeDBBan
+	afterHook := b.afterDBBan
 	b.mu.Unlock()
-	err := e.db.Ban(next)
+
+	if beforeHook != nil {
+		beforeHook(next)
+	}
+	var err error
+	if e.db != nil {
+		err = e.db.Ban(next)
+	}
+	if afterHook != nil {
+		afterHook(next)
+	}
+
 	b.mu.Lock()
+	delete(b.pending, k)
+	if b.pendingAppCounts[appScope] > 1 {
+		b.pendingAppCounts[appScope]--
+	} else {
+		delete(b.pendingAppCounts, appScope)
+	}
 	if err != nil {
+		if b.appCounts[appScope] < b.capLimit() {
+			delete(b.tripped, appScope)
+		}
 		return "ban persistence failed"
 	}
-	b.active[k] = next
+	if b.epoch != startEpoch || b.gen[k] != startGen {
+		return ""
+	}
+	b.upsertActiveLocked(k, appScope, next)
 	b.history[k] = escalationRecord{expires: next.Expires, level: next.Level}
-	b.appCounts[appScope]++
-	if b.appCounts[appScope] >= capLimit {
+	if b.appCounts[appScope] >= b.capLimit() {
 		b.tripped[appScope] = true
 	}
 	return "temporary ban started"
@@ -408,20 +629,26 @@ func (e *Engine) Blocklist(user state.Identity, now time.Time) []state.Ban {
 }
 
 func (e *Engine) Unban(user state.Identity, id string, now time.Time) error {
-	e.bans.write.Lock()
-	defer e.bans.write.Unlock()
 	e.bans.mu.Lock()
 	defer e.bans.mu.Unlock()
+	e.bans.ensureLocked()
 	nowUnix := now.Unix()
 	for k, b := range e.bans.active {
 		if b.ID == id && user.Role(b.Environment) == "admin" && b.Expires > nowUnix {
+			afterHook := e.bans.afterDBUnban
 			e.bans.mu.Unlock()
 			err := e.db.Unban(user.Username, b)
+			if afterHook != nil {
+				afterHook(b)
+			}
 			e.bans.mu.Lock()
 			if err != nil {
 				return err
 			}
-			e.bans.removeActiveLocked(k)
+			e.bans.gen[k]++
+			if cur, ok := e.bans.active[k]; !ok || cur.ID == b.ID {
+				e.bans.removeActiveLocked(k)
+			}
 			return nil
 		}
 	}
@@ -442,10 +669,9 @@ func (e *Engine) UnbanMany(user state.Identity, ids []string, now time.Time) (in
 	if len(wanted) == 0 {
 		return 0, ErrBanInput
 	}
-	e.bans.write.Lock()
-	defer e.bans.write.Unlock()
 	e.bans.mu.Lock()
 	defer e.bans.mu.Unlock()
+	e.bans.ensureLocked()
 	nowUnix := now.Unix()
 	var matched []state.Ban
 	var keys []banKey
@@ -468,8 +694,11 @@ func (e *Engine) UnbanMany(user state.Identity, ids []string, now time.Time) (in
 	if err != nil {
 		return 0, err
 	}
-	for _, k := range keys {
-		e.bans.removeActiveLocked(k)
+	for i, k := range keys {
+		e.bans.gen[k]++
+		if cur, ok := e.bans.active[k]; !ok || cur.ID == matched[i].ID {
+			e.bans.removeActiveLocked(k)
+		}
 	}
 	return len(matched), nil
 }
@@ -487,10 +716,26 @@ func (e *Engine) FlushBans(user state.Identity, env, app, ruleID string, now tim
 	if env != "" && user.Role(env) != "admin" {
 		return 0, ErrBanForbidden
 	}
-	e.bans.write.Lock()
-	defer e.bans.write.Unlock()
+	invalidatePending := func() {
+		for k, p := range e.bans.pending {
+			if user.Role(k.env) != "admin" {
+				continue
+			}
+			if env != "" && k.env != env {
+				continue
+			}
+			if app != "" && k.app != app {
+				continue
+			}
+			if ruleID != "" && p.ruleID != ruleID {
+				continue
+			}
+			e.bans.gen[k]++
+		}
+	}
 	e.bans.mu.Lock()
 	defer e.bans.mu.Unlock()
+	e.bans.ensureLocked()
 	nowUnix := now.Unix()
 	var matched []state.Ban
 	var keys []banKey
@@ -510,6 +755,7 @@ func (e *Engine) FlushBans(user state.Identity, env, app, ruleID string, now tim
 		matched = append(matched, b)
 		keys = append(keys, k)
 	}
+	invalidatePending()
 	if len(matched) == 0 {
 		return 0, nil
 	}
@@ -532,9 +778,13 @@ func (e *Engine) FlushBans(user state.Identity, env, app, ruleID string, now tim
 	if err != nil {
 		return 0, err
 	}
-	for _, k := range keys {
-		e.bans.removeActiveLocked(k)
+	for i, k := range keys {
+		e.bans.gen[k]++
+		if cur, ok := e.bans.active[k]; !ok || cur.ID == matched[i].ID {
+			e.bans.removeActiveLocked(k)
+		}
 	}
+	invalidatePending()
 	return len(matched), nil
 }
 
@@ -589,8 +839,6 @@ func (e *Engine) CreateManualBan(user state.Identity, env, app, address string, 
 	}
 	k := banKey{env, app, next.Address}
 	appScope := scope(env, app)
-	e.bans.write.Lock()
-	defer e.bans.write.Unlock()
 	if e.db != nil {
 		if err := e.db.Ban(next); err != nil {
 			return state.Ban{}, err
@@ -599,10 +847,8 @@ func (e *Engine) CreateManualBan(user state.Identity, env, app, address string, 
 	e.bans.mu.Lock()
 	defer e.bans.mu.Unlock()
 	e.bans.ensureLocked()
-	if _, existed := e.bans.active[k]; !existed {
-		e.bans.appCounts[appScope]++
-	}
-	e.bans.active[k] = next
+	e.bans.gen[k]++
+	e.bans.upsertActiveLocked(k, appScope, next)
 	e.bans.history[k] = escalationRecord{expires: next.Expires, level: next.Level}
 	return next, nil
 }
@@ -642,6 +888,11 @@ func (e *Engine) SecuritySignals(now time.Time) (map[string]bool, map[string]boo
 	for k, s := range e.bans.attempts {
 		if s.minute < nowUnix/60 {
 			delete(e.bans.attempts, k)
+		}
+	}
+	for k := range e.bans.gen {
+		if _, inFlight := e.bans.pending[k]; !inFlight {
+			delete(e.bans.gen, k)
 		}
 	}
 	e.bans.mu.Unlock()
