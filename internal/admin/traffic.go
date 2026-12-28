@@ -35,6 +35,46 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 	}
 }
 
+func (s *Server) trafficRevisions(w http.ResponseWriter, r *http.Request, v session) {
+	env := r.URL.Query().Get("environment")
+	app := r.URL.Query().Get("app")
+	if v.identity.Role(env) != "admin" {
+		denied(w)
+		return
+	}
+	list, err := s.host.Traffic.Revisions(env, app)
+	if err != nil {
+		appError(w, err)
+		return
+	}
+	respond(w, 200, list)
+}
+
+func (s *Server) trafficRollback(w http.ResponseWriter, r *http.Request, v session) {
+	var req traffic.RollbackInput
+	if !decode(w, r, &req) {
+		return
+	}
+	if v.identity.Role(req.Environment) != "admin" {
+		denied(w)
+		return
+	}
+	view, err := s.host.Traffic.Rollback(v.user, req)
+	switch {
+	case err == nil:
+		if req.Action == "apply" {
+			s.publishChange([]string{"traffic", "audit"}, req.Environment)
+		}
+		respond(w, 200, view)
+	case errors.Is(err, traffic.ErrPolicy):
+		fail(w, 400, "settings", err.Error())
+	case errors.Is(err, traffic.ErrRevision):
+		fail(w, 409, "revision", err.Error())
+	default:
+		appError(w, err)
+	}
+}
+
 // A short stream fits within the management write timeout. Browsers reconnect
 // using Last-Event-ID. Revalidate the grant before every subsequent batch.
 func (s *Server) trafficEvents(w http.ResponseWriter, r *http.Request, v session) {

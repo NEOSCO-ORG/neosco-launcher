@@ -120,6 +120,7 @@ func (s *Store) DeleteApplication(actor, env, key string) ([]Deployment, error) 
 		{query: "DELETE FROM routing WHERE environment=? AND app=?", args: []any{env, key}},
 		{query: "DELETE FROM secrets WHERE scope='process' AND owner=?", args: []any{owner}},
 		{query: "DELETE FROM traffic_policy WHERE scope=?", args: []any{owner}},
+		{query: "DELETE FROM traffic_policy_revisions WHERE scope=?", args: []any{owner}},
 		{query: "DELETE FROM error_pages WHERE scope=?", args: []any{owner}},
 		{query: "DELETE FROM placeholders WHERE environment=? AND app=?", args: []any{env, key}},
 		{query: "DELETE FROM applications WHERE environment=? AND key=?", args: []any{env, key}},

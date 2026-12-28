@@ -4728,6 +4728,118 @@
         "operationId": "trafficPolicy"
       }
     },
+    "/traffic/revisions": {
+      "get": {
+        "operationId": "listTrafficRevisions",
+        "summary": "List saved policy revisions and field-level diffs for one scope",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Retained policy revisions for the requested scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "scope": { "type": "string" },
+                    "revision": { "type": "string" },
+                    "revisions": {
+                      "type": "array",
+                      "items": { "type": "object" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/traffic/rollback": {
+      "post": {
+        "operationId": "rollbackTrafficPolicy",
+        "summary": "Preview or apply a policy rollback to a retained scope revision",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action", "version", "revision"],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": ["preview", "apply"]
+                  },
+                  "environment": { "type": "string" },
+                  "app": { "type": "string" },
+                  "version": { "type": "integer", "minimum": 1 },
+                  "revision": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Rollback preview or applied policy view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "targetVersion": { "type": "integer" },
+                    "target": { "type": "object" },
+                    "diff": {
+                      "type": "array",
+                      "items": { "type": "object" }
+                    },
+                    "view": { "type": "object" },
+                    "applied": { "type": "object" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/traffic/acknowledgments": {
       "get": {
         "operationId": "listTrafficAcknowledgments",

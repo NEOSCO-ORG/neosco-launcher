@@ -89,7 +89,8 @@ export function matchesEventScope(
       );
     case "traffic":
       return (
-        (head === "traffic" && (!env || queryKey[2] === env)) ||
+        ((head === "traffic" || head === "traffic-revisions") &&
+          (!env || queryKey[2] === env)) ||
         head === "traffic-acks"
       );
     case "error-pages":

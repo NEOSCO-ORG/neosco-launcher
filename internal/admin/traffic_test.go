@@ -147,3 +147,96 @@ func TestTrafficAcknowledgmentsAPI(t *testing.T) {
 	// Operator can clear acknowledgment
 	request(t, s, "traffic/acknowledgments", `{"action":"clear","environment":"lab","app":"site","rule":"active-uri","path":"/editor/preview"}`, opCookie, opCSRF, 204)
 }
+
+func TestTrafficRevisionsAndRollbackAPI(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+
+	// Non-admin roles (operator, viewer) and other-env admin cannot read revisions or roll back.
+	opPass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"op","password":%q,"create":true,"roles":{"lab":"operator"}}`, opPass), owner, csrf, 204)
+	opCookie, opCSRF := signIn(t, s, "op", opPass, "")
+	request(t, s, "traffic/revisions?environment=lab", "", opCookie, opCSRF, 403)
+	request(t, s, "traffic/rollback", `{"action":"preview","environment":"lab","version":1,"revision":"abc"}`, opCookie, opCSRF, 403)
+
+	envAdminPass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"envadmin","password":%q,"create":true,"roles":{"lab":"admin"}}`, envAdminPass), owner, csrf, 204)
+	envCookie, envCSRF := signIn(t, s, "envadmin", envAdminPass, "")
+	// Environment admin cannot access global or another environment's revisions/rollback.
+	request(t, s, "traffic/revisions", "", envCookie, envCSRF, 403)
+	request(t, s, "traffic/revisions?environment=other", "", envCookie, envCSRF, 403)
+	request(t, s, "traffic/rollback", `{"action":"preview","version":1,"revision":"abc"}`, envCookie, envCSRF, 403)
+
+	// Save v1 then v2 on lab as envadmin.
+	var v0 traffic.View
+	res := request(t, s, "traffic", `{"action":"inspect","environment":"lab"}`, envCookie, envCSRF, 200)
+	if err = json.Unmarshal(res.Body.Bytes(), &v0); err != nil {
+		t.Fatal(err)
+	}
+	var v1 traffic.View
+	res = request(t, s, "traffic", fmt.Sprintf(`{"action":"save","environment":"lab","revision":%q,"settings":{"waf":"detect","perMinute":120}}`, v0.Revision), envCookie, envCSRF, 200)
+	if err = json.Unmarshal(res.Body.Bytes(), &v1); err != nil {
+		t.Fatal(err)
+	}
+	var v2 traffic.View
+	res = request(t, s, "traffic", fmt.Sprintf(`{"action":"save","environment":"lab","revision":%q,"settings":{"waf":"block","perMinute":30}}`, v1.Revision), envCookie, envCSRF, 200)
+	if err = json.Unmarshal(res.Body.Bytes(), &v2); err != nil {
+		t.Fatal(err)
+	}
+
+	// List revisions for lab.
+	listRes := request(t, s, "traffic/revisions?environment=lab", "", envCookie, envCSRF, 200)
+	var list traffic.RevisionList
+	if err = json.Unmarshal(listRes.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Scope != "lab" || list.Revision != v2.Revision || len(list.Revisions) != 2 {
+		t.Fatalf("unexpected revision list: %#v", list)
+	}
+
+	// Subscribe to SSE event hub to verify preview emits nothing and apply emits traffic+audit.
+	sub, _, _, _ := s.events.subscribe(0, false)
+	defer s.events.unsubscribe(sub)
+
+	// Preview rollback v2 -> v1 warns about weaker protections.
+	prevRes := request(t, s, "traffic/rollback", fmt.Sprintf(`{"action":"preview","environment":"lab","version":1,"revision":%q}`, v2.Revision), envCookie, envCSRF, 200)
+	var prev traffic.RollbackView
+	if err = json.Unmarshal(prevRes.Body.Bytes(), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if prev.View.Warning == "" || prev.View.Revision != v2.Revision || len(prev.Diff) != 2 {
+		t.Fatalf("unexpected rollback preview: %#v", prev)
+	}
+	select {
+	case ev := <-sub.ch:
+		t.Fatalf("preview should not publish change event: %#v", ev)
+	default:
+	}
+
+	// Stale revision returns HTTP 409.
+	request(t, s, "traffic/rollback", fmt.Sprintf(`{"action":"apply","environment":"lab","version":1,"revision":%q}`, v1.Revision), envCookie, envCSRF, 409)
+
+	// Apply rollback returns HTTP 200, creates v3, and publishes traffic + audit events.
+	applyRes := request(t, s, "traffic/rollback", fmt.Sprintf(`{"action":"apply","environment":"lab","version":1,"revision":%q}`, v2.Revision), envCookie, envCSRF, 200)
+	var applied traffic.RollbackView
+	if err = json.Unmarshal(applyRes.Body.Bytes(), &applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied.Applied == nil || applied.Applied.Version != 3 || applied.Applied.Action != "rollback" || applied.Applied.RestoredFrom != 1 {
+		t.Fatalf("unexpected applied rollback: %#v", applied)
+	}
+	select {
+	case ev := <-sub.ch:
+		if ev.Env != "lab" || len(ev.Scopes) != 2 || ev.Scopes[0] != "traffic" || ev.Scopes[1] != "audit" {
+			t.Fatalf("unexpected SSE event: %#v", ev)
+		}
+	default:
+		t.Fatal("expected traffic and audit SSE event after rollback apply")
+	}
+}
