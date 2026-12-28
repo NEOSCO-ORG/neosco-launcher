@@ -1,6 +1,7 @@
 package hosting
 
 import (
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -21,12 +22,38 @@ import (
 
 var errACME = errors.New("check ACME hostnames, HTTPS directory, terms acceptance and private cache permissions")
 
+type verifiedLeaves struct {
+	ecdsa *x509.Certificate
+	rsa   *x509.Certificate
+}
+
+func (v verifiedLeaves) matches(leaf *x509.Certificate) bool {
+	return leaf != nil && (v.ecdsa == leaf || v.rsa == leaf)
+}
+
+func (v verifiedLeaves) expiry() time.Time {
+	switch {
+	case v.ecdsa != nil && v.rsa != nil:
+		if v.rsa.NotAfter.Before(v.ecdsa.NotAfter) {
+			return v.rsa.NotAfter
+		}
+		return v.ecdsa.NotAfter
+	case v.ecdsa != nil:
+		return v.ecdsa.NotAfter
+	case v.rsa != nil:
+		return v.rsa.NotAfter
+	default:
+		return time.Time{}
+	}
+}
+
 type automatic struct {
 	manager *autocert.Manager
 	hosts   map[string]bool
 	// Observations from ordinary handshakes, guarded by Certificate.mu.
 	expiry   map[string]time.Time
 	failures map[string]bool
+	verified map[string]verifiedLeaves
 }
 
 func AutomaticCertificate(dir, names, directory, email, accept string) (*Certificate, error) {
@@ -67,7 +94,7 @@ func AutomaticCertificate(dir, names, directory, email, accept string) (*Certifi
 		}
 	}
 	manager := &autocert.Manager{Prompt: autocert.AcceptTOS, Email: email, Cache: autocert.DirCache(path), HostPolicy: autocert.HostWhitelist(allow...), Client: &acme.Client{DirectoryURL: directory, HTTPClient: &http.Client{Timeout: 30 * time.Second}}}
-	return &Certificate{automatic: &automatic{manager: manager, hosts: hosts, expiry: map[string]time.Time{}, failures: map[string]bool{}}}, nil
+	return &Certificate{automatic: &automatic{manager: manager, hosts: hosts, expiry: map[string]time.Time{}, failures: map[string]bool{}, verified: map[string]verifiedLeaves{}}}, nil
 }
 
 func (c *Certificate) Allows(name string) bool {
@@ -91,16 +118,57 @@ func (c *Certificate) automaticConfig() *tls.Config {
 		}
 		var leaf *x509.Certificate
 		if err == nil {
-			leaf, err = x509.ParseCertificate(pair.Certificate[0])
+			switch {
+			case pair == nil:
+				err = errCertificate
+			case pair.Leaf != nil:
+				leaf = pair.Leaf
+			case len(pair.Certificate) > 0:
+				leaf, err = x509.ParseCertificate(pair.Certificate[0])
+			default:
+				err = errCertificate
+			}
+		}
+		leafValid := err == nil && valid(leaf)
+		if leafValid {
+			c.mu.RLock()
+			v := a.verified[name]
+			expiry, hasExpiry := a.expiry[name]
+			fastOK := !a.failures[name] && v.matches(leaf) && hasExpiry && expiry.Equal(v.expiry())
+			c.mu.RUnlock()
+			if fastOK {
+				return pair, nil
+			}
+		}
+		var verifyErr error
+		if leafValid {
+			verifyErr = leaf.VerifyHostname(name)
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if err != nil || !valid(leaf) || leaf.VerifyHostname(name) != nil {
+		if !leafValid || verifyErr != nil {
 			a.failures[name] = true
+			delete(a.verified, name)
 			return nil, errCertificate
 		}
 		delete(a.failures, name)
-		a.expiry[name] = leaf.NotAfter
+		if a.verified == nil {
+			a.verified = map[string]verifiedLeaves{}
+		}
+		v := a.verified[name]
+		if v.ecdsa != nil && !valid(v.ecdsa) {
+			v.ecdsa = nil
+		}
+		if v.rsa != nil && !valid(v.rsa) {
+			v.rsa = nil
+		}
+		if _, isRSA := leaf.PublicKey.(*rsa.PublicKey); isRSA {
+			v.rsa = leaf
+		} else {
+			v.ecdsa = leaf
+		}
+		a.verified[name] = v
+		a.expiry[name] = v.expiry()
 		return pair, nil
 	}
 	return cfg
