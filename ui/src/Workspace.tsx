@@ -583,14 +583,19 @@ export function Workspace({ session }: { session: Session }) {
       return refreshSession();
     },
   });
+  const signingOut = logout.isPending || logout.isSuccess;
   const requiresOverview = routeRequiresOverview(route);
   const { data, error, dataUpdatedAt, errorUpdatedAt, refetch, isFetching } =
     useQuery({
       queryKey: ["overview", session.username, launcherKey],
       queryFn: () => api<Overview>("overview"),
-      enabled: launcherReady && requiresOverview,
+      enabled: launcherReady && requiresOverview && !signingOut,
       refetchInterval:
-        launcherReady && requiresOverview && tab === "Environments" && !selected
+        launcherReady &&
+        requiresOverview &&
+        !signingOut &&
+        tab === "Environments" &&
+        !selected
           ? 15000
           : false,
     });
