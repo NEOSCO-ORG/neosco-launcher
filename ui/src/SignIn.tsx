@@ -162,25 +162,25 @@ export function SignIn({ session }: { session: Session }) {
             <svg viewBox="0 0 440 330">
               <defs>
                 <linearGradient id="face" x2="0" y2="1">
-                  <stop stopColor="#447bed" />
-                  <stop offset="1" stopColor="#1649bf" />
+                  <stop className="diagram-face-start" />
+                  <stop offset="1" className="diagram-face-end" />
                 </linearGradient>
                 <linearGradient id="top" x2="1" y2="1">
-                  <stop stopColor="#fff" />
-                  <stop offset="1" stopColor="#c4d9ff" />
+                  <stop className="diagram-top-start" />
+                  <stop offset="1" className="diagram-top-end" />
                 </linearGradient>
               </defs>
               <g
+                className="diagram-grid"
                 fill="none"
-                stroke="#99b7ed"
                 strokeWidth="1.5"
                 strokeDasharray="5 5"
               >
                 <path d="M0 67L440 287M0 287L440 67M0 133L350 308M90 308L440 133" />
               </g>
               <path
+                className="diagram-shadow"
                 d="M220 119L402 210L220 301L38 210Z"
-                fill="#1f51a9"
                 opacity=".09"
               />
               {[210, 163, 116].map((y, i) => (
@@ -189,34 +189,44 @@ export function SignIn({ session }: { session: Session }) {
                     d="M-130 0V22Q-130 28 -120 33L-8 89Q0 93 8 89L120 33Q130 28 130 22V0Z"
                     fill="url(#face)"
                   />
-                  <path d="M0 67V91L120 33Q130 28 130 22V0Z" fill="#14358d" />
                   <path
+                    className="diagram-side"
+                    d="M0 67V91L120 33Q130 28 130 22V0Z"
+                  />
+                  <path
+                    className={
+                      i === 2 ? "diagram-cap" : "diagram-cap diagram-cap-layer"
+                    }
                     d="M-124 -6L-10 -63Q0 -68 10 -63L124 -6Q136 0 124 6L10 63Q0 68 -10 63L-124 6Q-136 0 -124 -6"
-                    fill={i === 2 ? "url(#top)" : "#84aafa"}
-                    stroke="#fcfdff"
+                    fill={i === 2 ? "url(#top)" : undefined}
                     strokeWidth="1.4"
                   />
-                  <circle cx="-106" cy="24" r="3.5" fill="#80f9dd" />
+                  <circle
+                    className="diagram-status"
+                    cx="-106"
+                    cy="24"
+                    r="3.5"
+                  />
                   <path
+                    className="diagram-bar"
                     d="M-93 30l18 9"
-                    stroke="#b1d7ff"
                     strokeWidth="4"
                     strokeLinecap="round"
                   />
                   {[0, 1, 2, 3, 4].map((n) => (
                     <path
                       key={n}
+                      className="diagram-vent"
                       d={"M" + (90 + n * 6) + " " + (30 - n * 3) + "v8"}
-                      stroke="#7298ea"
                       strokeWidth="2.5"
                     />
                   ))}
                 </g>
               ))}
               <path
+                className="diagram-accent"
                 d="M169 117l36 -18 30 34 36 -18"
                 fill="none"
-                stroke="#2458d9"
                 strokeWidth="12"
                 strokeLinejoin="round"
                 strokeLinecap="round"
