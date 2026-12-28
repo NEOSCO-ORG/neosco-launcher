@@ -310,6 +310,19 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			if p.BotMode == "off" || p.botExcluded(v.path) {
 				continue
 			}
+			var reqHeaders http.Header
+			if v.req != nil {
+				reqHeaders = v.req.Header
+			} else if v.sample != nil && len(v.sample.Headers) > 0 {
+				reqHeaders = make(http.Header, len(v.sample.Headers))
+				for k, val := range v.sample.Headers {
+					reqHeaders.Add(k, val)
+				}
+			}
+			if label, ok := p.matchBotException(v.method, v.path, ip, reqHeaders); ok {
+				v.botMatch = "Bot exception · " + label
+				continue
+			}
 			ua := v.userAgent
 			ctx := context.Background()
 			if v.req != nil {

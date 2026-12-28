@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -29,6 +31,7 @@ const (
 	botCheckInterval         = time.Hour
 	botRetryInterval         = 15 * time.Minute
 	botDownloadTimeout       = 15 * time.Second
+	maxBotFeedRedirects      = 3
 	maxBotFeedBytes          = 4 << 20
 	maxBotNetworks           = 250_000
 	botCacheHeaderMarkerLine = "# Automatically refreshed; local edits are replaced."
@@ -36,6 +39,7 @@ const (
 	botRDNSCacheTTL          = 15 * time.Minute
 	botRDNSNegativeTTL       = 5 * time.Minute
 	maxBotRDNSCache          = 4096
+	maxBotRDNSInFlight       = 16
 )
 
 var (
@@ -191,25 +195,28 @@ func (e *Engine) botSource() ([]BotSource, http.RoundTripper) {
 }
 
 type botTable struct {
-	networks  map[netip.Prefix][]string
-	widths    []int
-	failed    bool
-	updatedAt int64
-	lastError string
+	networks      map[netip.Prefix][]string
+	widths        []int
+	failed        bool
+	updatedAt     int64
+	lastError     string
+	failedClasses map[string]string
 }
 
 type BotFeedStatus struct {
-	Networks  int    `json:"networks"`
-	Failed    bool   `json:"failed"`
-	UpdatedAt int64  `json:"updatedAt,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Networks      int               `json:"networks"`
+	Failed        bool              `json:"failed"`
+	UpdatedAt     int64             `json:"updatedAt,omitempty"`
+	Error         string            `json:"error,omitempty"`
+	FailedClasses map[string]string `json:"failedClasses,omitempty"`
 }
 
 type botsStore struct{ current atomic.Pointer[botTable] }
 
 type botRDNSEntry struct {
-	class   string
-	expires time.Time
+	class     string
+	expires   time.Time
+	createdAt time.Time
 }
 
 type botResolver interface {
@@ -218,9 +225,24 @@ type botResolver interface {
 }
 
 type botRDNSCache struct {
-	mu       sync.Mutex
-	entries  map[netip.Addr]botRDNSEntry
-	resolver botResolver
+	mu          sync.Mutex
+	entries     map[netip.Addr]botRDNSEntry
+	resolver    botResolver
+	group       singleflight.Group
+	semOnce     sync.Once
+	sem         chan struct{}
+	maxInFlight int
+}
+
+func (c *botRDNSCache) semaphore() chan struct{} {
+	c.semOnce.Do(func() {
+		limit := c.maxInFlight
+		if limit <= 0 {
+			limit = maxBotRDNSInFlight
+		}
+		c.sem = make(chan struct{}, limit)
+	})
+	return c.sem
 }
 
 func botFailureMessage(err error) string {
@@ -236,8 +258,12 @@ func botFailureMessage(err error) string {
 	}
 }
 
-func (e *Engine) setBotFailure(err error) {
-	next := &botTable{failed: true, lastError: botFailureMessage(err)}
+func (e *Engine) setBotFailure(err error, failedClasses map[string]string) {
+	next := &botTable{
+		failed:        true,
+		lastError:     botFailureMessage(err),
+		failedClasses: maps.Clone(failedClasses),
+	}
 	if old := e.bots.current.Load(); old != nil {
 		next.networks = old.networks
 		next.widths = old.widths
@@ -249,6 +275,9 @@ func (e *Engine) setBotFailure(err error) {
 func (e *Engine) botDataDue(now time.Time) bool {
 	if e.db == nil {
 		return false
+	}
+	if table := e.bots.current.Load(); table != nil && table.failed {
+		return true
 	}
 	info, err := os.Stat(filepath.Join(e.db.DataDir(), "verified-bots.csv"))
 	if err != nil || !info.Mode().IsRegular() {
@@ -286,6 +315,40 @@ func (e *Engine) RunBotRefresh(ctx context.Context) {
 	}
 }
 
+func botFeedCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxBotFeedRedirects {
+		return errBotDownload
+	}
+	if err := validateBotSourceURL(req.URL.String()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func newBotFeedClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       botDownloadTimeout,
+		CheckRedirect: botFeedCheckRedirect,
+	}
+}
+
+func mergeBotEntries(dst, src map[netip.Prefix][]string) error {
+	for p, classes := range src {
+		for _, cls := range classes {
+			existing := dst[p]
+			if slices.Contains(existing, cls) {
+				continue
+			}
+			if len(existing) == 0 && len(dst) >= maxBotNetworks {
+				return errBotLimit
+			}
+			dst[p] = append(existing, cls)
+		}
+	}
+	return nil
+}
+
 // RefreshBots downloads and validates the configured verified-bot CIDR feeds,
 // writes the cache atomically and publishes the new snapshot.
 func (e *Engine) RefreshBots(ctx context.Context, actor string) error {
@@ -295,47 +358,73 @@ func (e *Engine) RefreshBots(ctx context.Context, actor string) error {
 	if len(sources) == 0 {
 		return e.reloadBotsLocked(actor)
 	}
-	refreshCtx, cancel := context.WithTimeout(ctx, botDownloadTimeout)
-	defer cancel()
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   botDownloadTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newBotFeedClient(transport)
 	entries := map[netip.Prefix][]string{}
+	failedClasses := map[string]string{}
 	var firstErr error
 	succeeded := 0
 	for _, src := range sources {
-		if err := downloadBotFeed(refreshCtx, client, src, entries); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return err
+		srcCtx, cancel := context.WithTimeout(ctx, botDownloadTimeout)
+		srcEntries := map[netip.Prefix][]string{}
+		err := downloadBotFeed(srcCtx, client, src, srcEntries)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			failedClasses[src.Class] = botFailureMessage(err)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
+		if err = mergeBotEntries(entries, srcEntries); err != nil {
+			failedClasses[src.Class] = botFailureMessage(err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		delete(failedClasses, src.Class)
 		succeeded++
 	}
 	if succeeded == 0 || len(entries) == 0 {
 		if firstErr == nil {
 			firstErr = errBotFormat
 		}
-		e.setBotFailure(firstErr)
+		e.setBotFailure(firstErr, failedClasses)
 		_ = e.db.RecordOutcome(actor, "traffic.bot-refresh", "launcher", state.OutcomeFailure)
 		return firstErr
 	}
+	if len(failedClasses) > 0 {
+		if old := e.bots.current.Load(); old != nil && len(old.networks) > 0 {
+			for prefix, classes := range old.networks {
+				for _, cls := range classes {
+					if _, failed := failedClasses[cls]; !failed {
+						continue
+					}
+					existing := entries[prefix]
+					if slices.Contains(existing, cls) {
+						continue
+					}
+					if len(existing) == 0 && len(entries) >= maxBotNetworks {
+						break
+					}
+					entries[prefix] = append(existing, cls)
+				}
+			}
+		}
+	}
 	table, err := writeBotCache(e.db.DataDir(), entries)
 	if err != nil {
-		e.setBotFailure(err)
+		e.setBotFailure(err, failedClasses)
 		_ = e.db.RecordOutcome(actor, "traffic.bot-refresh", "launcher", state.OutcomeFailure)
 		return err
 	}
 	if firstErr != nil {
 		table.failed = true
 		table.lastError = botFailureMessage(firstErr)
+		table.failedClasses = maps.Clone(failedClasses)
 	}
 	e.bots.current.Store(table)
 	if err = e.db.Record(actor, "traffic.bot-refresh", "launcher"); err != nil {
@@ -347,6 +436,13 @@ func (e *Engine) RefreshBots(ctx context.Context, actor string) error {
 func downloadBotFeed(ctx context.Context, client *http.Client, src BotSource, entries map[netip.Prefix][]string) error {
 	if !validBotClass(src.Class) || validateBotSourceURL(src.URL) != nil {
 		return ErrBotSource
+	}
+	if client == nil {
+		client = newBotFeedClient(nil)
+	} else {
+		cloned := *client
+		cloned.CheckRedirect = botFeedCheckRedirect
+		client = &cloned
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
 	if err != nil {
@@ -361,6 +457,9 @@ func downloadBotFeed(ctx context.Context, client *http.Client, src BotSource, en
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
+		}
+		if errors.Is(err, ErrBotSource) {
+			return ErrBotSource
 		}
 		return errBotDownload
 	}
@@ -634,7 +733,13 @@ func (e *Engine) reloadBotsLocked(actor string) error {
 
 func (e *Engine) BotFeedStatus() BotFeedStatus {
 	if table := e.bots.current.Load(); table != nil {
-		return BotFeedStatus{Networks: len(table.networks), Failed: table.failed, UpdatedAt: table.updatedAt, Error: table.lastError}
+		return BotFeedStatus{
+			Networks:      len(table.networks),
+			Failed:        table.failed,
+			UpdatedAt:     table.updatedAt,
+			Error:         table.lastError,
+			FailedClasses: maps.Clone(table.failedClasses),
+		}
 	}
 	return BotFeedStatus{}
 }
@@ -699,64 +804,135 @@ func (e *Engine) verifyBotRDNS(ctx context.Context, allowed []string, ip netip.A
 	}
 	resolver := e.botRDNS.resolver
 	e.botRDNS.mu.Unlock()
+	if ctx.Err() != nil {
+		return ""
+	}
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
 
-	spec, _ := botClassByID(claimed)
-	lookupCtx, cancel := context.WithTimeout(ctx, botRDNSTimeout)
-	defer cancel()
+	sfKey := ip.String() + "\x00" + claimed
+	val, _, _ := e.botRDNS.group.Do(sfKey, func() (any, error) {
+		now := time.Now()
+		e.botRDNS.mu.Lock()
+		if entry, ok := e.botRDNS.entries[ip]; ok && entry.expires.After(now) {
+			e.botRDNS.mu.Unlock()
+			return entry.class, nil
+		}
+		e.botRDNS.mu.Unlock()
 
-	matched := ""
-	names, err := resolver.LookupAddr(lookupCtx, ip.String())
-	if err == nil {
-		for _, rawName := range names {
-			host := strings.ToLower(strings.TrimSuffix(rawName, "."))
-			suffixOK := false
-			for _, suffix := range spec.rdnsSuffixes {
-				if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
-					suffixOK = true
+		sem := e.botRDNS.semaphore()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			// Concurrency cap reached: fail closed immediately without blocking admission.
+			return "", nil
+		}
+
+		spec, _ := botClassByID(claimed)
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), botRDNSTimeout)
+		defer cancel()
+
+		matched := ""
+		names, err := resolver.LookupAddr(lookupCtx, ip.String())
+		if err == nil {
+			for _, rawName := range names {
+				host := strings.ToLower(strings.TrimSuffix(rawName, "."))
+				suffixOK := false
+				for _, suffix := range spec.rdnsSuffixes {
+					if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
+						suffixOK = true
+						break
+					}
+				}
+				if !suffixOK {
+					continue
+				}
+				addrs, err := resolver.LookupIPAddr(lookupCtx, host)
+				if err != nil {
+					continue
+				}
+				for _, a := range addrs {
+					if parsed, ok := netip.AddrFromSlice(a.IP); ok && parsed.Unmap() == ip.Unmap() {
+						matched = claimed
+						break
+					}
+				}
+				if matched != "" {
 					break
 				}
 			}
-			if !suffixOK {
-				continue
-			}
-			addrs, err := resolver.LookupIPAddr(lookupCtx, host)
-			if err != nil {
-				continue
-			}
-			for _, a := range addrs {
-				if parsed, ok := netip.AddrFromSlice(a.IP); ok && parsed.Unmap() == ip.Unmap() {
-					matched = claimed
-					break
-				}
-			}
-			if matched != "" {
-				break
-			}
 		}
-	}
 
-	ttl := botRDNSNegativeTTL
-	if matched != "" {
-		ttl = botRDNSCacheTTL
-	}
-	e.botRDNS.mu.Lock()
-	if e.botRDNS.entries == nil {
-		e.botRDNS.entries = map[netip.Addr]botRDNSEntry{}
-	}
-	if len(e.botRDNS.entries) >= maxBotRDNSCache {
-		for k, v := range e.botRDNS.entries {
-			if !v.expires.After(now) {
-				delete(e.botRDNS.entries, k)
-			}
+		storeTime := time.Now()
+		ttl := botRDNSNegativeTTL
+		if matched != "" {
+			ttl = botRDNSCacheTTL
 		}
-		if len(e.botRDNS.entries) >= maxBotRDNSCache {
+		e.botRDNS.mu.Lock()
+		if e.botRDNS.entries == nil {
 			e.botRDNS.entries = map[netip.Addr]botRDNSEntry{}
 		}
+		if _, exists := e.botRDNS.entries[ip]; !exists && len(e.botRDNS.entries) >= maxBotRDNSCache {
+			evictBotRDNSCacheLocked(e.botRDNS.entries, storeTime)
+		}
+		e.botRDNS.entries[ip] = botRDNSEntry{class: matched, expires: storeTime.Add(ttl), createdAt: storeTime}
+		e.botRDNS.mu.Unlock()
+		return matched, nil
+	})
+	matched, _ := val.(string)
+	if matched != "" && slices.Contains(allowed, matched) {
+		return matched
 	}
-	e.botRDNS.entries[ip] = botRDNSEntry{class: matched, expires: now.Add(ttl)}
-	e.botRDNS.mu.Unlock()
-	return matched
+	return ""
+}
+
+func evictBotRDNSCacheLocked(entries map[netip.Addr]botRDNSEntry, now time.Time) {
+	// 1. Remove expired entries first.
+	for k, v := range entries {
+		if !v.expires.After(now) {
+			delete(entries, k)
+		}
+	}
+	if len(entries) < maxBotRDNSCache {
+		return
+	}
+
+	target := maxBotRDNSCache - max(1, maxBotRDNSCache/16)
+
+	type candidate struct {
+		ip        netip.Addr
+		createdAt time.Time
+		expires   time.Time
+	}
+	evictOldest := func(positive bool) {
+		var list []candidate
+		for k, v := range entries {
+			if (v.class != "") == positive {
+				list = append(list, candidate{ip: k, createdAt: v.createdAt, expires: v.expires})
+			}
+		}
+		slices.SortFunc(list, func(a, b candidate) int {
+			if c := a.createdAt.Compare(b.createdAt); c != 0 {
+				return c
+			}
+			return a.expires.Compare(b.expires)
+		})
+		for _, item := range list {
+			if len(entries) < target {
+				break
+			}
+			delete(entries, item.ip)
+		}
+	}
+
+	// 2. Evict oldest negative entries before touching any positive entries.
+	evictOldest(false)
+	if len(entries) < maxBotRDNSCache {
+		return
+	}
+
+	// 3. Only if cache is still full of unexpired positive entries, evict oldest positive entries.
+	evictOldest(true)
 }

@@ -46,12 +46,46 @@ func botModeRank(mode string) int {
 	}
 }
 
+type BotException struct {
+	ID      string   `json:"id,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+	Methods []string `json:"methods,omitempty"`
+	Headers []string `json:"headers,omitempty"`
+	Sources []string `json:"sources,omitempty"`
+}
+
+type botException struct {
+	label   string
+	paths   []pathMatcher
+	methods []string
+	headers []string
+	sources []netip.Prefix
+}
+
+func botExceptionEqual(a, b BotException) bool {
+	return a.ID == b.ID &&
+		slices.Equal(a.Paths, b.Paths) &&
+		slices.Equal(a.Methods, b.Methods) &&
+		slices.Equal(a.Headers, b.Headers) &&
+		slices.Equal(a.Sources, b.Sources)
+}
+
+func weakerBotExceptions(old, next []BotException) bool {
+	for _, ex := range next {
+		if !slices.ContainsFunc(old, func(o BotException) bool { return botExceptionEqual(o, ex) }) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *policy) compileBot() error {
 	if !slices.Contains(botModes, p.BotMode) ||
 		p.BotThreshold < 1 || p.BotThreshold > 100 ||
 		p.BotThrottlePerMinute < 1 || p.BotThrottlePerMinute > 1000000 ||
 		p.BotBanAfter < 0 || p.BotBanAfter > 10000 ||
-		len(p.BotExclude) > 64 {
+		len(p.BotExclude) > 64 ||
+		len(p.BotExceptions) > 64 {
 		return ErrPolicy
 	}
 	for _, v := range p.BotExclude {
@@ -59,12 +93,90 @@ func (p *policy) compileBot() error {
 			return ErrPolicy
 		}
 	}
+	p.botExceptions = nil
+	for i, ex := range p.BotExceptions {
+		if ex.ID != "" && !idPattern.MatchString(ex.ID) {
+			return ErrPolicy
+		}
+		if len(ex.Paths)+len(ex.Methods)+len(ex.Headers)+len(ex.Sources) == 0 {
+			return ErrPolicy
+		}
+		compiledPaths, err := compileExceptionPaths(ex.Paths)
+		if err != nil {
+			return ErrPolicy
+		}
+		for _, m := range ex.Methods {
+			if !method.MatchString(m) {
+				return ErrPolicy
+			}
+		}
+		var headers []string
+		for _, name := range ex.Headers {
+			if name == "" || len(name) > 128 || !wafHeaderNamePattern.MatchString(name) {
+				return ErrPolicy
+			}
+			canon := http.CanonicalHeaderKey(name)
+			if !slices.Contains(headers, canon) {
+				headers = append(headers, canon)
+			}
+		}
+		sources, err := prefixes(ex.Sources)
+		if err != nil {
+			return ErrPolicy
+		}
+		label := ex.ID
+		if label == "" {
+			label = "bot-exception-" + strconv.Itoa(i+1)
+		}
+		p.botExceptions = append(p.botExceptions, botException{
+			label:   label,
+			paths:   compiledPaths,
+			methods: ex.Methods,
+			headers: headers,
+			sources: sources,
+		})
+	}
 	for _, cls := range p.VerifiedBots {
 		if !validBotClass(cls) {
 			return ErrPolicy
 		}
 	}
 	return nil
+}
+
+func (p *policy) matchBotException(verb, requestPath string, ip netip.Addr, headers http.Header) (string, bool) {
+	if len(p.botExceptions) == 0 {
+		return "", false
+	}
+	for i := range p.botExceptions {
+		ex := &p.botExceptions[i]
+		if len(ex.methods) > 0 && !slices.Contains(ex.methods, verb) {
+			continue
+		}
+		if len(ex.paths) > 0 && !matches(ex.paths, verb, requestPath) {
+			continue
+		}
+		if len(ex.sources) > 0 && (!ip.IsValid() || !contains(ex.sources, ip)) {
+			continue
+		}
+		if len(ex.headers) > 0 {
+			if headers == nil {
+				continue
+			}
+			hasHeader := false
+			for _, name := range ex.headers {
+				if strings.TrimSpace(headers.Get(name)) != "" {
+					hasHeader = true
+					break
+				}
+			}
+			if !hasHeader {
+				continue
+			}
+		}
+		return ex.label, true
+	}
+	return "", false
 }
 
 func (p *policy) botExcluded(requestPath string) bool {
@@ -100,23 +212,8 @@ var (
 		"webdriver",
 		"cypress",
 	}
-	automationTokens = []string{
-		"curl/",
-		"wget/",
-		"python-requests",
-		"python-urllib",
-		"httpx/",
-		"aiohttp/",
+	scannerTokens = []string{
 		"scrapy/",
-		"go-http-client",
-		"java/",
-		"libwww-perl",
-		"okhttp/",
-		"axios/",
-		"node-fetch",
-		"undici",
-		"postmanruntime",
-		"httpie/",
 		"nikto",
 		"sqlmap",
 		"nmap",
@@ -127,6 +224,23 @@ var (
 		"ffuf",
 		"dirbuster",
 		"wpscan",
+	}
+	httpLibraryTokens = []string{
+		"curl/",
+		"wget/",
+		"python-requests",
+		"python-urllib",
+		"httpx/",
+		"aiohttp/",
+		"go-http-client",
+		"java/",
+		"libwww-perl",
+		"okhttp/",
+		"axios/",
+		"node-fetch",
+		"undici",
+		"postmanruntime",
+		"httpie/",
 	}
 )
 
@@ -206,13 +320,24 @@ func scoreBot(r *http.Request, sampleUA string) ([]Match, int) {
 
 	isBrowserUA := claimsModernBrowser(ua)
 	isChromiumUA := claimsModernChromium(ua)
+	isHTML := isHTMLRequest(r)
+	matchedKnownUA := false
 
 	if ua == "" {
 		add("bot-missing-ua", 25)
 	} else if containsAnyFold(ua, headlessTokens) {
 		add("bot-headless-ua", 60)
-	} else if containsAnyFold(ua, automationTokens) {
-		add("bot-automation-ua", 50)
+		matchedKnownUA = true
+	} else if containsAnyFold(ua, scannerTokens) {
+		add("bot-scanner-ua", 60)
+		matchedKnownUA = true
+	} else if containsAnyFold(ua, httpLibraryTokens) {
+		if isHTML {
+			add("bot-automation-ua", 50)
+		} else {
+			add("bot-automation-ua", 20)
+		}
+		matchedKnownUA = true
 	} else if len(ua) < 8 {
 		add("bot-short-ua", 20)
 	}
@@ -229,14 +354,14 @@ func scoreBot(r *http.Request, sampleUA string) ([]Match, int) {
 		}
 	}
 	if acceptLang == "" {
-		if isBrowserUA {
+		if isBrowserUA || isHTML {
 			add("bot-missing-accept-language", 15)
 		} else {
 			add("bot-missing-accept-language", 5)
 		}
 	}
 	if acceptEnc == "" {
-		if isBrowserUA {
+		if isBrowserUA || isHTML {
 			add("bot-missing-accept-encoding", 10)
 		} else {
 			add("bot-missing-accept-encoding", 5)
@@ -248,6 +373,10 @@ func scoreBot(r *http.Request, sampleUA string) ([]Match, int) {
 	}
 	if isChromiumUA && secChUA == "" {
 		add("bot-missing-sec-ch-ua", 15)
+	}
+	// HTML-route coherence check for unrecognized non-browser User-Agents missing browser navigation headers.
+	if isHTML && !isBrowserUA && !matchedKnownUA && ua != "" && secFetchMode == "" && secFetchSite == "" && (acceptLang == "" || acceptEnc == "") {
+		add("bot-non-browser-html", 35)
 	}
 
 	// HTTP protocol coherence checks.
@@ -277,7 +406,9 @@ func scoreSampleUserAgent(ua string) ([]Match, int) {
 	}
 	if containsAnyFold(ua, headlessTokens) {
 		add("bot-headless-ua", 60)
-	} else if containsAnyFold(ua, automationTokens) {
+	} else if containsAnyFold(ua, scannerTokens) {
+		add("bot-scanner-ua", 60)
+	} else if containsAnyFold(ua, httpLibraryTokens) {
 		add("bot-automation-ua", 50)
 	} else if len(ua) < 8 {
 		add("bot-short-ua", 20)

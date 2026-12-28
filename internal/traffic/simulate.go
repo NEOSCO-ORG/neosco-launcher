@@ -140,6 +140,9 @@ func buildSampleRequest(sample *Sample) (*http.Request, string, error) {
 	if sample.ContentType != "" {
 		req.Header.Set("Content-Type", sample.ContentType)
 	}
+	if sample.UserAgent != "" && req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", sample.UserAgent)
+	}
 	if sample.Forwarded != "" {
 		req.Header.Add("X-Forwarded-For", sample.Forwarded)
 	}
@@ -424,12 +427,20 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 				report.Result.Source = src
 				report.Result.Reason = "CORS preflight"
 			}
-		} else if report.Result.Score >= p.Threshold && report.Result.Threshold > 0 {
-			report.Result.Decision = "allowed with WAF detection"
-			report.Result.Stage = "waf"
-			report.Result.Source = p.source("waf")
-			if report.Result.Reason == "" {
-				report.Result.Reason = "WAF match"
+		} else if report.Result.Threshold > 0 && report.Result.Score >= report.Result.Threshold {
+			if report.Result.Stage == "bot" {
+				report.Result.Decision = "allowed with bot detection"
+				report.Result.Source = p.source("botMode")
+				if report.Result.Reason == "" {
+					report.Result.Reason = "bot match"
+				}
+			} else {
+				report.Result.Decision = "allowed with WAF detection"
+				report.Result.Stage = "waf"
+				report.Result.Source = p.source("waf")
+				if report.Result.Reason == "" {
+					report.Result.Reason = "WAF match"
+				}
 			}
 		}
 	}
@@ -507,6 +518,70 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 		case "detect":
 			trace.Outcome = "detected"
 			trace.Reason = "rate limit detect"
+		}
+	case "bot":
+		trace.Threshold = p.BotThreshold
+		if p.BotMode == "off" {
+			trace.Outcome = "skipped"
+			trace.Source = p.source("botMode")
+			trace.Detail = "Bot mitigation is off"
+			return trace
+		}
+		if p.botExcluded(pathPart) {
+			trace.Outcome = "skipped"
+			trace.Source = p.source("botExclude")
+			trace.Detail = "Path excluded from bot mitigation"
+			return trace
+		}
+		if label, ok := p.matchBotException(verb, pathPart, ip, req.Header); ok {
+			trace.Outcome = "bypassed"
+			trace.Source = p.source("botExceptions")
+			trace.Detail = "Bot exception · " + label
+			return trace
+		}
+		ua := req.Header.Get("User-Agent")
+		if verified := e.matchVerifiedBot(req.Context(), p, ip, ua); verified != "" {
+			trace.Outcome = "bypassed"
+			trace.Source = p.source("verifiedBots")
+			trace.Detail = "Verified bot · " + verified
+			return trace
+		}
+		matches, score := scoreBot(req, ua)
+		trace.Score = score
+		trace.Matches = matches
+		trace.Source = p.source("botMode")
+		trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", score, p.BotThreshold, p.BotMode)
+		if score >= p.BotThreshold {
+			if result.Score == 0 && len(result.Matches) == 0 {
+				result.Score = score
+				result.Threshold = p.BotThreshold
+				result.Matches = matches
+			}
+			switch p.BotMode {
+			case "detect":
+				trace.Outcome = "detected"
+				trace.Reason = "bot match"
+				if result.Stage == "" {
+					result.Stage = "bot"
+					result.Source = p.source("botMode")
+					result.Reason = "bot match"
+				}
+			case "throttle":
+				trace.Outcome = "blocked"
+				trace.Source = p.source("botThrottlePerMinute")
+				trace.Reason = "bot throttle"
+			case "challenge":
+				trace.Outcome = "blocked"
+				if isHTMLRequest(req) {
+					trace.Reason = "bot challenge"
+				} else {
+					trace.Source = p.source("botThrottlePerMinute")
+					trace.Reason = "bot throttle"
+				}
+			case "block":
+				trace.Outcome = "blocked"
+				trace.Reason = "bot block"
+			}
 		}
 	case "waf":
 		res := p.evalWAF(verb, pathPart, ip, req, nil, "", "")

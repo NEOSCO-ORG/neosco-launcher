@@ -59,6 +59,7 @@ type Settings struct {
 	BotMode              string            `json:"botMode"`
 	BotThreshold         int               `json:"botThreshold"`
 	BotExclude           []string          `json:"botExclude"`
+	BotExceptions        []BotException    `json:"botExceptions"`
 	VerifiedBots         []string          `json:"verifiedBots"`
 	BotThrottlePerMinute int               `json:"botThrottlePerMinute"`
 	BotBanAfter          int               `json:"botBanAfter"`
@@ -193,16 +194,17 @@ type Engine struct {
 	challengeKey     [32]byte
 }
 type policy struct {
-	origins      map[string]string
-	exempt       []netip.Prefix
-	banExempt    []netip.Prefix
-	limits       []pathLimit
-	rateRules    []compiledRateRule
-	rules        []rule
-	exceptions   []wafException
-	pathExcludes map[string]struct{}
-	ruleExcludes map[string]map[string]struct{}
-	waf          coraza.WAF
+	origins       map[string]string
+	exempt        []netip.Prefix
+	banExempt     []netip.Prefix
+	limits        []pathLimit
+	rateRules     []compiledRateRule
+	rules         []rule
+	exceptions    []wafException
+	botExceptions []botException
+	pathExcludes  map[string]struct{}
+	ruleExcludes  map[string]map[string]struct{}
+	waf           coraza.WAF
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -251,6 +253,7 @@ func defaults() Settings {
 		BotMode:              "detect",
 		BotThreshold:         50,
 		BotExclude:           []string{},
+		BotExceptions:        []BotException{},
 		VerifiedBots:         []string{"googlebot", "bingbot"},
 		BotThrottlePerMinute: 10,
 		BotBanAfter:          0,
@@ -478,7 +481,7 @@ func weaker(old, next Settings) bool {
 	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || next.BodyInspectBytes < old.BodyInspectBytes || bodyOverflowRank(next.BodyOverflow) < bodyOverflowRank(old.BodyOverflow) || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
 	}
-	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS {
+	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS || weakerBotExceptions(old.BotExceptions, next.BotExceptions) {
 		return true
 	}
 	for _, entry := range []struct{ a, b []string }{{next.BotExclude, old.BotExclude}, {next.VerifiedBots, old.VerifiedBots}} {

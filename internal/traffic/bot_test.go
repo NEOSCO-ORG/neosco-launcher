@@ -8,13 +8,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
@@ -82,6 +86,7 @@ func TestLegacySixStageMigrationAndWeakerWarnings(t *testing.T) {
 		`{"botThrottlePerMinute":20}`,
 		`{"botBanAfter":0}`,
 		`{"botReverseDns":true}`,
+		`{"botExceptions":[{"id":"webhook-allow","paths":["prefix:/webhooks/"],"methods":["POST"],"headers":["X-Webhook-Signature"],"sources":["198.51.100.0/24"]}]}`,
 	}
 	for _, raw := range weakerPatches {
 		var patch Patch
@@ -112,6 +117,12 @@ func TestLegacySixStageMigrationAndWeakerWarnings(t *testing.T) {
 		`{"botBanAfter":-1}`,
 		`{"botExclude":["relative"]}`,
 		`{"verifiedBots":["not-a-bot"]}`,
+		`{"botExceptions":[{}]}`,
+		`{"botExceptions":[{"id":"BAD_ID","paths":["/ok"]}]}`,
+		`{"botExceptions":[{"paths":["relative"]}]}`,
+		`{"botExceptions":[{"methods":["get"]}]}`,
+		`{"botExceptions":[{"headers":["Bad Header"]}]}`,
+		`{"botExceptions":[{"sources":["not-an-ip"]}]}`,
 	} {
 		if _, _, err := merge(defaults(), "*", raw); err != ErrPolicy {
 			t.Fatalf("expected ErrPolicy for %s, got %v", raw, err)
@@ -502,5 +513,443 @@ func TestVerifiedBotFeedsFallbackAndOptInRDNS(t *testing.T) {
 	wSpoof := httptest.NewRecorder()
 	if allowedRequest(e, wSpoof, spoofReq, "lab", "site", "") || wSpoof.Code != 403 {
 		t.Fatalf("spoofed PTR without matching forward IP must be blocked, got %d", wSpoof.Code)
+	}
+}
+
+func TestBotSplitAPIBrowserScoringAndNonMozillaHTML(t *testing.T) {
+	// Standard HTTP/mobile API libraries calling JSON API routes score below default threshold 50.
+	for _, ua := range []string{
+		"okhttp/4.12.0",
+		"Go-http-client/2.0",
+		"axios/1.7.2",
+		"python-requests/2.32.3",
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/items", nil)
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Accept", "application/json")
+		matches, score := scoreBot(req, "")
+		if score >= 50 {
+			t.Fatalf("expected standard HTTP library %q JSON API call to score < 50, got %d (%v)", ua, score, matches)
+		}
+	}
+
+	// Offensive scanners always score >= 60 even on JSON API routes.
+	for _, ua := range []string{
+		"sqlmap/1.8.4#stable",
+		"Mozilla/5.00 (Nikto/2.5.0)",
+		"Nuclei - Open-source project",
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/items", nil)
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Accept", "application/json")
+		matches, score := scoreBot(req, "")
+		if score < 60 || !slices.ContainsFunc(matches, func(m Match) bool { return m.ID == "bot-scanner-ua" }) {
+			t.Fatalf("expected offensive scanner %q to score >= 60 with bot-scanner-ua, got %d (%v)", ua, score, matches)
+		}
+	}
+
+	// Custom non-Mozilla User-Agent requesting HTML without browser headers scores >= 50.
+	nonMozillaHTML := httptest.NewRequest("GET", "/articles", nil)
+	nonMozillaHTML.Header.Set("User-Agent", "CustomScraper/1.0")
+	nonMozillaHTML.Header.Set("Accept", "text/html")
+	matches, score := scoreBot(nonMozillaHTML, "")
+	if score < 50 || !slices.ContainsFunc(matches, func(m Match) bool { return m.ID == "bot-non-browser-html" }) {
+		t.Fatalf("expected custom non-Mozilla HTML scraper to score >= 50, got %d (%v)", score, matches)
+	}
+
+	// Even when Accept-Encoding is sent, missing Accept-Language and Sec-Fetch-* on HTML reaches >= 50.
+	nonMozillaWithEnc := httptest.NewRequest("GET", "/articles", nil)
+	nonMozillaWithEnc.Header.Set("User-Agent", "CustomScraper/1.0")
+	nonMozillaWithEnc.Header.Set("Accept", "text/html")
+	nonMozillaWithEnc.Header.Set("Accept-Encoding", "gzip")
+	if _, score := scoreBot(nonMozillaWithEnc, ""); score < 50 {
+		t.Fatalf("expected custom non-Mozilla HTML scraper with Accept-Encoding to score >= 50, got %d", score)
+	}
+
+	// Custom non-Mozilla API client requesting JSON remains below 50.
+	nonMozillaAPI := httptest.NewRequest("GET", "/api/v1/status", nil)
+	nonMozillaAPI.Header.Set("User-Agent", "PartnerWebhook/2.0")
+	nonMozillaAPI.Header.Set("Accept", "application/json")
+	if _, score := scoreBot(nonMozillaAPI, ""); score >= 50 {
+		t.Fatalf("expected custom non-Mozilla JSON API client to score < 50, got %d", score)
+	}
+}
+
+func TestBotExceptionsMatching(t *testing.T) {
+	e := &Engine{
+		layers: map[string]string{
+			"*": `{
+				"botMode": "block",
+				"botExclude": ["/legacy-health"],
+				"botExceptions": [
+					{
+						"id": "partner-webhook",
+						"paths": ["prefix:/webhooks/"],
+						"methods": ["POST"],
+						"headers": ["X-Webhook-Signature"],
+						"sources": ["198.51.100.0/24"]
+					}
+				]
+			}`,
+		},
+		cache: map[string]*policy{},
+	}
+
+	// Matching path, method, header presence, and source CIDR bypasses bot block even with scanner UA.
+	okReq := httptest.NewRequest("POST", "/webhooks/orders", nil)
+	okReq.RemoteAddr = "198.51.100.25:4321"
+	okReq.Header.Set("User-Agent", "sqlmap/1.8")
+	okReq.Header.Set("X-Webhook-Signature", "sig-123")
+	wOK := httptest.NewRecorder()
+	if !allowedRequest(e, wOK, okReq, "lab", "site", "webhooks/orders") || wOK.Code != 200 {
+		t.Fatalf("expected matching botException to allow request, got %d", wOK.Code)
+	}
+
+	// Missing required header is blocked.
+	noHdr := httptest.NewRequest("POST", "/webhooks/orders", nil)
+	noHdr.RemoteAddr = "198.51.100.25:4321"
+	noHdr.Header.Set("User-Agent", "sqlmap/1.8")
+	wNoHdr := httptest.NewRecorder()
+	if allowedRequest(e, wNoHdr, noHdr, "lab", "site", "webhooks/orders") || wNoHdr.Code != 403 {
+		t.Fatalf("expected missing header to fail botException match, got %d", wNoHdr.Code)
+	}
+
+	// Non-matching method is blocked.
+	badMethod := httptest.NewRequest("GET", "/webhooks/orders", nil)
+	badMethod.RemoteAddr = "198.51.100.25:4321"
+	badMethod.Header.Set("User-Agent", "sqlmap/1.8")
+	badMethod.Header.Set("X-Webhook-Signature", "sig-123")
+	wBadMethod := httptest.NewRecorder()
+	if allowedRequest(e, wBadMethod, badMethod, "lab", "site", "webhooks/orders") || wBadMethod.Code != 403 {
+		t.Fatalf("expected wrong method to fail botException match, got %d", wBadMethod.Code)
+	}
+
+	// Non-matching source CIDR is blocked.
+	badSrc := httptest.NewRequest("POST", "/webhooks/orders", nil)
+	badSrc.RemoteAddr = "203.0.113.5:4321"
+	badSrc.Header.Set("User-Agent", "sqlmap/1.8")
+	badSrc.Header.Set("X-Webhook-Signature", "sig-123")
+	wBadSrc := httptest.NewRecorder()
+	if allowedRequest(e, wBadSrc, badSrc, "lab", "site", "webhooks/orders") || wBadSrc.Code != 403 {
+		t.Fatalf("expected non-matching source CIDR to fail botException match, got %d", wBadSrc.Code)
+	}
+
+	// Legacy BotExclude remains backward compatible.
+	legacyReq := scraperRequest("GET", "/legacy-health", "203.0.113.5")
+	wLegacy := httptest.NewRecorder()
+	if !allowedRequest(e, wLegacy, legacyReq, "lab", "site", "legacy-health") || wLegacy.Code != 200 {
+		t.Fatalf("expected legacy botExclude to remain allowed, got %d", wLegacy.Code)
+	}
+}
+
+func TestRefreshBotsPartialFailureMergeAndRetryDue(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var failGoogle atomic.Bool
+	var uptimeIP atomic.Value
+	uptimeIP.Store("203.0.113.10")
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/googlebot.json":
+			if failGoogle.Load() {
+				http.Error(w, "upstream timeout", http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write([]byte(`{"prefixes":[{"ipv4Prefix":"198.51.100.0/24"}]}`))
+		case "/uptimerobot.txt":
+			_, _ = w.Write([]byte(uptimeIP.Load().(string) + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []BotSource{
+		{Class: "googlebot", URL: srv.URL + "/googlebot.json"},
+		{Class: "uptimerobot", URL: srv.URL + "/uptimerobot.txt"},
+	}
+	if err = e.ConfigureBotSources(sources, srv.Client().Transport); err != nil {
+		t.Fatal(err)
+	}
+	// Initial full refresh succeeds.
+	if err = e.RefreshBots(context.Background(), "owner"); err != nil {
+		t.Fatalf("initial RefreshBots failed: %v", err)
+	}
+	if e.botDataDue(time.Now()) {
+		t.Fatal("expected botDataDue to be false right after clean refresh")
+	}
+
+	// Simulate partial failure: googlebot fails while uptimerobot succeeds with a new IP.
+	failGoogle.Store(true)
+	uptimeIP.Store("203.0.113.20")
+	if err = e.RefreshBots(context.Background(), "owner"); err == nil {
+		t.Fatal("expected partial failure error from RefreshBots")
+	}
+
+	st := e.BotFeedStatus()
+	if !st.Failed || st.Networks != 2 || st.FailedClasses["googlebot"] == "" {
+		t.Fatalf("unexpected partial failure status: %+v", st)
+	}
+	if _, failedUptime := st.FailedClasses["uptimerobot"]; failedUptime {
+		t.Fatalf("uptimerobot should not be marked failed: %+v", st.FailedClasses)
+	}
+
+	// Failed class must remain persisted in verified-bots.csv alongside the newly updated class.
+	rawCSV, err := os.ReadFile(filepath.Join(db.DataDir(), "verified-bots.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csvText := string(rawCSV)
+	if !strings.Contains(csvText, "198.51.100.0/24,googlebot") {
+		t.Fatalf("failed class googlebot was dropped from verified-bots.csv:\n%s", csvText)
+	}
+	if !strings.Contains(csvText, "203.0.113.20/32,uptimerobot") {
+		t.Fatalf("updated class uptimerobot missing from verified-bots.csv:\n%s", csvText)
+	}
+
+	// botDataDue must return true even immediately after writing verified-bots.csv so the 15-minute retry runs.
+	if !e.botDataDue(time.Now().Add(botRetryInterval)) {
+		t.Fatal("expected botDataDue to return true when table.failed is true")
+	}
+
+	// Once googlebot recovers, FailedClasses clears and botDataDue returns false.
+	failGoogle.Store(false)
+	if err = e.RefreshBots(context.Background(), "owner"); err != nil {
+		t.Fatalf("recovery RefreshBots failed: %v", err)
+	}
+	stOK := e.BotFeedStatus()
+	if stOK.Failed || len(stOK.FailedClasses) != 0 || stOK.Networks != 2 {
+		t.Fatalf("expected clean recovery status, got %+v", stOK)
+	}
+	if e.botDataDue(time.Now()) {
+		t.Fatal("expected botDataDue to be false after recovery")
+	}
+}
+
+func TestDownloadBotFeedRedirects(t *testing.T) {
+	var srvURL string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hop1":
+			http.Redirect(w, r, srvURL+"/hop2", http.StatusFound)
+		case "/hop2":
+			http.Redirect(w, r, srvURL+"/hop3", http.StatusFound)
+		case "/hop3":
+			http.Redirect(w, r, srvURL+"/final.txt", http.StatusFound)
+		case "/hop0":
+			http.Redirect(w, r, srvURL+"/hop1", http.StatusFound) // 4 hops total -> must reject
+		case "/downgrade":
+			http.Redirect(w, r, "http://127.0.0.1/final.txt", http.StatusFound)
+		case "/query-redirect":
+			http.Redirect(w, r, srvURL+"/final.txt?token=1", http.StatusFound)
+		case "/final.txt":
+			_, _ = w.Write([]byte("198.51.100.1\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	client := newBotFeedClient(srv.Client().Transport)
+
+	// Up to 3 valid HTTPS redirects succeed.
+	entries := map[netip.Prefix][]string{}
+	if err := downloadBotFeed(context.Background(), client, BotSource{Class: "googlebot", URL: srvURL + "/hop1"}, entries); err != nil {
+		t.Fatalf("expected 3 valid HTTPS redirects to succeed, got %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 prefix after redirect, got %d", len(entries))
+	}
+
+	// More than 3 hops is rejected.
+	entries = map[netip.Prefix][]string{}
+	if err := downloadBotFeed(context.Background(), client, BotSource{Class: "googlebot", URL: srvURL + "/hop0"}, entries); !errors.Is(err, errBotDownload) {
+		t.Fatalf("expected >3 redirects to fail with errBotDownload, got %v", err)
+	}
+
+	// Downgrade to HTTP is rejected with ErrBotSource.
+	entries = map[netip.Prefix][]string{}
+	if err := downloadBotFeed(context.Background(), client, BotSource{Class: "googlebot", URL: srvURL + "/downgrade"}, entries); !errors.Is(err, ErrBotSource) {
+		t.Fatalf("expected HTTP downgrade redirect to fail with ErrBotSource, got %v", err)
+	}
+
+	// Redirect target with query string is rejected with ErrBotSource.
+	entries = map[netip.Prefix][]string{}
+	if err := downloadBotFeed(context.Background(), client, BotSource{Class: "googlebot", URL: srvURL + "/query-redirect"}, entries); !errors.Is(err, ErrBotSource) {
+		t.Fatalf("expected query-string redirect to fail with ErrBotSource, got %v", err)
+	}
+}
+
+type blockingBotResolver struct {
+	calls   atomic.Int32
+	started chan string
+	release chan struct{}
+	ptrs    map[string][]string
+	ips     map[string][]net.IPAddr
+}
+
+func (b *blockingBotResolver) LookupAddr(ctx context.Context, addr string) ([]string, error) {
+	b.calls.Add(1)
+	if b.started != nil {
+		select {
+		case b.started <- addr:
+		default:
+		}
+	}
+	if b.release != nil {
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if names, ok := b.ptrs[addr]; ok {
+		return names, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func (b *blockingBotResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if ips, ok := b.ips[host]; ok {
+		return ips, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func TestVerifyBotRDNSSingleflightSemaphoreAndTargetedEviction(t *testing.T) {
+	// 1. Singleflight collapses parallel lookups for the same IP into a single resolver call.
+	sfResolver := &blockingBotResolver{
+		started: make(chan string, 16),
+		release: make(chan struct{}),
+		ptrs:    map[string][]string{"192.0.2.10": {"crawl-10.googlebot.com."}},
+		ips:     map[string][]net.IPAddr{"crawl-10.googlebot.com": {{IP: net.ParseIP("192.0.2.10")}}},
+	}
+	e := &Engine{}
+	e.botRDNS.resolver = sfResolver
+
+	const workers = 12
+	var wg sync.WaitGroup
+	results := make([]string, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = e.verifyBotRDNS(context.Background(), []string{"googlebot"}, netip.MustParseAddr("192.0.2.10"), "Googlebot/2.1")
+		}(i)
+	}
+	<-sfResolver.started
+	time.Sleep(25 * time.Millisecond)
+	close(sfResolver.release)
+	wg.Wait()
+
+	if sfResolver.calls.Load() != 1 {
+		t.Fatalf("expected singleflight to collapse %d lookups into 1, got %d", workers, sfResolver.calls.Load())
+	}
+	for i, res := range results {
+		if res != "googlebot" {
+			t.Fatalf("worker %d got %q, want googlebot", i, res)
+		}
+	}
+
+	// 2. Bounded concurrency semaphore fails closed immediately without blocking when saturated.
+	capResolver := &blockingBotResolver{
+		started: make(chan string, 4),
+		release: make(chan struct{}),
+		ptrs: map[string][]string{
+			"192.0.2.11": {"crawl-11.googlebot.com."},
+			"192.0.2.12": {"crawl-12.googlebot.com."},
+			"192.0.2.13": {"crawl-13.googlebot.com."},
+		},
+		ips: map[string][]net.IPAddr{
+			"crawl-11.googlebot.com": {{IP: net.ParseIP("192.0.2.11")}},
+			"crawl-12.googlebot.com": {{IP: net.ParseIP("192.0.2.12")}},
+			"crawl-13.googlebot.com": {{IP: net.ParseIP("192.0.2.13")}},
+		},
+	}
+	eCap := &Engine{}
+	eCap.botRDNS.resolver = capResolver
+	eCap.botRDNS.maxInFlight = 2
+
+	var capWG sync.WaitGroup
+	for _, rawIP := range []string{"192.0.2.11", "192.0.2.12"} {
+		capWG.Add(1)
+		go func(ipStr string) {
+			defer capWG.Done()
+			_ = eCap.verifyBotRDNS(context.Background(), []string{"googlebot"}, netip.MustParseAddr(ipStr), "Googlebot/2.1")
+		}(rawIP)
+	}
+	<-capResolver.started
+	<-capResolver.started
+
+	// 3rd distinct IP must fail closed immediately instead of blocking.
+	start := time.Now()
+	overflow := eCap.verifyBotRDNS(context.Background(), []string{"googlebot"}, netip.MustParseAddr("192.0.2.13"), "Googlebot/2.1")
+	elapsed := time.Since(start)
+	if overflow != "" {
+		t.Fatalf("expected saturated semaphore to fail closed, got %q", overflow)
+	}
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("saturated verifyBotRDNS blocked for %v", elapsed)
+	}
+	close(capResolver.release)
+	capWG.Wait()
+
+	// Uncached fail-closed IP can verify once semaphore capacity is free.
+	if got := eCap.verifyBotRDNS(context.Background(), []string{"googlebot"}, netip.MustParseAddr("192.0.2.13"), "Googlebot/2.1"); got != "googlebot" {
+		t.Fatalf("expected 3rd IP to verify once capacity freed, got %q", got)
+	}
+
+	// 3. Targeted eviction retains valid positive entries when 5,000 spoofed IPs miss the cache.
+	evictResolver := &mockBotResolver{
+		ptrs: map[string][]string{
+			"198.51.100.1": {"crawl-1.googlebot.com."},
+			"198.51.100.2": {"crawl-2.googlebot.com."},
+			"198.51.100.3": {"crawl-3.googlebot.com."},
+		},
+		ips: map[string][]net.IPAddr{
+			"crawl-1.googlebot.com": {{IP: net.ParseIP("198.51.100.1")}},
+			"crawl-2.googlebot.com": {{IP: net.ParseIP("198.51.100.2")}},
+			"crawl-3.googlebot.com": {{IP: net.ParseIP("198.51.100.3")}},
+		},
+	}
+	eEvict := &Engine{}
+	eEvict.botRDNS.resolver = evictResolver
+	positiveIPs := []netip.Addr{
+		netip.MustParseAddr("198.51.100.1"),
+		netip.MustParseAddr("198.51.100.2"),
+		netip.MustParseAddr("198.51.100.3"),
+	}
+	for _, ip := range positiveIPs {
+		if got := eEvict.verifyBotRDNS(context.Background(), []string{"googlebot"}, ip, "Googlebot/2.1"); got != "googlebot" {
+			t.Fatalf("failed to seed positive IP %s: got %q", ip, got)
+		}
+	}
+
+	// Flood cache with 5,000 distinct spoofed IPs (all negative).
+	for i := range 5000 {
+		ip := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		if got := eEvict.verifyBotRDNS(context.Background(), []string{"googlebot"}, ip, "Googlebot/2.1"); got != "" {
+			t.Fatalf("spoofed IP %s unexpectedly verified as %q", ip, got)
+		}
+	}
+
+	callsBefore := evictResolver.calls.Load()
+	for _, ip := range positiveIPs {
+		if got := eEvict.verifyBotRDNS(context.Background(), []string{"googlebot"}, ip, "Googlebot/2.1"); got != "googlebot" {
+			t.Fatalf("positive IP %s lost after spoof flood: got %q", ip, got)
+		}
+	}
+	if evictResolver.calls.Load() != callsBefore {
+		t.Fatalf("positive entries were evicted during spoof flood: extra calls=%d", evictResolver.calls.Load()-callsBefore)
 	}
 }

@@ -311,3 +311,85 @@ func TestSimulateShadowedWAFAndNoEditLock(t *testing.T) {
 		t.Fatalf("expected shadowed WAF breakdown in traceAll mode, got %+v", wafStage)
 	}
 }
+
+func TestSimulateBotStageAndBotExceptions(t *testing.T) {
+	e := &Engine{
+		layers: map[string]string{
+			"*": `{
+				"botMode": "block",
+				"botExceptions": [
+					{
+						"id": "webhook-partner",
+						"paths": ["prefix:/webhooks/"],
+						"methods": ["POST"],
+						"headers": ["X-Webhook-Signature"],
+						"sources": ["198.51.100.0/24"]
+					}
+				]
+			}`,
+		},
+		cache: map[string]*policy{},
+		bans:  newBans(),
+	}
+
+	// 1. Matching BotException bypasses bot stage in Simulate.
+	repAllowed, err := e.Simulate(SimulationInput{
+		Sample: &Sample{
+			Address:   "198.51.100.42",
+			Method:    "POST",
+			Path:      "/webhooks/events",
+			UserAgent: "sqlmap/1.8",
+			Headers:   map[string]string{"X-Webhook-Signature": "hmac-ok"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repAllowed.Result.Decision != "allowed" {
+		t.Fatalf("expected allowed via botException, got %+v", repAllowed.Result)
+	}
+	var botStage *StageTrace
+	for i := range repAllowed.Stages {
+		if repAllowed.Stages[i].Stage == "bot" {
+			botStage = &repAllowed.Stages[i]
+			break
+		}
+	}
+	if botStage == nil || botStage.Outcome != "bypassed" || !strings.Contains(botStage.Detail, "webhook-partner") {
+		t.Fatalf("unexpected bot stage trace for exception: %+v", botStage)
+	}
+
+	// 2. Non-matching request (missing header) is blocked at bot stage.
+	repBlocked, err := e.Simulate(SimulationInput{
+		Sample: &Sample{
+			Address:   "198.51.100.42",
+			Method:    "POST",
+			Path:      "/webhooks/events",
+			UserAgent: "sqlmap/1.8",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBlocked.Result.Decision != "bot block" || repBlocked.Result.Stage != "bot" || repBlocked.Result.Score < 60 {
+		t.Fatalf("expected bot block when exception header missing, got %+v", repBlocked.Result)
+	}
+
+	// 3. Detect mode reports "allowed with bot detection" and stage "bot".
+	repDetect, err := e.Simulate(SimulationInput{
+		Settings: Patch{"botMode": json.RawMessage(`"detect"`)},
+		Sample: &Sample{
+			Address:   "203.0.113.10",
+			Method:    "GET",
+			Path:      "/articles",
+			UserAgent: "CustomScraper/1.0",
+			Headers:   map[string]string{"Accept": "text/html"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repDetect.Result.Decision != "allowed with bot detection" || repDetect.Result.Stage != "bot" || repDetect.Result.Score < 50 {
+		t.Fatalf("expected allowed with bot detection, got %+v", repDetect.Result)
+	}
+}
