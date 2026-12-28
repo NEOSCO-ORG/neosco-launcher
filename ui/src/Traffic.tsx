@@ -54,6 +54,14 @@ const fields = {
     "WAF threshold",
     "Combined score from 1 to 100. Each rule contributes once.",
   ],
+  bodyInspectBytes: [
+    "WAF body inspection limit",
+    "Maximum raw or decompressed body bytes inspected by the WAF (1,024 to 1,048,576 bytes). Default is 131,072 bytes (128 KiB).",
+  ],
+  bodyOverflow: [
+    "WAF body overflow action",
+    "Action when a raw or decompressed body exceeds the inspection limit. Detect logs an event without blocking; Block rejects when WAF is in block mode.",
+  ],
   wafParanoia: [
     "WAF paranoia level",
     "Level 1 enables core OWASP signatures with the lowest false positives. Levels 2 to 4 add progressively stricter rules.",
@@ -160,7 +168,7 @@ const fields = {
   ],
   bodyBytes: [
     "Maximum body bytes",
-    "Zero disables the limit. A positive limit requires a known body length.",
+    "Zero disables the limit. Applies to both fixed-length and chunked request bodies.",
   ],
 };
 type Key = keyof typeof fields;
@@ -198,6 +206,8 @@ const groups: { title: string; keys: Key[] }[] = [
       "waf",
       "wafParanoia",
       "threshold",
+      "bodyInspectBytes",
+      "bodyOverflow",
       "wafCategories",
       "wafDisabledRules",
       "rules",
@@ -223,6 +233,7 @@ const limits: Partial<Record<Key, [number, number]>> = {
   banAfter: [0, 10000],
   banMinutes: [1, 1440],
   threshold: [1, 100],
+  bodyInspectBytes: [1024, 1048576],
   wafParanoia: [1, 4],
   inFlight: [0, 65536],
   headerBytes: [256, 32768],
@@ -764,6 +775,16 @@ function Editor({
                               rows={2}
                               defaultValue={value.join("\n")}
                             />
+                          ) : key === "bodyOverflow" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect</option>
+                              <option value="block">Block</option>
+                              <option value="allow">Allow</option>
+                            </select>
                           ) : typeof current.effective[key] === "string" ? (
                             <select
                               name={key}

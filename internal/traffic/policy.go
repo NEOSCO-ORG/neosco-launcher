@@ -41,6 +41,8 @@ type Settings struct {
 	BanMinutes       int        `json:"banMinutes"`
 	WAF              string     `json:"waf"`
 	Threshold        int        `json:"threshold"`
+	BodyInspectBytes int        `json:"bodyInspectBytes"`
+	BodyOverflow     string     `json:"bodyOverflow"`
 	WAFParanoia      int        `json:"wafParanoia"`
 	WAFCategories    []string   `json:"wafCategories"`
 	WAFDisabledRules []string   `json:"wafDisabledRules"`
@@ -144,8 +146,10 @@ var ErrRevision = errors.New("policy changed, inspect it again")
 var ErrPolicy = errors.New("check the address ranges, country codes, methods, path rules and limits")
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
+const defaultBodyBytes int64 = 10 << 20
+
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, SecLangRules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, BodyInspectBytes: defaultBodyInspectBytes, BodyOverflow: "detect", WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, SecLangRules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192, BodyBytes: defaultBodyBytes}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -345,7 +349,7 @@ func weaker(old, next Settings) bool {
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}
-	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
+	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || next.BodyInspectBytes < old.BodyInspectBytes || bodyOverflowRank(next.BodyOverflow) < bodyOverflowRank(old.BodyOverflow) || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
 	}
 	for _, cat := range old.WAFCategories {

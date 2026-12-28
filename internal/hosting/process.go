@@ -602,6 +602,11 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application
 		pr.SetXForwarded()
 		pr.Out.Header.Set("X-Forwarded-Prefix", strings.TrimSuffix(prefix, "/"))
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, http.StatusRequestEntityTooLarge, false)
+			return
+		}
 		h.liveness.invalidateAdopted(a.Process)
 		if !alive(a.Process) {
 			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)

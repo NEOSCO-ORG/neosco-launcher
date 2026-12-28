@@ -1,10 +1,12 @@
 package traffic
 
 import (
+	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -114,35 +116,81 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			}
 			var (
 				interrupted bool
+				bodyInfo    bodyInspectionResult
 				bodyErr     error
 			)
 			if v.req != nil {
-				event.Matches, event.Score, interrupted, bodyErr = p.inspectRequest(v.method, v.path, v.req)
+				event.Matches, event.Score, interrupted, bodyInfo, bodyErr = p.inspectRequest(v.method, v.path, v.req)
 			} else if v.sample != nil {
-				event.Matches, event.Score, interrupted = p.inspectSample(v.method, v.path, v.sample)
+				event.Matches, event.Score, interrupted, bodyInfo = p.inspectSample(v.method, v.path, v.sample)
 			} else {
 				event.Matches, event.Score, interrupted = p.inspectParts("GET", v.path, v.query, "HTTP/1.1", nil, []byte(v.body), v.body != "")
 			}
+			if errors.Is(bodyErr, errBodyLimit) {
+				field, reason = "bodyBytes", "body limit"
+				break
+			}
+			if bodyInfo.status != "" {
+				event.BodyInspection = bodyInfo.status
+			}
+			baseRuleTriggered := event.Score >= p.Threshold || interrupted
 			if bodyErr != nil {
 				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold, Target: "encoding", Action: "deny"})
 				event.Score += p.Threshold
+			}
+			if bodyInfo.contentTypeSignal != "" {
+				event.Matches = append(event.Matches, Match{ID: bodyInfo.contentTypeSignal, Score: 0, Target: "headers", Action: "detect"})
+				v.detected = true
+			}
+			overflowBlockReason := ""
+			if bodyInfo.status == "truncated" || bodyInfo.status == "decompressed-overflow" {
+				matchID := "body-truncated"
+				overflowReason := "body truncated"
+				if bodyInfo.status == "decompressed-overflow" {
+					matchID = "decompressed-overflow"
+					overflowReason = "decompressed overflow"
+				}
+				switch p.BodyOverflow {
+				case "block":
+					if p.WAF == "block" {
+						event.Matches = append(event.Matches, Match{ID: matchID, Score: p.Threshold, Target: "body", Action: "deny"})
+						event.Score += p.Threshold
+						overflowBlockReason = overflowReason
+					} else {
+						event.Matches = append(event.Matches, Match{ID: matchID, Score: 0, Target: "body", Action: "detect"})
+						v.detected = true
+					}
+				case "detect":
+					event.Matches = append(event.Matches, Match{ID: matchID, Score: 0, Target: "body", Action: "detect"})
+					v.detected = true
+				}
 			}
 			if len(event.Matches) > 0 || event.Score > 0 || interrupted {
 				event.Threshold = p.Threshold
 				event.Stage, event.Source, event.Reason = stage, p.source("waf"), "WAF match"
 				if bodyErr != nil && len(event.Matches) == 1 {
 					event.Reason = "unsupported content encoding"
+				} else if overflowBlockReason != "" && !baseRuleTriggered && bodyErr == nil {
+					event.Reason = overflowBlockReason
+				} else if bodyInfo.status == "truncated" && len(event.Matches) == 1 {
+					event.Reason = "body truncated"
+				} else if bodyInfo.status == "decompressed-overflow" && len(event.Matches) == 1 {
+					event.Reason = "decompressed overflow"
+				} else if bodyInfo.contentTypeSignal != "" && len(event.Matches) == 1 {
+					event.Reason = strings.ReplaceAll(bodyInfo.contentTypeSignal, "-", " ")
 				}
 				if (event.Score >= p.Threshold || interrupted) && p.WAF == "block" {
-					if bodyErr != nil && event.Score == p.Threshold && !interrupted {
-						field, reason = "waf", "unsupported content encoding"
-					} else {
+					if baseRuleTriggered {
 						field, reason = "waf", "WAF block"
 						if v.req != nil {
 							if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
 								reason = outcome
 							}
 						}
+					} else if bodyErr != nil {
+						field, reason = "waf", "unsupported content encoding"
+					} else if overflowBlockReason != "" {
+						field, reason = "bodyOverflow", overflowBlockReason
 					}
 				}
 			}

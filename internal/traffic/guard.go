@@ -55,8 +55,6 @@ func (p *policy) fixed(peer, forwarded string, urlSize int, bodySize int64) (net
 		return ip, "URL limit"
 	case p.BodyBytes > 0 && bodySize > p.BodyBytes:
 		return ip, "body limit"
-	case p.BodyBytes > 0 && bodySize < 0:
-		return ip, "length required"
 	}
 	return ip, "allowed"
 }
@@ -135,6 +133,9 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		event.Source = p.source("rateRules")
 		return reject(403, "challenge failed")
 	}
+	if p.BodyBytes > 0 && r.Body != nil && r.Body != http.NoBody && !isProtocolUpgrade(r) {
+		r.Body = http.MaxBytesReader(w, r.Body, p.BodyBytes)
+	}
 	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if result := e.evaluate(p, &eval); result != "allowed" {
 		if result == "rate challenge" {
@@ -180,7 +181,7 @@ func refusalCode(w http.ResponseWriter, p *policy, decision string) int {
 		return 431
 	case "URL limit":
 		return 414
-	case "body limit":
+	case "body limit", "body truncated", "decompressed overflow":
 		return 413
 	case "length required":
 		return 411

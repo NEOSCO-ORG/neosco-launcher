@@ -45,6 +45,7 @@ type Entry = {
   matches?: { id: string; score: number; target?: string; action?: string }[];
   score?: number;
   threshold?: number;
+  bodyInspection?: string;
   acknowledged?: Acknowledgment;
 };
 type Batch = {
@@ -65,6 +66,31 @@ const curatedDescriptions: Record<string, string> = {
   "parent-directory":
     "Detects parent directory path traversal sequences (../).",
   "active-uri": "Detects javascript: active URI schemes.",
+  "body-truncated":
+    "Request body exceeded the WAF inspection limit; only the leading prefix was scanned.",
+  "decompressed-overflow":
+    "Decompressed request body exceeded the WAF inspection limit.",
+  "missing-content-type":
+    "Request included a body without a Content-Type header; body was inspected defensively.",
+  "malformed-content-type":
+    "Request included a malformed Content-Type header; body was inspected defensively.",
+  "unsupported-encoding":
+    "Request used an unsupported, stacked, or corrupt Content-Encoding.",
+};
+
+const bodyInspectionBadges: Record<
+  string,
+  { label: string; className: string }
+> = {
+  truncated: { label: "Body truncated", className: "body-badge-warn" },
+  "decompressed-overflow": {
+    label: "Decompressed overflow",
+    className: "body-badge-warn",
+  },
+  "skipped-binary": {
+    label: "Skipped binary",
+    className: "body-badge-neutral",
+  },
 };
 
 const emptyBuffer = (): Buffer => ({ reset: false, events: [], counts: null });
@@ -360,6 +386,7 @@ export function LiveTraffic({
       if (ruleQuery) {
         const matchesRule =
           row.reason.toLowerCase().includes(ruleQuery) ||
+          (row.bodyInspection?.toLowerCase().includes(ruleQuery) ?? false) ||
           (row.matches?.some((m) => m.id.toLowerCase().includes(ruleQuery)) ??
             false);
         if (!matchesRule) return false;
@@ -585,6 +612,9 @@ export function LiveTraffic({
         const canEditWaf = envRole === "admin";
         const ruleKey = eventAckRule(row);
         const rowPath = row.path || "/";
+        const bodyBadge = row.bodyInspection
+          ? bodyInspectionBadges[row.bodyInspection]
+          : undefined;
         return (
           <article className="release" key={row.id}>
             <div className="event-header">
@@ -593,12 +623,17 @@ export function LiveTraffic({
                 {row.status ? ` · HTTP ${row.status}` : ""}
                 {row.path ? ` · ${row.path}` : ""}
               </strong>
-              {ack && (
-                <span className="ack-badge">
-                  Acknowledged by {ack.actor} ·{" "}
-                  {new Date(ack.acknowledgedAt).toLocaleString()}
-                </span>
-              )}
+              <div className="event-badges">
+                {bodyBadge && (
+                  <span className={bodyBadge.className}>{bodyBadge.label}</span>
+                )}
+                {ack && (
+                  <span className="ack-badge">
+                    Acknowledged by {ack.actor} ·{" "}
+                    {new Date(ack.acknowledgedAt).toLocaleString()}
+                  </span>
+                )}
+              </div>
             </div>
             {(row.method || row.path || row.host) && (
               <span>
