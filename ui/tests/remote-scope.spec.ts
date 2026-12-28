@@ -424,11 +424,25 @@ test("remote Users allows managing a spoke user matching local session.username 
     await expect(manageButton).toBeVisible();
     await manageButton.click();
 
-    const dialog = page.getByRole("dialog", { name: "operator" });
+    const dialog = page.getByRole("dialog", { name: "operator", exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("Target: edge-eu-1");
     await dialog.getByLabel("Disable this account").check();
     await dialog.getByRole("button", { name: "Save access" }).click();
+    const confirmDisable = page.getByRole("dialog", {
+      name: "Disable operator?",
+    });
+    await expect(confirmDisable).toBeVisible();
+    await expect(confirmDisable).toContainText("Target: edge-eu-1");
+    await confirmDisable
+      .getByRole("checkbox", {
+        name: "I understand this user will be signed out of all active sessions",
+      })
+      .check();
+    await confirmDisable
+      .getByRole("button", { name: "Disable account" })
+      .click();
+    await expect(confirmDisable).toBeHidden();
     await expect(dialog).toBeHidden();
 
     expect(savedPayload).toMatchObject({

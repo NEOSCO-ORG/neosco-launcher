@@ -23,6 +23,7 @@ import {
   RowActionButton,
   StatusRegion,
   TargetNodeBadge,
+  useDestructiveConfirm,
 } from "./shared";
 
 type LogPolicy = { sizeMiB: number; retain: number; compress: boolean };
@@ -817,18 +818,19 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
     compress: true,
   };
   const save = useMutation({
-    mutationFn: (data: FormData) =>
-      api(
-        endpoint(env) + "/" + app.key + "/logging",
-        {
-          sizeMiB: Number(data.get("sizeMiB")),
-          retain: Number(data.get("retain")),
-          compress: data.has("compress"),
-        },
-        session.csrf,
-      ),
-    onSuccess: () => refresh(env),
+    mutationFn: (next: LogPolicy) =>
+      api(endpoint(env) + "/" + app.key + "/logging", next, session.csrf),
+    onSuccess: () => {
+      confirm.clear();
+      return refresh(env);
+    },
   });
+  const confirm = useDestructiveConfirm<LogPolicy>({
+    shouldConfirm: (next) => next.retain < policy.retain,
+    onExecute: (next) => save.mutate(next),
+    onReset: () => save.reset(),
+  });
+  const appLabel = app.displayName || app.key;
   return (
     <details>
       <summary>
@@ -837,7 +839,12 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate(new FormData(e.currentTarget));
+          const data = new FormData(e.currentTarget);
+          confirm.request({
+            sizeMiB: Number(data.get("sizeMiB")),
+            retain: Number(data.get("retain")),
+            compress: data.has("compress"),
+          });
         }}
         onChange={() => save.reset()}
       >
@@ -875,12 +882,43 @@ function LogSettings({ env, app, session }: Props & { app: App }) {
           Changes take effect at the next process start. Reducing retention
           removes older archives at the next rotation.
         </p>
-        <Feedback error={save.error} />
+        <Feedback error={confirm.open ? null : save.error} />
         <button disabled={save.isPending}>Save log settings</button>
         <StatusRegion as="small">
           {save.isSuccess ? "Saved for the next start" : null}
         </StatusRegion>
       </form>
+      <ConfirmDialog
+        open={confirm.open}
+        title={`Reduce log archive retention for ${appLabel}?`}
+        targetContext={
+          confirm.pending && (
+            <p className="hint">
+              Application:{" "}
+              <strong>
+                {env.name} / {appLabel}
+              </strong>{" "}
+              · {policy.retain} → {confirm.pending.retain} archives
+            </p>
+          )
+        }
+        impact={
+          confirm.pending && (
+            <p>
+              Lowering log archive retention from{" "}
+              <strong>{policy.retain}</strong> to{" "}
+              <strong>{confirm.pending.retain}</strong> removes older log
+              archives beyond this count at the next rotation. Changes take
+              effect at the next process start.
+            </p>
+          )
+        }
+        confirmLabel="Reduce log retention"
+        isPending={save.isPending}
+        error={save.error}
+        onClose={confirm.cancel}
+        onConfirm={confirm.confirm}
+      />
     </details>
   );
 }
@@ -982,7 +1020,6 @@ function DisplayName({ env, app, session }: Props & { app: App }) {
 }
 function Retention({ env, app, session }: Props & { app: App }) {
   const retain = app.retainArtifacts ?? 3;
-  const [pendingKeep, setPendingKeep] = useState<number | null>(null);
   const save = useMutation({
     mutationFn: (keep: number) =>
       api(
@@ -991,9 +1028,14 @@ function Retention({ env, app, session }: Props & { app: App }) {
         session.csrf,
       ),
     onSuccess: () => {
-      setPendingKeep(null);
+      confirm.clear();
       return refresh(env);
     },
+  });
+  const confirm = useDestructiveConfirm<number>({
+    shouldConfirm: (keep) => keep < retain,
+    onExecute: (keep) => save.mutate(keep),
+    onReset: () => save.reset(),
   });
   const appLabel = app.displayName || app.key;
   return (
@@ -1004,13 +1046,7 @@ function Retention({ env, app, session }: Props & { app: App }) {
         onChange={() => save.reset()}
         onSubmit={(e) => {
           e.preventDefault();
-          const keep = Number(new FormData(e.currentTarget).get("retain"));
-          if (keep < retain) {
-            save.reset();
-            setPendingKeep(keep);
-            return;
-          }
-          save.mutate(keep);
+          confirm.request(Number(new FormData(e.currentTarget).get("retain")));
         }}
       >
         <label>
@@ -1029,14 +1065,14 @@ function Retention({ env, app, session }: Props & { app: App }) {
           directories. The active version always remains. Older versions beyond
           this count can no longer be selected for rollback.
         </p>
-        <Feedback error={pendingKeep !== null ? null : save.error} />
+        <Feedback error={confirm.open ? null : save.error} />
         <button disabled={save.isPending}>Save version retention</button>
         <StatusRegion as="small">
           {save.isSuccess ? "Version retention saved" : null}
         </StatusRegion>
       </form>
       <ConfirmDialog
-        open={pendingKeep !== null}
+        open={confirm.open}
         title={`Reduce version retention for ${appLabel}?`}
         targetContext={
           <p className="hint">
@@ -1044,13 +1080,13 @@ function Retention({ env, app, session }: Props & { app: App }) {
             <strong>
               {env.name} / {appLabel}
             </strong>{" "}
-            · {retain} → {pendingKeep} versions
+            · {retain} → {confirm.pending} versions
           </p>
         }
         impact={
           <p>
             Lowering version retention from <strong>{retain}</strong> to{" "}
-            <strong>{pendingKeep}</strong> applies immediately to installed
+            <strong>{confirm.pending}</strong> applies immediately to installed
             release directories and prunes older versions beyond this count.
             Pruned versions can no longer be selected for rollback. The active
             version always remains.
@@ -1059,15 +1095,8 @@ function Retention({ env, app, session }: Props & { app: App }) {
         confirmLabel="Reduce retention"
         isPending={save.isPending}
         error={save.error}
-        onClose={() => {
-          save.reset();
-          setPendingKeep(null);
-        }}
-        onConfirm={() => {
-          if (pendingKeep !== null) {
-            save.mutate(pendingKeep);
-          }
-        }}
+        onClose={confirm.cancel}
+        onConfirm={confirm.confirm}
       />
     </details>
   );
@@ -1268,7 +1297,6 @@ function Item({
 }) {
   const cardHeading = useRef<HTMLHeadingElement>(null);
   const [confirmPause, setConfirmPause] = useState(false);
-  const [confirmStop, setConfirmStop] = useState(false);
   const remote = !!useLauncherRoute().launcher;
   const appDomain = !!app.tlsDomain && app.tlsDomain === app.route.domain;
   const publicURL = appAddress(app, address, secure, automatic);
@@ -1276,6 +1304,13 @@ function Item({
     mutationFn: (action: string) =>
       api(endpoint(env) + "/" + app.key + "/" + action, {}, session.csrf),
     onSuccess: () => refresh(env),
+  });
+  const stopConfirm = useDestructiveConfirm<"stop" | "retry-stop">({
+    onExecute: () =>
+      actions.mutate("stop", {
+        onSuccess: () => stopConfirm.clear(),
+      }),
+    onReset: () => actions.reset(),
   });
   const appContext = app.displayName || app.key;
   const change = (action: string, title: string) => (
@@ -1436,7 +1471,13 @@ function Item({
         {canControl &&
           !paused &&
           (app.stopping ? (
-            change("stop", "Retry stop")
+            <RowActionButton
+              context={appContext}
+              disabled={actions.isPending}
+              onClick={() => stopConfirm.request("retry-stop")}
+            >
+              Retry stop
+            </RowActionButton>
           ) : app.running ? (
             <>
               {app.pending &&
@@ -1475,10 +1516,7 @@ function Item({
               <RowActionButton
                 context={appContext}
                 disabled={actions.isPending}
-                onClick={() => {
-                  actions.reset();
-                  setConfirmStop(true);
-                }}
+                onClick={() => stopConfirm.request("stop")}
               >
                 Stop
               </RowActionButton>
@@ -1548,32 +1586,53 @@ function Item({
         }
       />
       <ConfirmDialog
-        open={confirmStop}
-        title={`Stop ${env.name} / ${app.key}?`}
+        open={stopConfirm.open}
+        title={
+          stopConfirm.pending === "retry-stop"
+            ? `Retry stop for ${env.name} / ${app.key}?`
+            : `Stop ${env.name} / ${app.key}?`
+        }
         fallbackFocusRef={cardHeading}
+        targetContext={
+          stopConfirm.pending === "retry-stop" ? (
+            <p className="hint">
+              Application:{" "}
+              <strong>
+                {env.name} / {appContext}
+              </strong>{" "}
+              · Stop interrupted
+            </p>
+          ) : undefined
+        }
         impact={
           <p>
-            {app.kind === "static"
-              ? `Stopping ${app.key} will take ${publicURL || app.prefix} offline and visitors will receive a 503 response until you start it again.`
-              : app.probe === "process"
-                ? `Stopping ${app.key} will terminate the running background worker process until you start it again.`
-                : `Stopping ${app.key} will terminate the running process and interrupt traffic to ${publicURL || app.prefix} until you start it again.`}
+            {stopConfirm.pending === "retry-stop"
+              ? `Retrying stop sends another shutdown signal to ${app.key} while traffic and recovery remain paused. Inspect the process before retrying if a previous stop did not complete.`
+              : app.kind === "static"
+                ? `Stopping ${app.key} will take ${publicURL || app.prefix} offline and visitors will receive a 503 response until you start it again.`
+                : app.probe === "process"
+                  ? `Stopping ${app.key} will terminate the running background worker process until you start it again.`
+                  : `Stopping ${app.key} will terminate the running process and interrupt traffic to ${publicURL || app.prefix} until you start it again.`}
           </p>
         }
-        confirmLabel="Stop application"
+        checkboxLabel={
+          stopConfirm.pending === "retry-stop"
+            ? "I accept the application interruption"
+            : undefined
+        }
+        confirmLabel={
+          stopConfirm.pending === "retry-stop"
+            ? "Confirm retry stop"
+            : "Stop application"
+        }
         isPending={actions.isPending}
         error={actions.error}
-        onClose={() => {
-          actions.reset();
-          setConfirmStop(false);
-        }}
-        onConfirm={() =>
-          actions.mutate("stop", {
-            onSuccess: () => setConfirmStop(false),
-          })
-        }
+        onClose={stopConfirm.cancel}
+        onConfirm={stopConfirm.confirm}
       />
-      <Feedback error={confirmStop || confirmPause ? null : actions.error} />
+      <Feedback
+        error={stopConfirm.open || confirmPause ? null : actions.error}
+      />
       {(session.global || session.roles[env.key] === "admin") && (
         <div className="app-settings">
           {session.global && (
