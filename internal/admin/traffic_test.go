@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
@@ -374,10 +375,14 @@ func TestReloadWAFBundleSurfacesErrors(t *testing.T) {
 		return raw
 	}
 
-	validSigned := makeSigned("2026.12.10", "2026-12-27T00:00:00Z", "script-element", priv)
-	rollbackSigned := makeSigned("2026.12.9", "2026-12-26T12:00:00Z", "script-element", priv)
-	incompatibleSigned := makeSigned("2026.12.11", "2026-12-27T01:00:00Z", "removed-script-element", priv)
-	wrongKeySigned := makeSigned("2026.12.12", "2026-12-27T02:00:00Z", "script-element", otherPriv)
+	basePublishedAt, err := time.Parse(time.RFC3339, h.Traffic.WAFStatus().PublishedAt)
+	if err != nil {
+		t.Fatalf("parse embedded WAF publishedAt: %v", err)
+	}
+	validSigned := makeSigned("2026.12.10", basePublishedAt.Add(24*time.Hour).UTC().Format(time.RFC3339), "script-element", priv)
+	rollbackSigned := makeSigned("2026.12.9", basePublishedAt.Add(12*time.Hour).UTC().Format(time.RFC3339), "script-element", priv)
+	incompatibleSigned := makeSigned("2026.12.11", basePublishedAt.Add(25*time.Hour).UTC().Format(time.RFC3339), "removed-script-element", priv)
+	wrongKeySigned := makeSigned("2026.12.12", basePublishedAt.Add(26*time.Hour).UTC().Format(time.RFC3339), "script-element", otherPriv)
 
 	var body atomic.Value
 	body.Store(validSigned)
