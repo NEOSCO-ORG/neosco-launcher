@@ -17,9 +17,17 @@ function defer(): Deferred {
 
 type MockState = {
   running: boolean;
+  stopping: boolean;
   paused: boolean;
   version?: string;
   retainArtifacts: number;
+  logging: { sizeMiB: number; retain: number; compress: boolean };
+  users: {
+    username: string;
+    global: boolean;
+    roles: Record<string, string>;
+    disabled: boolean;
+  }[];
   secrets: string[];
   sharedSecrets: {
     name: string;
@@ -50,8 +58,30 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
   const now = Math.floor(Date.now() / 1000);
   const state: MockState = {
     running: true,
+    stopping: false,
     paused: false,
     retainArtifacts: 3,
+    logging: { sizeMiB: 50, retain: 5, compress: true },
+    users: [
+      {
+        username: "alex",
+        global: true,
+        roles: { prod: "admin" },
+        disabled: false,
+      },
+      {
+        username: "jordan",
+        global: false,
+        roles: { prod: "operator" },
+        disabled: false,
+      },
+      {
+        username: "sam",
+        global: false,
+        roles: { prod: "viewer" },
+        disabled: true,
+      },
+    ],
     secrets: ["APP_SECRET"],
     sharedSecrets: [
       {
@@ -136,6 +166,45 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
 
       if (apiPath === "environments/prod/apps/api/stop") {
         state.running = false;
+        state.stopping = false;
+        return json({});
+      }
+      if (apiPath === "environments/prod/apps/api/logging") {
+        const payload = body as {
+          sizeMiB: number;
+          retain: number;
+          compress: boolean;
+        };
+        state.logging = {
+          sizeMiB: payload.sizeMiB,
+          retain: payload.retain,
+          compress: payload.compress,
+        };
+        return json({});
+      }
+      if (apiPath === "users") {
+        const payload = body as {
+          username: string;
+          create?: boolean;
+          disabled: boolean;
+          global: boolean;
+          roles: Record<string, string>;
+        };
+        const existing = state.users.find(
+          (u) => u.username === payload.username,
+        );
+        if (existing) {
+          existing.disabled = payload.disabled;
+          existing.global = payload.global;
+          existing.roles = payload.roles;
+        } else {
+          state.users.push({
+            username: payload.username,
+            global: payload.global,
+            roles: payload.roles,
+            disabled: payload.disabled,
+          });
+        }
         return json({});
       }
       if (apiPath === "environments/prod/apps/api/start") {
@@ -386,7 +455,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
             probe: "http",
             running: state.running,
             healthy: state.running,
-            stopping: false,
+            stopping: state.stopping,
             maintenance: false,
             scheduled: false,
             ...(state.version ? { version: state.version } : {}),
@@ -412,6 +481,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
               kind: "process",
               path: "/usr/bin/node",
               args: ["server.js"],
+              logging: state.logging,
             },
           },
         ],
@@ -548,6 +618,12 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
         handle: "ops_test_bot",
         paired: state.telegramPaired,
       });
+    }
+    if (apiPath === "environments/prod/apps/api/logs") {
+      return json({ text: "2026-12-28T10:00:00Z api started" });
+    }
+    if (apiPath === "users") {
+      return json(state.users);
     }
     if (apiPath === "audit") {
       return json([]);
@@ -1727,4 +1803,253 @@ test("Applications Pause Traffic dialog closes on 10-second polling eligibility 
   await page.clock.runFor(10_500);
   await expect(pauseTrigger).toBeVisible();
   await expect(pauseDialog).toBeHidden();
+});
+
+test("Destructive safeguard contract: Retry stop, LogSettings reduction, and UserEditor disable gate mutations via useDestructiveConfirm", async ({
+  page,
+}) => {
+  // 1. Applications -> Retry stop requires confirmation + interruption checkbox
+  const { state, baseOrigin } = await mountConsole(page, {
+    running: true,
+    stopping: true,
+    logging: { sizeMiB: 50, retain: 5, compress: true },
+  });
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  const retryStopTrigger = page.getByRole("button", {
+    name: "Retry stop for api",
+    exact: true,
+  });
+  await expect(retryStopTrigger).toBeVisible();
+  await retryStopTrigger.click();
+
+  const retryStopDialog = page.getByRole("dialog", {
+    name: "Retry stop for Production / api?",
+  });
+  await expect(retryStopDialog).toBeVisible();
+  await expect(retryStopDialog).toContainText("Stop interrupted");
+  await expect(retryStopDialog).toContainText("another shutdown signal");
+  const retryConfirmBtn = retryStopDialog.getByRole("button", {
+    name: "Confirm retry stop",
+  });
+  const retryCheckbox = retryStopDialog.getByRole("checkbox", {
+    name: "I accept the application interruption",
+  });
+  await expect(retryConfirmBtn).toHaveClass(/danger-action/);
+  await expect(retryCheckbox).not.toBeChecked();
+  await expect(retryConfirmBtn).toBeDisabled();
+  expect(state.posts).toHaveLength(0);
+
+  // Cancel performs zero API calls and restores focus
+  await retryStopDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(retryStopDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+  await expect(retryStopTrigger).toBeFocused();
+
+  // Escape performs zero API calls and restores focus
+  await retryStopTrigger.click();
+  await expect(retryStopDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(retryStopDialog).toBeHidden();
+  expect(state.posts).toHaveLength(0);
+  await expect(retryStopTrigger).toBeFocused();
+
+  // Server error stays inline in dialog and resets after Cancel + reopen
+  state.failures["environments/prod/apps/api/stop"] =
+    "Process still holding lock.";
+  await retryStopTrigger.click();
+  await retryCheckbox.check();
+  await expect(retryConfirmBtn).toBeEnabled();
+  await retryConfirmBtn.click();
+  await expect(retryStopDialog).toBeVisible();
+  await expect(retryStopDialog.getByRole("alert")).toContainText(
+    "Process still holding lock.",
+  );
+  await retryStopDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(retryStopDialog).toBeHidden();
+
+  // Reopen starts clean (no stale error, unchecked checkbox) and blocks Escape while pending
+  const retryDeferred = defer();
+  state.pending["environments/prod/apps/api/stop"] = retryDeferred;
+  await retryStopTrigger.click();
+  await expect(retryStopDialog.getByRole("alert")).toHaveText("");
+  await expect(retryCheckbox).not.toBeChecked();
+  await expect(retryConfirmBtn).toBeDisabled();
+  await retryCheckbox.check();
+  await retryConfirmBtn.click();
+  await expect(retryConfirmBtn).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(retryStopDialog).toBeVisible();
+
+  retryDeferred.resolve();
+  await expect(retryStopDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/apps/api/stop",
+    body: {},
+  });
+
+  // 2. Applications -> LogSettings gates retain < policy.retain while non-destructive saves submit immediately
+  await page.getByRole("button", { name: "View logs" }).click();
+  await page.getByText("Log rotation · 50 MiB · 5 archives").click();
+  const archivesInput = page.getByLabel("Archives to keep");
+  const saveLogBtn = page.getByRole("button", { name: "Save log settings" });
+
+  // Increasing retention submits immediately with zero dialog
+  await archivesInput.fill("8");
+  await saveLogBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "environments/prod/apps/api/logging",
+      body: { sizeMiB: 50, retain: 8, compress: true },
+    });
+  await expect(
+    page.getByText("Log rotation · 50 MiB · 8 archives"),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Lowering retention opens ConfirmDialog without calling API
+  const postsBeforeLogReduce = state.posts.length;
+  await archivesInput.fill("2");
+  await saveLogBtn.click();
+
+  const logDialog = page.getByRole("dialog", {
+    name: "Reduce log archive retention for api?",
+  });
+  await expect(logDialog).toBeVisible();
+  await expect(logDialog).toContainText("8 → 2 archives");
+  await expect(logDialog).toContainText("removes older log archives");
+  const logConfirmBtn = logDialog.getByRole("button", {
+    name: "Reduce log retention",
+  });
+  await expect(logConfirmBtn).toHaveClass(/danger-action/);
+  expect(state.posts).toHaveLength(postsBeforeLogReduce);
+
+  // Cancel and Escape restore focus to Save log settings with zero API calls
+  await logDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(logDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeLogReduce);
+  await expect(saveLogBtn).toBeFocused();
+
+  await saveLogBtn.click();
+  await expect(logDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(logDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeLogReduce);
+  await expect(saveLogBtn).toBeFocused();
+
+  // Error stays inside dialog and resets on cancel + reopen
+  state.failures["environments/prod/apps/api/logging"] =
+    "Unable to update log rotation policy.";
+  await saveLogBtn.click();
+  await logConfirmBtn.click();
+  await expect(logDialog).toBeVisible();
+  await expect(logDialog.getByRole("alert")).toContainText(
+    "Unable to update log rotation policy.",
+  );
+  await logDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(logDialog).toBeHidden();
+
+  await saveLogBtn.click();
+  await expect(logDialog.getByRole("alert")).toHaveText("");
+  await logConfirmBtn.click();
+  await expect(logDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "environments/prod/apps/api/logging",
+    body: { sizeMiB: 50, retain: 2, compress: true },
+  });
+  await expect(
+    page.getByText("Log rotation · 50 MiB · 2 archives"),
+  ).toBeVisible();
+
+  // 3. Access -> UserEditor disabling an enabled account opens ConfirmDialog outside the edit form
+  await page.getByRole("button", { name: "Users", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "jordan" })).toBeVisible();
+
+  // Non-destructive role change submits immediately without ConfirmDialog
+  await page.getByRole("button", { name: "Manage for jordan" }).click();
+  const userDialog = page.getByRole("dialog", { name: "jordan", exact: true });
+  await expect(userDialog).toBeVisible();
+  await userDialog.getByLabel("Production").selectOption("admin");
+  await userDialog.getByRole("button", { name: "Save access" }).click();
+  await expect(userDialog).toBeHidden();
+  expect(state.posts.at(-1)).toMatchObject({
+    path: "users",
+    body: {
+      username: "jordan",
+      disabled: false,
+      roles: { prod: "admin" },
+    },
+  });
+
+  // Checking Disable this account on an enabled user opens stacked ConfirmDialog
+  await page.getByRole("button", { name: "Manage for jordan" }).click();
+  await expect(userDialog).toBeVisible();
+  const disableAccountCheckbox = userDialog.getByLabel("Disable this account");
+  const saveAccessBtn = userDialog.getByRole("button", { name: "Save access" });
+  await disableAccountCheckbox.check();
+  const postsBeforeDisable = state.posts.length;
+  await saveAccessBtn.click();
+
+  const disableDialog = page.getByRole("dialog", { name: "Disable jordan?" });
+  await expect(disableDialog).toBeVisible();
+  await expect(disableDialog).toContainText("revokes all active sessions");
+  const disableConfirmBtn = disableDialog.getByRole("button", {
+    name: "Disable account",
+  });
+  const disableAckCheckbox = disableDialog.getByRole("checkbox", {
+    name: "I understand this user will be signed out of all active sessions",
+  });
+  await expect(disableConfirmBtn).toHaveClass(/danger-action/);
+  await expect(disableAckCheckbox).not.toBeChecked();
+  await expect(disableConfirmBtn).toBeDisabled();
+  expect(state.posts).toHaveLength(postsBeforeDisable);
+
+  // Cancel closes only ConfirmDialog, preserves UserEditor intact, and restores focus to Save access
+  await disableDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(disableDialog).toBeHidden();
+  await expect(userDialog).toBeVisible();
+  await expect(disableAccountCheckbox).toBeChecked();
+  await expect(saveAccessBtn).toBeFocused();
+  expect(state.posts).toHaveLength(postsBeforeDisable);
+
+  // Escape also closes only ConfirmDialog and preserves UserEditor intact
+  await saveAccessBtn.click();
+  await expect(disableDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(disableDialog).toBeHidden();
+  await expect(userDialog).toBeVisible();
+  await expect(disableAccountCheckbox).toBeChecked();
+  expect(state.posts).toHaveLength(postsBeforeDisable);
+
+  // Server error stays inside ConfirmDialog (not duplicated in UserEditor) and resets on cancel + reopen
+  state.failures["users"] = "Cannot disable account right now.";
+  await saveAccessBtn.click();
+  await disableAckCheckbox.check();
+  await expect(disableConfirmBtn).toBeEnabled();
+  await disableConfirmBtn.click();
+  await expect(disableDialog).toBeVisible();
+  await expect(disableDialog.getByRole("alert")).toContainText(
+    "Cannot disable account right now.",
+  );
+  await expect(userDialog.getByRole("alert")).toHaveText("");
+  await disableDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(disableDialog).toBeHidden();
+
+  // Reopen starts clean, checkbox gates confirmation, and confirming closes both dialogs
+  await saveAccessBtn.click();
+  await expect(disableDialog.getByRole("alert")).toHaveText("");
+  await expect(disableAckCheckbox).not.toBeChecked();
+  await expect(disableConfirmBtn).toBeDisabled();
+  await disableAckCheckbox.check();
+  await disableConfirmBtn.click();
+  await expect(disableDialog).toBeHidden();
+  await expect(userDialog).toBeHidden();
+  expect(state.posts.at(-1)).toMatchObject({
+    path: "users",
+    body: {
+      username: "jordan",
+      disabled: true,
+    },
+  });
 });
