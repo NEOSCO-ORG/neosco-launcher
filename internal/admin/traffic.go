@@ -35,6 +35,28 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 	}
 }
 
+func (s *Server) trafficSimulate(w http.ResponseWriter, r *http.Request, v session) {
+	var req traffic.SimulationInput
+	if !decode(w, r, &req) {
+		return
+	}
+	if v.identity.Role(req.Environment) != "admin" {
+		denied(w)
+		return
+	}
+	report, err := s.host.Traffic.Simulate(req)
+	switch err {
+	case nil:
+		respond(w, 200, report)
+	case traffic.ErrPolicy:
+		fail(w, 400, "settings", err.Error())
+	case traffic.ErrSample:
+		fail(w, 400, "sample", err.Error())
+	default:
+		appError(w, err)
+	}
+}
+
 // A short stream fits within the management write timeout. Browsers reconnect
 // using Last-Event-ID. Revalidate the grant before every subsequent batch.
 func (s *Server) trafficEvents(w http.ResponseWriter, r *http.Request, v session) {

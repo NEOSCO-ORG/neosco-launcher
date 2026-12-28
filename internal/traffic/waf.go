@@ -867,11 +867,29 @@ func (p *policy) inspectSample(method, path string, s *Sample) ([]Match, int, bo
 			headers.Add(k, v)
 		}
 	}
-	if s.Cookies != "" {
-		if existing := headers.Get("Cookie"); existing != "" {
-			headers.Set("Cookie", existing+"; "+s.Cookies)
-		} else {
-			headers.Set("Cookie", s.Cookies)
+	if s.ContentType != "" && headers.Get("Content-Type") == "" {
+		headers.Set("Content-Type", s.ContentType)
+	}
+	if len(s.Cookies) > 0 {
+		cookieKeys := make([]string, 0, len(s.Cookies))
+		for k := range s.Cookies {
+			cookieKeys = append(cookieKeys, k)
+		}
+		slices.Sort(cookieKeys)
+		parts := make([]string, 0, len(cookieKeys))
+		for _, k := range cookieKeys {
+			name := strings.TrimSpace(k)
+			if name != "" {
+				parts = append(parts, name+"="+s.Cookies[k])
+			}
+		}
+		if len(parts) > 0 {
+			cookieStr := strings.Join(parts, "; ")
+			if existing := headers.Get("Cookie"); existing != "" {
+				headers.Set("Cookie", existing+"; "+cookieStr)
+			} else {
+				headers.Set("Cookie", cookieStr)
+			}
 		}
 	}
 	var body []byte

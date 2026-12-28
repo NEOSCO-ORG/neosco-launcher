@@ -241,6 +241,55 @@ function settingText(key: Key, value: Value) {
 }
 type Value = string | string[] | number | boolean;
 type View = TrafficView;
+type SimulationMatch = {
+  id: string;
+  score: number;
+};
+type SampleResult = {
+  decision: string;
+  stage?: string;
+  source?: string;
+  reason?: string;
+  score?: number;
+  threshold?: number;
+  matches?: SimulationMatch[];
+  countryMatch?: string;
+  matchedLimit?: string;
+};
+type StageTrace = {
+  stage: string;
+  kind: "fixed" | "stage";
+  outcome: "passed" | "blocked" | "detected" | "bypassed" | "skipped";
+  source?: string;
+  reason?: string;
+  detail?: string;
+  limit?: number;
+  remaining?: number;
+  resetSeconds?: number;
+  score?: number;
+  threshold?: number;
+  matches?: SimulationMatch[];
+};
+type SimulationReport = {
+  result: SampleResult;
+  stages: StageTrace[];
+};
+function parseKeyValueLines(
+  raw: string,
+  separator: ":" | "=",
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf(separator);
+    if (idx <= 0) continue;
+    const key = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
@@ -289,6 +338,13 @@ function Editor({
     view: View;
   }>();
   const [saved, mark] = useState(false);
+  // Keep sensitive simulation inputs in component memory only; never write them to browser storage.
+  const [simQuery, setSimQuery] = useState("");
+  const [simContentType, setSimContentType] = useState("");
+  const [simHeaders, setSimHeaders] = useState("");
+  const [simCookies, setSimCookies] = useState("");
+  const [simBody, setSimBody] = useState("");
+  const [simTraceAll, setSimTraceAll] = useState(false);
   const [baseRevision, setBaseRevision] = useState(
     restored?.revision ?? current.revision,
   );
@@ -331,16 +387,10 @@ function Editor({
             : raw;
     }
     const sample = Object.fromEntries(
-      [
-        "method",
-        "path",
-        "query",
-        "headers",
-        "cookies",
-        "body",
-        "address",
-        "forwarded",
-      ].map((k) => [k, String(form.get(k) ?? "")]),
+      ["method", "path", "address", "forwarded"].map((k) => [
+        k,
+        String(form.get(k) ?? ""),
+      ]),
     );
     cache.write({ revision: baseRevision, settings, sample });
     const allow = enabled.allowCountries
@@ -363,6 +413,61 @@ function Editor({
     mark(false);
     stage(undefined);
   }
+  function collectSettings(form: FormData): View["settings"] {
+    const settings: View["settings"] = {};
+    if (!enabled.disabledRules && "disabledRules" in current.settings) {
+      settings.disabledRules = current.settings.disabledRules;
+    }
+    for (const key of Object.keys(fields) as Key[]) {
+      if (!enabled[key]) continue;
+      const raw = String(form.get(key) ?? "").trim();
+      const initial = current.effective[key];
+      settings[key] = Array.isArray(initial)
+        ? raw
+            .split("\n")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : typeof initial === "number"
+          ? Number(raw)
+          : typeof initial === "string"
+            ? raw
+            : form.has(key);
+    }
+    return settings;
+  }
+  const simulate = useMutation({
+    mutationFn: async () => {
+      if (!formRef.current) return null;
+      const form = new FormData(formRef.current);
+      const settings = collectSettings(form);
+      const headers = parseKeyValueLines(simHeaders, ":");
+      const cookies = parseKeyValueLines(simCookies, "=");
+      const sample: Record<string, unknown> = {
+        address: String(form.get("address") ?? "").trim(),
+        method: String(form.get("method") ?? "").trim(),
+        path: String(form.get("path") ?? "").trim(),
+      };
+      const forwarded = String(form.get("forwarded") ?? "").trim();
+      if (forwarded) sample.forwarded = forwarded;
+      const query = simQuery.trim();
+      if (query) sample.query = query;
+      const contentType = simContentType.trim();
+      if (contentType) sample.contentType = contentType;
+      if (headers) sample.headers = headers;
+      if (cookies) sample.cookies = cookies;
+      if (simBody) sample.body = simBody;
+      return api<SimulationReport>(
+        "traffic/simulate",
+        {
+          ...scope,
+          settings,
+          sample,
+          traceAll: simTraceAll,
+        },
+        session.csrf,
+      );
+    },
+  });
   function reloadPolicy() {
     cache.clear();
     restore(undefined);
@@ -379,6 +484,7 @@ function Editor({
     );
     reset(resetId + 1);
     edit.reset();
+    simulate.reset();
   }
   const reload = useMutation({
     mutationFn: () => api("traffic/countries", {}, session.csrf),
@@ -419,58 +525,27 @@ function Editor({
         return;
       }
       if (!form) return;
-      const settings: View["settings"] = {};
-      if (!enabled.disabledRules && "disabledRules" in current.settings) {
-        settings.disabledRules = current.settings.disabledRules;
-      }
-      for (const key of Object.keys(fields) as Key[]) {
-        if (!enabled[key]) continue;
-        const raw = String(form.get(key) ?? "").trim();
-        const initial = current.effective[key];
-        settings[key] = Array.isArray(initial)
-          ? raw
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : typeof initial === "number"
-            ? Number(raw)
-            : typeof initial === "string"
-              ? raw
-              : form.has(key);
-      }
+      const settings = collectSettings(form);
       const sampleForm = Object.fromEntries(
-        [
-          "method",
-          "path",
-          "query",
-          "headers",
-          "cookies",
-          "body",
-          "address",
-          "forwarded",
-        ].map((key) => [key, String(form.get(key) ?? "")]),
+        ["method", "path", "address", "forwarded"].map((key) => [
+          key,
+          String(form.get(key) ?? "").trim(),
+        ]),
       );
-      const parsedHeaders: Record<string, string> = {};
-      for (const line of sampleForm.headers.split("\n")) {
-        const idx = line.indexOf(":");
-        if (idx <= 0) continue;
-        const name = line.slice(0, idx).trim();
-        const val = line.slice(idx + 1).trim();
-        if (name) parsedHeaders[name] = val;
-      }
+      const parsedHeaders = parseKeyValueLines(simHeaders, ":");
+      const parsedCookies = parseKeyValueLines(simCookies, "=");
       const samplePayload = {
-        address: sampleForm.address.trim(),
-        forwarded: sampleForm.forwarded.trim(),
-        method: sampleForm.method.trim(),
-        path: sampleForm.path.trim(),
-        ...(sampleForm.query.trim() ? { query: sampleForm.query.trim() } : {}),
-        ...(Object.keys(parsedHeaders).length > 0
-          ? { headers: parsedHeaders }
+        address: sampleForm.address,
+        forwarded: sampleForm.forwarded,
+        method: sampleForm.method,
+        path: sampleForm.path,
+        ...(simQuery.trim() ? { query: simQuery.trim() } : {}),
+        ...(simContentType.trim()
+          ? { contentType: simContentType.trim() }
           : {}),
-        ...(sampleForm.cookies.trim()
-          ? { cookies: sampleForm.cookies.trim() }
-          : {}),
-        ...(sampleForm.body ? { body: sampleForm.body } : {}),
+        ...(parsedHeaders ? { headers: parsedHeaders } : {}),
+        ...(parsedCookies ? { cookies: parsedCookies } : {}),
+        ...(simBody ? { body: simBody } : {}),
       };
       const view = await api<View>(
         "traffic",
@@ -494,7 +569,11 @@ function Editor({
         className="site"
         ref={formRef}
         onChange={(e) => {
-          if (e.target.id !== "ack-country-block") changed();
+          if (
+            e.target.id !== "ack-country-block" &&
+            !e.target.closest("[data-simulate-only]")
+          )
+            changed();
         }}
         onSubmit={(e) => {
           e.preventDefault();
@@ -807,8 +886,9 @@ function Editor({
           Try a request
         </h2>
         <p>
-          Check admission at this scope without contacting an app or consuming
-          rate limits. Child overrides can change the result.
+          Simulate an L7 request against the current draft rules without
+          contacting an app, mutating rate limits, or issuing bans. Headers,
+          cookies, and request bodies are never saved to browser storage.
         </p>
         <fieldset
           key={"sample-" + resetId}
@@ -851,47 +931,161 @@ function Editor({
               required
             />
           </label>
+        </fieldset>
+        <fieldset
+          data-simulate-only="true"
+          className="policy-fields"
+          disabled={simulate.isPending || edit.isPending || stale}
+        >
           <label>
             Query string
             <input
-              name="query"
-              defaultValue={restored?.sample.query}
-              placeholder="Optional, e.g. q=test"
+              value={simQuery}
+              onChange={(e) => setSimQuery(e.target.value)}
+              placeholder="Optional, e.g. q=search&page=1"
             />
           </label>
           <label>
-            Cookies
+            Content-Type
             <input
-              name="cookies"
-              defaultValue={restored?.sample.cookies}
-              placeholder="Optional, e.g. session=abc"
+              value={simContentType}
+              onChange={(e) => setSimContentType(e.target.value)}
+              placeholder="Optional, e.g. application/json"
             />
           </label>
           <label>
             Request headers
             <textarea
-              name="headers"
               rows={2}
-              defaultValue={restored?.sample.headers}
-              placeholder={
-                "Optional, one Name: Value per line\nContent-Type: application/json"
-              }
+              value={simHeaders}
+              onChange={(e) => setSimHeaders(e.target.value)}
+              placeholder="Optional, one Name: value per line"
             />
           </label>
           <label>
-            Request body
+            Cookies
             <textarea
-              name="body"
-              rows={3}
-              defaultValue={restored?.sample.body}
-              placeholder="Optional request body (up to 128 KB inspected)"
+              rows={2}
+              value={simCookies}
+              onChange={(e) => setSimCookies(e.target.value)}
+              placeholder="Optional, one name=value per line"
             />
           </label>
+          <label className="sim-body-field">
+            Request body
+            <textarea
+              rows={3}
+              value={simBody}
+              onChange={(e) => setSimBody(e.target.value)}
+              placeholder="Optional, up to 128 KiB"
+            />
+          </label>
+          <label className="toggle sim-body-field">
+            <input
+              type="checkbox"
+              checked={simTraceAll}
+              onChange={(e) => setSimTraceAll(e.target.checked)}
+            />
+            Continue tracing remaining stages after a block
+          </label>
         </fieldset>
-        <button type="submit" disabled={edit.isPending || stale}>
-          Preview rules
-        </button>
+        <div className="actions">
+          <button
+            type="button"
+            disabled={simulate.isPending || edit.isPending || stale}
+            onClick={() => simulate.mutate()}
+          >
+            {simulate.isPending ? "Simulating…" : "Simulate request"}
+          </button>
+          <button type="submit" disabled={edit.isPending || stale}>
+            Preview rules
+          </button>
+        </div>
+        <Feedback error={simulate.error} />
         <Feedback error={edit.error} />
+        {simulate.data && !stale && (
+          <section
+            className="release sim-report"
+            aria-label="Simulation result"
+          >
+            <strong role="status">
+              Simulation decision · {simulate.data.result.decision}
+            </strong>
+            <div className="sim-meta">
+              {simulate.data.result.stage && (
+                <span>Stage · {simulate.data.result.stage}</span>
+              )}
+              {simulate.data.result.source && (
+                <span>Source · {simulate.data.result.source}</span>
+              )}
+              {simulate.data.result.reason &&
+                simulate.data.result.reason !==
+                  simulate.data.result.decision && (
+                  <span>Reason · {simulate.data.result.reason}</span>
+                )}
+              {simulate.data.result.countryMatch && (
+                <span>{simulate.data.result.countryMatch}</span>
+              )}
+              {simulate.data.result.matchedLimit && (
+                <span>Path limit · {simulate.data.result.matchedLimit}</span>
+              )}
+              {!!simulate.data.result.threshold &&
+                !!simulate.data.result.score && (
+                  <span>
+                    WAF score · {simulate.data.result.score} /{" "}
+                    {simulate.data.result.threshold}
+                  </span>
+                )}
+            </div>
+            {simulate.data.result.matches &&
+              simulate.data.result.matches.length > 0 && (
+                <div className="sim-matches">
+                  <strong>Matched WAF rules</strong>
+                  <ul>
+                    {simulate.data.result.matches.map((m) => (
+                      <li key={m.id}>
+                        <code>{m.id}</code> (+{m.score})
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            <strong>Stage trace</strong>
+            <ol className="sim-trace">
+              {simulate.data.stages.map((item, idx) => (
+                <li key={item.stage + "-" + idx}>
+                  <span className="sim-stage-name">{item.stage}</span>
+                  <span className={`sim-outcome sim-outcome-${item.outcome}`}>
+                    {item.outcome}
+                  </span>
+                  {item.source && (
+                    <span className="sim-source">source: {item.source}</span>
+                  )}
+                  {item.reason && <span>{item.reason}</span>}
+                  {item.detail && (
+                    <span className="sim-detail">{item.detail}</span>
+                  )}
+                  {item.limit ? (
+                    <span className="sim-detail">
+                      Quota {item.remaining} / {item.limit}
+                      {item.resetSeconds
+                        ? ` · resets in ${item.resetSeconds}s`
+                        : ""}
+                    </span>
+                  ) : null}
+                  {item.matches && item.matches.length > 0 && (
+                    <span className="sim-detail">
+                      Rules:{" "}
+                      {item.matches
+                        .map((m) => `${m.id} (+${m.score})`)
+                        .join(", ")}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
         <StatusRegion as="p">{saved ? "Policy saved" : null}</StatusRegion>
         {draft && !stale && (
           <section className="release">

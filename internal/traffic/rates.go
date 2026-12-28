@@ -361,6 +361,17 @@ type rateOutcome struct {
 	targets []chargedTarget
 }
 
+type ratePeek struct {
+	configured bool
+	action     string // "", "detect", "challenge", "block"
+	blocked    string
+	field      string
+	limit      int
+	remaining  int
+	reset      int64
+	matched    pathLimit
+}
+
 func (t *scopeTable) sweepIdle(now time.Time, rate float64, burst float64) {
 	if !t.lastSweep.IsZero() && now.Sub(t.lastSweep) < 10*time.Second {
 		return
@@ -655,4 +666,182 @@ func (l *limiter) charge(w http.ResponseWriter, p *policy, ip netip.Addr, now ti
 		return out.field
 	}
 	return ""
+}
+
+// peek inspects current quota headroom without mutating counters, creating
+// scope tables, or decaying sketches.
+func (l *limiter) peek(
+	r *http.Request,
+	p *policy,
+	ip netip.Addr,
+	verb string,
+	now time.Time,
+	app string,
+	requestPath string,
+	cleared bool,
+) ratePeek {
+	route := p.matchLimit(requestPath)
+	rules := p.matchRateRules(verb, requestPath)
+	if p.PerMinute == 0 && route.limit == 0 && len(rules) == 0 {
+		return ratePeek{matched: route}
+	}
+
+	quotas := make([]rateQuota, 0, 2+len(rules))
+	if p.PerMinute > 0 {
+		quotas = append(quotas, rateQuota{
+			scope:         p.rateScope,
+			key:           "ip:" + ip.String(),
+			field:         "perMinute",
+			action:        "block",
+			rate:          float64(p.PerMinute) / 60.0,
+			limit:         p.PerMinute,
+			burst:         p.PerMinute,
+			windowSeconds: 60,
+		})
+	}
+	if route.limit > 0 {
+		quotas = append(quotas, rateQuota{
+			scope:         app + ":" + route.prefix,
+			key:           "ip:" + ip.String(),
+			field:         "pathLimits",
+			action:        "block",
+			rate:          float64(route.limit) / 60.0,
+			limit:         route.limit,
+			burst:         route.limit,
+			windowSeconds: 60,
+		})
+	}
+	for _, rule := range rules {
+		quotas = append(quotas, rateQuota{
+			scope:         app + ":rule:" + rule.id,
+			key:           l.extractKey(r, ip, verb, rule, app, now),
+			field:         "rateRules",
+			action:        rule.action,
+			rate:          rule.rate,
+			limit:         rule.limit,
+			burst:         rule.burst,
+			windowSeconds: rule.windowSeconds,
+			cleared:       rule.action == "challenge" && cleared,
+		})
+	}
+
+	uniqueScopes := make([]string, 0, len(quotas))
+	for _, q := range quotas {
+		if !slices.Contains(uniqueScopes, q.scope) {
+			uniqueScopes = append(uniqueScopes, q.scope)
+		}
+	}
+	slices.Sort(uniqueScopes)
+
+	// Look up only already-existing scope tables without allocating new ones.
+	tables := make(map[string]*scopeTable, len(uniqueScopes))
+	lockedScopes := make([]string, 0, len(uniqueScopes))
+	l.mu.Lock()
+	for _, sc := range uniqueScopes {
+		if t := l.scopes[sc]; t != nil {
+			tables[sc] = t
+			lockedScopes = append(lockedScopes, sc)
+		}
+	}
+	l.mu.Unlock()
+	for _, sc := range lockedScopes {
+		tables[sc].mu.Lock()
+	}
+	defer func() {
+		for i := len(lockedScopes) - 1; i >= 0; i-- {
+			tables[lockedScopes[i]].mu.Unlock()
+		}
+	}()
+
+	exactCap := l.cap()
+	type peekState struct {
+		allowed   bool
+		remaining int
+		resetSec  int64
+	}
+	states := make([]peekState, len(quotas))
+	breachIdx := -1
+	breachPriority := 0
+	breachAction := ""
+
+	for i, q := range quotas {
+		t := tables[q.scope]
+		burstF := float64(q.burst)
+		var st peekState
+
+		if t == nil {
+			st = peekState{allowed: true, remaining: q.burst, resetSec: 0}
+		} else if b, exists := t.exact[q.key]; exists {
+			elapsed := max(0.0, now.Sub(b.last).Seconds())
+			cur := min(burstF, b.tokens+elapsed*q.rate)
+			if cur >= 1.0 {
+				st.allowed = true
+				st.remaining = int(math.Floor(max(0, cur)))
+				if cur < burstF {
+					st.resetSec = max(1, int64(math.Ceil((burstF-cur)/q.rate)))
+				}
+			} else {
+				st.allowed = false
+				st.remaining = 0
+				st.resetSec = max(1, int64(math.Ceil((1.0-cur)/q.rate)))
+			}
+		} else if len(t.exact) >= exactCap && t.cms != nil {
+			hl := cmsHalfLife(q.windowSeconds)
+			est := t.cms.estimate(q.key)
+			limitU32 := uint32(q.burst)
+			if est < limitU32 {
+				st.allowed = true
+				st.remaining = int(limitU32 - est)
+				st.resetSec = t.cms.nextDecaySeconds(now, hl)
+			} else {
+				st.allowed = false
+				st.remaining = 0
+				st.resetSec = t.cms.nextDecaySeconds(now, hl)
+			}
+		} else {
+			st = peekState{allowed: true, remaining: q.burst, resetSec: 0}
+		}
+
+		states[i] = st
+		if !st.allowed && !q.cleared {
+			prio := 0
+			switch q.action {
+			case "block":
+				prio = 3
+			case "challenge":
+				prio = 2
+			case "detect":
+				prio = 1
+			}
+			if prio > breachPriority {
+				breachPriority = prio
+				breachIdx = i
+				breachAction = q.action
+			}
+		}
+	}
+
+	chosenIdx := breachIdx
+	if chosenIdx < 0 {
+		for i := range quotas {
+			if chosenIdx < 0 || states[i].remaining < states[chosenIdx].remaining {
+				chosenIdx = i
+			}
+		}
+	}
+	chosen := quotas[chosenIdx]
+	chosenState := states[chosenIdx]
+	res := ratePeek{
+		configured: true,
+		action:     breachAction,
+		field:      chosen.field,
+		limit:      chosen.limit,
+		remaining:  max(0, chosenState.remaining),
+		reset:      max(0, chosenState.resetSec),
+		matched:    route,
+	}
+	if breachAction == "block" || breachAction == "challenge" {
+		res.blocked = chosen.field
+	}
+	return res
 }
