@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type Session } from "./api";
+import { useLauncherContext } from "./LauncherContext";
 import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Check = {
@@ -44,6 +45,7 @@ const statusLabels: Record<Status["state"], string> = {
   failed: "Failed",
 };
 export function Updates({ session }: { session: Session }) {
+  const launcher = useLauncherContext();
   const [selected, setSelected] = useState<{
     version: string;
     sha256: string;
@@ -124,13 +126,20 @@ export function Updates({ session }: { session: Session }) {
       setSelected(null);
     }
   }, [selected, apply.isPending, error, data, portable, candidate]);
+  const versionLabel = launcher.isRemote
+    ? data?.current
+      ? `Version ${data.current}`
+      : updates.isPending
+        ? "Loading version…"
+        : "Version unavailable"
+    : `Version ${data?.current ?? session.version}`;
   return (
     <section className="site">
       <div className="titlebar">
         <h2 id="launcher-updates" tabIndex={-1}>
           Launcher updates
         </h2>
-        <strong>Version {data?.current ?? session.version}</strong>
+        <strong>{versionLabel}</strong>
       </div>
       <p>
         Check for signed releases{" "}

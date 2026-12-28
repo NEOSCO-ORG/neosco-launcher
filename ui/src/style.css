@@ -1041,6 +1041,31 @@ details summary {
   background: var(--surface-card);
   color: var(--text-primary);
 }
+.launcher-switch-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--status-warn-border);
+  border-radius: 8px;
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
+  font-size: 12px;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.launcher-switch-error button {
+  padding: 2px 7px;
+  font-size: 12px;
+  border: 1px solid var(--status-warn-border);
+  border-radius: 6px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.launcher-switch-error button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
 .remote-pill {
   color: var(--status-remote-text);
 }
