@@ -7,9 +7,10 @@ import (
 )
 
 type Counts struct {
-	Allowed  int `json:"allowed"`
-	Blocked  int `json:"blocked"`
-	Detected int `json:"detected"`
+	Allowed    int `json:"allowed"`
+	Blocked    int `json:"blocked"`
+	Detected   int `json:"detected"`
+	Challenged int `json:"challenged,omitempty"`
 }
 
 func (c *Counts) add(action string) {
@@ -20,6 +21,8 @@ func (c *Counts) add(action string) {
 		c.Blocked++
 	case "detected":
 		c.Detected++
+	case "challenged":
+		c.Challenged++
 	}
 }
 
@@ -27,6 +30,7 @@ func (c *Counts) merge(other Counts) {
 	c.Allowed += other.Allowed
 	c.Blocked += other.Blocked
 	c.Detected += other.Detected
+	c.Challenged += other.Challenged
 }
 
 type Analytics struct {

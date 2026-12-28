@@ -38,6 +38,7 @@ type Event struct {
 	Address      string                `json:"address,omitempty"`
 	Client       string                `json:"client,omitempty"`
 	Matches      []Match               `json:"matches,omitempty"`
+	Exceptions   []string              `json:"exceptions,omitempty"`
 	Score        int                   `json:"score,omitempty"`
 	Threshold    int                   `json:"threshold,omitempty"`
 	Acknowledged *state.Acknowledgment `json:"acknowledged,omitempty"`

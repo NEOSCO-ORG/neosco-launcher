@@ -86,6 +86,7 @@ export function Metrics({ session }: { session: Session }) {
         isFetching={metrics.isFetching}
         error={metrics.error}
         data={metrics.data}
+        dataUpdatedAt={dataUpdatedAt}
         refetch={metrics.refetch}
         loadingLabel="Loading metrics…"
       >

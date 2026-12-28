@@ -226,7 +226,19 @@ func (e *Engine) checkBan(p *policy, env, app string, ip netip.Addr, now time.Ti
 	if entry.Source == "manual" {
 		return left, false
 	}
-	if contains(p.banExempt, ip) || p.BanAfter == 0 {
+	if contains(p.banExempt, ip) {
+		return 0, false
+	}
+	if strings.HasPrefix(entry.RuleID, "bot:") {
+		if p.BotMode == "block" && p.BotBanAfter > 0 {
+			return left, false
+		}
+		if p.BotMode == "detect" && p.BotBanAfter > 0 {
+			return 0, true
+		}
+		return 0, false
+	}
+	if p.BanAfter == 0 {
 		return 0, false
 	}
 	if strings.HasPrefix(entry.RuleID, "rate:") {
@@ -280,6 +292,23 @@ func (e *Engine) recordStrike(env, app string, ip netip.Addr, p *policy, now tim
 	if p.BanAfter == 0 || !ip.IsValid() || e.db == nil || contains(p.banExempt, ip) {
 		return ""
 	}
+	return e.strikeWithLimit(env, app, ip, p.BanAfter, p.BanMinutes, now, attr)
+}
+
+// strikeBot increments app-scoped strikes only when bot block mode is active
+// and the administrator explicitly enabled botBanAfter > 0.
+func (e *Engine) strikeBot(env, app string, ip netip.Addr, p *policy, now time.Time, attr ...banAttribution) string {
+	if p.BotMode != "block" || p.BotBanAfter == 0 || !ip.IsValid() || e.db == nil || contains(p.banExempt, ip) {
+		return ""
+	}
+	a := banAttribution{ruleID: "bot:block", reason: "bot block"}
+	if len(attr) > 0 {
+		a = attr[0]
+	}
+	return e.strikeWithLimit(env, app, ip, p.BotBanAfter, p.BanMinutes, now, a)
+}
+
+func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMinutes int, now time.Time, attr banAttribution) string {
 	k := banKey{env, app, ip.String()}
 	appScope := scope(env, app)
 	b := &e.bans
@@ -320,7 +349,7 @@ func (e *Engine) recordStrike(env, app string, ip netip.Addr, p *policy, now tim
 		return "ban capacity reached"
 	}
 	attempt = bump(attempt, now)
-	if attempt.count < p.BanAfter {
+	if attempt.count < banAfter {
 		b.attempts[k] = attempt
 		return ""
 	}
@@ -337,7 +366,7 @@ func (e *Engine) recordStrike(env, app string, ip netip.Addr, p *policy, now tim
 	if hist, ok := b.history[k]; ok && hist.expires > now.Add(-24*time.Hour).Unix() {
 		level = min(7, hist.level+1)
 	}
-	duration := min(1440, p.BanMinutes<<(level-1))
+	duration := min(1440, banMinutes<<(level-1))
 	next := state.Ban{
 		ID:          rand.Text(),
 		Environment: env,
