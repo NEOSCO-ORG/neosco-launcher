@@ -39,7 +39,10 @@ const (
 	botRDNSCacheTTL          = 15 * time.Minute
 	botRDNSNegativeTTL       = 5 * time.Minute
 	maxBotRDNSCache          = 4096
-	maxBotRDNSInFlight       = 16
+	maxBotRDNSPositiveCache  = maxBotRDNSCache / 2
+	maxBotRDNSNegativeCache  = maxBotRDNSCache / 2
+	maxBotRDNSConcurrent     = 32
+	maxBotRDNSPTRChecks      = 4
 )
 
 var (
@@ -48,6 +51,7 @@ var (
 	errBotDownload = errors.New("verified-bot feed source is unreachable")
 	errBotFormat   = errors.New("downloaded verified-bot feed is invalid")
 	errBotLimit    = errors.New("verified-bot feed exceeds size limits")
+	errBotRDNSBusy = errors.New("bot rdns concurrency limit reached")
 )
 
 type botClassSpec struct {
@@ -213,10 +217,117 @@ type BotFeedStatus struct {
 
 type botsStore struct{ current atomic.Pointer[botTable] }
 
-type botRDNSEntry struct {
-	class     string
-	expires   time.Time
-	createdAt time.Time
+type botRDNSNode struct {
+	ip      netip.Addr
+	class   string
+	expires time.Time
+	prev    *botRDNSNode
+	next    *botRDNSNode
+}
+
+type botRDNSLRU struct {
+	cap   int
+	items map[netip.Addr]*botRDNSNode
+	head  *botRDNSNode // most recently used
+	tail  *botRDNSNode // least recently used
+}
+
+func (l *botRDNSLRU) pushFront(n *botRDNSNode) {
+	n.prev = nil
+	n.next = l.head
+	if l.head != nil {
+		l.head.prev = n
+	} else {
+		l.tail = n
+	}
+	l.head = n
+}
+
+func (l *botRDNSLRU) removeNode(n *botRDNSNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		l.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		l.tail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (l *botRDNSLRU) moveToFront(n *botRDNSNode) {
+	if l.head == n {
+		return
+	}
+	l.removeNode(n)
+	l.pushFront(n)
+}
+
+func (l *botRDNSLRU) get(ip netip.Addr, now time.Time) (string, bool) {
+	if len(l.items) == 0 {
+		return "", false
+	}
+	n, ok := l.items[ip]
+	if !ok {
+		return "", false
+	}
+	if !n.expires.After(now) {
+		l.removeNode(n)
+		delete(l.items, ip)
+		return "", false
+	}
+	l.moveToFront(n)
+	return n.class, true
+}
+
+func (l *botRDNSLRU) delete(ip netip.Addr) {
+	if len(l.items) == 0 {
+		return
+	}
+	if n, ok := l.items[ip]; ok {
+		l.removeNode(n)
+		delete(l.items, ip)
+	}
+}
+
+func (l *botRDNSLRU) put(ip netip.Addr, class string, expires, now time.Time, defaultCap int) {
+	if l.cap <= 0 {
+		l.cap = defaultCap
+	}
+	if l.items == nil {
+		l.items = make(map[netip.Addr]*botRDNSNode)
+	}
+	if n, ok := l.items[ip]; ok {
+		n.class = class
+		n.expires = expires
+		l.moveToFront(n)
+		return
+	}
+	var reused *botRDNSNode
+	for l.tail != nil && !l.tail.expires.After(now) {
+		old := l.tail
+		l.removeNode(old)
+		delete(l.items, old.ip)
+		reused = old
+	}
+	if len(l.items) >= l.cap && l.tail != nil {
+		old := l.tail
+		l.removeNode(old)
+		delete(l.items, old.ip)
+		reused = old
+	}
+	n := reused
+	if n == nil {
+		n = &botRDNSNode{}
+	}
+	n.ip = ip
+	n.class = class
+	n.expires = expires
+	l.pushFront(n)
+	l.items[ip] = n
 }
 
 type botResolver interface {
@@ -225,24 +336,53 @@ type botResolver interface {
 }
 
 type botRDNSCache struct {
-	mu          sync.Mutex
-	entries     map[netip.Addr]botRDNSEntry
-	resolver    botResolver
-	group       singleflight.Group
-	semOnce     sync.Once
-	sem         chan struct{}
-	maxInFlight int
+	mu            sync.Mutex
+	positive      botRDNSLRU
+	negative      botRDNSLRU
+	resolver      botResolver
+	group         singleflight.Group
+	semOnce       sync.Once
+	sem           chan struct{}
+	maxConcurrent int
 }
 
 func (c *botRDNSCache) semaphore() chan struct{} {
 	c.semOnce.Do(func() {
-		limit := c.maxInFlight
-		if limit <= 0 {
-			limit = maxBotRDNSInFlight
+		if c.sem == nil {
+			limit := c.maxConcurrent
+			if limit <= 0 {
+				limit = maxBotRDNSConcurrent
+			}
+			c.sem = make(chan struct{}, limit)
 		}
-		c.sem = make(chan struct{}, limit)
 	})
 	return c.sem
+}
+
+func (c *botRDNSCache) lookup(ip netip.Addr, now time.Time) (string, bool, botResolver) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cls, ok := c.positive.get(ip, now); ok {
+		return cls, true, nil
+	}
+	if _, ok := c.negative.get(ip, now); ok {
+		return "", true, nil
+	}
+	return "", false, c.resolver
+}
+
+func (c *botRDNSCache) store(ip netip.Addr, class string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if class != "" {
+		c.negative.delete(ip)
+		c.positive.put(ip, class, now.Add(botRDNSCacheTTL), now, maxBotRDNSPositiveCache)
+		return
+	}
+	if _, ok := c.positive.get(ip, now); ok {
+		return
+	}
+	c.negative.put(ip, "", now.Add(botRDNSNegativeTTL), now, maxBotRDNSNegativeCache)
 }
 
 func botFailureMessage(err error) string {
@@ -793,41 +933,38 @@ func (e *Engine) verifyBotRDNS(ctx context.Context, allowed []string, ip netip.A
 		return ""
 	}
 
+	ip = ip.Unmap()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	now := time.Now()
-	e.botRDNS.mu.Lock()
-	if entry, ok := e.botRDNS.entries[ip]; ok && entry.expires.After(now) {
-		e.botRDNS.mu.Unlock()
-		if entry.class != "" && slices.Contains(allowed, entry.class) {
-			return entry.class
+	if cached, hit, _ := e.botRDNS.lookup(ip, now); hit {
+		if cached != "" && slices.Contains(allowed, cached) {
+			return cached
 		}
 		return ""
 	}
-	resolver := e.botRDNS.resolver
-	e.botRDNS.mu.Unlock()
 	if ctx.Err() != nil {
 		return ""
 	}
-	if resolver == nil {
-		resolver = net.DefaultResolver
-	}
 
 	sfKey := ip.String() + "\x00" + claimed
-	val, _, _ := e.botRDNS.group.Do(sfKey, func() (any, error) {
+	ch := e.botRDNS.group.DoChan(sfKey, func() (any, error) {
 		now := time.Now()
-		e.botRDNS.mu.Lock()
-		if entry, ok := e.botRDNS.entries[ip]; ok && entry.expires.After(now) {
-			e.botRDNS.mu.Unlock()
-			return entry.class, nil
+		cached, hit, resolver := e.botRDNS.lookup(ip, now)
+		if hit {
+			return cached, nil
 		}
-		e.botRDNS.mu.Unlock()
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
 
 		sem := e.botRDNS.semaphore()
 		select {
 		case sem <- struct{}{}:
 			defer func() { <-sem }()
 		default:
-			// Concurrency cap reached: fail closed immediately without blocking admission.
-			return "", nil
+			return "", errBotRDNSBusy
 		}
 
 		spec, _ := botClassByID(claimed)
@@ -837,6 +974,7 @@ func (e *Engine) verifyBotRDNS(ctx context.Context, allowed []string, ip netip.A
 		matched := ""
 		names, err := resolver.LookupAddr(lookupCtx, ip.String())
 		if err == nil {
+			checked := 0
 			for _, rawName := range names {
 				host := strings.ToLower(strings.TrimSuffix(rawName, "."))
 				suffixOK := false
@@ -849,12 +987,16 @@ func (e *Engine) verifyBotRDNS(ctx context.Context, allowed []string, ip netip.A
 				if !suffixOK {
 					continue
 				}
+				if checked >= maxBotRDNSPTRChecks {
+					break
+				}
+				checked++
 				addrs, err := resolver.LookupIPAddr(lookupCtx, host)
 				if err != nil {
 					continue
 				}
 				for _, a := range addrs {
-					if parsed, ok := netip.AddrFromSlice(a.IP); ok && parsed.Unmap() == ip.Unmap() {
+					if parsed, ok := netip.AddrFromSlice(a.IP); ok && parsed.Unmap() == ip {
 						matched = claimed
 						break
 					}
@@ -865,74 +1007,20 @@ func (e *Engine) verifyBotRDNS(ctx context.Context, allowed []string, ip netip.A
 			}
 		}
 
-		storeTime := time.Now()
-		ttl := botRDNSNegativeTTL
-		if matched != "" {
-			ttl = botRDNSCacheTTL
-		}
-		e.botRDNS.mu.Lock()
-		if e.botRDNS.entries == nil {
-			e.botRDNS.entries = map[netip.Addr]botRDNSEntry{}
-		}
-		if _, exists := e.botRDNS.entries[ip]; !exists && len(e.botRDNS.entries) >= maxBotRDNSCache {
-			evictBotRDNSCacheLocked(e.botRDNS.entries, storeTime)
-		}
-		e.botRDNS.entries[ip] = botRDNSEntry{class: matched, expires: storeTime.Add(ttl), createdAt: storeTime}
-		e.botRDNS.mu.Unlock()
+		e.botRDNS.store(ip, matched, time.Now())
 		return matched, nil
 	})
-	matched, _ := val.(string)
-	if matched != "" && slices.Contains(allowed, matched) {
-		return matched
-	}
-	return ""
-}
 
-func evictBotRDNSCacheLocked(entries map[netip.Addr]botRDNSEntry, now time.Time) {
-	// 1. Remove expired entries first.
-	for k, v := range entries {
-		if !v.expires.After(now) {
-			delete(entries, k)
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return ""
 		}
-	}
-	if len(entries) < maxBotRDNSCache {
-		return
-	}
-
-	target := maxBotRDNSCache - max(1, maxBotRDNSCache/16)
-
-	type candidate struct {
-		ip        netip.Addr
-		createdAt time.Time
-		expires   time.Time
-	}
-	evictOldest := func(positive bool) {
-		var list []candidate
-		for k, v := range entries {
-			if (v.class != "") == positive {
-				list = append(list, candidate{ip: k, createdAt: v.createdAt, expires: v.expires})
-			}
+		if matched, ok := res.Val.(string); ok && matched != "" && slices.Contains(allowed, matched) {
+			return matched
 		}
-		slices.SortFunc(list, func(a, b candidate) int {
-			if c := a.createdAt.Compare(b.createdAt); c != 0 {
-				return c
-			}
-			return a.expires.Compare(b.expires)
-		})
-		for _, item := range list {
-			if len(entries) < target {
-				break
-			}
-			delete(entries, item.ip)
-		}
+		return ""
+	case <-ctx.Done():
+		return ""
 	}
-
-	// 2. Evict oldest negative entries before touching any positive entries.
-	evictOldest(false)
-	if len(entries) < maxBotRDNSCache {
-		return
-	}
-
-	// 3. Only if cache is still full of unexpired positive entries, evict oldest positive entries.
-	evictOldest(true)
 }

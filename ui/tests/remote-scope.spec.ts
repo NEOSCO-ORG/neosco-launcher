@@ -844,3 +844,205 @@ test("remote LiveTraffic scopes intro copy and degraded connection banners to sp
     await fixture.close();
   }
 });
+
+test("offline remote launcher keeps Fleet and Security reachable while gating Environments behind overview", async ({
+  page,
+}) => {
+  let spokes = [
+    {
+      key: "edge-eu-1",
+      name: "Edge EU",
+      url: "https://edge-eu-1.example.test:9443",
+      allowHttp: false,
+      hasCredential: true,
+      created: 1700000000,
+      updated: 1700000000,
+    },
+  ];
+  let remoteOverviewCalls = 0;
+
+  const fixture = await startFixtureServer(async (path, req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, spokes);
+      return true;
+    }
+    if (path === "fleet/overview") {
+      sendJson(
+        res,
+        200,
+        spokes.map((s) => ({
+          key: s.key,
+          name: s.name,
+          url: s.url,
+          online: false,
+          error: "dial tcp: connection refused",
+          checkedAt: 1700000100,
+        })),
+      );
+      return true;
+    }
+    if (path === "fleet/spokes/remove" && req.method === "POST") {
+      const parsed = JSON.parse(await readBody(req)) as { key: string };
+      spokes = spokes.filter((s) => s.key !== parsed.key);
+      sendJson(res, 200, {});
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/overview") {
+      remoteOverviewCalls++;
+      sendJson(res, 502, { message: "Remote launcher is offline." });
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/access/allowlist") {
+      sendJson(res, 502, { message: "Remote allowlist unavailable." });
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/events") {
+      res.writeHead(502);
+      res.end("upstream unavailable");
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    // 1. Launcher-scoped Environments still shows the full-panel unavailable StateView.
+    await page.goto(`${fixture.baseUrl}/environments?launcher=edge-eu-1`);
+    await expect(
+      page.getByRole("heading", { name: "Edge EU unavailable" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toBeVisible();
+    await expect(
+      page.locator("main").getByRole("button", {
+        name: "Return to local launcher",
+      }),
+    ).toHaveCount(2);
+    await expect(page).toHaveTitle("Edge EU unavailable - Neosco Launcher");
+    const overviewCallsAfterEnvs = remoteOverviewCalls;
+    expect(overviewCallsAfterEnvs).toBeGreaterThan(0);
+
+    // 2. Clicking Fleet from the unavailable view renders Fleet immediately with hub actions.
+    await page.getByRole("button", { name: "Fleet", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Fleet and linked launchers" }),
+    ).toBeVisible();
+    await expect(page.locator(".hub-only-banner")).toContainText(
+      "Local hub scope",
+    );
+    await expect(page.locator(".remote-banner")).toContainText(
+      "Managing Edge EU",
+    );
+    await expect(
+      page.getByRole("heading", { name: "Edge EU unavailable" }),
+    ).toHaveCount(0);
+    await expect(page).toHaveTitle("Fleet - Edge EU - Neosco Launcher");
+    await expect(page.locator(".route-announcer")).toHaveText(
+      "Fleet - Edge EU",
+    );
+    expect(remoteOverviewCalls).toBe(overviewCallsAfterEnvs);
+
+    // 3. Navigating directly to Security renders local two-step sign-in and isolates remote allowlist failure.
+    await page.goto(`${fixture.baseUrl}/security?launcher=edge-eu-1`);
+    await expect(
+      page.getByRole("heading", { name: "Two-step sign-in" }),
+    ).toBeVisible();
+    await expect(page.locator(".hub-only-banner")).toContainText(
+      "Mixed target scope",
+    );
+    await expect(page).toHaveTitle("Security - Edge EU - Neosco Launcher");
+    await expect(page.getByLabel("Current password")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Set up authenticator" }),
+    ).toBeVisible();
+
+    const allowlistSection = page.locator("section.site");
+    await expect(allowlistSection).toContainText(
+      "Remote allowlist unavailable.",
+    );
+    await expect(
+      allowlistSection.getByRole("button", { name: "Retry" }),
+    ).toBeVisible();
+    expect(remoteOverviewCalls).toBe(overviewCallsAfterEnvs);
+
+    // 4. Navigating directly to Fleet lets the operator remove the offline spoke and return to local.
+    await page.goto(`${fixture.baseUrl}/fleet?launcher=edge-eu-1`);
+    await expect(
+      page.getByRole("heading", { name: "Fleet and linked launchers" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Remove" }).click();
+    const dialog = page.getByRole("dialog", { name: "Remove linked launcher" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Remove launcher" }).click();
+    await expect(page).toHaveURL(/\/neosco-launcher\/fleet$/);
+    await expect(page.locator(".remote-banner")).toHaveCount(0);
+    await expect(
+      page.getByText("No linked launchers configured."),
+    ).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("unlinked remote launcher opens Fleet directly and preserves permission and invalid-launcher guards", async ({
+  page,
+}) => {
+  let currentSession = { ...session };
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "session") {
+      sendJson(res, 200, currentSession);
+      return true;
+    }
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, []);
+      return true;
+    }
+    if (path === "fleet/proxy/missing-spoke/overview") {
+      sendJson(res, 502, { message: "Unknown spoke." });
+      return true;
+    }
+    if (path === "fleet/proxy/missing-spoke/events") {
+      res.writeHead(502);
+      res.end("upstream unavailable");
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    // 1. Global admin opening Fleet on an unlinked spoke sees Fleet and the unlinked remote banner.
+    await page.goto(`${fixture.baseUrl}/fleet?launcher=missing-spoke`);
+    await expect(
+      page.getByRole("heading", { name: "Fleet and linked launchers" }),
+    ).toBeVisible();
+    await expect(page.locator(".remote-banner")).toContainText(
+      "Unlinked remote launcher",
+    );
+    await expect(page.locator(".hub-only-banner")).toContainText(
+      "Local hub scope",
+    );
+    await expect(page).toHaveTitle("Fleet - missing-spoke - Neosco Launcher");
+
+    // 2. Invalid launcher parameter on Fleet still shows Launcher link is invalid.
+    await page.goto(`${fixture.baseUrl}/fleet?launcher=BAD!`);
+    await expect(
+      page.getByRole("heading", { name: "Launcher link is invalid" }),
+    ).toBeVisible();
+    await expect(page).toHaveTitle(
+      "Launcher link is invalid - Neosco Launcher",
+    );
+
+    // 3. Non-global user opening Fleet on an offline/unlinked remote still sees Destination unavailable.
+    currentSession = { ...session, global: false, roles: {} };
+    await page.goto(`${fixture.baseUrl}/fleet?launcher=missing-spoke`);
+    await expect(
+      page.getByRole("heading", { name: "Destination unavailable" }),
+    ).toBeVisible();
+    await expect(page).toHaveTitle(
+      "Destination unavailable - missing-spoke - Neosco Launcher",
+    );
+  } finally {
+    await fixture.close();
+  }
+});

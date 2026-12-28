@@ -267,6 +267,12 @@ func defaults() Settings {
 		BodyBytes:            defaultBodyBytes,
 	}
 }
+func defaultsWithBundle(b *wafBundle) Settings {
+	s := defaults()
+	s.WAFCategories = defaultWAFCategoriesForBundle(b)
+	return s
+}
+
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
 	if err != nil {
@@ -287,7 +293,7 @@ func New(db *state.Store) (*Engine, error) {
 	}
 	e.loadCountries()
 	e.loadBots()
-	e.loadWAFBundle()
+	_ = e.loadWAFBundle()
 	return e, e.loadBans(time.Now())
 }
 func scope(env, app string) string {
@@ -421,6 +427,9 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 }
 
 func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) (*policy, View) {
+	if b == nil {
+		b = embeddedWAFBundle()
+	}
 	keys := []string{"*"}
 	if env != "" {
 		keys = append(keys, env)
@@ -428,7 +437,7 @@ func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) 
 	if app != "" {
 		keys = append(keys, scope(env, app))
 	}
-	v := View{Effective: defaults(), CuratedRules: curatedRuleMetadata(nil)}
+	v := View{Effective: defaultsWithBundle(b), CuratedRules: curatedRuleMetadata(b)}
 	rateScope := "*"
 	origins := map[string]string{}
 	hash := sha256.New()
