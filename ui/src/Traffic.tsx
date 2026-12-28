@@ -33,7 +33,11 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { queries, api, ApiError, type Session, type Environment } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
@@ -468,6 +472,9 @@ type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
 }
+function isMissingError(error: unknown) {
+  return error instanceof ApiError && error.code === "missing";
+}
 function display(v: Value) {
   return Array.isArray(v)
     ? v.join(", ") || "No entries"
@@ -754,11 +761,13 @@ function Editor({
   session,
   scope,
   current,
+  historyQuery,
   update,
 }: {
   session: Session;
   scope: Scope;
   current: View;
+  historyQuery: UseQueryResult<PolicyRevisionList>;
   update: (view: View) => void;
 }) {
   const cache = useDraft<{
@@ -1720,6 +1729,7 @@ function Editor({
         scope={scope}
         current={current}
         dirty={dirty}
+        historyQuery={historyQuery}
         onApplied={applyView}
         onReload={reloadPolicy}
       />
@@ -1788,6 +1798,7 @@ const PolicyHistory = memo(function PolicyHistory({
   scope,
   current,
   dirty,
+  historyQuery,
   onApplied,
   onReload,
 }: {
@@ -1795,6 +1806,7 @@ const PolicyHistory = memo(function PolicyHistory({
   scope: Scope;
   current: View;
   dirty: boolean;
+  historyQuery: UseQueryResult<PolicyRevisionList>;
   onApplied: (view: View) => void;
   onReload: () => void;
 }) {
@@ -1806,23 +1818,6 @@ const PolicyHistory = memo(function PolicyHistory({
   const scopeLabel = scope.app
     ? `${scope.environment}/${scope.app}`
     : scope.environment || "Global";
-  const params = new URLSearchParams();
-  if (scope.environment) params.set("environment", scope.environment);
-  if (scope.app) params.set("app", scope.app);
-  const queryRoute = params.toString()
-    ? "traffic/revisions?" + params.toString()
-    : "traffic/revisions";
-
-  const historyQuery = useQuery({
-    queryKey: [
-      "traffic-revisions",
-      session.username,
-      scope.environment,
-      scope.app,
-    ],
-    queryFn: () => api<PolicyRevisionList>(queryRoute),
-    refetchOnWindowFocus: false,
-  });
 
   const previewRollback = useMutation({
     mutationFn: (version: number) =>
@@ -2167,6 +2162,8 @@ export function Traffic({ session, environments }: Props) {
       scopeEnv: next.environment,
       scopeApp: next.environment ? next.app : "",
     });
+  const scopeKey = `${scope.environment}/${scope.app}`;
+  const [missingPagesScope, setMissingPagesScope] = useState("");
   const traffic = useQuery({
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
@@ -2177,19 +2174,38 @@ export function Traffic({ session, environments }: Props) {
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
-    enabled:
-      policyTab &&
-      !!scope.app &&
-      !missingEnvironment &&
-      !!traffic.data?.routes.some((r) => r.app === scope.app),
+    enabled: policyTab && !!scope.app && !missingEnvironment,
     refetchOnWindowFocus: false,
   });
 
   const data = traffic.data;
+  const missingAppFromTraffic =
+    !!scope.app &&
+    ((!!data && !data.routes.some((r) => r.app === scope.app)) ||
+      (policyTab && isMissingError(target.error)) ||
+      (tab === "pages" && missingPagesScope === scopeKey));
+  const revisionParams = new URLSearchParams();
+  if (scope.environment) revisionParams.set("environment", scope.environment);
+  if (scope.app) revisionParams.set("app", scope.app);
+  const revisionsRoute = revisionParams.toString()
+    ? "traffic/revisions?" + revisionParams.toString()
+    : "traffic/revisions";
+  const historyQuery = useQuery({
+    queryKey: [
+      "traffic-revisions",
+      session.username,
+      scope.environment,
+      scope.app,
+    ],
+    queryFn: () => api<PolicyRevisionList>(revisionsRoute),
+    enabled: rules && !missingEnvironment && !missingAppFromTraffic,
+    refetchOnWindowFocus: false,
+  });
   const missingApp =
-    !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
-  const activeQuery =
-    policyTab && scope.app && !traffic.error && data ? target : traffic;
+    missingAppFromTraffic ||
+    (!!scope.app && rules && isMissingError(historyQuery.error));
+  const activeQuery = policyTab && scope.app ? target : traffic;
+  const selectedEnvironment = allowed.find((e) => e.key === scope.environment);
   const sectionNavItems: SectionNavItem[] = [
     ...(manage
       ? [
@@ -2262,12 +2278,13 @@ export function Traffic({ session, environments }: Props) {
             This policy scope no longer exists or is outside your access.
           </p>
           <button
-            onClick={() =>
+            onClick={() => {
+              setMissingPagesScope("");
               select({
                 environment: missingEnvironment ? "" : scope.environment,
                 app: "",
-              })
-            }
+              });
+            }}
           >
             {missingEnvironment
               ? "Return to available policies"
@@ -2304,63 +2321,65 @@ export function Traffic({ session, environments }: Props) {
                 >
                   <option value="">All applications</option>
                   {!data && scope.app && (
-                    <option value={scope.app}>{scope.app}</option>
+                    <option value={scope.app}>
+                      {selectedEnvironment?.apps?.find(
+                        (a) => a.key === scope.app,
+                      )?.displayName || scope.app}
+                    </option>
                   )}
                   {data?.routes
                     .filter((r) => r.app)
                     .map((r) => (
                       <option key={r.app} value={r.app}>
-                        {allowed
-                          .find((e) => e.key === scope.environment)
-                          ?.apps?.find((a) => a.key === r.app)?.displayName ||
-                          r.app}
+                        {selectedEnvironment?.apps?.find((a) => a.key === r.app)
+                          ?.displayName || r.app}
                       </option>
                     ))}
                 </select>
               </label>
             )}
           </div>
-          <QueryState
-            isPending={activeQuery.isPending}
-            isFetching={activeQuery.isFetching}
-            error={activeQuery.error}
-            data={activeQuery.data}
-            dataUpdatedAt={activeQuery.dataUpdatedAt}
-            refetch={activeQuery.refetch}
-            loadingLabel={
-              tab === "pages"
-                ? "Loading error page scopes…"
-                : wafTab
-                  ? "Loading WAF rules…"
-                  : "Loading security rules…"
-            }
-          >
-            {(current) =>
-              tab === "pages" ? (
-                <ErrorPages
-                  key={scope.environment + "/" + scope.app}
-                  session={session}
-                  scope={scope}
-                />
-              ) : wafTab ? (
-                <WafEditor
-                  key={"waf-" + scope.environment + "/" + scope.app}
-                  session={session}
-                  scope={scope}
-                  current={current}
-                  update={updateView}
-                />
-              ) : (
-                <Editor
-                  key={scope.environment + "/" + scope.app}
-                  session={session}
-                  scope={scope}
-                  current={current}
-                  update={updateView}
-                />
-              )
-            }
-          </QueryState>
+          {tab === "pages" ? (
+            <ErrorPages
+              key={scope.environment + "/" + scope.app}
+              session={session}
+              scope={scope}
+              onMissingScope={() => setMissingPagesScope(scopeKey)}
+            />
+          ) : (
+            <QueryState
+              isPending={activeQuery.isPending}
+              isFetching={activeQuery.isFetching}
+              error={activeQuery.error}
+              data={activeQuery.data}
+              dataUpdatedAt={activeQuery.dataUpdatedAt}
+              refetch={activeQuery.refetch}
+              loadingLabel={
+                wafTab ? "Loading WAF rules…" : "Loading security rules…"
+              }
+            >
+              {(current) =>
+                wafTab ? (
+                  <WafEditor
+                    key={"waf-" + scope.environment + "/" + scope.app}
+                    session={session}
+                    scope={scope}
+                    current={current}
+                    update={updateView}
+                  />
+                ) : (
+                  <Editor
+                    key={scope.environment + "/" + scope.app}
+                    session={session}
+                    scope={scope}
+                    current={current}
+                    historyQuery={historyQuery}
+                    update={updateView}
+                  />
+                )
+              }
+            </QueryState>
+          )}
         </>
       )}
     </>

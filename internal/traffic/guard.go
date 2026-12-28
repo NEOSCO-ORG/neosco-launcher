@@ -101,7 +101,17 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
 	}
-	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p}
+	admission := &Admission{
+		engine: e,
+		key:    key,
+		env:    env,
+		app:    app,
+		ip:     ip,
+		method: event.Method,
+		path:   event.Path,
+		host:   event.Host,
+		policy: p,
+	}
 	keep := false
 	defer func() {
 		if !keep {
@@ -132,8 +142,8 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 				return reject(403, "address restriction")
 			}
 		}
-		clientHash := e.rates.clientKeyHash(key, ip, now)
-		if e.challenge.handleSubmission(w, r, key, clientHash, now) {
+		clientHashes := e.rates.clientKeyHashes(key, ip, now)
+		if e.challenge.handleSubmission(w, r, key, clientHashes, now) {
 			event.Action = "allowed"
 			event.Stage = "rate"
 			event.Source = p.source("rateRules")

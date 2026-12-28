@@ -5,7 +5,13 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { resolveRouteTitle, type LauncherRoute } from "../src/navigation";
+import {
+  getSectionMeta,
+  resolveRouteTitle,
+  routeRequiresOverview,
+  sectionMeta,
+  type LauncherRoute,
+} from "../src/navigation";
 
 const baseRoute: LauncherRoute = {
   section: "Environments",
@@ -138,6 +144,105 @@ test("resolveRouteTitle formats all sections, nested views, remote context, and 
       invalidLauncher: true,
     }),
   ).toBe("Link is invalid - Neosco Launcher");
+});
+
+test("sectionMeta and resolveRouteTitle exempt hub and mixed sections from overview connectionError", () => {
+  expect(sectionMeta.Fleet).toEqual({
+    scope: "hub",
+    requiresOverview: false,
+  });
+  expect(sectionMeta.Security).toEqual({
+    scope: "mixed",
+    requiresOverview: false,
+  });
+  for (const section of [
+    "Environments",
+    "Users",
+    "Shared secrets",
+    "Audit log",
+    "Public status",
+    "Alerts",
+    "SecOps",
+    "Metrics",
+    "Installation",
+  ] as const) {
+    expect(sectionMeta[section]).toEqual({
+      scope: "launcher",
+      requiresOverview: true,
+    });
+    expect(routeRequiresOverview({ ...baseRoute, section })).toBe(true);
+  }
+  expect(getSectionMeta("Unknown")).toEqual({
+    scope: "launcher",
+    requiresOverview: true,
+  });
+  expect(routeRequiresOverview({ ...baseRoute, section: "Fleet" })).toBe(false);
+  expect(routeRequiresOverview({ ...baseRoute, section: "Security" })).toBe(
+    false,
+  );
+  expect(
+    routeRequiresOverview({
+      ...baseRoute,
+      section: "Fleet",
+      environment: "prod",
+    }),
+  ).toBe(true);
+
+  expect(
+    resolveRouteTitle(
+      { ...baseRoute, section: "Fleet", launcher: "edge-eu" },
+      { launcherName: "Edge EU", connectionError: true },
+    ),
+  ).toBe("Fleet - Edge EU - Neosco Launcher");
+  expect(
+    resolveRouteTitle(
+      { ...baseRoute, section: "Security", launcher: "edge-eu" },
+      { launcherName: "Edge EU", connectionError: true },
+    ),
+  ).toBe("Security - Edge EU - Neosco Launcher");
+  expect(
+    resolveRouteTitle(
+      {
+        ...baseRoute,
+        section: "Fleet",
+        launcher: "edge-eu",
+        unavailable: true,
+      },
+      { launcherName: "Edge EU", connectionError: true },
+    ),
+  ).toBe("Destination unavailable - Edge EU - Neosco Launcher");
+  expect(
+    resolveRouteTitle(
+      {
+        ...baseRoute,
+        section: "Fleet",
+        unavailable: true,
+        invalidLauncher: true,
+      },
+      { connectionError: true },
+    ),
+  ).toBe("Launcher link is invalid - Neosco Launcher");
+  expect(
+    resolveRouteTitle(
+      { ...baseRoute, section: "Installation", launcher: "edge-eu" },
+      { launcherName: "Edge EU", connectionError: true },
+    ),
+  ).toBe("Edge EU unavailable - Neosco Launcher");
+  expect(
+    resolveRouteTitle(
+      {
+        ...baseRoute,
+        section: "Environments",
+        environment: "prod",
+        launcher: "edge-eu",
+      },
+      {
+        environmentName: "Production",
+        launcherName: "Edge EU",
+        connectionError: true,
+      },
+    ),
+  ).toBe("Edge EU unavailable - Neosco Launcher");
 });
 
 test("web console updates document.title across auth, sections, subviews, and fallback states", async ({

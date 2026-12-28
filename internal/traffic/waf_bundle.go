@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,13 +44,15 @@ const (
 const defaultWAFPublicKeyBase64 = "aL7g7jY6v9i9G2p5B0n2yP6L3k9mJ4q1w8E5r7T2u0I="
 
 var (
-	ErrWAFBundleURL       = errors.New("WAF bundle source must be an HTTPS URL ending in .json without credentials, query or fragment")
-	ErrWAFBundleKey       = errors.New("WAF bundle public key must be a valid Base64-encoded Ed25519 key")
-	ErrWAFBundleSignature = errors.New("WAF rule bundle signature verification failed")
-	ErrWAFBundleSchema    = errors.New("WAF rule bundle format or schema is invalid")
-	ErrWAFBundleRegex     = errors.New("WAF rule bundle contains an invalid or empty-matching regular expression")
-	errWAFBundleDownload  = errors.New("WAF rule bundle source is unreachable")
-	errWAFBundleLimit     = errors.New("WAF rule bundle exceeds size limits")
+	ErrWAFBundleURL          = errors.New("WAF bundle source must be an HTTPS URL ending in .json without credentials, query or fragment")
+	ErrWAFBundleKey          = errors.New("WAF bundle public key must be a valid Base64-encoded Ed25519 key")
+	ErrWAFBundleSignature    = errors.New("WAF rule bundle signature verification failed")
+	ErrWAFBundleSchema       = errors.New("WAF rule bundle format or schema is invalid")
+	ErrWAFBundleRegex        = errors.New("WAF rule bundle contains an invalid or empty-matching regular expression")
+	ErrWAFBundleRollback     = errors.New("WAF rule bundle is older than the active or embedded baseline")
+	ErrWAFBundleIncompatible = errors.New("WAF rule bundle is incompatible with stored policies")
+	errWAFBundleDownload     = errors.New("WAF rule bundle source is unreachable")
+	errWAFBundleLimit        = errors.New("WAF rule bundle exceeds size limits")
 )
 
 type WAFCategory struct {
@@ -94,11 +97,12 @@ type WAFBundleStatus struct {
 }
 
 type wafBundle struct {
-	version     string
-	publishedAt string
-	categories  []WAFCategory
-	categoryIDs []string
-	rules       []rule
+	version         string
+	publishedAt     string
+	publishedAtTime time.Time
+	categories      []WAFCategory
+	categoryIDs     []string
+	rules           []rule
 }
 
 type wafBundleState struct {
@@ -118,7 +122,14 @@ var embeddedWAFBundle = sync.OnceValue(func() *wafBundle {
 })
 
 func defaultWAFCategories() []string {
-	return slices.Clone(embeddedWAFBundle().categoryIDs)
+	return defaultWAFCategoriesForBundle(embeddedWAFBundle())
+}
+
+func defaultWAFCategoriesForBundle(b *wafBundle) []string {
+	if b == nil {
+		b = embeddedWAFBundle()
+	}
+	return slices.Clone(b.categoryIDs)
 }
 
 func defaultWAFPublicKeys() []ed25519.PublicKey {
@@ -250,10 +261,13 @@ func compileWAFBundleJSON(payload []byte) (*wafBundle, error) {
 	if raw.Schema != 1 || strings.TrimSpace(raw.Version) == "" || len(raw.Version) > 64 {
 		return nil, ErrWAFBundleSchema
 	}
+	var publishedAtTime time.Time
 	if raw.PublishedAt != "" {
-		if _, err := time.Parse(time.RFC3339, raw.PublishedAt); err != nil {
+		t, err := time.Parse(time.RFC3339, raw.PublishedAt)
+		if err != nil {
 			return nil, ErrWAFBundleSchema
 		}
+		publishedAtTime = t
 	}
 	if len(raw.Categories) == 0 || len(raw.Categories) > maxWAFBundleCategories {
 		return nil, ErrWAFBundleSchema
@@ -304,11 +318,12 @@ func compileWAFBundleJSON(payload []byte) (*wafBundle, error) {
 		})
 	}
 	return &wafBundle{
-		version:     raw.Version,
-		publishedAt: raw.PublishedAt,
-		categories:  categories,
-		categoryIDs: categoryIDs,
-		rules:       compiled,
+		version:         raw.Version,
+		publishedAt:     raw.PublishedAt,
+		publishedAtTime: publishedAtTime,
+		categories:      categories,
+		categoryIDs:     categoryIDs,
+		rules:           compiled,
 	}, nil
 }
 
@@ -335,7 +350,7 @@ func (e *Engine) ConfigureWAFBundle(sourceURL string, keys []ed25519.PublicKey, 
 	e.wafTransport = transport
 	e.sourceMu.Unlock()
 	if e.db != nil {
-		e.loadWAFBundle()
+		_ = e.loadWAFBundle()
 	}
 	return nil
 }
@@ -365,7 +380,7 @@ func wafFailureMessage(err error) string {
 		return "WAF rule bundle download timed out."
 	case errors.Is(err, context.Canceled):
 		return "WAF rule bundle download was cancelled."
-	case errors.Is(err, ErrWAFBundleSignature), errors.Is(err, ErrWAFBundleSchema), errors.Is(err, ErrWAFBundleRegex), errors.Is(err, ErrWAFBundleURL), errors.Is(err, ErrWAFBundleKey), errors.Is(err, errWAFBundleDownload), errors.Is(err, errWAFBundleLimit):
+	case errors.Is(err, ErrWAFBundleSignature), errors.Is(err, ErrWAFBundleSchema), errors.Is(err, ErrWAFBundleRegex), errors.Is(err, ErrWAFBundleRollback), errors.Is(err, ErrWAFBundleIncompatible), errors.Is(err, ErrWAFBundleURL), errors.Is(err, ErrWAFBundleKey), errors.Is(err, errWAFBundleDownload), errors.Is(err, errWAFBundleLimit):
 		return err.Error()
 	default:
 		return "Could not update WAF rule bundle. Check outbound HTTPS access and try again."
@@ -388,10 +403,184 @@ func (e *Engine) setWAFBundleFailure(err error) {
 	e.wafBundle.Store(next)
 }
 
-func (e *Engine) loadWAFBundle() {
+func compareNumericSegment(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func isASCIIUnsignedInt(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareWAFBundleVersion(a, b string) int {
+	normalize := func(v string) (core, pre string) {
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+			v = v[1:]
+		}
+		if idx := strings.IndexByte(v, '+'); idx >= 0 {
+			v = v[:idx]
+		}
+		if idx := strings.IndexByte(v, '-'); idx >= 0 {
+			return v[:idx], v[idx+1:]
+		}
+		return v, ""
+	}
+	coreA, preA := normalize(a)
+	coreB, preB := normalize(b)
+	partsA := strings.Split(coreA, ".")
+	partsB := strings.Split(coreB, ".")
+	maxLen := max(len(partsA), len(partsB))
+	for i := 0; i < maxLen; i++ {
+		var segA, segB string
+		if i < len(partsA) {
+			segA = partsA[i]
+		}
+		if i < len(partsB) {
+			segB = partsB[i]
+		}
+		if segA == "" && isASCIIUnsignedInt(segB) {
+			segA = "0"
+		}
+		if segB == "" && isASCIIUnsignedInt(segA) {
+			segB = "0"
+		}
+		var cmp int
+		if isASCIIUnsignedInt(segA) && isASCIIUnsignedInt(segB) {
+			cmp = compareNumericSegment(segA, segB)
+		} else {
+			cmp = strings.Compare(segA, segB)
+		}
+		if cmp != 0 {
+			return cmp
+		}
+	}
+	if preA == preB {
+		return 0
+	}
+	if preA == "" {
+		return 1
+	}
+	if preB == "" {
+		return -1
+	}
+	prePartsA := strings.Split(preA, ".")
+	prePartsB := strings.Split(preB, ".")
+	minPre := min(len(prePartsA), len(prePartsB))
+	for i := 0; i < minPre; i++ {
+		var cmp int
+		if isASCIIUnsignedInt(prePartsA[i]) && isASCIIUnsignedInt(prePartsB[i]) {
+			cmp = compareNumericSegment(prePartsA[i], prePartsB[i])
+		} else {
+			cmp = strings.Compare(prePartsA[i], prePartsB[i])
+		}
+		if cmp != 0 {
+			return cmp
+		}
+	}
+	if len(prePartsA) < len(prePartsB) {
+		return -1
+	}
+	if len(prePartsA) > len(prePartsB) {
+		return 1
+	}
+	return 0
+}
+
+func checkWAFBundleFreshness(candidate, ref *wafBundle) error {
+	if candidate == nil || ref == nil {
+		return nil
+	}
+	if !ref.publishedAtTime.IsZero() {
+		if candidate.publishedAtTime.IsZero() || candidate.publishedAtTime.Before(ref.publishedAtTime) {
+			return fmt.Errorf("%w: publishedAt %q is earlier than %q", ErrWAFBundleRollback, candidate.publishedAt, ref.publishedAt)
+		}
+	}
+	if compareWAFBundleVersion(candidate.version, ref.version) < 0 {
+		return fmt.Errorf("%w: version %q is lower than %q", ErrWAFBundleRollback, candidate.version, ref.version)
+	}
+	return nil
+}
+
+func (e *Engine) validateWAFBundlePolicies(candidate *wafBundle) error {
+	e.mu.RLock()
+	layers := maps.Clone(e.layers)
+	e.mu.RUnlock()
+
+	keys := make([]string, 0, len(layers)+1)
+	hasGlobal := false
+	for key := range layers {
+		if key == "*" {
+			hasGlobal = true
+		}
+		keys = append(keys, key)
+	}
+	if !hasGlobal {
+		keys = append(keys, "*")
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		if a == "*" && b != "*" {
+			return -1
+		}
+		if b == "*" && a != "*" {
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+
+	var invalidScopes []string
+	for _, key := range keys {
+		var env, app string
+		if key != "*" {
+			if eName, aName, ok := strings.Cut(key, "/"); ok {
+				env, app = eName, aName
+			} else {
+				env = key
+			}
+		}
+		if _, view := resolveWithBundle(layers, env, app, candidate); view.Invalid {
+			invalidScopes = append(invalidScopes, key)
+		}
+	}
+	if len(invalidScopes) > 0 {
+		return fmt.Errorf("%w (affected scopes: %s)", ErrWAFBundleIncompatible, strings.Join(invalidScopes, ", "))
+	}
+	return nil
+}
+
+func (e *Engine) validateCandidateWAFBundle(candidate *wafBundle) error {
+	embedded := embeddedWAFBundle()
+	if err := checkWAFBundleFreshness(candidate, embedded); err != nil {
+		return err
+	}
+	if cur := e.wafBundle.Load(); cur != nil && cur.bundle != nil && cur.bundle != embedded {
+		if err := checkWAFBundleFreshness(candidate, cur.bundle); err != nil {
+			return err
+		}
+	}
+	return e.validateWAFBundlePolicies(candidate)
+}
+
+func (e *Engine) loadWAFBundle() error {
 	if e.db == nil {
 		e.wafBundle.Store(&wafBundleState{bundle: embeddedWAFBundle(), source: "embedded"})
-		return
+		e.invalidatePolicyCache()
+		return nil
 	}
 	_, keys, _ := e.wafSource()
 	path := filepath.Join(e.db.DataDir(), wafBundleCacheFile)
@@ -399,24 +588,29 @@ func (e *Engine) loadWAFBundle() {
 	if err != nil {
 		if os.IsNotExist(err) {
 			e.wafBundle.Store(&wafBundleState{bundle: embeddedWAFBundle(), source: "embedded"})
-			return
+			e.invalidatePolicyCache()
+			return nil
 		}
 		e.setWAFBundleFailure(err)
-		return
+		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxWAFBundleBytes {
 		e.setWAFBundleFailure(errWAFBundleLimit)
-		return
+		return errWAFBundleLimit
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		e.setWAFBundleFailure(err)
-		return
+		return err
 	}
 	bundle, err := ParseSignedWAFBundle(raw, keys)
 	if err != nil {
 		e.setWAFBundleFailure(err)
-		return
+		return err
+	}
+	if err := e.validateCandidateWAFBundle(bundle); err != nil {
+		e.setWAFBundleFailure(err)
+		return err
 	}
 	e.wafBundle.Store(&wafBundleState{
 		bundle:    bundle,
@@ -424,6 +618,7 @@ func (e *Engine) loadWAFBundle() {
 		updatedAt: info.ModTime().Unix(),
 	})
 	e.invalidatePolicyCache()
+	return nil
 }
 
 func (e *Engine) invalidatePolicyCache() {
@@ -480,10 +675,9 @@ func (e *Engine) RefreshWAFBundle(ctx context.Context, actor string) error {
 	defer e.wafRefresh.Unlock()
 	sourceURL, keys, transport := e.wafSource()
 	if sourceURL == "" {
-		e.loadWAFBundle()
-		if state := e.wafBundle.Load(); state != nil && state.failed {
+		if err := e.loadWAFBundle(); err != nil {
 			_ = e.db.RecordOutcome(actor, "traffic.waf-refresh", "launcher", stateOutcomeFailure())
-			return errors.New(state.lastError)
+			return err
 		}
 		return e.db.Record(actor, "traffic.waf-reload", "launcher")
 	}
@@ -507,6 +701,11 @@ func (e *Engine) RefreshWAFBundle(ctx context.Context, actor string) error {
 	}
 	bundle, err := ParseSignedWAFBundle(raw, keys)
 	if err != nil {
+		e.setWAFBundleFailure(err)
+		_ = e.db.RecordOutcome(actor, "traffic.waf-refresh", "launcher", state.OutcomeFailure)
+		return err
+	}
+	if err := e.validateCandidateWAFBundle(bundle); err != nil {
 		e.setWAFBundleFailure(err)
 		_ = e.db.RecordOutcome(actor, "traffic.waf-refresh", "launcher", state.OutcomeFailure)
 		return err
