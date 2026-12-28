@@ -109,6 +109,16 @@ export function Traffic({ session, environments }: Props) {
     queryFn: () => api<PolicyRevisionList>(revisionsRoute),
     enabled: rules && !missingEnvironment && !missingAppFromTraffic,
     refetchOnWindowFocus: false,
+    // SecurityRulesEditor is lazy-loaded under Suspense, so PolicyHistory may
+    // not have read data/isPending yet when the parallel revisions request
+    // settles. Track the rendered fields explicitly so Traffic re-renders.
+    notifyOnChangeProps: [
+      "data",
+      "error",
+      "isPending",
+      "isFetching",
+      "dataUpdatedAt",
+    ],
   });
   const missingApp =
     missingAppFromTraffic ||
