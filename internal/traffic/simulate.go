@@ -20,6 +20,52 @@ import (
 // ErrSample indicates a malformed or oversized simulation request fixture.
 var ErrSample = errors.New("check the sample request method, path, headers, cookies, and body size")
 
+// SampleCookies accepts either a JSON object of cookie name/value pairs or a
+// semicolon-separated Cookie header string.
+type SampleCookies map[string]string
+
+func (c *SampleCookies) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*c = nil
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return err
+		}
+		if strings.TrimSpace(raw) == "" {
+			*c = nil
+			return nil
+		}
+		out := map[string]string{}
+		for _, part := range strings.Split(raw, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			name, val, ok := strings.Cut(part, "=")
+			if !ok {
+				return ErrSample
+			}
+			name = strings.TrimSpace(name)
+			if name == "" {
+				return ErrSample
+			}
+			out[name] = strings.TrimSpace(val)
+		}
+		*c = out
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return err
+	}
+	*c = m
+	return nil
+}
+
 const (
 	maxSampleHeaders = 64
 	maxSampleCookies = 64
@@ -163,7 +209,8 @@ func (e *Engine) resolveSimulationPolicy(env, app string, draft Patch) (*policy,
 	}
 	e.mu.RUnlock()
 
-	p, v := resolve(layers, env, app)
+	bundle := e.activeWAFBundle()
+	p, v := resolveWithBundle(layers, env, app, bundle)
 	if draft == nil {
 		return p, nil
 	}
@@ -171,7 +218,7 @@ func (e *Engine) resolveSimulationPolicy(env, app string, draft Patch) (*policy,
 	if err != nil {
 		return nil, ErrPolicy
 	}
-	if _, _, err = merge(v.Inherited, key, string(raw)); err != nil {
+	if _, _, err = mergeWithBundle(v.Inherited, key, string(raw), bundle); err != nil {
 		return nil, err
 	}
 	if len(draft) == 0 {
@@ -179,7 +226,7 @@ func (e *Engine) resolveSimulationPolicy(env, app string, draft Patch) (*policy,
 	} else {
 		layers[key] = string(raw)
 	}
-	p, _ = resolve(layers, env, app)
+	p, _ = resolveWithBundle(layers, env, app, bundle)
 	return p, nil
 }
 
@@ -404,7 +451,7 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 			trace.Reason = reason
 		}
 	case "country":
-		field, reason, match := e.evalCountry(p, ip)
+		field, reason, _, match := e.evalCountry(p, ip)
 		if match != "" {
 			result.CountryMatch = match
 			trace.Detail = match
@@ -420,7 +467,12 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 			trace.Outcome = "skipped"
 		}
 	case "rate":
-		peek := e.rates.peek(p, ip, now, appScope, pathPart)
+		cleared := false
+		if p.hasChallengeRule() {
+			clientHash := e.rates.clientKeyHash(appScope, ip, now)
+			cleared = e.challenge.hasValidClearance(req, appScope, clientHash, now)
+		}
+		peek := e.rates.peek(req, p, ip, verb, now, appScope, pathPart, cleared)
 		if !peek.configured {
 			trace.Outcome = "skipped"
 			trace.Detail = "No rate limit configured"
@@ -433,12 +485,23 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 		if peek.field == "pathLimits" && peek.matched.limit > 0 {
 			trace.Detail = "Path " + peek.matched.prefix
 		}
-		if peek.blocked != "" {
+		switch peek.action {
+		case "block":
 			trace.Outcome = "blocked"
 			trace.Reason = "rate limit"
+		case "challenge":
+			trace.Outcome = "blocked"
+			if isBrowserChallengeEligible(req) && !p.preflight(req) {
+				trace.Reason = "rate challenge"
+			} else {
+				trace.Reason = "rate limit"
+			}
+		case "detect":
+			trace.Outcome = "detected"
+			trace.Reason = "rate limit detect"
 		}
 	case "waf":
-		res := p.evalWAF(pathPart, req)
+		res := p.evalWAF(verb, pathPart, req, nil, "", "")
 		trace.Threshold = res.threshold
 		if res.skipped {
 			trace.Outcome = "skipped"
@@ -449,7 +512,7 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 		trace.Score = res.score
 		trace.Matches = res.matches
 		trace.Source = p.source("waf")
-		if res.score > 0 {
+		if len(res.matches) > 0 || res.score > 0 || res.interrupted {
 			result.Score = res.score
 			result.Threshold = res.threshold
 			result.Matches = res.matches
@@ -461,7 +524,7 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 			trace.Outcome = "blocked"
 			trace.Reason = res.reason
 			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)
-		} else if res.score > 0 {
+		} else if len(res.matches) > 0 || res.score > 0 || res.interrupted {
 			trace.Outcome = "detected"
 			trace.Reason = res.reason
 			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)

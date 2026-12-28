@@ -124,6 +124,21 @@
   --chart-allowed: light-dark(#087755, #65dfb1);
   --chart-detected: light-dark(#ba6300, #ffd198);
   --chart-blocked: light-dark(#bc324d, #ffadb9);
+
+  /* Sign-in diagram */
+  --diagram-face-start: light-dark(#447bed, #294e99);
+  --diagram-face-end: light-dark(#1649bf, #16306e);
+  --diagram-top-start: light-dark(#ffffff, #314b7a);
+  --diagram-top-end: light-dark(#c4d9ff, #1f355c);
+  --diagram-grid: light-dark(#99b7ed, #314d7d);
+  --diagram-shadow: light-dark(#1f51a9, #060d1c);
+  --diagram-side: light-dark(#14358d, #112454);
+  --diagram-layer: light-dark(#84aafa, #274478);
+  --diagram-bevel: light-dark(#fcfdff, #4f70a8);
+  --diagram-status: light-dark(#80f9dd, #34d399);
+  --diagram-bar: light-dark(#b1d7ff, #6b97db);
+  --diagram-vent: light-dark(#7298ea, #3b5fa1);
+  --diagram-accent: light-dark(#2458d9, #7aa8ff);
 }
 
 :root[data-theme="dark"] {

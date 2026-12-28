@@ -59,6 +59,10 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
           <button id="secondary" type="button">Cancel</button>
           <div class="results"><table><tbody><tr><td>Row</td></tr></tbody></table></div>
         </section>
+        <div class="filtered-empty">
+          <p>No audit events match the active filters.</p>
+          <button id="clear-filters" type="button">Clear filters</button>
+        </div>
       </main>
     </div>
   </body>
@@ -76,6 +80,8 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
         const computed = getComputedStyle(el, pseudo);
         return {
           borderColor: computed.borderTopColor,
+          borderStyle: computed.borderTopStyle,
+          borderWidth: computed.borderTopWidth,
           backgroundColor: computed.backgroundColor,
           color: computed.color,
           opacity: computed.opacity,
@@ -99,6 +105,7 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
         select: read("#select"),
         textarea: read("#area"),
         siteButton: read("#secondary"),
+        filteredEmptyButton: read("#clear-filters"),
         launcherSelect: read(".launcher-switch select"),
         workspaceSearch: read(".workspace-search"),
         workspaceSearchKbd: read(".workspace-search kbd"),
@@ -125,6 +132,11 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
     ).toBeGreaterThanOrEqual(3);
     expect(
       contrastRatio(styles.siteButton.borderColor, styles.siteBg),
+    ).toBeGreaterThanOrEqual(3);
+    expect(styles.filteredEmptyButton.borderStyle).toBe("solid");
+    expect(styles.filteredEmptyButton.borderWidth).toBe("1px");
+    expect(
+      contrastRatio(styles.filteredEmptyButton.borderColor, styles.bodyBg),
     ).toBeGreaterThanOrEqual(3);
     expect(
       contrastRatio(
@@ -280,5 +292,87 @@ test("desktop shell control borders and placeholders meet WCAG AA contrast in li
     expect(
       contrastRatio(hoveredButton.borderColor, hoveredButton.backgroundColor),
     ).toBeGreaterThanOrEqual(3);
+  }
+});
+
+test("sign-in diagram SVG resolves distinct colors in light and dark themes", async ({
+  page,
+}) => {
+  const assetsDir = resolve("dist/assets");
+  const cssFile = (await readdir(assetsDir)).find((name) =>
+    name.endsWith(".css"),
+  );
+  expect(cssFile).toBeTruthy();
+  const css = await readFile(resolve(assetsDir, cssFile!), "utf8");
+
+  await page.setContent(`<!doctype html>
+<html data-theme="light">
+  <head><style>${css}</style></head>
+  <body>
+    <aside class="visual">
+      <div class="diagram" aria-hidden="true">
+        <svg viewBox="0 0 440 330">
+          <defs>
+            <linearGradient id="face" x2="0" y2="1">
+              <stop class="diagram-face-start" />
+              <stop offset="1" class="diagram-face-end" />
+            </linearGradient>
+            <linearGradient id="top" x2="1" y2="1">
+              <stop class="diagram-top-start" />
+              <stop offset="1" class="diagram-top-end" />
+            </linearGradient>
+          </defs>
+          <g class="diagram-grid" fill="none" stroke-width="1.5">
+            <path d="M0 67L440 287" />
+          </g>
+          <path class="diagram-shadow" d="M220 119L402 210L220 301L38 210Z" opacity=".09" />
+          <path class="diagram-side" d="M0 67V91L120 33Q130 28 130 22V0Z" />
+          <path class="diagram-cap diagram-cap-layer" d="M-124 -6L-10 -63" stroke-width="1.4" />
+          <circle class="diagram-status" cx="-106" cy="24" r="3.5" />
+          <path class="diagram-bar" d="M-93 30l18 9" stroke-width="4" />
+          <path class="diagram-vent" d="M90 30v8" stroke-width="2.5" />
+          <path class="diagram-accent" d="M169 117l36 -18 30 34 36 -18" fill="none" stroke-width="12" />
+        </svg>
+      </div>
+    </aside>
+  </body>
+</html>`);
+
+  const readSvgPalette = () =>
+    page.evaluate(() => {
+      const prop = (selector: string, key: "stopColor" | "fill" | "stroke") => {
+        const el = document.querySelector(selector);
+        if (!el) throw new Error(`Missing element: ${selector}`);
+        return getComputedStyle(el)[key];
+      };
+      return {
+        faceStart: prop(".diagram svg .diagram-face-start", "stopColor"),
+        faceEnd: prop(".diagram svg .diagram-face-end", "stopColor"),
+        topStart: prop(".diagram svg .diagram-top-start", "stopColor"),
+        topEnd: prop(".diagram svg .diagram-top-end", "stopColor"),
+        grid: prop(".diagram svg .diagram-grid", "stroke"),
+        shadow: prop(".diagram svg .diagram-shadow", "fill"),
+        side: prop(".diagram svg .diagram-side", "fill"),
+        layer: prop(".diagram svg .diagram-cap-layer", "fill"),
+        bevel: prop(".diagram svg .diagram-cap", "stroke"),
+        status: prop(".diagram svg .diagram-status", "fill"),
+        bar: prop(".diagram svg .diagram-bar", "stroke"),
+        vent: prop(".diagram svg .diagram-vent", "stroke"),
+        accent: prop(".diagram svg .diagram-accent", "stroke"),
+      };
+    });
+
+  const lightPalette = await readSvgPalette();
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+  });
+  const darkPalette = await readSvgPalette();
+
+  for (const key of Object.keys(lightPalette) as Array<
+    keyof typeof lightPalette
+  >) {
+    expect(lightPalette[key]).toMatch(/^rgb\(/);
+    expect(darkPalette[key]).toMatch(/^rgb\(/);
+    expect(darkPalette[key]).not.toBe(lightPalette[key]);
   }
 });

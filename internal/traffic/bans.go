@@ -61,10 +61,23 @@ func bump(s strikes, now time.Time) strikes {
 	return s
 }
 
-// Call only for requests rejected by WAF enforcement. No IP-only, rate
-// or detection signal increments an address's strike counter.
+// Call only for requests rejected by WAF enforcement. No IP-only or detection
+// signal increments an address's strike counter.
 func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time) string {
-	if p.WAF != "block" || p.BanAfter == 0 || !ip.IsValid() {
+	if p.WAF != "block" {
+		return ""
+	}
+	return e.recordStrike(env, app, ip, p, now)
+}
+
+// strikeRate records an opt-in app-scoped ban strike for abusive upstream error
+// bursts on enforcing rate rules. Detect-only rules never call strikeRate.
+func (e *Engine) strikeRate(env, app string, ip netip.Addr, p *policy, now time.Time) string {
+	return e.recordStrike(env, app, ip, p, now)
+}
+
+func (e *Engine) recordStrike(env, app string, ip netip.Addr, p *policy, now time.Time) string {
+	if p.BanAfter == 0 || !ip.IsValid() || e.db == nil {
 		return ""
 	}
 	k := banKey{env, app, ip.String()}
@@ -73,6 +86,12 @@ func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time
 	defer b.write.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[banKey]state.Ban{}
+	}
+	if b.attempts == nil {
+		b.attempts = map[banKey]strikes{}
+	}
 	prev, exists := b.entries[k]
 	if prev.Expires > now.Unix() {
 		return ""
@@ -158,23 +177,31 @@ func (e *Engine) SecuritySignals(now time.Time) (map[string]bool, map[string]boo
 		}
 	}
 	e.bans.mu.Unlock()
-	e.db.ExpireBans(cutoff)
+	if e.db != nil {
+		e.db.ExpireBans(cutoff)
+	}
 	h := &e.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	curMinute := now.Truncate(time.Minute).Unix()
+	includePrev := now.Unix()-curMinute < 5
 	counts := map[string]int{}
-	for i := uint64(0); i < min(h.sequence, uint64(capacity)); i++ {
-		event := h.events[(h.sequence-i-1)%capacity]
-		if event.At < now.Add(-time.Minute).UnixMilli() {
-			break
-		}
-		if event.Threshold == 0 || event.Score < event.Threshold {
+	for i := range h.buckets {
+		b := &h.buckets[i]
+		if b.minute == 0 {
 			continue
 		}
-		key := scope(event.Environment, event.App)
-		counts[key]++
-		if counts[key] >= 10 {
-			burst[key] = true
+		if b.minute != curMinute && !(includePrev && b.minute == curMinute-60) {
+			continue
+		}
+		for envKey, eb := range b.envs {
+			for appKey, n := range eb.wafBurst {
+				key := scope(envKey, appKey)
+				counts[key] += n
+				if counts[key] >= 10 {
+					burst[key] = true
+				}
+			}
 		}
 	}
 	return active, burst

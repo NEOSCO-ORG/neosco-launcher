@@ -520,15 +520,10 @@ func (s *Server) nodeStatusData(ctx context.Context) (fleet.NodeStatus, error) {
 			}
 		}
 	}
-	if incidents, err := s.db.Incidents(state.Identity{Global: true}); err == nil {
-		for _, incident := range incidents {
-			if incident.Resolved != 0 {
-				continue
-			}
-			status.Incidents++
-			if incident.Critical {
-				status.Health = "degraded"
-			}
+	if summary, err := s.db.OpenIncidentSummary(); err == nil {
+		status.Incidents = summary.Open
+		if summary.Critical {
+			status.Health = "degraded"
 		}
 	}
 	if status.Unhealthy > 0 {

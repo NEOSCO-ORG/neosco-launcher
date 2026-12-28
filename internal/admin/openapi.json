@@ -4604,6 +4604,21 @@
                       },
                       "path": {
                         "type": "string"
+                      },
+                      "query": {
+                        "type": "string"
+                      },
+                      "headers": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "cookies": {
+                        "type": "string"
+                      },
+                      "body": {
+                        "type": "string"
                       }
                     }
                   }
@@ -4657,6 +4672,32 @@
                       "type": "array",
                       "description": "Selectable two-letter region codes accepted by the policy validator.",
                       "items": { "type": "string" }
+                    },
+                    "curatedRules": {
+                      "type": "array",
+                      "description": "Built-in curated WAF rule metadata.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "score": { "type": "integer" },
+                          "description": { "type": "string" },
+                          "pattern": { "type": "string" }
+                        }
+                      }
+                    },
+                    "sampleMatches": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "score": { "type": "integer" }
+                        }
+                      }
+                    },
+                    "sampleScore": {
+                      "type": "integer"
                     },
                     "countryMatch": {
                       "type": "string"
@@ -4909,6 +4950,93 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/traffic/acknowledgments": {
+      "get": {
+        "operationId": "listTrafficAcknowledgments",
+        "summary": "List acknowledged traffic incidents within operator or administrator scope",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "environment": { "type": "string" },
+                      "app": { "type": "string" },
+                      "rule": { "type": "string" },
+                      "path": { "type": "string" },
+                      "actor": { "type": "string" },
+                      "acknowledgedAt": { "type": "integer" },
+                      "note": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "acknowledgeTrafficIncident",
+        "summary": "Acknowledge or clear an incident cluster within operator or administrator scope",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["environment", "app", "rule", "path"],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": ["acknowledge", "clear"]
+                  },
+                  "environment": { "type": "string" },
+                  "app": { "type": "string" },
+                  "rule": { "type": "string" },
+                  "path": { "type": "string" },
+                  "note": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Incident acknowledged"
+          },
+          "204": {
+            "description": "Incident acknowledgment cleared"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
           }
         }
       }
@@ -6255,6 +6383,90 @@
           }
         },
         "operationId": "reloadCountries"
+      }
+    },
+    "/traffic/waf-bundle": {
+      "post": {
+        "summary": "Download, verify and reload signed WAF rule bundle as global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Current WAF rule bundle status and refresh result. A failed or invalid download preserves the previous active bundle and reports the error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "rules": {
+                      "type": "integer"
+                    },
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "updatedAt": {
+                      "type": "integer"
+                    },
+                    "publishedAt": {
+                      "type": "string"
+                    },
+                    "remoteUrl": {
+                      "type": "string"
+                    },
+                    "failed": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "reloadWAFBundle"
       }
     },
     "/traffic/analytics": {
@@ -7955,12 +8167,26 @@
             "maximum": 100,
             "default": 5
           },
+          "disabledRules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "rules": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "maxItems": 16
+          },
+          "secLangRules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Allowlisted ModSecurity/Coraza SecLang directives (SecRule, SecRuleRemoveById, SecRuleUpdateTargetById)."
           },
           "exclude": {
             "type": "array",
@@ -8023,6 +8249,58 @@
               "type": "string"
             },
             "description": "One count and canonical application path per item. Longest path segment match per application and address each minute."
+          },
+          "rateRules": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "Token-bucket rate limit rules with configurable burst, window, methods, path prefix, key selector and action.",
+            "items": {
+              "type": "object",
+              "required": [
+                "rate"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "pathPrefix": {
+                  "type": "string"
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "rate": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "burst": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                },
+                "windowSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 86400
+                },
+                "keyBy": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "detect",
+                    "challenge",
+                    "block"
+                  ]
+                }
+              }
+            }
           },
           "allowedPaths": {
             "type": "array",

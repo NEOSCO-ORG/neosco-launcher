@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -53,10 +54,15 @@ func (c *concurrency) release(key string) {
 }
 
 type Admission struct {
-	engine *Engine
-	key    string
-	policy *policy
-	closed atomic.Bool
+	engine      *Engine
+	key         string
+	env         string
+	app         string
+	ip          netip.Addr
+	policy      *policy
+	rateTargets []chargedTarget
+	closed      atomic.Bool
+	observed    atomic.Bool
 }
 
 func (a *Admission) Close() {
@@ -65,9 +71,51 @@ func (a *Admission) Close() {
 	}
 }
 
+// ObserveStatus applies token penalties and opt-in app-scoped ban strikes when
+// an upstream response returns 401, 403, 404, or 5xx. It is safe to call from
+// both proxy ModifyResponse and serveApplication; only the first call acts.
+func (a *Admission) ObserveStatus(status int) {
+	if a == nil || a.engine == nil || a.policy == nil {
+		return
+	}
+	if !a.observed.CompareAndSwap(false, true) {
+		return
+	}
+	penalty := 0
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		penalty = 2
+	case status == http.StatusNotFound || status >= http.StatusInternalServerError:
+		penalty = 1
+	default:
+		return
+	}
+	if contains(a.policy.exempt, a.ip) || len(a.rateTargets) == 0 {
+		return
+	}
+	now := time.Now()
+	exhausted := a.engine.rates.penalize(a.rateTargets, penalty, now)
+	ev := Event{
+		Environment: a.env,
+		App:         a.app,
+		Stage:       "rate",
+		Source:      a.policy.source(a.rateTargets[0].field),
+		Action:      "detected",
+		Reason:      fmt.Sprintf("upstream %d penalty", status),
+	}
+	if exhausted {
+		if outcome := a.engine.strikeRate(a.env, a.app, a.ip, a.policy, now); outcome != "" {
+			ev.Action = "blocked"
+			ev.Reason = outcome
+		}
+	}
+	a.engine.history.record(ev, a.ip, now)
+}
+
 // Keep an upstream response from broadening a launcher-managed browser
 // policy. Do not touch application cookies or authentication.
 func (a *Admission) ModifyResponse(res *http.Response) error {
+	a.ObserveStatus(res.StatusCode)
 	for name := range res.Header {
 		if a.policy.ManageCORS && strings.HasPrefix(strings.ToLower(name), "access-control-") {
 			res.Header.Del(name)
