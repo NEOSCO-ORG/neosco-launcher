@@ -31,6 +31,8 @@ type evaluation struct {
 	country      string
 	req          *http.Request
 	writer       http.ResponseWriter
+	detected     bool
+	rateTargets  []chargedTarget
 }
 
 func (e *Engine) evaluate(p *policy, v *evaluation) string {
@@ -81,9 +83,27 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			}
 		case "rate":
 			if v.req != nil {
-				blocked := e.rates.charge(v.writer, p, ip, time.Now(), scope(event.Environment, event.App), v.path)
-				if blocked != "" {
-					field, reason = blocked, "rate limit"
+				now := time.Now()
+				appScope := scope(event.Environment, event.App)
+				cleared := false
+				if p.hasChallengeRule() {
+					clientHash := e.rates.clientKeyHash(appScope, ip, now)
+					cleared = e.challenge.hasValidClearance(v.req, appScope, clientHash, now)
+				}
+				outcome := e.rates.evaluateRate(v.writer, v.req, p, ip, v.method, now, appScope, v.path, cleared)
+				v.rateTargets = outcome.targets
+				switch outcome.action {
+				case "block":
+					field, reason = outcome.field, "rate limit"
+				case "challenge":
+					if isBrowserChallengeEligible(v.req) && !p.preflight(v.req) {
+						field, reason = outcome.field, "rate challenge"
+					} else {
+						field, reason = outcome.field, "rate limit"
+					}
+				case "detect":
+					v.detected = true
+					event.Stage, event.Source, event.Reason = stage, p.source(outcome.field), "rate limit detect"
 				}
 			}
 		case "waf":

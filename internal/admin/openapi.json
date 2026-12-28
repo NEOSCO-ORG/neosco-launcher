@@ -7798,6 +7798,58 @@
             },
             "description": "One count and canonical application path per item. Longest path segment match per application and address each minute."
           },
+          "rateRules": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "Token-bucket rate limit rules with configurable burst, window, methods, path prefix, key selector and action.",
+            "items": {
+              "type": "object",
+              "required": [
+                "rate"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "pathPrefix": {
+                  "type": "string"
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "rate": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "burst": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                },
+                "windowSeconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 86400
+                },
+                "keyBy": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "detect",
+                    "challenge",
+                    "block"
+                  ]
+                }
+              }
+            }
+          },
           "allowedPaths": {
             "type": "array",
             "items": {

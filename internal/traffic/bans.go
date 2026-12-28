@@ -61,10 +61,23 @@ func bump(s strikes, now time.Time) strikes {
 	return s
 }
 
-// Call only for requests rejected by WAF enforcement. No IP-only, rate
-// or detection signal increments an address's strike counter.
+// Call only for requests rejected by WAF enforcement. No IP-only or detection
+// signal increments an address's strike counter.
 func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time) string {
-	if p.WAF != "block" || p.BanAfter == 0 || !ip.IsValid() {
+	if p.WAF != "block" {
+		return ""
+	}
+	return e.recordStrike(env, app, ip, p, now)
+}
+
+// strikeRate records an opt-in app-scoped ban strike for abusive upstream error
+// bursts on enforcing rate rules. Detect-only rules never call strikeRate.
+func (e *Engine) strikeRate(env, app string, ip netip.Addr, p *policy, now time.Time) string {
+	return e.recordStrike(env, app, ip, p, now)
+}
+
+func (e *Engine) recordStrike(env, app string, ip netip.Addr, p *policy, now time.Time) string {
+	if p.BanAfter == 0 || !ip.IsValid() || e.db == nil {
 		return ""
 	}
 	k := banKey{env, app, ip.String()}
@@ -73,6 +86,12 @@ func (e *Engine) strike(env, app string, ip netip.Addr, p *policy, now time.Time
 	defer b.write.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[banKey]state.Ban{}
+	}
+	if b.attempts == nil {
+		b.attempts = map[banKey]strikes{}
+	}
 	prev, exists := b.entries[k]
 	if prev.Expires > now.Unix() {
 		return ""

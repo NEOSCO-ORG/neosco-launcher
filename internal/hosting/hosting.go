@@ -636,8 +636,10 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		w.WriteHeader(http.StatusPermanentRedirect)
 		return
 	}
+	var measured *measuredWriter
 	if prefix != "" {
-		measured, finish := h.metrics.begin(w, prefix)
+		var finish func()
+		measured, finish = h.metrics.begin(w, prefix)
 		defer finish()
 		span := h.Telemetry.Start("http.request", a.Environment, a.Key, r.Header)
 		if span != nil {
@@ -660,6 +662,18 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	defer admission.Close()
+	observeUpstream := false
+	if measured != nil {
+		defer func() {
+			if observeUpstream {
+				status := measured.status
+				if status == 0 {
+					status = http.StatusOK
+				}
+				admission.ObserveStatus(status)
+			}
+		}()
+	}
 	if paused || a.Stopping || a.Maintenance || scheduled && !admission.BypassesWindow(r) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
 		return
@@ -681,6 +695,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	if a.Active.Kind == "process" {
+		observeUpstream = true
 		h.proxy(w, r, a, route.prefix, route.rest, admission.ModifyResponse)
 		return
 	}
@@ -689,6 +704,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
+	observeUpstream = true
 	h.static(w, r, a, fixed, route.prefix, route.rest)
 }
 
