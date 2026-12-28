@@ -11,6 +11,7 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/telemetry"
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
 )
 
 type resources struct {
@@ -22,6 +23,7 @@ type resources struct {
 type metricsSnapshot struct {
 	Apps     []hosting.ApplicationMetrics `json:"apps"`
 	Launcher *resources                   `json:"launcher,omitempty"`
+	secops   traffic.SecOpsMetrics
 }
 
 func (s *Server) snapshot(u state.Identity) (metricsSnapshot, error) {
@@ -38,6 +40,9 @@ func (s *Server) snapshot(u state.Identity) (metricsSnapshot, error) {
 		samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/sched/goroutines:goroutines"}}
 		metrics.Read(samples)
 		result.Launcher = &resources{Heap: samples[0].Value.Uint64(), Goroutines: int(samples[1].Value.Uint64()), Uptime: time.Since(s.started).Seconds(), Scrape: enabled}
+		if s.host != nil && s.host.Traffic != nil {
+			result.secops = s.host.Traffic.SecOpsMetrics(time.Now())
+		}
 	}
 	return result, nil
 }
@@ -108,8 +113,20 @@ func (m metricsSnapshot) write(out io.Writer) {
 			last = p.Name
 		}
 		fmt.Fprint(out, p.Name)
+		var labelParts []string
 		if p.Environment != "" {
-			fmt.Fprintf(out, "{environment=%q,application=%q}", p.Environment, p.App)
+			labelParts = append(labelParts, fmt.Sprintf("environment=%q", p.Environment))
+		}
+		if p.App != "" {
+			labelParts = append(labelParts, fmt.Sprintf("application=%q", p.App))
+		}
+		for _, l := range p.Labels {
+			if l.Key != "" && l.Value != "" {
+				labelParts = append(labelParts, fmt.Sprintf("%s=%q", l.Key, l.Value))
+			}
+		}
+		if len(labelParts) > 0 {
+			fmt.Fprintf(out, "{%s}", strings.Join(labelParts, ","))
 		}
 		fmt.Fprintf(out, " %g\n", p.Value)
 	}
@@ -140,6 +157,62 @@ func (m metricsSnapshot) points() []telemetry.Point {
 			if v >= 0 {
 				points = append(points, telemetry.Point{Name: name, Environment: a.Environment, App: a.App, Value: v, Counter: family.kind == "counter"})
 			}
+		}
+	}
+	for _, d := range m.secops.Decisions {
+		points = append(points, telemetry.Point{
+			Name:        "neosco_secops_decisions_total",
+			Environment: d.Environment,
+			App:         d.App,
+			Value:       float64(d.Count),
+			Counter:     true,
+			Labels: []telemetry.Label{
+				{Key: "action", Value: d.Action},
+				{Key: "stage", Value: d.Stage},
+			},
+		})
+	}
+	for _, r := range m.secops.RuleMatches {
+		points = append(points, telemetry.Point{
+			Name:    "neosco_secops_waf_rule_matches_total",
+			Value:   float64(r.Count),
+			Counter: true,
+			Labels:  []telemetry.Label{{Key: "rule_id", Value: r.RuleID}},
+		})
+	}
+	for _, rl := range m.secops.RateLimits {
+		points = append(points, telemetry.Point{
+			Name:        "neosco_secops_rate_limit_rejections_total",
+			Environment: rl.Environment,
+			App:         rl.App,
+			Value:       float64(rl.Count),
+			Counter:     true,
+		})
+	}
+	banCounts := map[string]int{}
+	for _, b := range m.secops.ActiveBans {
+		banCounts[b.Environment+"/"+b.App] = b.Count
+	}
+	seenBanScope := map[string]bool{}
+	for _, a := range m.Apps {
+		key := a.Environment + "/" + a.App
+		seenBanScope[key] = true
+		points = append(points, telemetry.Point{
+			Name:        "neosco_secops_active_bans",
+			Environment: a.Environment,
+			App:         a.App,
+			Value:       float64(banCounts[key]),
+		})
+	}
+	for _, b := range m.secops.ActiveBans {
+		key := b.Environment + "/" + b.App
+		if !seenBanScope[key] {
+			points = append(points, telemetry.Point{
+				Name:        "neosco_secops_active_bans",
+				Environment: b.Environment,
+				App:         b.App,
+				Value:       float64(b.Count),
+			})
 		}
 	}
 	return points

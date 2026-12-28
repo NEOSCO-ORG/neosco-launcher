@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { relative } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -10,9 +10,16 @@ const targetPaths = [
   fileURLToPath(new URL("../desktop/src-tauri/ui/style.css", import.meta.url)),
   fileURLToPath(new URL("./src/style.css", import.meta.url)),
 ];
+const tsxRootDir = fileURLToPath(new URL("./src", import.meta.url));
 
 function stripCommentsPreserveLines(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, (match) =>
+    match.replace(/[^\n]/g, " "),
+  );
+}
+
+function stripTsxCommentsPreserveLines(source) {
+  return source.replace(/\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g, (match) =>
     match.replace(/[^\n]/g, " "),
   );
 }
@@ -32,6 +39,20 @@ function extractTokenNames(css) {
   return tokens;
 }
 
+async function collectTsxFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectTsxFiles(fullPath)));
+    } else if (entry.isFile() && entry.name.endsWith(".tsx")) {
+      files.push(fullPath);
+    }
+  }
+  return files.sort();
+}
+
 const tokensCss = await readFile(tokensPath, "utf8");
 const canonicalTokens = extractTokenNames(tokensCss);
 if (canonicalTokens.size === 0) {
@@ -42,8 +63,13 @@ if (canonicalTokens.size === 0) {
 
 const hexColorPattern =
   /#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-zA-Z_-])/g;
+const colorFunctionPattern = /\b(rgba?|hsla?|oklch)\s*\(/gi;
 const lightDarkPattern = /\blight-dark\s*\(/i;
 const customPropDeclPattern = /(?:^|[{;\s])(--[a-zA-Z0-9_-]+)\s*:/g;
+const varRefPattern = /\bvar\(\s*(--[a-zA-Z0-9_-]+)/g;
+const svgUrlFragmentPattern = /\burl\(\s*#[^)]+\)/g;
+const inlineStyleAttrPattern = /(?<![.\w])style\s*=\s*(?:\{|["'])/;
+const jsStyleDeclPattern = /\b(?:const|let|var)\s+style\s*=/;
 
 const violations = [];
 
@@ -52,6 +78,7 @@ for (const filePath of targetPaths) {
   const displayPath = relative(repoRoot, filePath);
   const noComments = stripCommentsPreserveLines(raw);
   const cleaned = stripQuotedStringsPreserveLines(noComments);
+  const localTokens = extractTokenNames(cleaned);
   const lines = cleaned.split("\n");
 
   let inValue = false;
@@ -92,9 +119,52 @@ for (const filePath of targetPaths) {
       j += 1;
     }
 
+    for (const varMatch of valueFragment.matchAll(varRefPattern)) {
+      const tokenName = varMatch[1];
+      if (!canonicalTokens.has(tokenName) && !localTokens.has(tokenName)) {
+        violations.push(
+          `${displayPath}:${lineNumber}: undefined CSS variable ${tokenName}`,
+        );
+      }
+    }
+
+    for (const fnMatch of valueFragment.matchAll(colorFunctionPattern)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: raw color function ${fnMatch[1]}() is forbidden outside tokens.css`,
+      );
+    }
+
     for (const hexMatch of valueFragment.matchAll(hexColorPattern)) {
       violations.push(
         `${displayPath}:${lineNumber}: raw hex color literal ${hexMatch[0]} is forbidden outside tokens.css`,
+      );
+    }
+  }
+}
+
+const tsxFiles = await collectTsxFiles(tsxRootDir);
+for (const filePath of tsxFiles) {
+  const raw = await readFile(filePath, "utf8");
+  const displayPath = relative(repoRoot, filePath);
+  const noComments = stripTsxCommentsPreserveLines(raw);
+  const lines = noComments.split("\n");
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineNumber = i + 1;
+
+    const lineWithoutUrls = line.replace(svgUrlFragmentPattern, (match) =>
+      " ".repeat(match.length),
+    );
+    for (const hexMatch of lineWithoutUrls.matchAll(hexColorPattern)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: hardcoded hex color literal ${hexMatch[0]} is forbidden in TSX`,
+      );
+    }
+
+    if (inlineStyleAttrPattern.test(line) && !jsStyleDeclPattern.test(line)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: inline style attribute is forbidden under strict CSP`,
       );
     }
   }

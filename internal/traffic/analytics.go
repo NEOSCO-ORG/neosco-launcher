@@ -26,6 +26,13 @@ func (c *Counts) add(action string) {
 	}
 }
 
+func (c *Counts) merge(other Counts) {
+	c.Allowed += other.Allowed
+	c.Blocked += other.Blocked
+	c.Detected += other.Detected
+	c.Challenged += other.Challenged
+}
+
 type Analytics struct {
 	Total   Counts            `json:"total"`
 	Start   int64             `json:"start"`
@@ -36,35 +43,43 @@ type Analytics struct {
 }
 
 // Aggregate at the server so a viewer never receives individual events,
-// custom rule names or client identifiers. Copy the bounded ring under lock
-// and compute counts without holding up admission.
+// custom rule names or client identifiers. Read from the fixed 15-minute
+// per-minute buckets so high-volume bursts never truncate analytics.
 func (e *Engine) Analytics(u state.Identity, env string, now time.Time) Analytics {
+	endMinute := now.Truncate(time.Minute).Unix()
+	start := endMinute - 14*60
+	result := Analytics{Start: start, Apps: map[string]Counts{}, Reasons: map[string]int{}, Matches: map[string]int{}}
 	h := &e.history
 	h.mu.Lock()
-	entries := make([]Event, min(h.sequence, uint64(capacity)))
-	copy(entries, h.events[:len(entries)])
-	h.mu.Unlock()
-	result := Analytics{Start: now.Truncate(time.Minute).Add(-14 * time.Minute).Unix(), Apps: map[string]Counts{}, Reasons: map[string]int{}, Matches: map[string]int{}}
-	for _, v := range entries {
-		role := u.Role(v.Environment)
-		if role == "" || env != "" && v.Environment != env || v.At < result.Start*1000 || v.At > now.UnixMilli() {
+	defer h.mu.Unlock()
+	for i := range h.buckets {
+		b := &h.buckets[i]
+		if b.minute == 0 || b.minute < start || b.minute > endMinute {
 			continue
 		}
-		index := (v.At/1000 - result.Start) / 60
-		result.Minutes[index].add(v.Action)
-		result.Total.add(v.Action)
-		key := scope(v.Environment, v.App)
-		counts := result.Apps[key]
-		counts.add(v.Action)
-		result.Apps[key] = counts
-		if role == "viewer" {
-			continue
-		}
-		if v.Action == "blocked" {
-			result.Reasons[v.Reason]++
-		}
-		for _, m := range v.Matches {
-			result.Matches[m.ID]++
+		index := int((b.minute - start) / 60)
+		for envKey, eb := range b.envs {
+			role := u.Role(envKey)
+			if role == "" || env != "" && envKey != env {
+				continue
+			}
+			result.Minutes[index].merge(eb.counts)
+			result.Total.merge(eb.counts)
+			for appKey, c := range eb.apps {
+				key := scope(envKey, appKey)
+				counts := result.Apps[key]
+				counts.merge(c)
+				result.Apps[key] = counts
+			}
+			if role == "viewer" {
+				continue
+			}
+			for reason, n := range eb.reasons {
+				result.Reasons[reason] += n
+			}
+			for ruleID, n := range eb.matches {
+				result.Matches[ruleID] += n
+			}
 		}
 	}
 	return result

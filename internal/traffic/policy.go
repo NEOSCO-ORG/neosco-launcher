@@ -2,6 +2,7 @@
 package traffic
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -14,9 +15,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	"github.com/corazawaf/coraza/v3"
 )
 
 type Settings struct {
@@ -26,6 +29,7 @@ type Settings struct {
 	AllowCountries      []string          `json:"allowCountries"`
 	DenyCountries       []string          `json:"denyCountries"`
 	PathLimits          []string          `json:"pathLimits"`
+	RateRules           []RateRule        `json:"rateRules"`
 	Bypass              []string          `json:"maintenanceBypass"`
 	InFlight            int               `json:"inFlight"`
 	HeaderBytes         int               `json:"headerBytes"`
@@ -40,8 +44,13 @@ type Settings struct {
 	ChallengeDifficulty int               `json:"challengeDifficulty"`
 	ChallengeFallback   string            `json:"challengeFallback"`
 	Threshold           int               `json:"threshold"`
+	WAFParanoia         int               `json:"wafParanoia"`
+	WAFCategories       []string          `json:"wafCategories"`
+	WAFDisabledRules    []string          `json:"wafDisabledRules"`
+	DisabledRules       []string          `json:"disabledRules"`
 	Rules               []string          `json:"rules"`
 	RuleOverrides       map[string]string `json:"ruleOverrides"`
+	SecLangRules        []string          `json:"secLangRules"`
 	Exclude             []string          `json:"exclude"`
 	WAFExceptions       []WAFException    `json:"wafExceptions"`
 	Trusted             []string          `json:"trusted"`
@@ -64,35 +73,52 @@ type Input struct {
 	Sample      *Sample `json:"sample"`
 }
 type Sample struct {
-	Address   string `json:"address"`
-	Forwarded string `json:"forwarded"`
-	Method    string `json:"method"`
-	Path      string `json:"path"`
+	Address   string            `json:"address"`
+	Forwarded string            `json:"forwarded"`
+	Method    string            `json:"method"`
+	Path      string            `json:"path"`
+	Query     string            `json:"query,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Cookies   string            `json:"cookies,omitempty"`
+	Body      string            `json:"body,omitempty"`
 }
 type View struct {
-	CountryOptions []string      `json:"countryOptions"`
-	Country        CountryStatus `json:"country"`
-	CountryMatch   string        `json:"countryMatch,omitempty"`
-	MatchedLimit   string        `json:"matchedLimit,omitempty"`
-	Settings       Patch         `json:"settings"`
-	Inherited      Settings      `json:"inherited"`
-	Effective      Settings      `json:"effective"`
-	Revision       string        `json:"revision"`
-	Warning        string        `json:"warning"`
-	Invalid        bool          `json:"invalid"`
-	Decision       string        `json:"decision"`
-	Routes         []state.Route `json:"routes"`
+	CountryOptions []string        `json:"countryOptions"`
+	Country        CountryStatus   `json:"country"`
+	WAFBundle      WAFBundleStatus `json:"wafBundle"`
+	WAFCategories  []WAFCategory   `json:"wafCategories"`
+	CountryMatch   string          `json:"countryMatch,omitempty"`
+	MatchedLimit   string          `json:"matchedLimit,omitempty"`
+	CuratedRules   []CuratedRule   `json:"curatedRules"`
+	SampleMatches  []Match         `json:"sampleMatches,omitempty"`
+	SampleScore    int             `json:"sampleScore,omitempty"`
+	Settings       Patch           `json:"settings"`
+	Inherited      Settings        `json:"inherited"`
+	Effective      Settings        `json:"effective"`
+	Revision       string          `json:"revision"`
+	Warning        string          `json:"warning"`
+	Invalid        bool            `json:"invalid"`
+	Decision       string          `json:"decision"`
+	Matches        []Match         `json:"matches,omitempty"`
+	Score          int             `json:"score,omitempty"`
+	Routes         []state.Route   `json:"routes"`
 }
 
 type Engine struct {
 	countries        countries
 	countryRefresh   sync.Mutex
+	wafBundle        atomic.Pointer[wafBundleState]
+	wafRefresh       sync.Mutex
 	sourceMu         sync.RWMutex
 	countrySources   []string
 	countryTransport http.RoundTripper
+	wafSourceURL     string
+	wafPublicKeys    []ed25519.PublicKey
+	wafTransport     http.RoundTripper
 	Pages            Pages
 	concurrent       concurrency
 	bans             bans
+	acks             acknowledgments
 	history          history
 	edit             sync.Mutex
 	mu               sync.RWMutex
@@ -100,15 +126,20 @@ type Engine struct {
 	layers           map[string]string
 	cache            map[string]*policy
 	rates            limiter
+	challenge        challengeManager
 	challengeOnce    sync.Once
 	challengeKey     [32]byte
 }
 type policy struct {
-	origins    map[string]string
-	exempt     []netip.Prefix
-	limits     []pathLimit
-	rules      []rule
-	exceptions []wafException
+	origins      map[string]string
+	exempt       []netip.Prefix
+	limits       []pathLimit
+	rateRules    []compiledRateRule
+	rules        []rule
+	exceptions   []wafException
+	pathExcludes map[string]struct{}
+	ruleExcludes map[string]map[string]struct{}
+	waf          coraza.WAF
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -122,18 +153,28 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", ChallengeTTL: 15, ChallengeDifficulty: 16, ChallengeFallback: "detect", Threshold: 5, Rules: []string{}, RuleOverrides: map[string]string{}, Exclude: []string{}, WAFExceptions: []WAFException{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", ChallengeTTL: 15, ChallengeDifficulty: 16, ChallengeFallback: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, RuleOverrides: map[string]string{}, SecLangRules: []string{}, Exclude: []string{}, WAFExceptions: []WAFException{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{db: db, layers: layers, cache: map[string]*policy{}, bans: bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}}}
+	e := &Engine{
+		db:     db,
+		layers: layers,
+		cache:  map[string]*policy{},
+		bans:   bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}},
+		acks:   acknowledgments{entries: map[ackKey]state.Acknowledgment{}},
+	}
 	if err = e.Pages.load(db); err != nil {
 		return nil, err
 	}
+	if err = e.loadAcknowledgments(); err != nil {
+		return nil, err
+	}
 	e.loadCountries()
+	e.loadWAFBundle()
 	return e, e.loadBans(time.Now())
 }
 func scope(env, app string) string {
@@ -164,6 +205,10 @@ func prefixes(values []string) ([]netip.Prefix, error) {
 	return result, nil
 }
 func compile(s Settings) (*policy, error) {
+	return compileWithBundle(s, embeddedWAFBundle())
+}
+
+func compileWithBundle(s Settings, b *wafBundle) (*policy, error) {
 	p := &policy{Settings: s}
 	if !validOrder(s.Stages) {
 		return nil, ErrPolicy
@@ -174,7 +219,7 @@ func compile(s Settings) (*policy, error) {
 	if err := validateBrowser(s); err != nil {
 		return nil, err
 	}
-	if err := p.compileWAF(); err != nil {
+	if err := p.compileWAF(b); err != nil {
 		return nil, err
 	}
 	if s.BanAfter < 0 || s.BanAfter > 10000 || s.BanMinutes < 1 || s.BanMinutes > 1440 || s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
@@ -218,6 +263,10 @@ func compile(s Settings) (*policy, error) {
 }
 
 func merge(parent Settings, key, raw string) (Settings, Patch, error) {
+	return mergeWithBundle(parent, key, raw, embeddedWAFBundle())
+}
+
+func mergeWithBundle(parent Settings, key, raw string, b *wafBundle) (Settings, Patch, error) {
 	changes := Patch{}
 	if raw == "" {
 		return parent, changes, nil
@@ -242,12 +291,16 @@ func merge(parent Settings, key, raw string) (Settings, Patch, error) {
 	if decoder.Decode(&next) != nil || decoder.Decode(new(any)) != io.EOF {
 		return parent, nil, ErrPolicy
 	}
-	if _, err := compile(next); err != nil {
-		return parent, nil, ErrPolicy
+	if _, err := compileWithBundle(next, b); err != nil {
+		return parent, nil, err
 	}
 	return next, changes, nil
 }
 func resolve(layers map[string]string, env, app string) (*policy, View) {
+	return resolveWithBundle(layers, env, app, embeddedWAFBundle())
+}
+
+func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) (*policy, View) {
 	keys := []string{"*"}
 	if env != "" {
 		keys = append(keys, env)
@@ -255,7 +308,7 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 	if app != "" {
 		keys = append(keys, scope(env, app))
 	}
-	v := View{Effective: defaults()}
+	v := View{Effective: defaults(), CuratedRules: curatedRuleMetadata(nil)}
 	rateScope := "*"
 	origins := map[string]string{}
 	hash := sha256.New()
@@ -263,7 +316,7 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 		raw := layers[key]
 		fmt.Fprintf(hash, "%s\x00%s\x00", key, raw)
 		v.Inherited = v.Effective
-		next, patch, err := merge(v.Inherited, key, raw)
+		next, patch, err := mergeWithBundle(v.Inherited, key, raw, b)
 		if err != nil {
 			v.Invalid = true
 			patch = Patch{}
@@ -277,7 +330,7 @@ func resolve(layers map[string]string, env, app string) (*policy, View) {
 		}
 	}
 	v.Revision = fmt.Sprintf("%x", hash.Sum(nil))
-	p, _ := compile(v.Effective)
+	p, _ := compileWithBundle(v.Effective, b)
 	p.origins = origins
 	p.Invalid, p.rateScope = v.Invalid, rateScope
 	if v.Invalid {
@@ -294,14 +347,34 @@ func weaker(old, next Settings) bool {
 	if len(old.AllowedPaths) > 0 && !slices.Equal(old.AllowedPaths, next.AllowedPaths) || len(old.AllowCountries) > 0 && !slices.Equal(old.AllowCountries, next.AllowCountries) {
 		return true
 	}
-	if !slices.Equal(old.Bypass, next.Bypass) || len(old.PathLimits) > 0 && !slices.Equal(old.PathLimits, next.PathLimits) {
+	if !slices.Equal(old.Bypass, next.Bypass) || len(old.PathLimits) > 0 && !slices.Equal(old.PathLimits, next.PathLimits) || len(old.RateRules) > 0 && !slices.EqualFunc(old.RateRules, next.RateRules, rateRuleEqual) {
 		return true
 	}
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}
-	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) {
+	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
+	}
+	for _, cat := range old.WAFCategories {
+		if !slices.Contains(next.WAFCategories, cat) {
+			return true
+		}
+	}
+	for _, id := range next.WAFDisabledRules {
+		if !slices.Contains(old.WAFDisabledRules, id) {
+			return true
+		}
+	}
+	for _, id := range next.DisabledRules {
+		if !slices.Contains(old.DisabledRules, id) {
+			return true
+		}
+	}
+	for _, directive := range next.SecLangRules {
+		if !slices.Contains(old.SecLangRules, directive) && secLangWeakens(directive) {
+			return true
+		}
 	}
 	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
 		return true
@@ -334,8 +407,9 @@ func (e *Engine) ValidateTransfer(p state.Portable) error {
 			}
 		}
 	}
+	bundle := e.activeWAFBundle()
 	for _, entry := range p.Overrides {
-		if _, view := resolve(layers, p.Key, entry.App); view.Invalid {
+		if _, view := resolveWithBundle(layers, p.Key, entry.App, bundle); view.Invalid {
 			return ErrPolicy
 		}
 	}
@@ -356,6 +430,9 @@ func (e *Engine) Reload() error {
 	e.cache = map[string]*policy{}
 	e.mu.Unlock()
 	if err = e.Pages.load(e.db); err != nil {
+		return err
+	}
+	if err = e.loadAcknowledgments(); err != nil {
 		return err
 	}
 	loaded, err := e.fetchBans(time.Now())
@@ -381,7 +458,7 @@ func (e *Engine) lookup(env, app string) *policy {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	p, _ = resolve(e.layers, env, app)
+	p, _ = resolveWithBundle(e.layers, env, app, e.activeWAFBundle())
 	e.cache[key] = p
 	return p
 }
@@ -408,7 +485,8 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	if !found {
 		return View{}, state.ErrMissing
 	}
-	p, v := resolve(e.layers, input.Environment, input.App)
+	bundle := e.activeWAFBundle()
+	p, v := resolveWithBundle(e.layers, input.Environment, input.App, bundle)
 	previous := v
 	if input.Action != "inspect" {
 		if input.Action != "preview" && input.Action != "save" || input.Settings == nil {
@@ -421,7 +499,7 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		if err != nil {
 			return View{}, ErrPolicy
 		}
-		if _, _, err = merge(v.Inherited, key, string(raw)); err != nil {
+		if _, _, err = mergeWithBundle(v.Inherited, key, string(raw), bundle); err != nil {
 			return View{}, err
 		}
 		next := maps.Clone(e.layers)
@@ -429,7 +507,7 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		if len(input.Settings) == 0 {
 			delete(next, key)
 		}
-		p, v = resolve(next, input.Environment, input.App)
+		p, v = resolveWithBundle(next, input.Environment, input.App, bundle)
 		if input.Action == "save" {
 			if err = e.db.SavePolicy(actor, key, string(raw)); err != nil {
 				return View{}, err
@@ -447,18 +525,31 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	v.Routes = affected
 	v.Country = e.CountryStatus()
 	v.CountryOptions = countryOptions()
+	v.WAFBundle = e.WAFStatus()
+	v.WAFCategories = e.WAFCategories()
 	if sample := input.Sample; sample != nil {
-		samplePath, sampleQuery, _ := strings.Cut(sample.Path, "?")
+		samplePath, sampleQuery := splitSampleTarget(sample.Path, sample.Query)
 		if rule := p.matchLimit(samplePath); rule.limit > 0 {
 			v.MatchedLimit = fmt.Sprintf("%s · %d requests per minute per address on each application", rule.prefix, rule.limit)
+		} else if matched := p.matchRateRules(sample.Method, sample.Path); len(matched) > 0 {
+			r := matched[0]
+			v.MatchedLimit = fmt.Sprintf("%s · %d per %ds (burst %d, %s)", r.pathPrefix, r.limit, r.windowSeconds, r.burst, r.action)
 		}
-		ip, decision := p.fixed(sample.Address, sample.Forwarded, len(sample.Path), 0)
+		urlSize := len(samplePath)
+		if sampleQuery != "" {
+			urlSize += 1 + len(sampleQuery)
+		}
+		ip, decision := p.fixed(sample.Address, sample.Forwarded, urlSize, int64(len(sample.Body)))
 		v.Decision = decision
 		if decision == "allowed" {
 			ev := Event{Environment: input.Environment, App: input.App}
-			eval := evaluation{ip: ip, method: sample.Method, path: samplePath, query: sampleQuery, event: &ev}
+			eval := evaluation{ip: ip, method: sample.Method, path: samplePath, query: sampleQuery, body: sample.Body, event: &ev, sample: sample}
 			v.Decision = e.evaluate(p, &eval)
 			v.CountryMatch = eval.country
+			v.SampleMatches = ev.Matches
+			v.SampleScore = ev.Score
+			v.Matches = ev.Matches
+			v.Score = ev.Score
 			if v.Decision == "WAF challenge" {
 				v.Decision = "challenged"
 			} else if v.Decision == "allowed" && ev.Score >= p.Threshold {

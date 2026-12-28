@@ -247,6 +247,186 @@ const serviceLabels = {
 let servicePending = false;
 let installPending = false;
 let quitPending = false;
+let updateCheckPending = false;
+let updateApplyPending = false;
+let latestDesktopUpdate = null;
+
+function updateEffectCopy(state) {
+  if (state?.phase === "service-stopped") {
+    return "The verified app bundle will be replaced while the Mac service remains stopped. Running applications stay untouched. macOS may ask for administrator permission.";
+  }
+  if (state?.serviceMode && state?.serviceManager === "launchd") {
+    return "The Mac service will briefly restart with the new build while running applications stay online. macOS will ask for administrator permission.";
+  }
+  if (state?.serviceMode && state?.serviceManager === "windows") {
+    return "The Windows service will briefly stop and restart with the new build while running applications stay online. Windows will ask for administrator permission.";
+  }
+  return "The desktop app will verify and run the signed installer, restart any desktop-owned user engine without stopping applications, and relaunch.";
+}
+
+function safeReleaseHref(raw) {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(String(raw));
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase() === "github.com"
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function updatePanelMarkup(update, state) {
+  if (!update) return "";
+  if (update.available && update.installerAvailable && update.supported) {
+    const commit = update.commit ? ` · ${escapeHtml(String(update.commit).slice(0, 12))}` : "";
+    const notes = update.notes ? `<p class="note">${escapeHtml(update.notes)}</p>` : "";
+    return `<div class="update-box">
+      <div class="stat">
+        <strong>Version ${escapeHtml(update.version)} available</strong>
+        <span>${escapeHtml(update.current || state?.desktopVersion || "")} → ${escapeHtml(update.version)}${commit}</span>
+        ${notes}
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" data-update-apply ${state?.busy || updateApplyPending ? "disabled" : ""}>Update to ${escapeHtml(update.version)}</button>
+      </div>
+    </div>`;
+  }
+  if (update.available) {
+    const href = safeReleaseHref(update.releaseUrl);
+    const reason = !update.supported
+      ? "One-click desktop updates are available on Windows and macOS."
+      : "This release does not include signed desktop installer metadata for one-click install.";
+    return `<div class="update-box">
+      <div class="stat">
+        <strong>Version ${escapeHtml(update.version)} available</strong>
+        <p class="note">${escapeHtml(reason)}</p>
+        ${href ? `<p class="note"><a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">Download installer for ${escapeHtml(update.version)} ↗</a></p>` : ""}
+      </div>
+    </div>`;
+  }
+  if (update.error) {
+    return `<div class="banner warn" role="status">${escapeHtml(update.error)}</div>`;
+  }
+  const current = update.version || update.current || state?.desktopVersion || "";
+  return `<p class="note">Desktop app is up to date${current ? ` (${escapeHtml(current)})` : ""}.</p>`;
+}
+
+function reviewDesktopUpdate(update, state, triggerButton) {
+  if (!update || !update.version || !update.sha256) return;
+  if (document.querySelector("dialog[open]")) return;
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-labelledby", "update-review-title");
+  dialog.setAttribute("aria-describedby", "update-review-effect");
+  const commit = update.commit ? ` · ${escapeHtml(String(update.commit).slice(0, 12))}` : "";
+  const notes = update.notes ? `<p>${escapeHtml(update.notes)}</p>` : "";
+  dialog.innerHTML = `<form method="dialog" id="update-review-form">
+    <h2 id="update-review-title">Update desktop to ${escapeHtml(update.version)}?</h2>
+    <div class="service-build">${escapeHtml(update.current || state?.desktopVersion || "")} → ${escapeHtml(update.version)}${commit}</div>
+    <p id="update-review-effect">${escapeHtml(updateEffectCopy(state))}</p>
+    <div class="stat"><strong>Verified installer SHA-256</strong><span><code>${escapeHtml(update.sha256)}</code></span></div>
+    ${notes}
+    <div id="update-review-feedback" role="alert" aria-live="assertive"></div>
+    <div class="actions">
+      <button type="button" id="update-review-cancel" autofocus>Cancel</button>
+      <button type="button" class="primary" id="update-review-confirm">Install update</button>
+    </div>
+  </form>`;
+  document.body.append(dialog);
+  const cancelBtn = dialog.querySelector("#update-review-cancel");
+  const confirmBtn = dialog.querySelector("#update-review-confirm");
+  const feedback = dialog.querySelector("#update-review-feedback");
+  const close = () => {
+    if (updateApplyPending) return;
+    dialog.close();
+  };
+  dialog.addEventListener("cancel", (event) => {
+    if (updateApplyPending) {
+      event.preventDefault();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (triggerButton && triggerButton.isConnected) {
+      triggerButton.focus();
+    }
+  }, { once: true });
+  cancelBtn.addEventListener("click", close);
+  confirmBtn.addEventListener("click", async () => {
+    if (updateApplyPending) return;
+    updateApplyPending = true;
+    cancelBtn.disabled = true;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = "Downloading & verifying…";
+    feedback.innerHTML = `<p class="note" role="status">Downloading and verifying the signed installer…</p>`;
+    try {
+      await invoke("desktop_apply_update", {
+        version: update.version,
+        sha256: update.sha256,
+      });
+      feedback.innerHTML = `<p class="note" role="status">Installing verified update and relaunching…</p>`;
+    } catch (error) {
+      updateApplyPending = false;
+      cancelBtn.disabled = false;
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = "Install update";
+      feedback.innerHTML = actionErrorPanel(errorText(error));
+      cancelBtn.focus();
+    }
+  });
+  dialog.showModal();
+  cancelBtn.focus();
+}
+
+function bindUpdateApply(container, update, state) {
+  const applyButton = container?.querySelector("[data-update-apply]");
+  if (!applyButton || !update) return;
+  applyButton.addEventListener("click", () => {
+    reviewDesktopUpdate(update, state, applyButton);
+  });
+}
+
+async function runDesktopUpdateCheck({
+  button,
+  container,
+  feedback,
+  state,
+  autoReview = false,
+}) {
+  if (updateCheckPending || updateApplyPending) return null;
+  updateCheckPending = true;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Checking…";
+  }
+  if (feedback) feedback.innerHTML = "";
+  try {
+    const update = await invoke("desktop_check_update");
+    latestDesktopUpdate = update;
+    if (container) {
+      container.innerHTML = updatePanelMarkup(update, state);
+      bindUpdateApply(container, update, state);
+    }
+    if (autoReview && update?.available && update.installerAvailable && update.supported) {
+      const trigger = container?.querySelector("[data-update-apply]") || button;
+      reviewDesktopUpdate(update, state, trigger);
+    }
+    return update;
+  } catch (error) {
+    if (feedback) feedback.innerHTML = actionErrorPanel(errorText(error));
+    return null;
+  } finally {
+    updateCheckPending = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Check for updates";
+    }
+  }
+}
 
 function serviceControls(state) {
   const actions = state.serviceActions || [];
@@ -566,9 +746,11 @@ function renderMainNotice(state) {
       <div class="stat"><strong>Engine URL</strong><span>${escapeHtml(state.engineUrl || "Unavailable")}</span></div>
     </div>
     ${serviceControls(state)}
+    <div id="notice-update">${updatePanelMarkup(latestDesktopUpdate || state.desktopUpdate, state)}</div>
     <div class="actions">
       ${state.adminAccessBlocked ? '<button type="button" class="primary" id="reset-admin-access">Restore loopback admin access</button>' : ""}
       <button type="button" class="${state.adminAccessBlocked || state.serviceActions?.length ? "" : "primary"}" id="retry">Check again</button>
+      <button type="button" id="check-updates-main">Check for updates</button>
       ${(service || pkg) && state.engineUrl ? '<button type="button" id="open-browser">Open existing console in browser</button>' : ""}
       <button type="button" id="open-status">Desktop status and service</button>
       ${failed ? '<button type="button" id="open-logs-main">Open log folder</button>' : ""}
@@ -578,6 +760,17 @@ function renderMainNotice(state) {
     ${logsBlock(state)}
   </section>`;
   const feedback = document.querySelector("#notice-feedback");
+  const noticeUpdate = document.querySelector("#notice-update");
+  const checkUpdatesMain = document.querySelector("#check-updates-main");
+  bindUpdateApply(noticeUpdate, latestDesktopUpdate || state.desktopUpdate, state);
+  checkUpdatesMain?.addEventListener("click", () => {
+    void runDesktopUpdateCheck({
+      button: checkUpdatesMain,
+      container: noticeUpdate,
+      feedback,
+      state,
+    });
+  });
   document.querySelector("#reset-admin-access")?.addEventListener("click", openRecoveryDialog);
   bindServiceControls(state);
   document.querySelector("#retry").addEventListener("click", () => prepareMain());
@@ -819,9 +1012,14 @@ function mountStatusView() {
       <p class="note" data-field="no-downloads">No downloads from this desktop session yet.</p>
       <div class="actions"><button type="button" id="open-downloads">Open downloads folder</button></div>
     </section>
-    <section class="card">
+    <section class="card" id="updates-card">
       <h2>Updates and ownership</h2>
       <p data-field="update-note"></p>
+      <div id="status-update"></div>
+      <div class="actions">
+        <button type="button" id="check-updates-status">Check for updates</button>
+      </div>
+      <div id="status-update-feedback" role="status" aria-live="polite"></div>
       <p class="note">External links open in your system browser. One-time browser sessions are creation-only explicit actions through the local discovery credential.</p>
     </section>`;
   app.dataset.view = "status";
@@ -867,11 +1065,23 @@ function mountStatusView() {
     noDownloads: q('[data-field="no-downloads"]'),
     openDownloads: q("#open-downloads"),
     updateNote: q('[data-field="update-note"]'),
+    updatesCard: q("#updates-card"),
+    statusUpdate: q("#status-update"),
+    checkUpdatesStatus: q("#check-updates-status"),
+    statusUpdateFeedback: q("#status-update-feedback"),
     serviceKey: null,
     lastActionError: "",
   };
 
   const feedback = statusRefs.statusFeedback;
+  statusRefs.checkUpdatesStatus?.addEventListener("click", () => {
+    void runDesktopUpdateCheck({
+      button: statusRefs.checkUpdatesStatus,
+      container: statusRefs.statusUpdate,
+      feedback: statusRefs.statusUpdateFeedback,
+      state: lastState,
+    });
+  });
   statusRefs.openConsole.addEventListener("click", async () => {
     try {
       await invoke("desktop_open_console");
@@ -1114,6 +1324,21 @@ function patchStatusView(state) {
   }
 
   statusRefs.updateNote.textContent = engine.desktopUpdateNote || "";
+  const activeUpdate = latestDesktopUpdate || state.desktopUpdate || null;
+  const nextUpdateKey = activeUpdate
+    ? `${JSON.stringify(activeUpdate)}:${Boolean(state.busy)}:${Boolean(updateApplyPending)}`
+    : "";
+  if (
+    statusRefs.statusUpdate &&
+    nextUpdateKey !== (statusRefs.statusUpdate.dataset.key || "")
+  ) {
+    statusRefs.statusUpdate.dataset.key = nextUpdateKey;
+    statusRefs.statusUpdate.innerHTML = updatePanelMarkup(activeUpdate, state);
+    bindUpdateApply(statusRefs.statusUpdate, activeUpdate, state);
+  }
+  if (statusRefs.checkUpdatesStatus && !updateCheckPending) {
+    statusRefs.checkUpdatesStatus.disabled = Boolean(state.busy || updateApplyPending);
+  }
 }
 
 function renderStatus(state, prevState = null) {
@@ -1127,12 +1352,21 @@ function renderStatus(state, prevState = null) {
 }
 
 async function refreshStatus(refreshService = false) {
-  if (servicePending || recoveryPending || installPending || statusRefreshing) return;
+  if (
+    servicePending ||
+    recoveryPending ||
+    installPending ||
+    updateCheckPending ||
+    updateApplyPending ||
+    statusRefreshing
+  ) {
+    return;
+  }
   statusRefreshing = true;
   try {
     const state = await invoke("desktop_state", { refreshService });
     syncThemeFromState(state);
-    if (servicePending || recoveryPending || installPending) return;
+    if (servicePending || recoveryPending || installPending || updateApplyPending) return;
     if (lastRefreshHadError && statusRefs?.statusFeedback) {
       statusRefs.statusFeedback.innerHTML = "";
       lastRefreshHadError = false;
@@ -1161,12 +1395,30 @@ async function refreshStatus(refreshService = false) {
   }
 }
 
+async function triggerStatusUpdateCheck() {
+  if (!statusRefs?.updatesCard?.isConnected) return;
+  statusRefs.updatesCard.scrollIntoView({ block: "nearest" });
+  await runDesktopUpdateCheck({
+    button: statusRefs.checkUpdatesStatus,
+    container: statusRefs.statusUpdate,
+    feedback: statusRefs.statusUpdateFeedback,
+    state: lastState,
+    autoReview: true,
+  });
+}
+
 function startStatus() {
   if (typeof setDesktopTitle === "function") setDesktopTitle("Desktop status and service");
   if (!lastState) {
     renderLoading("Neosco Launcher Desktop", "Checking engine status…");
   }
-  refreshStatus(true);
+  const initialRefresh = refreshStatus(true);
+  if (new URLSearchParams(location.search).get("checkUpdate") === "1") {
+    void initialRefresh.then(() => triggerStatusUpdateCheck());
+  }
+  window.addEventListener("neosco-desktop-update-request", () => {
+    void triggerStatusUpdateCheck();
+  });
   window.addEventListener("focus", () => refreshStatus(true));
   statusTimer = setInterval(() => { if (!document.hidden) refreshStatus(true); }, 5000);
   window.addEventListener("beforeunload", () => clearInterval(statusTimer));

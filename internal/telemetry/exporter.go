@@ -97,6 +97,7 @@ type Exporter struct {
 	current  *session
 	queue    []event
 	rumQueue []rumEvent
+	secQueue []SecurityEvent
 	status   Status
 }
 
@@ -120,6 +121,7 @@ func (e *Exporter) apply(c *Settings) {
 	e.current = nil
 	e.queue = nil
 	e.rumQueue = nil
+	e.secQueue = nil
 	e.status = Status{}
 	if c != nil {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -320,10 +322,16 @@ func (s *Span) End(status int, failed bool) {
 	e.queue = append(e.queue, v)
 }
 
+type Label struct {
+	Key   string
+	Value string
+}
+
 type Point struct {
 	Name, Environment, App string
 	Value                  float64
 	Counter                bool
+	Labels                 []Label
 }
 
 func (e *Exporter) Run(ctx context.Context, transport http.RoundTripper, collect func() []Point) {
@@ -340,8 +348,8 @@ func (e *Exporter) Run(ctx context.Context, transport http.RoundTripper, collect
 }
 func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, collect func() []Point) {
 	e.mu.Lock()
-	current, batch, rumBatch := e.current, e.queue, e.rumQueue
-	e.queue, e.rumQueue = nil, nil
+	current, batch, rumBatch, secBatch := e.current, e.queue, e.rumQueue, e.secQueue
+	e.queue, e.rumQueue, e.secQueue = nil, nil, nil
 	e.mu.Unlock()
 	if current == nil {
 		return
@@ -418,7 +426,7 @@ func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, colle
 			ok = false
 		}
 	}
-	if logs := logData(batch, rumBatch, current.config.Level); logs != nil {
+	if logs := logData(batch, rumBatch, secBatch, current.config.Level); logs != nil {
 		sent = true
 		if !send("logs", logs) {
 			ok = false

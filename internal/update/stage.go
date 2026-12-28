@@ -38,6 +38,33 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 // directory. The file is never executed before signature, size and digest
 // verification succeed.
 func Download(ctx context.Context, metadataURL string, artifact Artifact, transport http.RoundTripper, dataDir string) (string, error) {
+	name := "launcher-" + artifact.SHA256[:min(16, len(artifact.SHA256))]
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return downloadArtifact(ctx, metadataURL, artifact, transport, dataDir, name, runtime.GOOS != "windows")
+}
+
+// DownloadDesktop fetches and verifies a desktop installer artifact (.exe or .dmg)
+// into the private update staging directory.
+func DownloadDesktop(ctx context.Context, metadataURL string, artifact Artifact, transport http.RoundTripper, dataDir string) (string, error) {
+	var ext string
+	switch artifact.OS {
+	case "windowsdesktop":
+		ext = ".exe"
+	case "darwindesktop":
+		ext = ".dmg"
+	default:
+		return "", ErrArtifact
+	}
+	if !digestPattern.MatchString(artifact.SHA256) || artifact.Size < 1 || artifact.Size > 256<<20 {
+		return "", ErrMetadata
+	}
+	name := "desktop-" + artifact.SHA256[:16] + ext
+	return downloadArtifact(ctx, metadataURL, artifact, transport, dataDir, name, false)
+}
+
+func downloadArtifact(ctx context.Context, metadataURL string, artifact Artifact, transport http.RoundTripper, dataDir, finalName string, executable bool) (string, error) {
 	u, err := ArtifactURL(metadataURL, artifact)
 	if err != nil {
 		return "", err
@@ -90,15 +117,15 @@ func Download(ctx context.Context, metadataURL string, artifact Artifact, transp
 		return "", ErrIntegrity
 	}
 	if runtime.GOOS != "windows" {
-		if err = os.Chmod(temp, 0700); err != nil {
+		mode := os.FileMode(0600)
+		if executable {
+			mode = 0700
+		}
+		if err = os.Chmod(temp, mode); err != nil {
 			return "", err
 		}
 	}
-	name := "launcher-" + artifact.SHA256[:16]
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	final := filepath.Join(stagedDir, name)
+	final := filepath.Join(stagedDir, finalName)
 	if err = replaceFile(temp, final); err != nil {
 		return "", err
 	}

@@ -108,14 +108,22 @@ func (s *Server) RunAlerts(ctx context.Context) {
 	}
 }
 func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
+	var reports []state.IncidentReport
 	if d, err := disk.Usage(s.db.DataDir()); err == nil {
-		s.db.Report(state.Incident{Reason: "Low disk space", Critical: true}, d.Free < 256<<20, now)
+		reports = append(reports, state.IncidentReport{
+			Incident: state.Incident{Reason: "Low disk space", Critical: true},
+			Failed:   d.Free < 256<<20,
+		})
 	}
 	if s.host == nil {
+		s.db.ReportBatch(reports, now)
 		return
 	}
 	if status := s.host.TLS.Status(); status != nil {
-		s.db.Report(state.Incident{Reason: "Certificate expiry or reload failure", Critical: true}, status.Expiring || status.ReloadFailed, now)
+		reports = append(reports, state.IncidentReport{
+			Incident: state.Incident{Reason: "Certificate expiry or reload failure", Critical: true},
+			Failed:   status.Expiring || status.ReloadFailed,
+		})
 	}
 	bans, bursts := s.host.Traffic.SecuritySignals(now)
 	apps, err := s.db.Applications("")
@@ -126,15 +134,32 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 				return
 			}
 			key := app.Environment + "/" + app.Key
-			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Temporary traffic ban", Critical: true}, bans[key], now)
-			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "WAF detection burst"}, bursts[key], now)
+			reports = append(reports,
+				state.IncidentReport{
+					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "Temporary traffic ban", Critical: true},
+					Failed:   bans[key],
+				},
+				state.IncidentReport{
+					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "WAF detection burst"},
+					Failed:   bursts[key],
+				},
+			)
 			scheduled, waiting := s.host.Scheduled(app.Environment, app.Key)
-			s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Maintenance waiting for readiness", Critical: true}, waiting, now)
+			reports = append(reports, state.IncidentReport{
+				Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "Maintenance waiting for readiness", Critical: true},
+				Failed:   waiting,
+			})
 			if app.Desired.Kind == "process" {
 				if app.Active == nil || app.Supervision.MemoryMiB == 0 {
-					s.db.Report(app.MemoryIncident(), false, now)
+					reports = append(reports, state.IncidentReport{
+						Incident: app.MemoryIncident(),
+						Failed:   false,
+					})
 				}
-				s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Process restart limit reached", Critical: true}, app.Recovery.Blocked && app.Active != nil, now)
+				reports = append(reports, state.IncidentReport{
+					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "Process restart limit reached", Critical: true},
+					Failed:   app.Recovery.Blocked && app.Active != nil,
+				})
 			}
 			if s.host.Paused(app.Environment) || app.Stopping || app.Maintenance || scheduled || app.Active == nil {
 				continue
@@ -156,10 +181,14 @@ func (s *Server) checkIncidents(ctx context.Context, now time.Time) {
 				if unhealthy && s.host.Observed(app, false) == "checking" {
 					continue
 				}
-				s.db.Report(state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true}, unhealthy, now)
+				reports = append(reports, state.IncidentReport{
+					Incident: state.Incident{Environment: app.Environment, App: app.Key, Reason: "Application health check failed", Critical: true},
+					Failed:   unhealthy,
+				})
 			}
 		}
 	}
+	s.db.ReportBatch(reports, now)
 	s.db.Remind(now)
 }
 func (s *Server) reportBackup(env, key string, scheduled, failed bool) {

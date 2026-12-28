@@ -73,10 +73,24 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	if headerSize(r) > p.HeaderBytes {
 		decision = "header limit"
 	}
-	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
-	defer func() { e.history.record(event, ip, time.Now()) }()
+	event := Event{
+		Environment: env,
+		App:         app,
+		Action:      "blocked",
+		Reason:      decision,
+		Method:      r.Method,
+		Path:        cleanEventPath("/" + rest),
+		Host:        sanitizeHost(r.Host),
+	}
+	defer func() {
+		if event.Country == "" && ip.IsValid() {
+			event.Country = e.countryForIP(ip)
+		}
+		e.history.record(event, ip, time.Now())
+	}()
 	reject := func(code int, reason string) *Admission {
 		event.Reason = reason
+		event.Status = code
 		w.Header().Set("Cache-Control", "no-store")
 		e.Pages.Write(w, r, env, app, code, false)
 		return nil
@@ -89,7 +103,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
 	}
-	admission := &Admission{engine: e, key: key, policy: p}
+	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p}
 	keep := false
 	defer func() {
 		if !keep {
@@ -107,12 +121,45 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		e.handleChallengeVerify(w, r, env, app, ip, peer, p, &event, time.Now())
 		return nil
 	}
+	if p.hasChallengeRule() && isChallengeSubmission(r) {
+		now := time.Now()
+		if !contains(p.exempt, ip) {
+			if left := e.blocked(banKey{env, app, ip.String()}, now); left > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
+				event.Stage, event.Source = "blocklist", key
+				return reject(403, "temporary ban")
+			}
+			if contains(p.deny, ip) || (len(p.allow) > 0 && !contains(p.allow, ip)) {
+				event.Stage, event.Source = "address", p.source("deny")
+				return reject(403, "address restriction")
+			}
+		}
+		clientHash := e.rates.clientKeyHash(key, ip, now)
+		if e.challenge.handleSubmission(w, r, key, clientHash, now) {
+			event.Action = "allowed"
+			event.Stage = "rate"
+			event.Source = p.source("rateRules")
+			event.Reason = "challenge passed"
+			return nil
+		}
+		event.Stage = "rate"
+		event.Source = p.source("rateRules")
+		return reject(403, "challenge failed")
+	}
 	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if result := e.evaluate(p, &eval); result != "allowed" {
 		if result == "WAF challenge" {
 			event.Action = "challenged"
 			event.Reason = result
+			event.Status = 403
 			e.writeChallengePage(w, r, env, app, rest, ip, p, time.Now())
+			return nil
+		}
+		if result == "rate challenge" {
+			now := time.Now()
+			event.Reason = result
+			clientHash := e.rates.clientKeyHash(key, ip, now)
+			e.challenge.writeInterstitial(w, r, key, clientHash, now)
 			return nil
 		}
 		return reject(refusalCode(w, p, result), result)
@@ -123,13 +170,16 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		}
 		event.Action = "allowed"
 		event.Reason = "CORS preflight"
+		event.Status = http.StatusNoContent
 		w.WriteHeader(204)
 		return nil
 	}
 	event.Action = "allowed"
-	if event.Score >= p.Threshold && event.Reason != "challenge cleared" {
+	event.Status = http.StatusOK
+	if (event.Score >= p.Threshold && event.Reason != "challenge cleared") || eval.detected {
 		event.Action = "detected"
 	}
+	admission.rateTargets = eval.rateTargets
 	r.RemoteAddr = net.JoinHostPort(ip.String(), port)
 	for _, name := range []string{"Forwarded", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"} {
 		r.Header.Del(name)

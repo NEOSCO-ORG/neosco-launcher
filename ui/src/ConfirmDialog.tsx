@@ -157,6 +157,7 @@ export function ConfirmDialog({
   ariaLabel,
   title,
   fallbackFocusRef,
+  formKey,
   ...rest
 }: ConfirmDialogProps) {
   const labelId = useId();
@@ -181,6 +182,7 @@ export function ConfirmDialog({
       {({ titleId, descriptionId }) =>
         open && (
           <ConfirmDialogBody
+            key={formKey}
             titleId={titleId}
             labelId={labelId}
             descriptionId={descriptionId}
@@ -188,6 +190,7 @@ export function ConfirmDialog({
             ariaLabel={ariaLabel}
             title={title}
             isPending={isPending}
+            formKey={formKey}
             onClose={onClose}
             {...rest}
           />

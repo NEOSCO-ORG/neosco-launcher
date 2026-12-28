@@ -1921,3 +1921,139 @@ Merged all 28 follow-up Stitch pull requests (`#35`–`#62`) onto `main` with `-
   - Verified `grep -rn "<dialog" ui/src/` matches only `ui/src/ModalDialog.tsx` and zero `ConfirmActionDialog` references remain.
 
 Verified on Linux x86_64: public-source/secret checks, `gofmt`, `python3 -B -m unittest discover -s packaging` (2/2), `npm --prefix ui run check` (Prettier + `check-tokens.mjs`), `lint` (0 warnings/errors across 67 files / 97 rules), `build` (`tsc --noEmit`, Vite, licenses, `check-bundle.mjs`; entry `20.82 kB`), Playwright (`63/63` passing), `go mod verify`, cross-OS `go vet` (Linux, Windows, Darwin `amd64`/`arm64`), Go `-race` tests across all packages, and Rust `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (50/50 passing).
+
+## Release v0.7.6 stabilization and preparation
+
+Following `6d2b199` CI verification, two follow-up fixes landed on `main`:
+
+- **`c2f8368` (UI dialog/error races)**: Restricted `Applications.tsx`'s
+  initial-load `StateView` to the environment list view (`!application && error && !data`)
+  so focused-app views keep their back button and `QueryState` retry banner;
+  guarded `ModalDialog.tsx` and `WorkspaceTools.tsx` `onClose` handlers with
+  `event.currentTarget.open` to ignore stale async native `<dialog>` close
+  events after rapid reopen; waited for the read-only query to settle before
+  filling the write SQL statement in `ui/tests/confirm-action-dialog.spec.ts`.
+  Verified with `npm --prefix ui run check`/`lint`/`build`, Go rebuild, and
+  Playwright (`63/63` passing).
+- **`5f59e70` (concurrent static root retry)**: Updated `Host.static` in
+  `internal/hosting/hosting.go` to retry acquiring the active static root
+  against the latest `h.routes` snapshot (up to 5 attempts, re-checking pause,
+  stopping, maintenance, and linked API state) if a concurrent deploy and
+  retention prune deleted the previously snapshotted release directory. Added
+  unexpected-status diagnostics to `TestStaticCacheLifecycleInvalidationAndConcurrency`
+  and the deterministic `TestStaticRetriesOnSupersededPrunedRelease` regression
+  test. Verified with `gofmt`, `go vet ./internal/hosting/...`,
+  `go test -race -count=20` on targeted tests, and full
+  `go test -race ./internal/hosting/...`.
+
+CI on `main` passed green: `Desktop package acceptance` (`52059713546`, 3/3 on
+`6d2b199`), `Launcher acceptance` (`52063046865`, 5/5 on `5f59e70`), and
+`Launcher checks` (`52063046858`, 4/4 on `5f59e70`). Version bumped from
+`0.7.5` to `0.7.6` in `desktop/src-tauri/Cargo.toml`,
+`desktop/src-tauri/tauri.conf.json`, and `desktop/src-tauri/Cargo.lock`, with
+release notes at `docs/releases/v0.7.6.md`.
+
+## Signed one-click desktop updates
+
+Added explicit, operator-confirmed desktop updates on Windows and macOS (zero
+new Rust crates; all Ed25519 signature, redirect-policy, and SHA-256
+verification reuses the bundled Go engine):
+
+- **Manifest & release signing**: `internal/update` adds
+  `DesktopArtifactTarget`, `SelectDesktopArtifact`, `DesktopCheckResult`,
+  `CheckDesktop`, and `DownloadDesktop` using `windowsdesktop`/`amd64` and
+  `darwindesktop`/`universal` artifact entries (100% compatible with older
+  `update.json` consumers using `DisallowUnknownFields`). `cmd/release` signs
+  `neosco-launcher-<ver>-windows-amd64-setup.exe` and
+  `neosco-launcher-<ver>-macos-universal.dmg` alongside the five engine
+  binaries (7 total entries).
+- **Offline-capable CLI & state**: `internal/state.ReadUpdateURL` reads the
+  saved `update_url` in read-only mode without `engine.lock`.
+  `cmd/neosco-launcher/desktop_update.go` adds `desktop-update check` and
+  `desktop-update download --version --sha256`.
+- **Windows NSIS**: `packaging/windows.nsi` accepts `/WAIT` (75×200 ms close
+  wait) and `/RELAUNCH` while keeping default `/S` busy-refusal behavior
+  unchanged (`5` attempts, exit code `2`).
+- **Desktop shell**: `desktop/src-tauri` adds `macos_desktop_update.sh`,
+  `check_desktop_update`/`apply_desktop_update` in `lifecycle.rs` and
+  `system_host.rs` (handling `MacServiceRunning`, `MacServiceStopped`,
+  `WindowsServiceRunning`, and `UserMode` safely with administrator prompts
+  only when needed), `desktop_check_update`/`desktop_apply_update` Tauri
+  commands, and the `/neosco-launcher/desktop/update` console navigation
+  bridge. Downloads and verification always finish before stopping any running
+  engine or service.
+- **Console & desktop UI**: `ui/src/Updates.tsx` shows **Update desktop app**
+  inside the desktop shell (`window.__NEOSCO_DESKTOP__`) alongside the existing
+  release link. `desktop/src-tauri/ui/main.js` adds **Check for updates**,
+  inline **Update to &lt;version&gt;** controls (and fallback release links
+  when installer metadata is absent), and an accessible confirmation dialog
+  on both **Desktop Status and Service** (`Updates and ownership`, supporting
+  `?mode=status&checkUpdate=1` and `neosco-desktop-update-request`) and the
+  service-stopped / notice screens.
+
+
+## Merged passing Stitch PRs (#63–#87 wave)
+
+Merged all 19 open pull requests with `4/4` passing GitHub Actions checks
+(`MERGEABLE`/`CLEAN`) on top of local commit `1e8a516` (signed one-click desktop
+updates):
+
+- **Wave 1 — Backend, state, hosting & traffic performance**: `#75` (ACME cached
+  leaf read-lock fast path), `#86` (`Store.Export` moved to `readDB` with
+  prefix-range batch queries), `#72` (atomic session identity snapshot), `#78`
+  (indexed open incident summary query), `#80` (batched incident checks with
+  covering-index scan), `#82` (deferred IP formatting and HMAC tokenization to
+  snapshot reads).
+- **Wave 2 — Unified WAF, SecOps, rate limiting & telemetry**: `#64` (enriched
+  traffic events, 15-minute bucket analytics, SecOps telemetry export), `#69`
+  (token-bucket limiter with Count-Min Sketch overflow, local PoW challenge,
+  upstream status penalties), `#70` (signed offline-updatable 28-rule OWASP RE2
+  rule bundle with multi-pass decode and header/cookie inspection), `#63`
+  (SQLite migration `048.sql` / `SchemaVersion = 48` for
+  `traffic_acknowledgments`, rule-scoped WAF exclusions, curated rule metadata,
+  triage API), `#66` (embedded Coraza SecLang engine compiled only when
+  `secLangRules` is non-empty, avoiding duplicate rule evaluation and preserving
+  `Match.Target` + `Match.Action` and rule exclusions).
+- **Wave 3 — UI, accessibility, tokens & performance**: `#84` (expanded
+  `ui/check-tokens.mjs` forbidding undefined CSS vars, raw colors, and inline
+  TSX `style=` attributes), `#71` (audit retention `ConfirmDialog`), `#76`
+  (remote-scope guards in Users, Updates, and header), `#83` (`ConfirmDialog`
+  `checkboxLabel` migration and markup/state fixes), `#85` (closed command
+  palette render gating and memoization), `#79` (split Workspace subviews and
+  lazy-loaded `Deployment`, `Backups`, `Databases`, `Sources`), `#81`
+  (lazy-mounted `DeploymentForm` and hoisted `LiveReleases` lookup), `#87`
+  (`apps-polling.spec.ts` regression test; `Applications` already unmounts on
+  `Databases`/`Sources` via `#79`).
+
+Reconciliation fixes:
+
+- `internal/traffic/events.go`: combines `#82`'s `historyEntry`/`snapshot()`
+  with `#64`'s buckets/counters/`onEvent` callback, computing `redacted.Client`
+  outside `history.mu` only when a telemetry callback is registered for
+  `blocked`/`detected` events.
+- `internal/traffic/waf.go` & `metrics.go`: unifies `curatedRuleMetadata` and
+  `isCuratedRuleID` (and `isBuiltinRuleID`) against the active `wafBundle`,
+  merges `DisabledRules` (`#63`) and `WAFDisabledRules` (`#70`), runs RE2 +
+  optional Coraza without duplicating rules, and updates `waf_test.go` for the
+  28-rule bundle (core rule score `5`).
+- `ui/src/PolicyInputs.tsx` & `ui/src/style.css`: replaces 3 inline
+  `style={{...}}` attributes from `#66`/`#70` with `.waf-category-grid`,
+  `.nowrap`, and `.mono` classes to satisfy strict CSP and `check-tokens.mjs`.
+- `ui/src/Updates.tsx`: gates the `1e8a516` **Update desktop app** button on
+  `!launcher.isRemote`.
+- `ui/src/LiveTraffic.tsx`, `ui/src/WafEditor.tsx`, `ui/src/Traffic.tsx`:
+  removes duplicate `path` field on `Entry`, unifies `TrafficView` with optional
+  `wafBundle`, `wafCategories`, `matches`, and `score`, and guards the local WAF
+  signature card on `current.wafBundle`.
+- `ui/src/Deployment.tsx`: combines `#79`'s `./appAddress`, `./deploymentAction`,
+  `DeploymentProps`, `openRequest`, and `onPendingChange` with `#81`'s
+  `AppsSnapshot`, `LiveReleases`, and lazy-mounted `DeploymentForm`.
+
+Skipped (failed GitHub Actions, kept open and unmerged):
+
+- `#65` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52061058750` failed)
+- `#67` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52061613612` failed)
+- `#68` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52060711065` failed)
+- `#73` (`verify (ubuntu-latest)` failed)
+- `#74` (`verify (ubuntu-latest)` and `verify (windows-latest)` failed)
+- `#77` (`verify (ubuntu-latest)` failed)

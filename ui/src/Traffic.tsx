@@ -5,6 +5,8 @@ import {
   PolicyRows,
   RuleOverridesEditor,
   WAFExceptionsEditor,
+  WAFCategoryChoices,
+  SecLangEditor,
   countryList,
   formatRuleOverrides,
   formatWAFExceptions,
@@ -15,6 +17,7 @@ import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
+import { WafEditor, type TrafficView } from "./WafEditor";
 import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -31,7 +34,6 @@ import {
 import { navigateRoute, routeURL, useLauncherRoute } from "./navigation";
 
 type Scope = { environment: string; app: string };
-type Route = Scope & { alias: string; domain: string; port: number };
 const fields = {
   stages: [
     "Evaluation order",
@@ -73,9 +75,29 @@ const fields = {
     "Per-rule WAF overrides",
     "Override enforcement mode for individual curated or custom rules without changing other rules.",
   ],
+  wafParanoia: [
+    "WAF paranoia level",
+    "Level 1 enables core OWASP signatures with the lowest false positives. Levels 2 to 4 add progressively stricter rules.",
+  ],
+  wafCategories: [
+    "Managed WAF rule categories",
+    "Select the OWASP rule categories to evaluate locally from the active signature bundle.",
+  ],
+  wafDisabledRules: [
+    "Disabled curated rule IDs",
+    "One rule ID per line to disable individual curated rules from the active signature bundle.",
+  ],
+  disabledRules: [
+    "Disabled curated rules",
+    "Built-in curated rules disabled at this scope.",
+  ],
   rules: [
     "Custom WAF rules",
-    "Each matching expression contributes its score once. Use unique lowercase names.",
+    "Up to 64 custom rules. Each matching expression contributes its score once. Use unique lowercase names.",
+  ],
+  secLangRules: [
+    "SecLang WAF rules",
+    "Up to 64 ModSecurity/Coraza directives (SecRule, SecRuleRemoveById, SecRuleUpdateTargetById). File access and engine-mode directives are blocked.",
   ],
   wafExceptions: [
     "Scoped WAF exceptions",
@@ -83,7 +105,7 @@ const fields = {
   ],
   exclude: [
     "WAF exclusions",
-    "Exact application paths, one per line. Other access checks still apply.",
+    "Exact application paths or rule-id:/path exclusions, one per line. Other access checks still apply.",
   ],
   trusted: [
     "Trusted proxies",
@@ -202,9 +224,13 @@ const groups: { title: string; keys: Key[] }[] = [
       "challengeFallback",
       "challengeTTL",
       "challengeDifficulty",
+      "wafParanoia",
       "threshold",
+      "wafCategories",
+      "wafDisabledRules",
       "ruleOverrides",
       "rules",
+      "secLangRules",
       "wafExceptions",
       "exclude",
       "banAfter",
@@ -229,6 +255,7 @@ const limits: Partial<Record<Key, [number, number]>> = {
   banAfter: [0, 10000],
   banMinutes: [1, 1440],
   threshold: [1, 100],
+  wafParanoia: [1, 4],
   inFlight: [0, 65536],
   headerBytes: [256, 32768],
   readSeconds: [1, 3600],
@@ -260,25 +287,7 @@ type Value =
   | boolean
   | Record<string, string>
   | WAFException[];
-type View = {
-  settings: Partial<Record<Key, Value>>;
-  inherited: Record<Key, Value>;
-  effective: Record<Key, Value>;
-  revision: string;
-  invalid: boolean;
-  warning: string;
-  decision: string;
-  matchedLimit?: string;
-  countryOptions?: string[];
-  country: {
-    networks: number;
-    failed: boolean;
-    updatedAt?: number;
-    error?: string;
-  };
-  countryMatch?: string;
-  routes: Route[];
-};
+type View = TrafficView;
 type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
@@ -387,10 +396,16 @@ function Editor({
       }
     }
     const sample = Object.fromEntries(
-      ["method", "path", "address", "forwarded"].map((k) => [
-        k,
-        String(form.get(k) ?? ""),
-      ]),
+      [
+        "method",
+        "path",
+        "query",
+        "headers",
+        "cookies",
+        "body",
+        "address",
+        "forwarded",
+      ].map((k) => [k, String(form.get(k) ?? "")]),
     );
     cache.write({ revision: baseRevision, settings, sample });
     const allow = (
@@ -441,6 +456,13 @@ function Editor({
       await queries.invalidateQueries({ queryKey: ["traffic"] });
     },
   });
+  const reloadWAF = useMutation({
+    mutationFn: () => api("traffic/waf-bundle", {}, session.csrf),
+    onSuccess: async () => {
+      stage(undefined);
+      await queries.invalidateQueries({ queryKey: ["traffic"] });
+    },
+  });
   const edit = useMutation({
     mutationFn: async (form: FormData | null) => {
       if (!form && draft) {
@@ -467,6 +489,9 @@ function Editor({
       }
       if (!form) return;
       const settings: View["settings"] = {};
+      if (!enabled.disabledRules && "disabledRules" in current.settings) {
+        settings.disabledRules = current.settings.disabledRules;
+      }
       for (const key of Object.keys(fields) as Key[]) {
         if (!enabled[key]) continue;
         const raw = String(form.get(key) ?? "").trim();
@@ -488,12 +513,40 @@ function Editor({
                 : form.has(key);
         }
       }
-      const sample = Object.fromEntries(
-        ["method", "path", "address", "forwarded"].map((key) => [
-          key,
-          String(form.get(key) ?? "").trim(),
-        ]),
+      const sampleForm = Object.fromEntries(
+        [
+          "method",
+          "path",
+          "query",
+          "headers",
+          "cookies",
+          "body",
+          "address",
+          "forwarded",
+        ].map((key) => [key, String(form.get(key) ?? "")]),
       );
+      const parsedHeaders: Record<string, string> = {};
+      for (const line of sampleForm.headers.split("\n")) {
+        const idx = line.indexOf(":");
+        if (idx <= 0) continue;
+        const name = line.slice(0, idx).trim();
+        const val = line.slice(idx + 1).trim();
+        if (name) parsedHeaders[name] = val;
+      }
+      const samplePayload = {
+        address: sampleForm.address.trim(),
+        forwarded: sampleForm.forwarded.trim(),
+        method: sampleForm.method.trim(),
+        path: sampleForm.path.trim(),
+        ...(sampleForm.query.trim() ? { query: sampleForm.query.trim() } : {}),
+        ...(Object.keys(parsedHeaders).length > 0
+          ? { headers: parsedHeaders }
+          : {}),
+        ...(sampleForm.cookies.trim()
+          ? { cookies: sampleForm.cookies.trim() }
+          : {}),
+        ...(sampleForm.body ? { body: sampleForm.body } : {}),
+      };
       const view = await api<View>(
         "traffic",
         {
@@ -501,12 +554,12 @@ function Editor({
           ...scope,
           settings,
           revision: baseRevision,
-          sample,
+          sample: samplePayload,
         },
         session.csrf,
       );
       confirmBlock(false);
-      stage({ settings, sample, view });
+      stage({ settings, sample: sampleForm, view });
     },
   });
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -598,6 +651,55 @@ function Editor({
           )}
           <Feedback error={reload.error} />
         </div>
+        {current.wafBundle && (
+          <div className="release">
+            <strong>Local WAF signature data</strong>
+            <span>
+              Bundle {current.wafBundle.version} (
+              {current.wafBundle.source === "cached"
+                ? "signed local cache"
+                : "embedded baseline"}
+              ) · {current.wafBundle.rules.toLocaleString()}{" "}
+              {current.wafBundle.rules === 1 ? "rule" : "rules"} loaded.
+              {current.wafBundle.updatedAt
+                ? " Updated " +
+                  new Date(
+                    current.wafBundle.updatedAt * 1000,
+                  ).toLocaleString() +
+                  "."
+                : current.wafBundle.publishedAt
+                  ? " Published " +
+                    new Date(current.wafBundle.publishedAt).toLocaleString() +
+                    "."
+                  : ""}
+            </span>
+            {current.wafBundle.failed && (
+              <p role="alert">
+                {current.wafBundle.error || "Could not update WAF rule bundle."}{" "}
+                The previous valid bundle remains active.
+              </p>
+            )}
+            <small>
+              {current.wafBundle.remoteUrl
+                ? `Signed rule bundles are verified with Ed25519 and refreshed daily from ${current.wafBundle.remoteUrl}. All request inspection runs locally; no client IP or request payload leaves the launcher.`
+                : "Running offline with the embedded OWASP baseline bundle. All request inspection runs locally with zero external requests."}
+            </small>
+            {session.global && (
+              <div>
+                <button
+                  type="button"
+                  disabled={reloadWAF.isPending || edit.isPending}
+                  onClick={() => reloadWAF.mutate()}
+                >
+                  {reloadWAF.isPending
+                    ? "Refreshing WAF signatures…"
+                    : "Refresh WAF signatures"}
+                </button>
+              </div>
+            )}
+            <Feedback error={reloadWAF.error} />
+          </div>
+        )}
         {current.invalid && <p role="alert">{current.warning}</p>}
         {stale && (
           <div role="alert" className="error">
@@ -700,6 +802,34 @@ function Editor({
                             <WAFExceptionsEditor
                               name={key}
                               initial={value as WAFException[]}
+                              changed={changed}
+                            />
+                          ) : key === "wafCategories" &&
+                            Array.isArray(value) ? (
+                            <WAFCategoryChoices
+                              name={key}
+                              initial={value as string[]}
+                              options={current.wafCategories ?? []}
+                              changed={changed}
+                            />
+                          ) : key === "wafParanoia" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="1">
+                                1 — Baseline (lowest false positives)
+                              </option>
+                              <option value="2">2 — Moderate</option>
+                              <option value="3">3 — Strict</option>
+                              <option value="4">4 — Maximum</option>
+                            </select>
+                          ) : key === "secLangRules" && Array.isArray(value) ? (
+                            <SecLangEditor
+                              name={key}
+                              title={title}
+                              initial={value as string[]}
                               changed={changed}
                             />
                           ) : (key === "paths" ||
@@ -832,6 +962,42 @@ function Editor({
               required
             />
           </label>
+          <label>
+            Query string
+            <input
+              name="query"
+              defaultValue={restored?.sample.query}
+              placeholder="Optional, e.g. q=test"
+            />
+          </label>
+          <label>
+            Cookies
+            <input
+              name="cookies"
+              defaultValue={restored?.sample.cookies}
+              placeholder="Optional, e.g. session=abc"
+            />
+          </label>
+          <label>
+            Request headers
+            <textarea
+              name="headers"
+              rows={2}
+              defaultValue={restored?.sample.headers}
+              placeholder={
+                "Optional, one Name: Value per line\nContent-Type: application/json"
+              }
+            />
+          </label>
+          <label>
+            Request body
+            <textarea
+              name="body"
+              rows={3}
+              defaultValue={restored?.sample.body}
+              placeholder="Optional request body (up to 128 KB inspected)"
+            />
+          </label>
         </fieldset>
         <button type="submit" disabled={edit.isPending || stale}>
           Preview rules
@@ -843,6 +1009,19 @@ function Editor({
             <strong role="status">
               Sample decision · {draft.view.decision}
             </strong>
+            {draft.view.matches && draft.view.matches.length > 0 && (
+              <span>
+                WAF matches · Score {draft.view.score ?? 0} ·{" "}
+                {draft.view.matches
+                  .map(
+                    (m) =>
+                      m.id +
+                      (m.action ? " (" + m.action + ")" : "") +
+                      (m.score ? " +" + m.score : ""),
+                  )
+                  .join(", ")}
+              </span>
+            )}
             {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
             {draft.view.matchedLimit && (
               <span>Path limit · {draft.view.matchedLimit}</span>
@@ -882,9 +1061,9 @@ function Editor({
               ))}
             <details>
               <summary>Proposed effective settings</summary>
-              {Object.entries(draft.view.effective).map(([k, v]) => (
+              {(Object.keys(fields) as Key[]).map((k) => (
                 <p key={k}>
-                  {fields[k as Key][0]} · {settingText(k as Key, v)}
+                  {fields[k][0]} · {settingText(k, draft.view.effective[k])}
                 </p>
               ))}
             </details>
@@ -946,12 +1125,14 @@ export function Traffic({ session, environments }: Props) {
   );
   const manage = allowed.length > 0 || session.global;
   const tabs = manage
-    ? ["rules", "pages", "analytics", "live", "bans"]
+    ? ["rules", "waf", "pages", "analytics", "live", "bans"]
     : ["analytics", "live"];
   const tab = tabs.includes(route.sub) ? route.sub : manage ? "rules" : "live";
   const show = (next: string) =>
     navigateRoute({ section: "SecOps", sub: next });
   const rules = tab === "rules";
+  const wafTab = tab === "waf";
+  const policyTab = rules || wafTab;
   const missingEnvironment =
     !!route.scopeEnv && !allowed.some((e) => e.key === route.scopeEnv);
   const scopeEnvironment =
@@ -970,14 +1151,14 @@ export function Traffic({ session, environments }: Props) {
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
       inspect(session, { environment: scope.environment, app: "" }),
-    enabled: !missingEnvironment && (rules || tab === "pages"),
+    enabled: !missingEnvironment && (policyTab || tab === "pages"),
     refetchOnWindowFocus: false,
   });
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
     enabled:
-      rules &&
+      policyTab &&
       !!scope.app &&
       !missingEnvironment &&
       !!traffic.data?.routes.some((r) => r.app === scope.app),
@@ -988,7 +1169,7 @@ export function Traffic({ session, environments }: Props) {
   const missingApp =
     !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
   const activeQuery =
-    rules && scope.app && !traffic.error && data ? target : traffic;
+    policyTab && scope.app && !traffic.error && data ? target : traffic;
   const sectionNavItems: SectionNavItem[] = [
     ...(manage
       ? [
@@ -998,6 +1179,13 @@ export function Traffic({ session, environments }: Props) {
             href: routeURL({ ...route, section: "SecOps", sub: "rules" }),
             current: rules,
             onSelect: () => show("rules"),
+          },
+          {
+            key: "waf",
+            label: "WAF",
+            href: routeURL({ ...route, section: "SecOps", sub: "waf" }),
+            current: wafTab,
+            onSelect: () => show("waf"),
           },
           {
             key: "pages",
@@ -1047,7 +1235,7 @@ export function Traffic({ session, environments }: Props) {
       ) : tab === "bans" ? (
         <Blocklist session={session} />
       ) : tab === "live" ? (
-        <LiveTraffic />
+        <LiveTraffic session={session} environments={environments} />
       ) : missingEnvironment || missingApp ? (
         <section className="site">
           <p role="alert">
@@ -1121,7 +1309,9 @@ export function Traffic({ session, environments }: Props) {
             loadingLabel={
               tab === "pages"
                 ? "Loading error page scopes…"
-                : "Loading security rules…"
+                : wafTab
+                  ? "Loading WAF rules…"
+                  : "Loading security rules…"
             }
           >
             {(current) =>
@@ -1130,6 +1320,24 @@ export function Traffic({ session, environments }: Props) {
                   key={scope.environment + "/" + scope.app}
                   session={session}
                   scope={scope}
+                />
+              ) : wafTab ? (
+                <WafEditor
+                  key={"waf-" + scope.environment + "/" + scope.app}
+                  session={session}
+                  scope={scope}
+                  current={current}
+                  update={(view) =>
+                    queries.setQueryData(
+                      [
+                        "traffic",
+                        session.username,
+                        scope.environment,
+                        ...(scope.app ? [scope.app] : []),
+                      ],
+                      view,
+                    )
+                  }
                 />
               ) : (
                 <Editor
