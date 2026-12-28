@@ -1829,8 +1829,15 @@ input:not(:placeholder-shown):invalid:has(+ .field-tip) {
 
 .curated-rules {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 8px;
   margin-top: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.curated-rules > .rule-filter-bar {
+  grid-column: 1 / -1;
 }
 .curated-rule-row {
   display: grid;
@@ -1838,10 +1845,56 @@ input:not(:placeholder-shown):invalid:has(+ .field-tip) {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
+  align-content: start;
 }
 .curated-rule-row small {
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+.rule-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.rule-filter-bar input {
+  flex: 1 1 180px;
+}
+.rule-filter-bar small {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.staged-callout {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--status-warn-text);
+  background: var(--status-warn-badge-bg);
+  color: var(--status-warn-text);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+}
+div.staged-callout {
+  display: grid;
+  gap: 6px;
+}
+.staged-callout code {
+  color: var(--text-primary);
+  background: var(--surface-card);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+.rate-rules-summary,
+.waf-wide-card {
+  grid-column: 1 / -1;
+}
+.rate-rules-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
 }
 .live-filters {
   margin: 10px 0;

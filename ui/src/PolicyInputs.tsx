@@ -432,6 +432,24 @@ export function PolicyRows({
   );
 }
 
+export type CuratedRule = {
+  id: string;
+  score: number;
+  description: string;
+  pattern: string;
+};
+
+export type RateRule = {
+  id?: string;
+  pathPrefix?: string;
+  methods?: string[];
+  rate: number;
+  burst?: number;
+  windowSeconds?: number;
+  keyBy?: string;
+  action?: string;
+};
+
 export type WAFException = {
   id?: string;
   paths?: string[];
@@ -442,12 +460,21 @@ export type WAFException = {
   sources?: string[];
 };
 
-const curatedWAFRules: { id: string; score: number }[] = [
-  { id: "script-element", score: 5 },
-  { id: "sql-union", score: 5 },
-  { id: "parent-directory", score: 3 },
-  { id: "active-uri", score: 3 },
-];
+export function formatRateRule(rule: RateRule, index = 0) {
+  const label = rule.id || `rule-${index + 1}`;
+  const prefix = rule.pathPrefix || "/";
+  const methods = rule.methods?.length ? `${rule.methods.join("/")} ` : "";
+  const window = rule.windowSeconds || 60;
+  const burst = rule.burst || rule.rate;
+  const keyBy = rule.keyBy || "ip";
+  const action = rule.action || "block";
+  return `${label}: ${methods}${prefix} · ${rule.rate}/${window}s (burst ${burst}, by ${keyBy}, ${action})`;
+}
+
+export function formatRateRules(rules: RateRule[]) {
+  if (rules.length === 0) return "No rate rules";
+  return rules.map((r, i) => formatRateRule(r, i)).join("; ");
+}
 
 export function formatRuleOverrides(overrides: Record<string, string>) {
   const entries = Object.entries(overrides);
@@ -476,35 +503,45 @@ export function formatWAFExceptions(exceptions: WAFException[]) {
 export function RuleOverridesEditor({
   name,
   initial,
+  curatedRules,
   customRules,
   changed,
 }: {
   name: string;
   initial: Record<string, string>;
+  curatedRules: CuratedRule[];
   customRules: string[];
   changed: () => void;
 }) {
   const [overrides, setOverrides] = useState<Record<string, string>>(() => ({
     ...initial,
   }));
+  const [filter, setFilter] = useState("");
   const parsedCustom = customRules
     .map((line) => line.split(":")[0]?.trim())
     .filter((id): id is string => !!id);
-  const knownIds = new Set([
-    ...curatedWAFRules.map((r) => r.id),
-    ...parsedCustom,
-  ]);
+  const knownIds = new Set([...curatedRules.map((r) => r.id), ...parsedCustom]);
   const extraIds = Object.keys(overrides).filter((id) => !knownIds.has(id));
-  const rows: { id: string; source: string }[] = [
-    ...curatedWAFRules.map((r) => ({
+  const rows: { id: string; source: string; description?: string }[] = [
+    ...curatedRules.map((r) => ({
       id: r.id,
       source: `Curated (+${r.score})`,
+      description: r.description,
     })),
     ...parsedCustom
-      .filter((id) => !curatedWAFRules.some((r) => r.id === id))
+      .filter((id) => !curatedRules.some((r) => r.id === id))
       .map((id) => ({ id, source: "Custom" })),
     ...extraIds.map((id) => ({ id, source: "Override" })),
   ];
+  const query = filter.trim().toLowerCase();
+  const visibleRows = query
+    ? rows.filter(
+        (row) =>
+          row.id.toLowerCase().includes(query) ||
+          row.source.toLowerCase().includes(query) ||
+          (row.description?.toLowerCase().includes(query) ?? false),
+      )
+    : rows;
   const update = (id: string, mode: string) => {
     const next = { ...overrides };
     if (!mode) {
@@ -518,6 +555,23 @@ export function RuleOverridesEditor({
   return (
     <div className="results summary-table">
       <input type="hidden" name={name} value={JSON.stringify(overrides)} />
+      {rows.length > 6 && (
+        <div className="rule-filter-bar">
+          <input
+            type="search"
+            aria-label="Filter rule overrides"
+            placeholder="Filter rules by ID..."
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.preventDefault();
+            }}
+          />
+          <small>
+            Showing {visibleRows.length} of {rows.length} rules
+          </small>
+        </div>
+      )}
       <table>
         <thead>
           <tr>
@@ -526,7 +580,7 @@ export function RuleOverridesEditor({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {visibleRows.map((row) => (
             <tr key={row.id}>
               <th scope="row">
                 <code>{row.id}</code>

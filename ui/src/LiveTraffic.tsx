@@ -6,7 +6,7 @@ import { useSSEStream, type SSEMessage, type SSEStreamStatus } from "./events";
 import { useLauncherContext } from "./LauncherContext";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { Feedback, FilteredEmptyState, LiveUpdateControl } from "./shared";
-import type { WafTriageDraft } from "./WafEditor";
+import type { BotTriageDraft, TrafficView, WafTriageDraft } from "./WafEditor";
 
 export type Acknowledgment = {
   environment: string;
@@ -61,7 +61,7 @@ type Buffer = {
   counts: Record<string, number> | null;
 };
 
-const curatedDescriptions: Record<string, string> = {
+const fallbackMatchDescriptions: Record<string, string> = {
   "script-element":
     "Detects HTML script tags that can execute injected scripts.",
   "sql-union": "Detects SQL UNION SELECT injection patterns.",
@@ -78,6 +78,27 @@ const curatedDescriptions: Record<string, string> = {
     "Request included a malformed Content-Type header; body was inspected defensively.",
   "unsupported-encoding":
     "Request used an unsupported, stacked, or corrupt Content-Encoding.",
+  "bot-missing-ua": "Request omitted the User-Agent header.",
+  "bot-headless-ua":
+    "User-Agent matched a known headless browser or automation framework.",
+  "bot-automation-ua":
+    "User-Agent matched a known HTTP client library, CLI tool, or scanner.",
+  "bot-short-ua": "User-Agent header was unusually short.",
+  "bot-headless-ch-ua":
+    "Sec-Ch-Ua client hint matched a headless browser signature.",
+  "bot-missing-accept": "Request omitted the Accept header.",
+  "bot-missing-accept-language": "Request omitted the Accept-Language header.",
+  "bot-missing-accept-encoding": "Request omitted the Accept-Encoding header.",
+  "bot-missing-sec-fetch":
+    "Browser-like User-Agent omitted Sec-Fetch-* metadata headers.",
+  "bot-missing-sec-ch-ua":
+    "Chromium-like User-Agent omitted the Sec-Ch-Ua client hint header.",
+  "bot-protocol-mismatch":
+    "Modern browser User-Agent arrived over legacy HTTP/1.0.",
+  "bot-h2-connection-header":
+    "HTTP/2+ request included a disallowed Connection: close header.",
+  "bot-accept-mismatch":
+    "Browser navigation request sent a wildcard Accept: */* header.",
 };
 
 const bodyInspectionBadges: Record<
@@ -173,6 +194,34 @@ export function LiveTraffic({
       (role) => role === "operator" || role === "admin",
     );
 
+  const adminEnv = session.global
+    ? ""
+    : environments.find((e) => session.roles[e.key] === "admin")?.key;
+  const canFetchCurated = session.global || adminEnv !== undefined;
+
+  const curatedQuery = useQuery({
+    queryKey: ["traffic-curated-rules", session.username, adminEnv ?? ""],
+    queryFn: () =>
+      api<TrafficView>(
+        "traffic",
+        { action: "inspect", environment: adminEnv ?? "", app: "" },
+        session.csrf,
+      ),
+    enabled: canFetchCurated,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  });
+
+  const matchDescriptions = useMemo(() => {
+    const map: Record<string, string> = { ...fallbackMatchDescriptions };
+    for (const rule of curatedQuery.data?.curatedRules ?? []) {
+      if (rule.id && rule.description) {
+        map[rule.id] = rule.description;
+      }
+    }
+    return map;
+  }, [curatedQuery.data?.curatedRules]);
+
   const acksQuery = useQuery({
     queryKey: ["traffic-acks", session.username],
     queryFn: () => api<Acknowledgment[]>("traffic/acknowledgments"),
@@ -262,11 +311,20 @@ export function LiveTraffic({
   const stageWafExclusion = (row: Entry, ruleId: string) => {
     const path = row.path || "/";
     // Write to the same session draft key read by WafEditor on mount.
-    // We use a direct helper via window/drafts by navigating after staging.
     setPendingTriage({
       environment: row.environment,
       app: row.app,
       rule: ruleId,
+      path,
+      method: row.method,
+    });
+  };
+
+  const stageBotExclusion = (row: Entry) => {
+    const path = row.path || "/";
+    setPendingBotTriage({
+      environment: row.environment,
+      app: row.app,
       path,
     });
   };
@@ -276,11 +334,22 @@ export function LiveTraffic({
     app: string;
     rule: string;
     path: string;
+    method?: string;
+  } | null>(null);
+  const [pendingBotTriage, setPendingBotTriage] = useState<{
+    environment: string;
+    app: string;
+    path: string;
   } | null>(null);
   const wafTriageDraft = useDraft<WafTriageDraft>(
     "waf-triage",
     pendingTriage?.environment ?? "",
     pendingTriage?.app ?? "",
+  );
+  const botTriageDraft = useDraft<BotTriageDraft>(
+    "bot-triage",
+    pendingBotTriage?.environment ?? "",
+    pendingBotTriage?.app ?? "",
   );
 
   useEffect(() => {
@@ -288,6 +357,7 @@ export function LiveTraffic({
     wafTriageDraft.write({
       rule: pendingTriage.rule,
       path: pendingTriage.path,
+      ...(pendingTriage.method ? { method: pendingTriage.method } : {}),
     });
     const targetEnv = pendingTriage.environment;
     const targetApp = pendingTriage.app;
@@ -299,6 +369,22 @@ export function LiveTraffic({
       scopeApp: targetApp,
     });
   }, [pendingTriage, wafTriageDraft]);
+
+  useEffect(() => {
+    if (!pendingBotTriage) return;
+    botTriageDraft.write({
+      path: pendingBotTriage.path,
+    });
+    const targetEnv = pendingBotTriage.environment;
+    const targetApp = pendingBotTriage.app;
+    setPendingBotTriage(null);
+    navigateRoute({
+      section: "SecOps",
+      sub: "rules",
+      scopeEnv: targetEnv,
+      scopeApp: targetApp,
+    });
+  }, [pendingBotTriage, botTriageDraft]);
 
   const flush = () => {
     const buffered = bufferRef.current;
@@ -505,6 +591,7 @@ export function LiveTraffic({
             >
               <option value="">All stages</option>
               <option value="waf">waf</option>
+              <option value="bot">bot</option>
               <option value="address">address</option>
               <option value="method">method</option>
               <option value="path">path</option>
@@ -696,11 +783,11 @@ export function LiveTraffic({
                     })
                     .join(", ")}
                 </span>
-                {row.matches.some((m) => curatedDescriptions[m.id]) && (
+                {row.matches.some((m) => matchDescriptions[m.id]) && (
                   <small>
                     {row.matches
-                      .filter((m) => curatedDescriptions[m.id])
-                      .map((m) => `${m.id}: ${curatedDescriptions[m.id]}`)
+                      .filter((m) => matchDescriptions[m.id])
+                      .map((m) => `${m.id}: ${matchDescriptions[m.id]}`)
                       .join(" ")}
                   </small>
                 )}
@@ -712,7 +799,11 @@ export function LiveTraffic({
               <span>WAF exceptions · {row.exceptions.join(", ")}</span>
             )}
             {(canAck ||
-              (canEditWaf && row.matches && row.matches.length > 0)) && (
+              (canEditWaf &&
+                ((row.stage === "waf" &&
+                  row.matches &&
+                  row.matches.length > 0) ||
+                  row.stage === "bot"))) && (
               <div className="event-actions">
                 {canAck &&
                   (ack ? (
@@ -749,6 +840,7 @@ export function LiveTraffic({
                     </button>
                   ))}
                 {canEditWaf &&
+                  row.stage === "waf" &&
                   row.matches &&
                   row.matches.length > 0 &&
                   row.matches.map((m) => (
@@ -762,6 +854,11 @@ export function LiveTraffic({
                         : `Exclude ${m.id} on path`}
                     </button>
                   ))}
+                {canEditWaf && row.stage === "bot" && (
+                  <button type="button" onClick={() => stageBotExclusion(row)}>
+                    Exclude path from bot mitigation
+                  </button>
+                )}
               </div>
             )}
           </article>

@@ -147,7 +147,7 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
       "Acknowledged by secadmin",
     );
 
-    // One-click Exclude rule on path -> opens secops/waf?scope=waf-lab/editor with staged exclusion
+    // One-click Exclude rule on path -> opens secops/waf?scope=waf-lab/editor with staged structured wafExceptions entry
     await page
       .locator("article.release")
       .getByRole("button", { name: "Exclude rule on path" })
@@ -155,12 +155,18 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     await expect
       .poll(() => new URL(page.url()).pathname + new URL(page.url()).search)
       .toBe("/neosco-launcher/secops/waf?scope=waf-lab%2Feditor");
-    await expect(page.getByText(/Staged exclusion/)).toContainText(
-      "active-uri:/editor/preview",
+    await expect(page.getByText(/Staged WAF exception/)).toContainText(
+      "active-uri",
     );
-    await expect(page.getByLabel("Exclusion rule 1")).toHaveValue("active-uri");
-    await expect(page.getByLabel("Exclusion path 1")).toHaveValue(
+    await expect(page.getByText(/Staged WAF exception/)).toContainText(
+      "GET /editor/preview",
+    );
+    await expect(page.getByLabel("HTTP methods")).toHaveValue("GET");
+    await expect(page.getByLabel("Path matchers")).toHaveValue(
       "/editor/preview",
+    );
+    await expect(page.getByLabel("Rule IDs", { exact: true })).toHaveValue(
+      "active-uri",
     );
 
     // Test sample request and preview (should show weakening warning and allow active-uri on /editor/preview)

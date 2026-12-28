@@ -1,20 +1,31 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
 import { api, queries, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useDraft } from "./drafts";
-import { MethodOptions, PolicyRows, type WAFException } from "./PolicyInputs";
+import {
+  MethodOptions,
+  type CuratedRule,
+  type WAFException,
+} from "./PolicyInputs";
 import { Feedback } from "./shared";
+import {
+  CuratedRuleSelector,
+  WafFieldControl,
+  formatWafSetting,
+  parseWafFormValue,
+  wafFieldLabels,
+  wafKeySet,
+  wafKeys,
+  type PolicyValue,
+  type WafKey,
+} from "./WafControls";
+
+export type { CuratedRule, PolicyValue, WafKey };
+export { wafKeys };
 
 export type Scope = { environment: string; app: string };
 export type Route = Scope & { alias: string; domain: string; port: number };
-export type CuratedRule = {
-  id: string;
-  score: number;
-  description: string;
-  pattern: string;
-};
 export type WafMatch = {
   id: string;
   score: number;
@@ -24,39 +35,16 @@ export type WafMatch = {
 export type WafTriageDraft = {
   rule: string;
   path: string;
+  method?: string;
+};
+export type BotTriageDraft = {
+  path: string;
 };
 
-export type WafKey =
-  | "waf"
-  | "threshold"
-  | "disabledRules"
-  | "rules"
-  | "exclude"
-  | "banAfter"
-  | "banMinutes";
-
-export const wafKeys: WafKey[] = [
-  "waf",
-  "threshold",
-  "disabledRules",
-  "rules",
-  "exclude",
-  "banAfter",
-  "banMinutes",
-];
-
-type Value =
-  | string
-  | string[]
-  | number
-  | boolean
-  | Record<string, string>
-  | WAFException[];
-
 export type TrafficView = {
-  settings: Record<string, Value>;
-  inherited: Record<string, Value>;
-  effective: Record<string, Value>;
+  settings: Record<string, PolicyValue>;
+  inherited: Record<string, PolicyValue>;
+  effective: Record<string, PolicyValue>;
   curatedRules?: CuratedRule[];
   sampleMatches?: WafMatch[];
   sampleScore?: number;
@@ -98,192 +86,41 @@ export type TrafficView = {
   routes: Route[];
 };
 
-const wafLabels: Record<WafKey, [string, string]> = {
-  waf: [
-    "WAF mode",
-    "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
-  ],
-  threshold: [
-    "WAF threshold",
-    "Combined score from 1 to 100. Each rule contributes once.",
-  ],
-  disabledRules: [
-    "Curated rule overrides",
-    "Uncheck a built-in rule to disable it at this scope. Disabling a curated rule reduces protection.",
-  ],
-  rules: [
-    "Custom WAF rules",
-    "Each matching expression contributes its score once. Use unique lowercase names.",
-  ],
-  exclude: [
-    "WAF exclusions",
-    "Suppress a single rule on one exact path (rule-id:/path) or exclude an entire path (/path). Other access checks still apply.",
-  ],
-  banAfter: [
-    "Automatic ban threshold",
-    "Zero disables bans. Set a count of WAF blocks from one address in one minute to ban it on this application only.",
-  ],
-  banMinutes: [
-    "Initial ban minutes",
-    "From 1 to 1,440 minutes. Repeat bans within a day increase in duration.",
-  ],
+const modeChallengeKeys: WafKey[] = [
+  "waf",
+  "wafParanoia",
+  "challengeFallback",
+  "threshold",
+  "challengeDifficulty",
+  "challengeTTL",
+  "bodyInspectBytes",
+  "bodyOverflow",
+  "banAfter",
+  "banMinutes",
+];
+
+const customExceptionKeys: WafKey[] = [
+  "rules",
+  "secLangRules",
+  "wafExceptions",
+  "exclude",
+];
+
+function sameExceptionTarget(a: WAFException, b: WAFException): boolean {
+  const norm = (list?: string[]) => (list ?? []).join(",");
+  return (
+    norm(a.ruleIds) === norm(b.ruleIds) &&
+    norm(a.paths) === norm(b.paths) &&
+    norm(a.methods) === norm(b.methods) &&
+    !(a.params?.length || a.headers?.length || a.sources?.length)
+  );
+}
+
+type StagedWafNotice = {
+  rule: string;
+  path: string;
+  method?: string;
 };
-
-function display(v: Value | undefined): string {
-  if (v === undefined) return "No entries";
-  return Array.isArray(v)
-    ? v.join(", ") || "No entries"
-    : typeof v === "boolean"
-      ? v
-        ? "Enabled"
-        : "Disabled"
-      : v.toLocaleString();
-}
-
-type ExcludeRow = { rule: string; path: string };
-
-function parseExclude(entry: string): ExcludeRow {
-  if (entry.startsWith("/")) {
-    return { rule: "", path: entry };
-  }
-  const colon = entry.indexOf(":");
-  if (colon > 0) {
-    return { rule: entry.slice(0, colon), path: entry.slice(colon + 1) };
-  }
-  return { rule: "", path: entry };
-}
-
-function encodeExclude(row: ExcludeRow): string {
-  const path = row.path.trim();
-  const rule = row.rule.trim();
-  if (!path) return "";
-  return rule ? `${rule}:${path}` : path;
-}
-
-function ExclusionBuilder({
-  initial,
-  ruleOptions,
-  changed,
-}: {
-  initial: string[];
-  ruleOptions: string[];
-  changed: () => void;
-}) {
-  const [rows, setRows] = useState<ExcludeRow[]>(() =>
-    initial.map(parseExclude),
-  );
-  const allRuleOptions = [
-    ...new Set([...ruleOptions, ...rows.map((r) => r.rule).filter(Boolean)]),
-  ];
-  return (
-    <>
-      <input
-        type="hidden"
-        name="exclude"
-        value={rows.map(encodeExclude).filter(Boolean).join("\n")}
-      />
-      {rows.map((row, i) => {
-        const patch = (next: Partial<ExcludeRow>) => {
-          setRows(rows.map((r, idx) => (idx === i ? { ...r, ...next } : r)));
-          changed();
-        };
-        return (
-          <div className="rule-row" key={i}>
-            <label>
-              Rule
-              <select
-                aria-label={`Exclusion rule ${i + 1}`}
-                value={row.rule}
-                onChange={(e) => patch({ rule: e.target.value })}
-              >
-                <option value="">All rules (whole path)</option>
-                {allRuleOptions.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="rule-value">
-              Path
-              <input
-                aria-label={`Exclusion path ${i + 1}`}
-                value={row.path}
-                required
-                pattern="/[^?#\\]*"
-                placeholder="/editor/preview"
-                onChange={(e) => patch({ path: e.target.value })}
-              />
-            </label>
-            <button
-              type="button"
-              aria-label={`Remove WAF exclusion ${i + 1}`}
-              onClick={() => {
-                setRows(rows.filter((_, idx) => idx !== i));
-                changed();
-              }}
-            >
-              Remove
-            </button>
-          </div>
-        );
-      })}
-      <button
-        type="button"
-        onClick={() => {
-          setRows([...rows, { rule: ruleOptions[0] ?? "", path: "/" }]);
-          changed();
-        }}
-      >
-        <Plus size={14} />
-        Add WAF exclusion
-      </button>
-    </>
-  );
-}
-
-function CuratedRuleSelector({
-  rules,
-  initialDisabled,
-  changed,
-}: {
-  rules: CuratedRule[];
-  initialDisabled: string[];
-  changed: () => void;
-}) {
-  const [disabled, setDisabled] = useState<string[]>(initialDisabled);
-  const toggle = (id: string, active: boolean) => {
-    setDisabled((prev) =>
-      active ? prev.filter((item) => item !== id) : [...new Set([...prev, id])],
-    );
-    changed();
-  };
-  return (
-    <div className="curated-rules">
-      <input type="hidden" name="disabledRules" value={disabled.join("\n")} />
-      {rules.map((rule) => {
-        const isActive = !disabled.includes(rule.id);
-        return (
-          <div className="curated-rule-row" key={rule.id}>
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={isActive}
-                onChange={(e) => toggle(rule.id, e.target.checked)}
-              />
-              <code>{rule.id}</code>
-              <span className="badge">+{rule.score}</span>
-            </label>
-            <span>{rule.description}</span>
-            <small>
-              Pattern: <code>{rule.pattern}</code>
-            </small>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 export function WafEditor({
   session,
@@ -297,7 +134,7 @@ export function WafEditor({
   update: (view: TrafficView) => void;
 }) {
   const cache = useDraft<{
-    settings: Partial<Record<WafKey, Value>>;
+    settings: Partial<Record<WafKey, PolicyValue>>;
     revision: string;
     sample: Record<string, string>;
   }>("waf-policy", scope.environment, scope.app);
@@ -312,27 +149,37 @@ export function WafEditor({
     if (triage) {
       triageDraft.clear();
     }
-    const baseSettings: Partial<Record<WafKey, Value>> = {
+    const baseSettings: Partial<Record<WafKey, PolicyValue>> = {
       ...savedDraft?.settings,
     };
     const baseSample: Record<string, string> = {
       ...savedDraft?.sample,
     };
-    let stagedNotice = "";
+    let stagedNotice: StagedWafNotice | null = null;
     if (triage && triage.rule && triage.path) {
-      const entry = `${triage.rule}:${triage.path}`;
+      const method = triage.method?.trim().toUpperCase() || undefined;
+      const nextException: WAFException = {
+        ruleIds: [triage.rule],
+        paths: [triage.path],
+        ...(method ? { methods: [method] } : {}),
+      };
       const existing = (
-        Array.isArray(baseSettings.exclude)
-          ? baseSettings.exclude
-          : Array.isArray(current.effective.exclude)
-            ? current.effective.exclude
+        Array.isArray(baseSettings.wafExceptions)
+          ? baseSettings.wafExceptions
+          : Array.isArray(current.effective.wafExceptions)
+            ? current.effective.wafExceptions
             : []
-      ) as string[];
-      baseSettings.exclude = existing.includes(entry)
+      ) as WAFException[];
+      baseSettings.wafExceptions = existing.some((ex) =>
+        sameExceptionTarget(ex, nextException),
+      )
         ? existing
-        : [...existing, entry];
+        : [...existing, nextException];
       baseSample.path = triage.path;
-      stagedNotice = entry;
+      if (method) {
+        baseSample.method = method;
+      }
+      stagedNotice = { rule: triage.rule, path: triage.path, method };
     }
     return {
       restored:
@@ -348,22 +195,22 @@ export function WafEditor({
   });
 
   const [restored, restore] = useState(initialState.restored);
-  const [stagedNotice, setStagedNotice] = useState(initialState.stagedNotice);
+  const [stagedNotice, setStagedNotice] = useState<StagedWafNotice | null>(
+    initialState.stagedNotice,
+  );
   const [dirty, markDirty] = useState(!!initialState.restored);
   const formRef = useRef<HTMLFormElement>(null);
   const [enabled, setEnabled] = useState<Partial<Record<WafKey, boolean>>>(
     () => {
       const keys = new Set<string>([
-        ...Object.keys(current.settings).filter((k) =>
-          wafKeys.includes(k as WafKey),
-        ),
+        ...Object.keys(current.settings).filter((k) => wafKeySet.has(k)),
         ...Object.keys(initialState.restored?.settings ?? {}),
       ]);
       return Object.fromEntries([...keys].map((k) => [k, true]));
     },
   );
   const [draft, stage] = useState<{
-    settings: Record<string, Value>;
+    settings: Record<string, PolicyValue>;
     sample: Record<string, string>;
     view: TrafficView;
   }>();
@@ -388,16 +235,29 @@ export function WafEditor({
   const needsApplyConfirm = Boolean(draft && (isGlobalScope || disablesWaf));
 
   const curatedRules = current.curatedRules ?? [];
-  const customRuleIds = (
-    (Array.isArray(restored?.settings.rules)
+  const wafCategories = current.wafCategories ?? [];
+  const customRules = (
+    Array.isArray(restored?.settings.rules)
       ? restored.settings.rules
       : Array.isArray(current.effective.rules)
         ? current.effective.rules
-        : []) as string[]
-  )
-    .map((line) => line.split(":")[0])
-    .filter(Boolean);
-  const ruleOptions = [...curatedRules.map((r) => r.id), ...customRuleIds];
+        : []
+  ) as string[];
+
+  const valueFor = (key: WafKey) =>
+    restored?.settings[key] ?? current.effective[key];
+
+  const inheritedLegacyDisabled = Array.isArray(current.inherited.disabledRules)
+    ? (current.inherited.disabledRules as string[])
+    : [];
+  const activeLegacyDisabled = enabled.disabledRules
+    ? Array.isArray(valueFor("disabledRules"))
+      ? (valueFor("disabledRules") as string[])
+      : []
+    : [];
+  const effectiveLegacyDisabled = enabled.disabledRules
+    ? activeLegacyDisabled
+    : inheritedLegacyDisabled;
 
   useLayoutEffect(() => {
     if (
@@ -409,18 +269,15 @@ export function WafEditor({
       return;
     }
     const form = new FormData(formRef.current);
-    const settings: Partial<Record<WafKey, Value>> = {};
+    const settings: Partial<Record<WafKey, PolicyValue>> = {};
     for (const key of wafKeys) {
       if (!enabled[key]) continue;
-      const raw = String(form.get(key) ?? "");
-      const initial = current.effective[key];
-      settings[key] = Array.isArray(initial)
-        ? raw.split("\n").filter(Boolean)
-        : typeof initial === "number"
-          ? raw.trim() !== "" && Number.isFinite(Number(raw))
-            ? Number(raw)
-            : initial
-          : raw;
+      settings[key] = parseWafFormValue(
+        key,
+        form,
+        current.effective[key],
+        true,
+      );
     }
     const sample = Object.fromEntries(
       ["method", "path", "address", "query", "body"].map((k) => [
@@ -443,7 +300,7 @@ export function WafEditor({
   function reloadPolicy() {
     cache.clear();
     restore(undefined);
-    setStagedNotice("");
+    setStagedNotice(null);
     markDirty(false);
     setConfirmApply(false);
     stage(undefined);
@@ -452,7 +309,7 @@ export function WafEditor({
     setEnabled(
       Object.fromEntries(
         Object.keys(current.settings)
-          .filter((k) => wafKeys.includes(k as WafKey))
+          .filter((k) => wafKeySet.has(k))
           .map((k) => [k, true]),
       ),
     );
@@ -461,28 +318,45 @@ export function WafEditor({
   }
 
   const buildMergedSettings = (form: FormData) => {
-    // Preserve all non-WAF overrides configured in Security rules.
-    const merged: Record<string, Value> = {};
+    // Preserve all non-WAF overrides configured in Security rules or via API (including rateRules).
+    const merged: Record<string, PolicyValue> = {};
     for (const [k, v] of Object.entries(current.settings)) {
-      if (!wafKeys.includes(k as WafKey)) {
+      if (!wafKeySet.has(k)) {
         merged[k] = v;
       }
     }
     for (const key of wafKeys) {
       if (!enabled[key]) continue;
-      const raw = String(form.get(key) ?? "").trim();
-      const initial = current.effective[key];
-      merged[key] = Array.isArray(initial)
-        ? raw
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : typeof initial === "number"
-          ? Number(raw)
-          : raw;
+      merged[key] = parseWafFormValue(key, form, current.effective[key], false);
     }
     return merged;
   };
+
+  function migrateLegacyDisabled() {
+    const existingModern = Array.isArray(valueFor("wafDisabledRules"))
+      ? (valueFor("wafDisabledRules") as string[])
+      : [];
+    const mergedDisabled = [
+      ...new Set([...existingModern, ...activeLegacyDisabled]),
+    ];
+    const nextSettings: Partial<Record<WafKey, PolicyValue>> = {
+      ...restored?.settings,
+      wafDisabledRules: mergedDisabled,
+    };
+    delete nextSettings.disabledRules;
+    restore({
+      settings: nextSettings,
+      revision: baseRevision,
+      sample: restored?.sample ?? {},
+    });
+    setEnabled((prev) => ({
+      ...prev,
+      wafDisabledRules: true,
+      disabledRules: false,
+    }));
+    reset((n) => n + 1);
+    changed();
+  }
 
   const edit = useMutation({
     mutationFn: async (form: FormData | null) => {
@@ -501,9 +375,17 @@ export function WafEditor({
         stage(undefined);
         cache.clear();
         restore(undefined);
-        setStagedNotice("");
+        setStagedNotice(null);
         markDirty(false);
         setBaseRevision(result.revision);
+        setEnabled(
+          Object.fromEntries(
+            Object.keys(result.settings)
+              .filter((k) => wafKeySet.has(k))
+              .map((k) => [k, true]),
+          ),
+        );
+        reset((n) => n + 1);
         update(result);
         markSaved(true);
         await queries.invalidateQueries({ queryKey: ["traffic-revisions"] });
@@ -532,8 +414,47 @@ export function WafEditor({
     },
   });
 
-  const valueFor = (key: WafKey) =>
-    restored?.settings[key] ?? current.effective[key];
+  const renderFieldCard = (key: WafKey) => {
+    const [title, hint] = wafFieldLabels[key];
+    const value = valueFor(key);
+    const wide = key === "ruleOverrides" || key === "wafExceptions";
+    return (
+      <div className={wide ? "release waf-wide-card" : "release"} key={key}>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={!!enabled[key]}
+            onChange={(e) =>
+              setEnabled({ ...enabled, [key]: e.target.checked })
+            }
+          />
+          {title}
+        </label>
+        <span>Inherited · {formatWafSetting(key, current.inherited[key])}</span>
+        {key in current.settings && (
+          <strong>
+            Active · {formatWafSetting(key, current.effective[key])}
+          </strong>
+        )}
+        {enabled[key] && (
+          <>
+            <WafFieldControl
+              fieldKey={key}
+              title={title}
+              value={value}
+              curatedRules={curatedRules}
+              wafCategories={wafCategories}
+              customRules={customRules}
+              legacyDisabledRules={effectiveLegacyDisabled}
+              useStructuredExclude={key === "exclude"}
+              changed={changed}
+            />
+            <p className="hint">{hint}</p>
+          </>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -562,14 +483,19 @@ export function WafEditor({
           </div>
         )}
         {stagedNotice && (
-          <p role="status" className="warning">
-            Staged exclusion <code>{stagedNotice}</code> from live traffic.
-            Preview and apply to save.
+          <p role="status" className="staged-callout">
+            Staged WAF exception for rule <code>{stagedNotice.rule}</code> on{" "}
+            <code>
+              {stagedNotice.method ? `${stagedNotice.method} ` : ""}
+              {stagedNotice.path}
+            </code>{" "}
+            from Live traffic. Preview and apply to save.
           </p>
         )}
         <p>
-          Inspect built-in curated rules, manage custom expressions, and add
-          narrow rule-plus-path exclusions without disabling unrelated checks.
+          Configure WAF enforcement, Proof-of-Work challenge settings, OWASP
+          paranoia, curated rules, per-rule overrides, SecLang directives, and
+          scoped exceptions without losing other security rules.
         </p>
         {current.invalid && <p role="alert">{current.warning}</p>}
         {stale && (
@@ -583,204 +509,125 @@ export function WafEditor({
         )}
         <MethodOptions />
         <div key={resetId} className="policy-groups">
+          {enabled.disabledRules && (
+            <input
+              type="hidden"
+              name="disabledRules"
+              value={activeLegacyDisabled.join("\n")}
+            />
+          )}
           <fieldset
             className="policy-fields"
             disabled={edit.isPending || stale}
           >
-            <legend>Mode, threshold and automatic bans</legend>
-            {(["waf", "threshold", "banAfter", "banMinutes"] as WafKey[]).map(
-              (key) => {
-                const [title, hint] = wafLabels[key];
-                const value = valueFor(key);
-                return (
-                  <div className="release" key={key}>
-                    <label className="toggle">
-                      <input
-                        type="checkbox"
-                        checked={!!enabled[key]}
-                        onChange={(e) =>
-                          setEnabled({ ...enabled, [key]: e.target.checked })
-                        }
-                      />
-                      {title}
-                    </label>
-                    <span>Inherited · {display(current.inherited[key])}</span>
-                    {key in current.settings && (
-                      <strong>
-                        Active · {display(current.effective[key])}
-                      </strong>
-                    )}
-                    {enabled[key] && (
-                      <>
-                        {key === "waf" ? (
-                          <select
-                            name={key}
-                            aria-label={title + " override"}
-                            defaultValue={String(value)}
-                          >
-                            <option value="detect">Detect</option>
-                            <option value="challenge">Challenge</option>
-                            <option value="block">Block</option>
-                            <option value="off">Off</option>
-                          </select>
-                        ) : (
-                          <input
-                            aria-label={title + " override"}
-                            name={key}
-                            type="number"
-                            defaultValue={Number(value)}
-                            min={key === "banAfter" ? 0 : 1}
-                            max={
-                              key === "threshold"
-                                ? 100
-                                : key === "banAfter"
-                                  ? 10000
-                                  : 1440
-                            }
-                            required
-                          />
-                        )}
-                        <p className="hint">{hint}</p>
-                      </>
-                    )}
-                  </div>
-                );
-              },
-            )}
+            <legend>Mode, challenge and paranoia</legend>
+            {modeChallengeKeys.map(renderFieldCard)}
           </fieldset>
 
           <fieldset
             className="policy-fields"
             disabled={edit.isPending || stale}
           >
-            <legend>Curated rules ({curatedRules.length})</legend>
-            <div className="release">
+            <legend>
+              Curated rules ({curatedRules.length}) and per-rule overrides
+            </legend>
+            {renderFieldCard("wafCategories")}
+
+            <div className="release waf-wide-card">
               <label className="toggle">
                 <input
                   type="checkbox"
-                  checked={!!enabled.disabledRules}
+                  checked={!!enabled.wafDisabledRules}
                   onChange={(e) =>
-                    setEnabled({ ...enabled, disabledRules: e.target.checked })
+                    setEnabled({
+                      ...enabled,
+                      wafDisabledRules: e.target.checked,
+                    })
                   }
                 />
-                {wafLabels.disabledRules[0]}
+                {wafFieldLabels.wafDisabledRules[0]}
               </label>
               <span>
-                Inherited disabled · {display(current.inherited.disabledRules)}
+                Inherited disabled ·{" "}
+                {formatWafSetting(
+                  "wafDisabledRules",
+                  current.inherited.wafDisabledRules,
+                )}
               </span>
-              {"disabledRules" in current.settings && (
+              {"wafDisabledRules" in current.settings && (
                 <strong>
-                  Active disabled · {display(current.effective.disabledRules)}
+                  Active disabled ·{" "}
+                  {formatWafSetting(
+                    "wafDisabledRules",
+                    current.effective.wafDisabledRules,
+                  )}
                 </strong>
               )}
-              {enabled.disabledRules ? (
+              {(activeLegacyDisabled.length > 0 ||
+                inheritedLegacyDisabled.length > 0) && (
+                <div className="staged-callout">
+                  {activeLegacyDisabled.length > 0 ? (
+                    <>
+                      <span>
+                        Legacy <code>disabledRules</code> active at this scope:{" "}
+                        <code>{activeLegacyDisabled.join(", ")}</code>. These
+                        entries are preserved on save until migrated.
+                      </span>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          onClick={migrateLegacyDisabled}
+                          disabled={edit.isPending || stale}
+                        >
+                          Migrate legacy entries to wafDisabledRules
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <span>
+                      Inherited legacy <code>disabledRules</code>:{" "}
+                      <code>{inheritedLegacyDisabled.join(", ")}</code>.
+                    </span>
+                  )}
+                </div>
+              )}
+              {enabled.wafDisabledRules ? (
                 <>
                   <CuratedRuleSelector
                     rules={curatedRules}
                     initialDisabled={
-                      Array.isArray(valueFor("disabledRules"))
-                        ? (valueFor("disabledRules") as string[])
+                      Array.isArray(valueFor("wafDisabledRules"))
+                        ? (valueFor("wafDisabledRules") as string[])
                         : []
                     }
+                    legacyDisabled={effectiveLegacyDisabled}
                     changed={changed}
                   />
-                  <p className="hint">{wafLabels.disabledRules[1]}</p>
+                  <p className="hint">{wafFieldLabels.wafDisabledRules[1]}</p>
                 </>
               ) : (
-                <div className="curated-rules">
-                  {curatedRules.map((rule) => {
-                    const effDisabled = Array.isArray(
-                      current.effective.disabledRules,
-                    )
-                      ? current.effective.disabledRules.includes(rule.id)
-                      : false;
-                    return (
-                      <div className="curated-rule-row" key={rule.id}>
-                        <div>
-                          <code>{rule.id}</code>{" "}
-                          <span className="badge">+{rule.score}</span>{" "}
-                          <span className={effDisabled ? "warning" : "healthy"}>
-                            {effDisabled ? "Disabled" : "Enabled"}
-                          </span>
-                        </div>
-                        <span>{rule.description}</span>
-                        <small>
-                          Pattern: <code>{rule.pattern}</code>
-                        </small>
-                      </div>
-                    );
-                  })}
-                </div>
+                <CuratedRuleSelector
+                  rules={curatedRules}
+                  initialDisabled={
+                    Array.isArray(current.effective.wafDisabledRules)
+                      ? (current.effective.wafDisabledRules as string[])
+                      : []
+                  }
+                  legacyDisabled={effectiveLegacyDisabled}
+                  readOnly
+                />
               )}
             </div>
+
+            {renderFieldCard("ruleOverrides")}
           </fieldset>
 
           <fieldset
             className="policy-fields"
             disabled={edit.isPending || stale}
           >
-            <legend>Custom rules and exclusions</legend>
-            <div className="release">
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  checked={!!enabled.rules}
-                  onChange={(e) =>
-                    setEnabled({ ...enabled, rules: e.target.checked })
-                  }
-                />
-                {wafLabels.rules[0]}
-              </label>
-              <span>Inherited · {display(current.inherited.rules)}</span>
-              {"rules" in current.settings && (
-                <strong>Active · {display(current.effective.rules)}</strong>
-              )}
-              {enabled.rules && (
-                <>
-                  <PolicyRows
-                    name="rules"
-                    initial={
-                      Array.isArray(valueFor("rules"))
-                        ? (valueFor("rules") as string[])
-                        : []
-                    }
-                    changed={changed}
-                  />
-                  <p className="hint">{wafLabels.rules[1]}</p>
-                </>
-              )}
-            </div>
-
-            <div className="release">
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  checked={!!enabled.exclude}
-                  onChange={(e) =>
-                    setEnabled({ ...enabled, exclude: e.target.checked })
-                  }
-                />
-                {wafLabels.exclude[0]}
-              </label>
-              <span>Inherited · {display(current.inherited.exclude)}</span>
-              {"exclude" in current.settings && (
-                <strong>Active · {display(current.effective.exclude)}</strong>
-              )}
-              {enabled.exclude && (
-                <>
-                  <ExclusionBuilder
-                    initial={
-                      Array.isArray(valueFor("exclude"))
-                        ? (valueFor("exclude") as string[])
-                        : []
-                    }
-                    ruleOptions={ruleOptions}
-                    changed={changed}
-                  />
-                  <p className="hint">{wafLabels.exclude[1]}</p>
-                </>
-              )}
-            </div>
+            <legend>Custom rules, SecLang and exceptions</legend>
+            {customExceptionKeys.map(renderFieldCard)}
           </fieldset>
         </div>
 
@@ -868,8 +715,9 @@ export function WafEditor({
               )
               .map((key) => (
                 <p key={key}>
-                  {wafLabels[key][0]} · {display(current.effective[key])} →{" "}
-                  {display(draft.view.effective[key])}
+                  {wafFieldLabels[key][0]} ·{" "}
+                  {formatWafSetting(key, current.effective[key])} →{" "}
+                  {formatWafSetting(key, draft.view.effective[key])}
                   {draft.settings[key] === undefined && " (inherited)"}
                 </p>
               ))}
