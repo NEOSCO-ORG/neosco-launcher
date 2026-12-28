@@ -80,10 +80,11 @@ type historyShard struct {
 }
 
 type history struct {
-	mu       sync.Mutex
-	events   [capacity]historyEntry
-	sequence uint64
-	instance string
+	mu        sync.Mutex
+	events    [capacity]historyEntry
+	sequence  uint64
+	instance  string
+	wafBundle *atomic.Pointer[wafBundleState]
 
 	keyMu  sync.Mutex
 	dayKey atomic.Pointer[historyKey]
@@ -168,7 +169,24 @@ func (e *Engine) OnSecurityEvent(fn func(Event)) {
 	e.history.onEvent.Store(&fn)
 }
 
+func (e *Engine) recordEvent(event Event, ip netip.Addr, now time.Time) {
+	e.history.recordWithBundle(event, ip, now, e.activeWAFBundle())
+}
+
+func (h *history) activeWAFBundle() *wafBundle {
+	if h.wafBundle != nil {
+		if st := h.wafBundle.Load(); st != nil && st.bundle != nil {
+			return st.bundle
+		}
+	}
+	return nil
+}
+
 func (h *history) record(event Event, ip netip.Addr, now time.Time) {
+	h.recordWithBundle(event, ip, now, h.activeWAFBundle())
+}
+
+func (h *history) recordWithBundle(event Event, ip netip.Addr, now time.Time, bundle *wafBundle) {
 	var key *[32]byte
 	if ip.IsValid() {
 		key = h.dailyKey(now)
@@ -188,14 +206,14 @@ func (h *history) record(event Event, ip netip.Addr, now time.Time) {
 	shard := h.shardFor(event.Environment, event.App)
 	shard.mu.Lock()
 	shard.recordBucket(event, now)
-	shard.counters.record(event)
+	shard.counters.record(event, bundle)
 	shard.mu.Unlock()
 
 	var cb func(Event)
 	if p := h.onEvent.Load(); p != nil {
 		cb = *p
 	}
-	if cb != nil && (event.Action == "blocked" || event.Action == "detected") {
+	if cb != nil && (event.Action == "blocked" || event.Action == "detected" || event.Action == "challenged") {
 		redacted := event
 		redacted.Address = ""
 		if ip.IsValid() && key != nil {
