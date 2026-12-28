@@ -374,10 +374,10 @@ func TestReloadWAFBundleSurfacesErrors(t *testing.T) {
 		return raw
 	}
 
-	validSigned := makeSigned("2026.12.10", "2026-12-27T00:00:00Z", "script-element", priv)
-	rollbackSigned := makeSigned("2026.12.9", "2026-12-26T12:00:00Z", "script-element", priv)
-	incompatibleSigned := makeSigned("2026.12.11", "2026-12-27T01:00:00Z", "removed-script-element", priv)
-	wrongKeySigned := makeSigned("2026.12.12", "2026-12-27T02:00:00Z", "script-element", otherPriv)
+	validSigned := makeSigned("2026.12.10", "2026-12-29T00:00:00Z", "script-element", priv)
+	rollbackSigned := makeSigned("2026.12.9", "2026-12-28T12:00:00Z", "script-element", priv)
+	incompatibleSigned := makeSigned("2026.12.11", "2026-12-29T01:00:00Z", "removed-script-element", priv)
+	wrongKeySigned := makeSigned("2026.12.12", "2026-12-29T02:00:00Z", "script-element", otherPriv)
 
 	var body atomic.Value
 	body.Store(validSigned)
