@@ -439,10 +439,6 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByText(/Path limit · \/login · 10 requests/),
       ).toBeVisible();
       await page.getByRole("button", { name: "Apply policy" }).click();
-      await page
-        .getByRole("dialog", { name: "Confirm policy apply" })
-        .getByRole("button", { name: "Apply policy" })
-        .click();
       await expect(page.getByText("Policy saved")).toBeVisible();
       await page.getByRole("checkbox", { name: "Denied addresses" }).uncheck();
       await page.getByRole("checkbox", { name: "Allowed countries" }).check();
@@ -505,10 +501,6 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("checkbox", { name: "Allowed countries" }).uncheck();
       await page.getByRole("button", { name: "Preview rules" }).click();
       await page.getByRole("button", { name: "Apply policy" }).click();
-      await page
-        .getByRole("dialog", { name: "Confirm policy apply" })
-        .getByRole("button", { name: "Apply policy" })
-        .click();
       await expect(page.getByText("Policy saved")).toBeVisible();
       await page.goto(url + "secops/rules?scope=unused");
       await expect(
