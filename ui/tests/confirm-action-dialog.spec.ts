@@ -40,6 +40,7 @@ type MockState = {
   telemetryPaused: boolean;
   telegramPaired: boolean;
   telegramCode: string | null;
+  auditPolicy: { days: number; mode: "keep" | "archive" | "prune" };
   pending: Record<string, Deferred>;
   failures: Record<string, string>;
   posts: { path: string; body: unknown }[];
@@ -75,6 +76,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
     telemetryPaused: false,
     telegramPaired: true,
     telegramCode: null,
+    auditPolicy: { days: 90, mode: "keep" },
     pending: {},
     failures: {},
     posts: [],
@@ -251,6 +253,25 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
           return json({});
         }
         return json({});
+      }
+      if (apiPath === "audit/retention") {
+        const payload = body as {
+          days: number;
+          mode: "keep" | "archive" | "prune";
+          confirm: boolean;
+        };
+        if (payload.mode !== "keep" && !payload.confirm) {
+          return json(
+            {
+              code: "policy",
+              message:
+                "Choose 1–3650 days and confirm removal of expired events.",
+            },
+            400,
+          );
+        }
+        state.auditPolicy = { days: payload.days, mode: payload.mode };
+        return route.fulfill({ status: 204 });
       }
       return json({});
     }
@@ -460,6 +481,12 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
         handle: "ops_test_bot",
         paired: state.telegramPaired,
       });
+    }
+    if (apiPath === "audit") {
+      return json([]);
+    }
+    if (apiPath === "audit/retention") {
+      return json(state.auditPolicy);
     }
     return json({});
   });
@@ -1361,4 +1388,144 @@ test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA 
   await revokeDialog.getByRole("button", { name: "Cancel" }).click();
   await expect(revokeDialog).toBeHidden();
   await expect(revokeTrigger).toBeFocused();
+});
+
+test("Audit retention archive and prune require ConfirmDialog while keep remains single-step", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page, {
+    auditPolicy: { days: 90, mode: "keep" },
+  });
+  await page.goto(`${baseOrigin}/neosco-launcher/audit-log`);
+
+  await page.getByText("Audit retention settings").click();
+  const daysInput = page.getByLabel("Retention days");
+  const modeSelect = page.getByLabel("Expired-event handling");
+  const saveBtn = page.getByRole("button", { name: "Save audit retention" });
+
+  await expect(daysInput).toHaveValue("90");
+  await expect(page.getByText("90 days · keep")).toBeVisible();
+
+  // Keep mode stays single-step without modal and sends confirm: false
+  await daysInput.fill("120");
+  await saveBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "audit/retention",
+      body: { days: 120, mode: "keep", confirm: false },
+    });
+  await expect(page.getByText("120 days · keep")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Archive mode opens ConfirmDialog without calling the API
+  const postsBeforeArchive = state.posts.length;
+  await daysInput.fill("30");
+  await modeSelect.selectOption("archive");
+  await saveBtn.click();
+
+  const archiveDialog = page.getByRole("dialog", {
+    name: "Archive and remove expired audit events?",
+  });
+  await expect(archiveDialog).toBeVisible();
+  await expect(archiveDialog).toContainText("Target: Local launcher");
+  await expect(archiveDialog).toContainText(
+    "120 days · keep → 30 days · archive",
+  );
+  await expect(archiveDialog).toContainText("next minute tick");
+  await expect(archiveDialog).toContainText("permanently deleted");
+  expect(state.posts).toHaveLength(postsBeforeArchive);
+
+  const archiveConfirmBtn = archiveDialog.getByRole("button", {
+    name: "Save and archive events",
+  });
+  await expect(archiveConfirmBtn).toHaveClass(/danger-action/);
+  await expect(archiveConfirmBtn).toBeDisabled();
+
+  // Checking the modal checkbox enables the danger-action button
+  const archiveCheckbox = archiveDialog.getByLabel(
+    "I understand that expired events will be archived or removed",
+  );
+  await archiveCheckbox.check();
+  await expect(archiveConfirmBtn).toBeEnabled();
+
+  // Cancel performs zero API calls and restores focus
+  await archiveDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(archiveDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeArchive);
+  await expect(saveBtn).toBeFocused();
+
+  // Escape performs zero API calls and restores focus
+  await saveBtn.click();
+  await expect(archiveDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(archiveDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeArchive);
+  await expect(saveBtn).toBeFocused();
+
+  // Server error stays inside the dialog without duplicate inline error
+  state.failures["audit/retention"] = "Audit retention update failed.";
+  await saveBtn.click();
+  await archiveCheckbox.check();
+  await archiveConfirmBtn.click();
+  await expect(archiveDialog).toBeVisible();
+  await expect(
+    archiveDialog
+      .getByRole("alert")
+      .filter({ hasText: "Audit retention update failed." }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator("section.site form")
+      .getByRole("alert")
+      .filter({ hasText: "Audit retention update failed." }),
+  ).toHaveCount(0);
+
+  // Pending state disables buttons, blocks Escape, and mutates on resolution
+  const archiveDeferred = defer();
+  state.pending["audit/retention"] = archiveDeferred;
+  await archiveConfirmBtn.click();
+  await expect(archiveConfirmBtn).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(archiveDialog).toBeVisible();
+
+  archiveDeferred.resolve();
+  await expect(archiveDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "audit/retention",
+    body: { days: 30, mode: "archive", confirm: true },
+  });
+  await expect(page.getByText("30 days · archive")).toBeVisible();
+
+  // Prune mode also opens ConfirmDialog and submits confirm: true
+  await daysInput.fill("14");
+  await modeSelect.selectOption("prune");
+  await saveBtn.click();
+
+  const pruneDialog = page.getByRole("dialog", {
+    name: "Remove expired audit events?",
+  });
+  await expect(pruneDialog).toBeVisible();
+  await expect(pruneDialog).toContainText("Target: Local launcher");
+  await expect(pruneDialog).toContainText(
+    "30 days · archive → 14 days · prune",
+  );
+  await expect(pruneDialog).toContainText("without archiving");
+
+  const pruneConfirmBtn = pruneDialog.getByRole("button", {
+    name: "Save and remove events",
+  });
+  await expect(pruneConfirmBtn).toHaveClass(/danger-action/);
+  await expect(pruneConfirmBtn).toBeDisabled();
+  await pruneDialog
+    .getByLabel("I understand that expired events will be archived or removed")
+    .check();
+  await expect(pruneConfirmBtn).toBeEnabled();
+  await pruneConfirmBtn.click();
+  await expect(pruneDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "audit/retention",
+    body: { days: 14, mode: "prune", confirm: true },
+  });
+  await expect(page.getByText("14 days · prune")).toBeVisible();
 });

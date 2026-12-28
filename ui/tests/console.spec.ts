@@ -1533,12 +1533,20 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("Retention days")).toHaveValue("90");
       await page.getByLabel("Retention days").fill("30");
       await page.getByLabel("Expired-event handling").selectOption("archive");
-      await page
+      await page.getByRole("button", { name: "Save audit retention" }).click();
+      const retentionDialog = page.getByRole("dialog", {
+        name: "Archive and remove expired audit events?",
+      });
+      await expect(retentionDialog).toBeVisible();
+      await retentionDialog
         .getByLabel(
           "I understand that expired events will be archived or removed",
         )
         .check();
-      await page.getByRole("button", { name: "Save audit retention" }).click();
+      await retentionDialog
+        .getByRole("button", { name: "Save and archive events" })
+        .click();
+      await expect(retentionDialog).toBeHidden();
       await expect(page.locator("details").getByRole("status")).toContainText(
         "Retention policy saved",
       );

@@ -5,6 +5,7 @@ import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import { ModalDialog } from "./ModalDialog";
 import {
+  ConfirmDialog,
   Feedback,
   FilteredEmptyState,
   QueryState,
@@ -263,10 +264,16 @@ function AuditRetention({
   policy: AuditPolicy;
 }) {
   const [mode, setMode] = useState<AuditPolicy["mode"]>(policy.mode);
+  const [pendingPolicy, setPendingPolicy] = useState<AuditPolicy | null>(null);
+  useEffect(() => {
+    setMode(policy.mode);
+    setPendingPolicy(null);
+  }, [policy.days, policy.mode]);
   const save = useMutation({
     mutationFn: (body: AuditPolicy & { confirm: boolean }) =>
       api("audit/retention", body, session.csrf),
     onSuccess: async () => {
+      setPendingPolicy(null);
       await Promise.all([
         queries.invalidateQueries({ queryKey: ["audit-retention"] }),
         queries.invalidateQueries({ queryKey: ["audit"] }),
@@ -286,15 +293,21 @@ function AuditRetention({
         runs before the configured window has elapsed.
       </p>
       <form
+        key={`${policy.days}-${policy.mode}`}
         onChange={() => save.reset()}
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          save.mutate({
+          const next: AuditPolicy = {
             days: Number(data.get("days")),
             mode,
-            confirm: mode !== "keep" && data.has("confirm"),
-          });
+          };
+          if (next.mode !== "keep") {
+            save.reset();
+            setPendingPolicy(next);
+            return;
+          }
+          save.mutate({ ...next, confirm: false });
         }}
       >
         <label>
@@ -322,22 +335,77 @@ function AuditRetention({
             <option value="prune">Remove expired events</option>
           </select>
         </label>
-        {mode !== "keep" && (
-          <label className="toggle">
-            <input type="checkbox" name="confirm" required />I understand that
-            expired events will be archived or removed
-          </label>
-        )}
         <p className="hint">
           Archives stay in the launcher data directory outside state backups.
           Copy them separately if you need to retain them.
         </p>
-        <Feedback error={save.error} />
+        <Feedback error={pendingPolicy !== null ? null : save.error} />
         <button disabled={save.isPending}>Save audit retention</button>
         <StatusRegion as="small">
           {save.isSuccess ? "Retention policy saved" : null}
         </StatusRegion>
       </form>
+      <ConfirmDialog
+        open={pendingPolicy !== null}
+        title={
+          pendingPolicy?.mode === "archive"
+            ? "Archive and remove expired audit events?"
+            : "Remove expired audit events?"
+        }
+        targetContext={
+          pendingPolicy && (
+            <p className="hint">
+              Audit retention:{" "}
+              <strong>
+                {policy.days} days · {policy.mode}
+              </strong>{" "}
+              →{" "}
+              <strong>
+                {pendingPolicy.days} days · {pendingPolicy.mode}
+              </strong>
+            </p>
+          )
+        }
+        impact={
+          pendingPolicy && (
+            <p>
+              {pendingPolicy.mode === "archive" ? (
+                <>
+                  Starting on the next minute tick, audit events older than{" "}
+                  <strong>{pendingPolicy.days} days</strong> will be exported to
+                  a private JSONL archive and permanently deleted from the audit
+                  database. Archives stay in the launcher data directory outside
+                  state backups.
+                </>
+              ) : (
+                <>
+                  Starting on the next minute tick, audit events older than{" "}
+                  <strong>{pendingPolicy.days} days</strong> will be permanently
+                  deleted from the audit database without archiving. This action
+                  cannot be undone.
+                </>
+              )}
+            </p>
+          )
+        }
+        checkboxLabel="I understand that expired events will be archived or removed"
+        confirmLabel={
+          pendingPolicy?.mode === "archive"
+            ? "Save and archive events"
+            : "Save and remove events"
+        }
+        isPending={save.isPending}
+        error={save.error}
+        onClose={() => {
+          save.reset();
+          setPendingPolicy(null);
+        }}
+        onConfirm={() => {
+          if (pendingPolicy !== null) {
+            save.mutate({ ...pendingPolicy, confirm: true });
+          }
+        }}
+      />
     </section>
   );
 }
