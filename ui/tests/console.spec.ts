@@ -1044,10 +1044,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         service.locator("#logs-integration-lab-service"),
       ).toBeVisible();
-      const logOutput = service.getByRole("log", { name: "service logs" });
+      const logOutput = service.getByRole("region", { name: "service logs" });
       await expect(logOutput).toBeVisible();
-      await expect(logOutput).toHaveAttribute("aria-live", "polite");
-      await expect(logOutput).toHaveAttribute("aria-atomic", "false");
+      await expect(logOutput).not.toHaveAttribute("aria-live");
       await service.getByText(/Log rotation · 50 MiB/).click();
       await service.getByLabel("Archives to keep").fill("3");
       await service.getByRole("button", { name: "Save log settings" }).click();

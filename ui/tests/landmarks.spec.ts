@@ -184,10 +184,15 @@ test("semantic shell landmarks, breadcrumbs, SecOps navigation, headings, and fi
     );
     await page.reload();
     await expect(
-      page.locator('section.error[role="alert"]').getByRole("heading", {
-        level: 1,
-        name: "Application status unavailable",
-      }),
+      page.getByRole("button", { name: "All environments" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: /Beta/ }),
+    ).toBeVisible();
+    const appsError = page.locator('#main-content .query-error[role="alert"]');
+    await expect(appsError).toBeVisible();
+    await expect(
+      appsError.getByRole("button", { name: "Retry" }),
     ).toBeVisible();
     await expectNoStructuralAxeViolations(page);
 

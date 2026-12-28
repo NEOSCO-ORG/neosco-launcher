@@ -453,6 +453,7 @@ export function QueryState<T>({
   isFetching = false,
   error,
   data,
+  dataUpdatedAt,
   refetch,
   loadingLabel = "Loading…",
   empty,
@@ -463,6 +464,7 @@ export function QueryState<T>({
   isFetching?: boolean;
   error: Error | null;
   data: T | undefined;
+  dataUpdatedAt?: number;
   refetch?: () => unknown;
   loadingLabel?: string;
   empty?: ReactNode;
@@ -476,9 +478,22 @@ export function QueryState<T>({
       </p>
     );
   }
+  const stale = data !== undefined;
+  const lastUpdated =
+    stale && dataUpdatedAt && dataUpdatedAt > 0
+      ? ` Last updated ${new Date(dataUpdatedAt).toLocaleTimeString()}.`
+      : "";
   const errorBanner = error ? (
     <div className="error query-error" role="alert">
-      <p>{error.message}</p>
+      {stale ? (
+        <div>
+          <strong>Refresh failed</strong>
+          <p>{error.message}</p>
+          <p>Displayed data may be stale.{lastUpdated}</p>
+        </div>
+      ) : (
+        <p>{error.message}</p>
+      )}
       {refetch && (
         <button
           type="button"

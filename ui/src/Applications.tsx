@@ -18,9 +18,9 @@ import { ModalDialog } from "./ModalDialog";
 import {
   ConfirmDialog,
   Feedback,
+  LiveUpdateControl,
   QueryState,
   RowActionButton,
-  StateView,
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
@@ -1074,12 +1074,13 @@ function Retention({ env, app, session }: Props & { app: App }) {
 }
 function Logs({ env, app, session }: Props & { app: App }) {
   const [open, toggle] = useState(false);
+  const [paused, setPaused] = useState(false);
   const logs = useQuery({
     queryKey: ["logs", env.key, app.key],
     queryFn: () =>
       api<{ text: string }>(endpoint(env) + "/" + app.key + "/logs"),
     enabled: open,
-    refetchInterval: open ? 3000 : false,
+    refetchInterval: open && !paused ? 3000 : false,
     gcTime: 0,
   });
   const panelId = `logs-${env.key}-${app.key}`;
@@ -1098,34 +1099,30 @@ function Logs({ env, app, session }: Props & { app: App }) {
         {open && (
           <>
             <p className="hint">Latest 64 KiB of standard output and errors</p>
+            <LiveUpdateControl
+              paused={paused}
+              onToggle={() => setPaused((p) => !p)}
+              onRefresh={() => logs.refetch()}
+              refreshing={logs.isFetching}
+              updatedAt={logs.dataUpdatedAt}
+            />
             <QueryState
               isPending={logs.isPending}
               isFetching={logs.isFetching}
               error={logs.error}
               data={logs.data}
+              dataUpdatedAt={logs.dataUpdatedAt}
               refetch={logs.refetch}
               loadingLabel="Loading logs…"
               isEmpty={(d) => !d.text}
               empty={
-                <pre
-                  className="output"
-                  role="log"
-                  aria-live="polite"
-                  aria-atomic="false"
-                  aria-label={label}
-                >
+                <pre className="output" role="region" aria-label={label}>
                   No output yet
                 </pre>
               }
             >
               {(d) => (
-                <pre
-                  className="output"
-                  role="log"
-                  aria-live="polite"
-                  aria-atomic="false"
-                  aria-label={label}
-                >
+                <pre className="output" role="region" aria-label={label}>
                   {d.text}
                 </pre>
               )}
@@ -1694,28 +1691,10 @@ export function Applications({
       }>(endpoint(env)),
     refetchInterval: 10000,
   });
-  const { data, error, refetch, isFetching, isPending } = appsQuery;
+  const { data, dataUpdatedAt, error, refetch, isFetching, isPending } =
+    appsQuery;
   const canBrowse = session.global || session.roles[env.key] === "admin";
   const canInspect = canBrowse || session.roles[env.key] === "operator";
-  if (!application && error && !data)
-    return (
-      <StateView
-        as="section"
-        tone="error"
-        title="Application status unavailable"
-        actions={
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-          >
-            Check connection
-          </button>
-        }
-      >
-        <p>{error.message}</p>
-      </StateView>
-    );
   const focused = data?.apps.find((app) => app.key === application);
   const selectApp = (key: string) =>
     navigateRoute({ application: key, view: "" });
@@ -1751,6 +1730,7 @@ export function Applications({
           isFetching={isFetching}
           error={error}
           data={data}
+          dataUpdatedAt={dataUpdatedAt}
           refetch={refetch}
           loadingLabel="Loading application…"
         >
@@ -1846,6 +1826,7 @@ export function Applications({
         isFetching={isFetching}
         error={error}
         data={data}
+        dataUpdatedAt={dataUpdatedAt}
         refetch={refetch}
         loadingLabel="Loading applications…"
       >
