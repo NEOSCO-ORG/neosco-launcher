@@ -308,13 +308,24 @@ test("Blocklist displays attribution, filters, bulk/flush dialogs, and manual TT
     ruleId: "script-element",
   });
 
-  // Clear rule filter and create a manual TTL ban.
+  // Clear rule filter and create a manual TTL ban via ConfirmDialog.
   await page.getByLabel("Filter rule ID").fill("");
   await page.getByText("Add manual temporary ban").click();
   await page.getByLabel("IP address").fill("192.0.2.99");
   await page.getByLabel("Duration (minutes)").fill("45");
   await page.getByLabel("Reason").fill("Targeted probe");
   await page.getByRole("button", { name: "Add manual ban" }).click();
+  const manualDialog = page.getByRole("dialog", {
+    name: "Confirm manual temporary ban",
+  });
+  await expect(manualDialog).toBeVisible();
+  await expect(manualDialog).toContainText("192.0.2.99");
+  await expect(manualDialog).toContainText("45 minutes");
+  await expect(manualDialog).toContainText("Targeted probe");
+  await manualDialog
+    .getByRole("button", { name: "Confirm manual ban" })
+    .click();
+  await expect(manualDialog).toBeHidden();
   await expect(page.getByText("prod/billing-api · 192.0.2.99")).toBeVisible();
   expect(postedBans.at(-1)).toEqual({
     action: "ban",

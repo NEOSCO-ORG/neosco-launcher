@@ -65,6 +65,10 @@ test("SecOps policy revision history shows field diffs and supports one-click ro
     await page.getByLabel("Requests per minute override").fill("120");
     await page.getByRole("button", { name: "Preview rules" }).click();
     await page.getByRole("button", { name: "Apply policy" }).click();
+    await page
+      .getByRole("dialog", { name: "Confirm policy apply" })
+      .getByRole("button", { name: "Apply policy" })
+      .click();
     await expect(page.getByText("Policy saved")).toBeVisible();
 
     await expect(history.getByText("v1 · Saved · operator")).toBeVisible();
@@ -77,6 +81,10 @@ test("SecOps policy revision history shows field diffs and supports one-click ro
     await page.getByLabel("Requests per minute override").fill("20");
     await page.getByRole("button", { name: "Preview rules" }).click();
     await page.getByRole("button", { name: "Apply policy" }).click();
+    await page
+      .getByRole("dialog", { name: "Confirm policy apply" })
+      .getByRole("button", { name: "Apply policy" })
+      .click();
     await expect(page.getByText("Policy saved")).toBeVisible();
 
     await expect(history.getByText("v2 · Saved · operator")).toBeVisible();
@@ -110,10 +118,17 @@ test("SecOps policy revision history shows field diffs and supports one-click ro
       });
     }
 
-    // Click 2: Confirm rollback to v1.
-    await preview
+    // Click 2: Open rollback ConfirmDialog and confirm rollback to v1.
+    await preview.getByRole("button", { name: "Rollback to v1" }).click();
+    const rollbackDialog = page.getByRole("dialog", {
+      name: "Confirm policy rollback",
+    });
+    await expect(rollbackDialog).toBeVisible();
+    await expect(rollbackDialog).toContainText("Restore policy revision v1");
+    await rollbackDialog
       .getByRole("button", { name: "Confirm rollback to v1" })
       .click();
+    await expect(rollbackDialog).toBeHidden();
     await expect(history.getByText("Policy rolled back to v1")).toBeVisible();
     await expect(
       history.getByText("v3 · Rolled back from v1 · operator"),
