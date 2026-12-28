@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -240,7 +241,7 @@ func TestUpstreamStatusPenaltiesAndOptInBanStrikes(t *testing.T) {
 	}
 
 	// Trigger a second exhausted error strike on a fresh key to verify opt-in app-scoped ban.
-	// Directly observe a 500 error after refilling/using a 2nd strike via another request from same IP with a different header.
+	// Use 403 + 404 (since upstream 5xx errors must never drain tokens or trigger bans).
 	wA := httptest.NewRecorder()
 	rA := httptest.NewRequest("POST", "/login", nil)
 	rA.RemoteAddr = "192.0.2.88:5001"
@@ -260,7 +261,7 @@ func TestUpstreamStatusPenaltiesAndOptInBanStrikes(t *testing.T) {
 	if a2 == nil {
 		t.Fatalf("expected admit for second session #2, got %d", wB.Code)
 	}
-	a2.ObserveStatus(500) // 2 -> 1 -> 0 (exhausted -> strike 2 == banAfter -> app-scoped ban!)
+	a2.ObserveStatus(404) // 2 -> 1 -> 0 (exhausted -> strike 2 == banAfter -> app-scoped ban!)
 	a2.Close()
 
 	// IP is now banned on lab/one (403) but still allowed on sibling lab/two (200)!
@@ -276,8 +277,8 @@ func TestUpstreamStatusPenaltiesAndOptInBanStrikes(t *testing.T) {
 	if !allowedRequest(e, wSib, rSib, "lab", "two", "") || wSib.Code != 200 {
 		t.Fatalf("expected sibling lab/two to stay unaffected, got %d", wSib.Code)
 	}
-	if list := e.Blocklist(admin, time.Now()); len(list) != 1 || list[0].App != "one" {
-		t.Fatalf("expected 1 app-scoped ban on lab/one, got %+v", list)
+	if list := e.Blocklist(admin, time.Now()); len(list) != 1 || list[0].App != "one" || list[0].RuleID != "rate:auth" {
+		t.Fatalf("expected 1 app-scoped ban on lab/one attributed to rate:auth, got %+v", list)
 	}
 }
 
@@ -314,5 +315,220 @@ func TestDetectModeNeverBansOnUpstreamErrors(t *testing.T) {
 	admin := state.Identity{Username: "owner", Global: true}
 	if list := e.Blocklist(admin, time.Now()); len(list) != 0 {
 		t.Fatalf("detect mode must never issue bans, got %+v", list)
+	}
+}
+
+func TestClearedClientBoundedPostChallengeCap(t *testing.T) {
+	e := &Engine{
+		cache:     map[string]*policy{},
+		challenge: challengeManager{difficulty: 8},
+		layers: map[string]string{
+			"*": `{"rateRules":[{"id":"chal","pathPrefix":"/app","rate":1,"burst":1,"windowSeconds":60,"keyBy":"ip","action":"challenge"}]}`,
+		},
+	}
+
+	// Exhaust initial burst (1) and trigger PoW challenge.
+	w1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest("GET", "/app/home", nil)
+	r1.RemoteAddr = "192.0.2.30:4000"
+	r1.Header.Set("Accept", "text/html")
+	if !allowedRequest(e, w1, r1, "lab", "one", "app/home") {
+		t.Fatalf("initial request failed: %d", w1.Code)
+	}
+
+	wChal := httptest.NewRecorder()
+	rChal := httptest.NewRequest("GET", "/app/home", nil)
+	rChal.RemoteAddr = "192.0.2.30:4001"
+	rChal.Header.Set("Accept", "text/html")
+	if allowedRequest(e, wChal, rChal, "lab", "one", "app/home") || wChal.Code != 429 {
+		t.Fatalf("expected 429 challenge interstitial, got %d", wChal.Code)
+	}
+
+	re := regexp.MustCompile(`id="pow-token" value="([^"]+)"`)
+	m := re.FindStringSubmatch(wChal.Body.String())
+	if len(m) != 2 {
+		t.Fatalf("failed to extract pow-token")
+	}
+	sol := solvePoWForTest(m[1], 8)
+	form := url.Values{"token": {m[1]}, "solution": {sol}, "returnTo": {"/app/home"}}
+	wSubmit := httptest.NewRecorder()
+	rSubmit := httptest.NewRequest("POST", "/app/home?__neosco_challenge=1", strings.NewReader(form.Encode()))
+	rSubmit.RemoteAddr = "192.0.2.30:4002"
+	rSubmit.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.Admit(wSubmit, rSubmit, "lab", "one", "app/home")
+	if wSubmit.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 on valid challenge submission, got %d", wSubmit.Code)
+	}
+	ck := wSubmit.Result().Cookies()[0]
+
+	// Cleared client receives elevated headroom (burst * clearedRateMultiplier = 4) and is throttled on the 5th request.
+	for i := range clearedRateMultiplier {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/app/home", nil)
+		r.RemoteAddr = "192.0.2.30:4010"
+		r.Header.Set("Accept", "text/html")
+		r.AddCookie(ck)
+		if !allowedRequest(e, w, r, "lab", "one", "app/home") || w.Code != 200 {
+			t.Fatalf("cleared request %d expected 200, got %d", i+1, w.Code)
+		}
+	}
+
+	wOver := httptest.NewRecorder()
+	rOver := httptest.NewRequest("GET", "/app/home", nil)
+	rOver.RemoteAddr = "192.0.2.30:4011"
+	rOver.Header.Set("Accept", "text/html")
+	rOver.AddCookie(ck)
+	if allowedRequest(e, wOver, rOver, "lab", "one", "app/home") || wOver.Code != 429 {
+		t.Fatalf("expected cleared client exceeding bounded cap to be throttled with 429, got %d", wOver.Code)
+	}
+	if wOver.Header().Get("RateLimit-Limit") != strconv.Itoa(clearedRateMultiplier) ||
+		wOver.Header().Get("RateLimit-Remaining") != "0" ||
+		wOver.Header().Get("Retry-After") == "" {
+		t.Fatalf("unexpected rate limit headers on cleared throttle: %v", wOver.Header())
+	}
+}
+
+func TestMidnightUTCSecretOverlapForChallengeAndClearance(t *testing.T) {
+	var l limiter
+	cm := challengeManager{difficulty: 8}
+	appScope := "lab/one"
+	ip := netip.MustParseAddr("192.0.2.44")
+
+	beforeMidnight := time.Date(2026, time.June, 15, 23, 59, 0, 0, time.UTC)
+	afterMidnight := time.Date(2026, time.June, 16, 0, 1, 0, 0, time.UTC)
+	afterGrace := time.Date(2026, time.June, 16, 0, 15, 0, 0, time.UTC)
+
+	// Issue challenge token and clearance cookie at 23:59 UTC.
+	hashBefore := l.clientKeyHash(appScope, ip, beforeMidnight)
+	token, diff := cm.issueToken(appScope, hashBefore, beforeMidnight)
+	sol := solvePoWForTest(token, diff)
+	cookie := cm.issueClearanceCookie(nil, appScope, hashBefore, beforeMidnight)
+
+	// At 00:01 UTC, dailySecret rotates to the new day's key while retaining the previous day's key.
+	hashesAfter := l.clientKeyHashes(appScope, ip, afterMidnight)
+	if len(hashesAfter) != 2 || hashesAfter[0] == hashesAfter[1] {
+		t.Fatalf("expected current and previous day hashes during grace window, got %v", hashesAfter)
+	}
+	if !cm.verifyTokenAndSolution(token, sol, appScope, hashesAfter, afterMidnight) {
+		t.Fatal("challenge token issued at 23:59 UTC failed verification at 00:01 UTC")
+	}
+
+	req := httptest.NewRequest("GET", "/app", nil)
+	req.AddCookie(cookie)
+	if !cm.hasValidClearance(req, appScope, hashesAfter, afterMidnight) {
+		t.Fatal("clearance cookie issued at 23:59 UTC failed verification at 00:01 UTC")
+	}
+
+	// After the grace window ends, only the current day's hash is returned.
+	hashesLater := l.clientKeyHashes(appScope, ip, afterGrace)
+	if len(hashesLater) != 1 {
+		t.Fatalf("expected only current day hash after grace window, got %d", len(hashesLater))
+	}
+	if cm.hasValidClearance(req, appScope, hashesLater, afterGrace) {
+		t.Fatal("expired clearance cookie should not verify after grace window")
+	}
+}
+
+func TestUpstream5xxIgnoredAndTargetedPenaltyMetadata(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "one", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "lab", `{
+		"banAfter": 1,
+		"banMinutes": 2,
+		"perMinute": 20,
+		"pathLimits": ["10 /api"],
+		"rateRules": [
+			{"id": "login-rule", "pathPrefix": "/api/login", "methods": ["POST"], "rate": 3, "burst": 3, "windowSeconds": 60, "keyBy": "ip", "action": "block"}
+		]
+	}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Upstream 500 and 503 responses must never drain tokens or trigger strikeRate bans.
+	ip5xx := "192.0.2.91:5000"
+	for i, code := range []int{500, 503, 500} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "https://app.example.test/api/login", nil)
+		r.RemoteAddr = ip5xx
+		adm := e.Admit(w, r, "lab", "one", "api/login")
+		if adm == nil {
+			t.Fatalf("5xx request %d unexpectedly blocked with %d", i+1, w.Code)
+		}
+		adm.ObserveStatus(code)
+		adm.Close()
+	}
+	admin := state.Identity{Username: "owner", Global: true}
+	if list := e.Blocklist(admin, time.Now()); len(list) != 0 {
+		t.Fatalf("upstream 5xx must never trigger bans, got %+v", list)
+	}
+	win := e.Events(admin, "")
+	for _, ev := range win.Events {
+		if ev.Stage == "rate" && strings.Contains(ev.Reason, "penalty") {
+			t.Fatalf("upstream 5xx must not record penalty event: %+v", ev)
+		}
+	}
+
+	// 2. Upstream 401 penalty drains ONLY the most specific matched rule target (login-rule),
+	// leaving perMinute and pathLimits untouched, and records complete metadata on exhaustion.
+	ip401 := "192.0.2.92:5000"
+	wA := httptest.NewRecorder()
+	rA := httptest.NewRequest("POST", "https://app.example.test/api/login", nil)
+	rA.RemoteAddr = ip401
+	admA := e.Admit(wA, rA, "lab", "one", "api/login")
+	if admA == nil {
+		t.Fatalf("expected admit for 401 test, got %d", wA.Code)
+	}
+	// Burst for login-rule is 3: admit consumes 1 (2 left), 401 penalty drains 2 (0 left -> exhausted!).
+	admA.ObserveStatus(401)
+	admA.Close()
+
+	// Verify perMinute (burst 20 -> 19) and pathLimits /api (burst 10 -> 9) were NOT penalized!
+	tblPerMin := e.rates.tableFor("lab")
+	tblPerMin.mu.Lock()
+	perMinTokens := tblPerMin.exact["ip:192.0.2.92"].tokens
+	tblPerMin.mu.Unlock()
+	if perMinTokens < 18.5 {
+		t.Fatalf("perMinute quota was unexpectedly drained by login-rule penalty: tokens=%v", perMinTokens)
+	}
+	tblPath := e.rates.tableFor("lab/one:/api")
+	tblPath.mu.Lock()
+	pathTokens := tblPath.exact["ip:192.0.2.92"].tokens
+	tblPath.mu.Unlock()
+	if pathTokens < 8.5 {
+		t.Fatalf("pathLimits quota was unexpectedly drained by login-rule penalty: tokens=%v", pathTokens)
+	}
+
+	// Verify the exhaustion/ban event has non-empty Method, Path, Host, upstream Status, and exact rule ID.
+	win2 := e.Events(admin, "")
+	foundExhaust := false
+	for _, ev := range win2.Events {
+		if ev.Stage == "rate" && ev.Status == 401 {
+			foundExhaust = true
+			if ev.Method != "POST" || ev.Path != "/api/login" || ev.Host != "app.example.test" {
+				t.Fatalf("exhaustion event missing request metadata: %+v", ev)
+			}
+			if len(ev.Matches) == 0 || ev.Matches[0].ID != "rate:login-rule" {
+				t.Fatalf("exhaustion event missing exact rule ID: %+v", ev)
+			}
+		}
+	}
+	if !foundExhaust {
+		t.Fatalf("expected exhaustion event with Status=401 in %+v", win2.Events)
+	}
+	if list := e.Blocklist(admin, time.Now()); len(list) != 1 || list[0].RuleID != "rate:login-rule" {
+		t.Fatalf("expected ban attributed to exact rule ID rate:login-rule, got %+v", list)
 	}
 }
