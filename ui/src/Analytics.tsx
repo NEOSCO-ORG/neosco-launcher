@@ -6,7 +6,12 @@ import type { LiveFilterDraft } from "./LiveTraffic";
 import { navigateRoute } from "./navigation";
 import { DataTable, LiveUpdateControl, QueryState } from "./shared";
 
-type Counts = { allowed: number; detected: number; blocked: number };
+type Counts = {
+  allowed: number;
+  detected: number;
+  challenged?: number;
+  blocked: number;
+};
 type Report = {
   start: number;
   minutes: Counts[];
@@ -15,16 +20,22 @@ type Report = {
   matches: Record<string, number>;
   reasons: Record<string, number>;
 };
-const total = (row: Counts) => row.allowed + row.detected + row.blocked;
+const challengedCount = (row: Counts) => row.challenged ?? 0;
+const total = (row: Counts) =>
+  row.allowed + row.detected + challengedCount(row) + row.blocked;
 const minute = (start: number, i: number) =>
   new Date((start + 60 * i) * 1000).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
   });
-const types = ["allowed", "detected", "blocked"] as const;
-const colors = {
+const types = ["allowed", "detected", "challenged", "blocked"] as const;
+type CountType = (typeof types)[number];
+const countOf = (row: Counts, type: CountType) =>
+  type === "challenged" ? challengedCount(row) : row[type];
+const colors: Record<CountType, string> = {
   allowed: "var(--chart-allowed)",
   detected: "var(--chart-detected)",
+  challenged: "var(--chart-challenged)",
   blocked: "var(--chart-blocked)",
 };
 function Timeline({ report }: { report: Report }) {
@@ -37,7 +48,7 @@ function Timeline({ report }: { report: Report }) {
             <svg width="10" height="10" aria-hidden="true">
               <circle cx={5} cy={5} r={5} fill={colors[type]} />
             </svg>
-            {type} <strong>{report.total[type]}</strong>
+            {type} <strong>{countOf(report.total, type)}</strong>
           </span>
         ))}
       </div>
@@ -52,16 +63,19 @@ function Timeline({ report }: { report: Report }) {
         ))}
         {report.minutes.map((row, i) => {
           const scale = 114 / high;
-          const above = {
+          const challenged = challengedCount(row);
+          const above: Record<CountType, number> = {
             allowed: row.allowed,
             detected: row.allowed + row.detected,
+            challenged: row.allowed + row.detected + challenged,
             blocked: total(row),
           };
           return (
             <g key={i}>
               <title>
                 {minute(report.start, i)} · {row.allowed} allowed ·{" "}
-                {row.detected} detected · {row.blocked} blocked
+                {row.detected} detected · {challenged} challenged ·{" "}
+                {row.blocked} blocked
               </title>
               {types.map((type) => (
                 <rect
@@ -69,7 +83,7 @@ function Timeline({ report }: { report: Report }) {
                   x={i * 40 + 6}
                   y={119 - above[type] * scale}
                   width={28}
-                  height={row[type] * scale}
+                  height={countOf(row, type) * scale}
                   fill={colors[type]}
                 />
               ))}
@@ -116,6 +130,7 @@ function Breakdown({
         },
         { header: "Allowed", render: ([, row]) => row.allowed },
         { header: "Detected", render: ([, row]) => row.detected },
+        { header: "Challenged", render: ([, row]) => challengedCount(row) },
         { header: "Blocked", render: ([, row]) => row.blocked },
         { header: "Total", render: ([, row]) => total(row) },
       ]}
@@ -248,7 +263,9 @@ export function Analytics({
               title="Application"
               rows={Object.entries(data.apps).sort(
                 (a, b) =>
-                  b[1].blocked - a[1].blocked || total(b[1]) - total(a[1]),
+                  b[1].blocked - a[1].blocked ||
+                  challengedCount(b[1]) - challengedCount(a[1]) ||
+                  total(b[1]) - total(a[1]),
               )}
               renderLabel={(label) => {
                 const slash = label.indexOf("/");

@@ -2095,3 +2095,17 @@ Reconciliation fixes:
 - `ui/src/Traffic.tsx`: reconciled simulation, revision history/rollback, bot
   stage controls, challenge options, `ruleOverrides`, `bodyInspectBytes`, and
   `bodyOverflow` in the unified editor.
+
+## Release v0.8.0
+
+See the [release notes](releases/v0.8.0.md) for installation and recovery.
+The Go engine takes its version and revision from the release workflow.
+The desktop crate, lockfile and Tauri configuration use 0.8.0. The signed
+update envelope includes five engines and two desktop installers. State
+schema 50 includes migrations 48–50.
+
+The first checks after the embedded WAF baseline advanced failed on all
+three systems because valid test updates had older publication dates.
+The refresh tests now derive their timestamps and revision numbers from
+the embedded rules. They still exercise older dates and lower versions
+independently, without changing the production freshness checks.

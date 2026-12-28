@@ -128,7 +128,7 @@ func (a *Admission) ObserveStatus(status int) {
 		ev.Reason = outcome
 		ev.Matches[0].Action = "block"
 	}
-	a.engine.history.record(ev, a.ip, now)
+	a.engine.recordEvent(ev, a.ip, now)
 }
 
 // Keep an upstream response from broadening a launcher-managed browser
