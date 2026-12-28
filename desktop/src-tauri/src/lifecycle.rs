@@ -354,6 +354,14 @@ pub trait Host {
     fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
     fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String>;
     fn admin_blocked(&mut self, discovery: &Discovery) -> Result<bool, String>;
+    fn inspect_probe(
+        &mut self,
+        discovery: &Discovery,
+    ) -> (Result<ReadyInfo, String>, Result<bool, String>) {
+        let ready = self.readyz(discovery);
+        let blocked = self.admin_blocked(discovery);
+        (ready, blocked)
+    }
     fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure>;
     fn preview_admin_recovery(
         &mut self,
@@ -579,6 +587,22 @@ pub fn validate_login_link(discovery: &Discovery, link: &str) -> Result<(), Stri
     Ok(())
 }
 
+fn apply_admin_blocked(
+    outcome: &mut PreparedOutcome,
+    blocked: Result<bool, String>,
+) -> Result<(), String> {
+    if blocked? {
+        outcome.state.admin_access_blocked = true;
+        outcome.state.phase = DesktopPhase::Failed;
+        outcome.state.notice = None;
+        outcome.state.error = Some(
+            "The admin address list blocks this desktop. Restore loopback access to reconnect."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Discover or start the engine and verify that its build identity matches the
 /// bundled engine. A mismatched user-mode engine is stopped without stopping
 /// applications, then the bundled engine starts and re-adopts survivors.
@@ -589,14 +613,15 @@ pub fn inspect_engine(
     paths: &EnginePaths,
     expected: &str,
 ) -> Result<PreparedOutcome, String> {
-    let mut outcome = if host.launchd_manages(paths)? {
-        mac_service::read_status(host, paths, expected, false)?
+    let (mut outcome, blocked) = if host.launchd_manages(paths)? {
+        mac_service::inspect_status(host, paths, expected)?
     } else {
         let d = host
             .read_discovery(&paths.runtime_path)?
             .ok_or("Engine offline. No running launcher was found.")?;
         validate_discovery(&d)?;
-        let info = host.readyz(&d)?;
+        let (ready, blocked) = host.inspect_probe(&d);
+        let info = ready?;
         if info.status != "ready" || d.version.as_ref().is_some_and(|v| v != &info.version) {
             return Err("The engine identity changed. Check again.".into());
         }
@@ -619,21 +644,18 @@ pub fn inspect_engine(
                 DesktopPhase::PackageMismatch
             }
         };
-        PreparedOutcome {
-            state,
-            discovery: Some(d),
-            process: None,
-        }
+        (
+            PreparedOutcome {
+                state,
+                discovery: Some(d),
+                process: None,
+            },
+            Some(blocked),
+        )
     };
-    if let Some(d) = &outcome.discovery {
-        if host.admin_blocked(d)? {
-            outcome.state.admin_access_blocked = true;
-            outcome.state.phase = DesktopPhase::Failed;
-            outcome.state.notice = None;
-            outcome.state.error = Some(
-                "The admin address list blocks this desktop. Restore loopback access to reconnect."
-                    .into(),
-            );
+    if outcome.discovery.is_some() {
+        if let Some(blocked) = blocked {
+            apply_admin_blocked(&mut outcome, blocked)?;
         }
     }
     Ok(outcome)

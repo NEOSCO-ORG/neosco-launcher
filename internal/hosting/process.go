@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,7 +25,40 @@ import (
 const (
 	proxyMaxIdleConnsPerHost = 64
 	proxyMaxIdleConns        = 512
+	proxyCopyBufferSize      = 32 * 1024
 )
+
+type proxyBufferPool struct {
+	pool sync.Pool
+}
+
+var _ httputil.BufferPool = (*proxyBufferPool)(nil)
+
+func newProxyBufferPool() *proxyBufferPool {
+	return &proxyBufferPool{
+		pool: sync.Pool{
+			New: func() any {
+				buf := make([]byte, proxyCopyBufferSize)
+				return &buf
+			},
+		},
+	}
+}
+
+func (p *proxyBufferPool) Get() []byte {
+	if v := p.pool.Get(); v != nil {
+		return (*v.(*[]byte))[:proxyCopyBufferSize]
+	}
+	return make([]byte, proxyCopyBufferSize)
+}
+
+func (p *proxyBufferPool) Put(buf []byte) {
+	if cap(buf) < proxyCopyBufferSize {
+		return
+	}
+	buf = buf[:proxyCopyBufferSize]
+	p.pool.Put(&buf)
+}
 
 var ErrCleanup = errors.New("new process is active but the previous instance still needs inspection")
 var ErrStart = errors.New("could not start the process")
@@ -37,6 +71,7 @@ var transport = &http.Transport{
 	IdleConnTimeout:       30 * time.Second,
 	DisableCompression:    true,
 }
+var proxyBuffers = newProxyBufferPool()
 var probe = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 500 * time.Millisecond, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
 var identifyHook atomic.Pointer[func(int) (state.Process, error)]
@@ -586,7 +621,7 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application
 		return
 	}
 	upstream := &url.URL{Scheme: "http", Host: target(a.Process.Port)}
-	forward := &httputil.ReverseProxy{Transport: transport, ModifyResponse: func(res *http.Response) error {
+	forward := &httputil.ReverseProxy{Transport: transport, BufferPool: proxyBuffers, ModifyResponse: func(res *http.Response) error {
 		h.Traffic.Pages.Intercept(r, res, a.Environment, a.Key)
 		// Preserve the quota used for admission if an upstream sets its own.
 		if w.Header().Get("RateLimit-Limit") != "" {

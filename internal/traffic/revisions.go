@@ -241,6 +241,8 @@ func (e *Engine) Rollback(actor string, input RollbackInput) (RollbackView, erro
 	proposed.Routes = affected
 	proposed.Country = e.CountryStatus()
 	proposed.CountryOptions = countryOptions()
+	proposed.BotFeed = e.BotFeedStatus()
+	proposed.BotOptions = botOptions()
 	proposed.WAFBundle = e.WAFStatus()
 	proposed.WAFCategories = e.WAFCategories()
 	result.View = proposed

@@ -110,6 +110,17 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			admission.Close()
 		}
 	}()
+	if "/"+rest == challengeVerifyPath {
+		if !contains(p.exempt, ip) {
+			if left := e.blocked(banKey{env, app, ip.String()}, time.Now()); left > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
+				event.Stage, event.Source = "blocklist", key
+				return reject(403, "temporary ban")
+			}
+		}
+		e.handleChallengeVerify(w, r, env, app, ip, peer, p, &event, time.Now())
+		return nil
+	}
 	if p.hasChallengeRule() && isChallengeSubmission(r) {
 		now := time.Now()
 		if !contains(p.exempt, ip) {
@@ -136,7 +147,33 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		return reject(403, "challenge failed")
 	}
 	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
+	if p.BotMode == "challenge" {
+		if tok, sol := r.Header.Get(botChallengeHeaderTok), r.Header.Get(botChallengeHeaderSol); tok != "" || sol != "" {
+			event.Stage, event.Source = "bot", p.source("botMode")
+			if e.verifyBotChallengeSolution(env, app, ip, tok, sol, time.Now()) {
+				e.issueClearanceCookie(w, r, env, app, ip, time.Now())
+				event.Action = "allowed"
+				event.Reason = "bot challenge passed"
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNoContent)
+				return nil
+			}
+			return reject(http.StatusForbidden, "bot challenge failed")
+		}
+	}
 	if result := e.evaluate(p, &eval); result != "allowed" {
+		if result == "WAF challenge" {
+			event.Action = "challenged"
+			event.Reason = result
+			event.Status = 403
+			e.writeChallengePage(w, r, env, app, rest, ip, p, time.Now())
+			return nil
+		}
+		if result == "bot challenge" {
+			event.Reason = result
+			e.writeBotChallenge(w, r, env, app, ip, time.Now())
+			return nil
+		}
 		if result == "rate challenge" {
 			now := time.Now()
 			event.Reason = result
@@ -158,7 +195,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	}
 	event.Action = "allowed"
 	event.Status = http.StatusOK
-	if event.Score >= p.Threshold || eval.detected {
+	if (event.Threshold > 0 && event.Score >= event.Threshold && event.Reason != "challenge cleared") || eval.detected {
 		event.Action = "detected"
 	}
 	admission.rateTargets = eval.rateTargets
@@ -174,7 +211,7 @@ func refusalCode(w http.ResponseWriter, p *policy, decision string) int {
 	switch decision {
 	case "invalid policy":
 		return 503
-	case "rate limit":
+	case "rate limit", "bot rate limit":
 		return 429
 	case "header limit":
 		return 431

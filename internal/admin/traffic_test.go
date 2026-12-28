@@ -28,6 +28,11 @@ func TestPolicyAuthorization(t *testing.T) {
 	if json.Unmarshal(countries.Body.Bytes(), &status) != nil || status.Failed || status.Networks != 0 {
 		t.Fatal("country refresh response", countries.Body.String())
 	}
+	bots := request(t, s, "traffic/bots", "{}", owner, csrf, 200)
+	var botStatus traffic.BotFeedStatus
+	if json.Unmarshal(bots.Body.Bytes(), &botStatus) != nil || botStatus.Failed || botStatus.Networks != 0 {
+		t.Fatal("bot feed refresh response", bots.Body.String())
+	}
 	wafRes := request(t, s, "traffic/waf-bundle", "{}", owner, csrf, 200)
 	var wafStatus traffic.WAFBundleStatus
 	if json.Unmarshal(wafRes.Body.Bytes(), &wafStatus) != nil || wafStatus.Failed || wafStatus.Source != "embedded" || wafStatus.Rules == 0 {
@@ -47,6 +52,7 @@ func TestPolicyAuthorization(t *testing.T) {
 		request(t, s, "traffic/analytics?environment=other", "", user, token, 403)
 		request(t, s, "traffic/analytics?environment=lab", "", user, token, 200)
 		request(t, s, "traffic/countries", "{}", user, token, 403)
+		request(t, s, "traffic/bots", "{}", user, token, 403)
 		request(t, s, "traffic/waf-bundle", "{}", user, token, 403)
 		request(t, s, "traffic", inspect, user, token, 403)
 		request(t, s, "traffic", `{"action":"inspect","environment":"other"}`, user, token, 403)
@@ -104,6 +110,86 @@ func TestPageSizeAfterDecoding(t *testing.T) {
 	send(strings.Repeat("é", 4096), 200)
 	send(strings.Repeat("é", 4096)+"x", 400)
 	request(t, s, "traffic", strings.Repeat(" ", 8192)+`{"action":"inspect"}`, owner, csrf, 400)
+}
+
+func TestTrafficSimulateEndpoint(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+
+	// Missing CSRF token is rejected.
+	request(t, s, "traffic/simulate", `{"sample":{"address":"192.0.2.10","method":"GET","path":"/"}}`, owner, "", 403)
+
+	// Non-admin role on environment is denied; environment admin is allowed for their scope only.
+	for _, role := range []string{"admin", "operator", "viewer"} {
+		pass := rand.Text()
+		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, csrf, 204)
+		user, token := signIn(t, s, role, pass, "")
+		request(t, s, "traffic/simulate", `{"sample":{"address":"192.0.2.10","method":"GET","path":"/"}}`, user, token, 403)
+		want := 403
+		if role == "admin" {
+			want = 200
+		}
+		request(t, s, "traffic/simulate", `{"environment":"lab","sample":{"address":"192.0.2.10","method":"GET","path":"/"}}`, user, token, want)
+	}
+
+	// Missing scope returns 404.
+	request(t, s, "traffic/simulate", `{"environment":"missing","sample":{"address":"192.0.2.10","method":"GET","path":"/"}}`, owner, csrf, 404)
+
+	// Bounded 128 KiB body succeeds and triggers WAF rule in draft settings.
+	largeBody := strings.Repeat("a", (128<<10)-16) + "<script>x</script>"
+	largeBody = largeBody[:128<<10]
+	payload, err := json.Marshal(traffic.SimulationInput{
+		Environment: "lab",
+		Settings: traffic.Patch{
+			"waf": json.RawMessage(`"block"`),
+		},
+		Sample: &traffic.Sample{
+			Address:     "192.0.2.10",
+			Method:      "POST",
+			Path:        "/submit",
+			Query:       "q=union+select+1",
+			ContentType: "text/plain",
+			Headers:     map[string]string{"X-Custom": "1"},
+			Cookies:     map[string]string{"sid": "synthetic"},
+			Body:        largeBody,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeEvents := s.events.next
+	res := request(t, s, "traffic/simulate", string(payload), owner, csrf, 200)
+	if s.events.next != beforeEvents {
+		t.Fatalf("read-only traffic/simulate published an SSE event (before=%d, after=%d)", beforeEvents, s.events.next)
+	}
+	var report traffic.SimulationReport
+	if err = json.Unmarshal(res.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Result.Decision != "WAF block" || report.Result.Stage != "waf" || len(report.Stages) == 0 {
+		t.Fatalf("unexpected simulation report: %+v", report)
+	}
+
+	// Body exceeding 128 KiB returns 400.
+	oversized, err := json.Marshal(traffic.SimulationInput{
+		Environment: "lab",
+		Sample: &traffic.Sample{
+			Address: "192.0.2.10",
+			Method:  "POST",
+			Path:    "/submit",
+			Body:    strings.Repeat("b", (128<<10)+1),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "traffic/simulate", string(oversized), owner, csrf, 400)
 }
 
 func TestTrafficAcknowledgmentsAPI(t *testing.T) {

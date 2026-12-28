@@ -999,6 +999,111 @@ test("installing the desktop host service requires confirmation via reviewServic
   ).toHaveLength(1);
 });
 
+test("quit mode deduplicates overlapping desktop_state IPCs and preserves failed quit errors", async ({
+  page,
+}) => {
+  let releaseState!: () => void;
+  let stateGate = new Promise<void>((resolve) => {
+    releaseState = resolve;
+  });
+  let stateCount = 0;
+  const calls = await desktop(page, async (command) => {
+    if (command === "desktop_state") {
+      stateCount += 1;
+      await stateGate;
+      return ready;
+    }
+    if (command === "desktop_quit") {
+      throw new Error("Cannot reach the launcher");
+    }
+    return null;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=quit");
+  await expect.poll(() => stateCount).toBe(1);
+  // Trigger focus while initial desktop_state is still in flight
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(50);
+  expect(calls.filter((c) => c.command === "desktop_state")).toHaveLength(1);
+
+  releaseState();
+  await expect(
+    page.getByRole("button", { name: "Stop applications and quit" }),
+  ).toBeVisible();
+
+  // Start a focus refresh, then fail desktop_quit while that refresh is still in flight
+  stateGate = new Promise<void>((resolve) => {
+    releaseState = resolve;
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => stateCount).toBe(2);
+
+  await page
+    .getByRole("button", { name: "Stop applications and quit" })
+    .click();
+  releaseState();
+  await expect(page.getByRole("alert")).toContainText(
+    "Cannot reach the launcher Shutdown remains unconfirmed.",
+  );
+  await expect(page.getByRole("button", { name: "Check again" })).toBeEnabled();
+
+  // Clicking #quit-recheck while a focus refresh is in flight resets its label when the in-flight call finishes
+  stateGate = new Promise<void>((resolve) => {
+    releaseState = resolve;
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => stateCount).toBe(3);
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByRole("button", { name: "Checking…" })).toBeDisabled();
+  expect(calls.filter((c) => c.command === "desktop_state")).toHaveLength(3);
+  releaseState();
+  await expect(page.getByRole("button", { name: "Check again" })).toBeEnabled();
+});
+
+test("status startUser applies desktop_prepare state directly without an extra desktop_state call", async ({
+  page,
+}) => {
+  const offlineUser = {
+    ...stopped,
+    phase: "failed",
+    serviceMode: false,
+    serviceManager: "",
+    serviceSupported: false,
+    serviceActions: [],
+    error: "Engine offline",
+  };
+  const runningUser = {
+    ...ready,
+    serviceMode: false,
+    serviceManager: "",
+    serviceActions: [],
+    engineOwned: true,
+    error: null,
+  };
+  const calls = await desktop(page, (command) => {
+    if (command === "desktop_prepare") return runningUser;
+    return offlineUser;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const startBtn = page.getByRole("button", {
+    name: "Start engine and resume configured apps",
+  });
+  await expect(startBtn).toBeVisible();
+  const stateCallsBefore = calls.filter(
+    (c) => c.command === "desktop_state",
+  ).length;
+
+  await startBtn.click();
+  await expect(
+    page.getByRole("button", { name: "Open console" }),
+  ).toBeVisible();
+  expect(calls.filter((c) => c.command === "desktop_prepare")).toHaveLength(1);
+  expect(calls.filter((c) => c.command === "desktop_state")).toHaveLength(
+    stateCallsBefore,
+  );
+});
+
 test("service-stopped screen checks and applies signed desktop updates via reviewed dialog", async ({
   page,
 }) => {

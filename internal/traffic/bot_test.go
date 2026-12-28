@@ -1,0 +1,506 @@
+package traffic
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+)
+
+func browserRequest(method, target string) *http.Request {
+	r := httptest.NewRequest(method, target, nil)
+	r.RemoteAddr = "192.0.2.50:4321"
+	r.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+	r.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	r.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	r.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	r.Header.Set("Sec-Fetch-Site", "none")
+	r.Header.Set("Sec-Fetch-Dest", "document")
+	r.Header.Set("Sec-Ch-Ua", `"Chromium";v="125", "Not.A/Brand";v="24"`)
+	return r
+}
+
+func scraperRequest(method, target, ip string) *http.Request {
+	r := httptest.NewRequest(method, target, nil)
+	r.RemoteAddr = ip + ":4321"
+	r.Header.Set("User-Agent", "curl/8.5.0")
+	r.Header.Set("Accept", "text/html")
+	r.Header.Set("Cookie", "secret-session=private-cookie-value")
+	r.Header.Set("Authorization", "Bearer private-token")
+	return r
+}
+
+func TestLegacySixStageMigrationAndWeakerWarnings(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	// Persist a legacy six-stage policy without "bot".
+	if err = db.SavePolicy("owner", "*", `{"stages":["address","method","path","country","rate","waf"],"botMode":"block","botThreshold":40,"botExclude":["/healthz"],"verifiedBots":["googlebot"],"botThrottlePerMinute":5,"botBanAfter":2}`); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := e.Edit("owner", Input{Action: "inspect", Environment: "lab", App: "site"})
+	if err != nil || view.Invalid {
+		t.Fatalf("legacy 6-stage policy failed to load: view=%+v err=%v", view, err)
+	}
+	wantStages := []string{"address", "method", "path", "country", "rate", "bot", "waf"}
+	if !slices.Equal(view.Effective.Stages, wantStages) {
+		t.Fatalf("stages = %v, want %v", view.Effective.Stages, wantStages)
+	}
+
+	// Verify weaker() warnings on child overrides.
+	weakerPatches := []string{
+		`{"botMode":"detect"}`,
+		`{"botMode":"challenge"}`,
+		`{"botThreshold":60}`,
+		`{"botExclude":["/healthz","/api/"]}`,
+		`{"verifiedBots":["googlebot","bingbot"]}`,
+		`{"botThrottlePerMinute":20}`,
+		`{"botBanAfter":0}`,
+		`{"botReverseDns":true}`,
+	}
+	for _, raw := range weakerPatches {
+		var patch Patch
+		if err = json.Unmarshal([]byte(raw), &patch); err != nil {
+			t.Fatal(err)
+		}
+		preview, err := e.Edit("owner", Input{
+			Action:      "preview",
+			Environment: "lab",
+			App:         "site",
+			Revision:    view.Revision,
+			Settings:    patch,
+		})
+		if err != nil {
+			t.Fatalf("patch %s failed: %v", raw, err)
+		}
+		if preview.Warning == "" {
+			t.Fatalf("expected weaker warning for patch %s", raw)
+		}
+	}
+
+	// Invalid bot settings must be rejected.
+	for _, raw := range []string{
+		`{"botMode":"unknown"}`,
+		`{"botThreshold":0}`,
+		`{"botThreshold":101}`,
+		`{"botThrottlePerMinute":0}`,
+		`{"botBanAfter":-1}`,
+		`{"botExclude":["relative"]}`,
+		`{"verifiedBots":["not-a-bot"]}`,
+	} {
+		if _, _, err := merge(defaults(), "*", raw); err != ErrPolicy {
+			t.Fatalf("expected ErrPolicy for %s, got %v", raw, err)
+		}
+	}
+}
+
+func TestBotHeuristicScoringAndRedaction(t *testing.T) {
+	// Normal browser scores 0.
+	if matches, score := scoreBot(browserRequest("GET", "/"), ""); score != 0 || len(matches) != 0 {
+		t.Fatalf("normal browser scored %d (%v)", score, matches)
+	}
+
+	// Forged Chrome UA missing browser headers scores >= 50.
+	forged := httptest.NewRequest("GET", "/", nil)
+	forged.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+	if _, score := scoreBot(forged, ""); score < 50 {
+		t.Fatalf("forged browser UA scored only %d", score)
+	}
+
+	// Headless UA scores >= 50.
+	headless := browserRequest("GET", "/")
+	headless.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/125.0.0.0 Safari/537.36")
+	if _, score := scoreBot(headless, ""); score < 50 {
+		t.Fatalf("headless browser scored only %d", score)
+	}
+
+	// HTTP/1.0 with modern browser UA adds protocol mismatch signal.
+	protoMismatch := browserRequest("GET", "/")
+	protoMismatch.ProtoMajor, protoMismatch.ProtoMinor = 1, 0
+	matches, score := scoreBot(protoMismatch, "")
+	if score < 25 || !slices.ContainsFunc(matches, func(m Match) bool { return m.ID == "bot-protocol-mismatch" }) {
+		t.Fatalf("expected protocol mismatch signal, got score=%d matches=%v", score, matches)
+	}
+
+	// Detect mode records action="detected", stage="bot", signal IDs, and never leaks raw headers/cookies.
+	e := &Engine{layers: map[string]string{"*": `{}`}, cache: map[string]*policy{}}
+	w := httptest.NewRecorder()
+	r := scraperRequest("GET", "/catalog", "192.0.2.55")
+	if !allowedRequest(e, w, r, "lab", "site", "catalog") || w.Code != 200 {
+		t.Fatalf("detect mode should allow request, got code=%d", w.Code)
+	}
+	win := e.Events(state.Identity{Global: true}, "")
+	if len(win.Events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(win.Events))
+	}
+	ev := win.Events[0]
+	if ev.Action != "detected" || ev.Stage != "bot" || ev.Score < 50 || len(ev.Matches) == 0 {
+		t.Fatalf("unexpected detect event: %+v", ev)
+	}
+	raw, _ := json.Marshal(ev)
+	for _, secret := range []string{"curl/8.5.0", "private-cookie-value", "private-token"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("raw header or cookie leaked into Event: %s", raw)
+		}
+	}
+}
+
+func TestBotEnforcementModesThrottleChallengeBlockAndBans(t *testing.T) {
+	// 1. Throttle mode: allows up to botThrottlePerMinute, then returns 429 with RateLimit-* and Retry-After.
+	throttleEngine := &Engine{
+		layers: map[string]string{"*": `{"botMode":"throttle","botThrottlePerMinute":1}`},
+		cache:  map[string]*policy{},
+	}
+	w1 := httptest.NewRecorder()
+	if !allowedRequest(throttleEngine, w1, scraperRequest("GET", "/page", "192.0.2.60"), "lab", "site", "page") || w1.Code != 200 {
+		t.Fatalf("first throttled request should pass, got %d", w1.Code)
+	}
+	w2 := httptest.NewRecorder()
+	if allowedRequest(throttleEngine, w2, scraperRequest("GET", "/page", "192.0.2.60"), "lab", "site", "page") || w2.Code != 429 {
+		t.Fatalf("second throttled request should return 429, got %d", w2.Code)
+	}
+	if w2.Header().Get("RateLimit-Limit") != "1" || w2.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing rate limit headers: %v", w2.Header())
+	}
+
+	// 2. Challenge mode: HTML route gets interstitial -> PoW solve -> signed clearance cookie -> passes;
+	// non-HTML API route bypasses HTML interstitial.
+	challengeEngine := &Engine{
+		layers: map[string]string{"*": `{"botMode":"challenge","botThrottlePerMinute":5}`},
+		cache:  map[string]*policy{},
+	}
+	// Non-HTML API request bypasses challenge HTML interstitial.
+	apiReq := scraperRequest("GET", "/api/items", "192.0.2.61")
+	apiReq.Header.Set("Accept", "application/json")
+	apiRec := httptest.NewRecorder()
+	if !allowedRequest(challengeEngine, apiRec, apiReq, "lab", "site", "api/items") || apiRec.Code != 200 {
+		t.Fatalf("non-HTML API request should bypass challenge interstitial, got %d", apiRec.Code)
+	}
+
+	// HTML route receives local JS challenge page.
+	htmlRec := httptest.NewRecorder()
+	if allowedRequest(challengeEngine, htmlRec, scraperRequest("GET", "/docs", "192.0.2.62"), "lab", "site", "docs") {
+		t.Fatal("HTML scraper should be challenged")
+	}
+	if htmlRec.Code != 429 || htmlRec.Header().Get("X-Bot-Challenge") != "1" || !strings.Contains(htmlRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("unexpected challenge response: code=%d headers=%v", htmlRec.Code, htmlRec.Header())
+	}
+	tokenRe := regexp.MustCompile(`var token = "([^"]+)"`)
+	m := tokenRe.FindStringSubmatch(htmlRec.Body.String())
+	if len(m) != 2 {
+		t.Fatalf("challenge token not found in interstitial HTML")
+	}
+	token := m[1]
+	// Solve PoW locally.
+	solution := ""
+	for n := range 1_000_000 {
+		cand := strconv.Itoa(n)
+		if botHasLeadingZeroBits(sha256.Sum256([]byte(token+":"+cand)), botChallengeDifficulty) {
+			solution = cand
+			break
+		}
+	}
+	if solution == "" {
+		t.Fatal("failed to solve local PoW challenge")
+	}
+	// Submit PoW solution to obtain signed clearance cookie.
+	verifyReq := scraperRequest("GET", "/docs", "192.0.2.62")
+	verifyReq.Header.Set(botChallengeHeaderTok, token)
+	verifyReq.Header.Set(botChallengeHeaderSol, solution)
+	verifyRec := httptest.NewRecorder()
+	if allowedRequest(challengeEngine, verifyRec, verifyReq, "lab", "site", "docs") {
+		t.Fatal("challenge verification should terminate locally with 204")
+	}
+	if verifyRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for valid PoW solution, got %d", verifyRec.Code)
+	}
+	cookies := verifyRec.Result().Cookies()
+	var clearance *http.Cookie
+	for _, c := range cookies {
+		if c.Name == botClearanceCookie {
+			clearance = c
+			break
+		}
+	}
+	if clearance == nil || !clearance.HttpOnly {
+		t.Fatalf("expected HttpOnly clearance cookie, got %v", cookies)
+	}
+	// Replay with clearance cookie: now allowed!
+	clearedReq := scraperRequest("GET", "/docs", "192.0.2.62")
+	clearedReq.AddCookie(clearance)
+	clearedRec := httptest.NewRecorder()
+	if !allowedRequest(challengeEngine, clearedRec, clearedReq, "lab", "site", "docs") || clearedRec.Code != 200 {
+		t.Fatalf("request with valid clearance cookie should pass, got %d", clearedRec.Code)
+	}
+
+	// 3. Block mode with opt-in botBanAfter > 0 triggers app-scoped temporary ban isolating adjacent apps.
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range []string{"one", "two"} {
+		if err = db.ConfigureApp("owner", "lab", app, state.Config{Kind: "static"}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = db.SavePolicy("owner", "lab", `{"botMode":"block","botBanAfter":2,"banMinutes":2}`); err != nil {
+		t.Fatal(err)
+	}
+	blockEngine, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strike 1 and strike 2 on app "one" trigger a temporary ban.
+	for i := range 2 {
+		w := httptest.NewRecorder()
+		if allowedRequest(blockEngine, w, scraperRequest("GET", "/", "192.0.2.70"), "lab", "one", "") || w.Code != 403 {
+			t.Fatalf("strike %d expected 403, got %d", i+1, w.Code)
+		}
+	}
+	// Now even a normal browser from 192.0.2.70 is banned on "one", but "two" remains isolated and allowed!
+	b1 := browserRequest("GET", "/")
+	b1.RemoteAddr = "192.0.2.70:4321"
+	wBan := httptest.NewRecorder()
+	if allowedRequest(blockEngine, wBan, b1, "lab", "one", "") || wBan.Code != 403 {
+		t.Fatalf("expected banned IP to be blocked on lab/one, got %d", wBan.Code)
+	}
+	b2 := browserRequest("GET", "/")
+	b2.RemoteAddr = "192.0.2.70:4321"
+	wOther := httptest.NewRecorder()
+	if !allowedRequest(blockEngine, wOther, b2, "lab", "two", "") || wOther.Code != 200 {
+		t.Fatalf("expected adjacent app lab/two to remain isolated, got %d", wOther.Code)
+	}
+}
+
+func TestBotExclusionsAndAlwaysAllow(t *testing.T) {
+	e := &Engine{
+		layers: map[string]string{
+			"*": `{"botMode":"block","botExclude":["/healthz","/api/"],"alwaysAllow":["192.0.2.99"],"methods":["GET"]}`,
+		},
+		cache: map[string]*policy{},
+	}
+	// Excluded exact and prefix paths skip bot enforcement.
+	for _, p := range []string{"healthz", "api/v1/status"} {
+		w := httptest.NewRecorder()
+		if !allowedRequest(e, w, scraperRequest("GET", "/"+p, "192.0.2.80"), "lab", "site", p) || w.Code != 200 {
+			t.Fatalf("expected botExclude path /%s to pass, got %d", p, w.Code)
+		}
+	}
+	// Other independent restrictions (e.g. method restriction) still apply on botExclude paths.
+	wMethod := httptest.NewRecorder()
+	if allowedRequest(e, wMethod, scraperRequest("POST", "/api/v1/status", "192.0.2.80"), "lab", "site", "api/v1/status") || wMethod.Code != 405 {
+		t.Fatalf("expected method restriction to still reject POST on botExclude path, got %d", wMethod.Code)
+	}
+	// Non-excluded path is blocked.
+	wBlock := httptest.NewRecorder()
+	if allowedRequest(e, wBlock, scraperRequest("GET", "/private", "192.0.2.80"), "lab", "site", "private") || wBlock.Code != 403 {
+		t.Fatalf("expected non-excluded path to be blocked, got %d", wBlock.Code)
+	}
+	// alwaysAllow bypasses bot enforcement.
+	wAllow := httptest.NewRecorder()
+	if !allowedRequest(e, wAllow, scraperRequest("GET", "/private", "192.0.2.99"), "lab", "site", "private") || wAllow.Code != 200 {
+		t.Fatalf("expected alwaysAllow IP to bypass bot stage, got %d", wAllow.Code)
+	}
+}
+
+type mockBotResolver struct {
+	calls atomic.Int32
+	ptrs  map[string][]string
+	ips   map[string][]net.IPAddr
+}
+
+func (m *mockBotResolver) LookupAddr(_ context.Context, addr string) ([]string, error) {
+	m.calls.Add(1)
+	if names, ok := m.ptrs[addr]; ok {
+		return names, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func (m *mockBotResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if ips, ok := m.ips[host]; ok {
+		return ips, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func TestVerifiedBotFeedsFallbackAndOptInRDNS(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "*", `{"botMode":"block","verifiedBots":["googlebot","uptimerobot"]}`); err != nil {
+		t.Fatal(err)
+	}
+
+	var failFeed atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failFeed.Load() {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
+		switch r.URL.Path {
+		case "/googlebot.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"prefixes":[{"ipv4Prefix":"198.51.100.0/24"}]}`))
+		case "/uptimerobot.txt":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("# comment\n203.0.113.10\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []BotSource{
+		{Class: "googlebot", URL: srv.URL + "/googlebot.json"},
+		{Class: "uptimerobot", URL: srv.URL + "/uptimerobot.txt"},
+	}
+	if err = e.ConfigureBotSources(sources, srv.Client().Transport); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.RefreshBots(context.Background(), "owner"); err != nil {
+		t.Fatalf("RefreshBots failed: %v", err)
+	}
+	st := e.BotFeedStatus()
+	if st.Failed || st.Networks != 2 || st.UpdatedAt == 0 {
+		t.Fatalf("unexpected feed status: %+v", st)
+	}
+
+	// Crawler IP in Googlebot CIDR passes even in block mode with scraper-like headers.
+	crawlerReq := scraperRequest("GET", "/index.html", "198.51.100.42")
+	crawlerReq.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+	wCrawler := httptest.NewRecorder()
+	if !allowedRequest(e, wCrawler, crawlerReq, "lab", "site", "index.html") || wCrawler.Code != 200 {
+		t.Fatalf("verified googlebot CIDR should pass, got %d", wCrawler.Code)
+	}
+
+	// UptimeRobot single-IP feed entry also passes.
+	uptimeReq := scraperRequest("GET", "/status", "203.0.113.10")
+	uptimeReq.Header.Set("User-Agent", "UptimeRobot/2.0")
+	wUptime := httptest.NewRecorder()
+	if !allowedRequest(e, wUptime, uptimeReq, "lab", "site", "status") || wUptime.Code != 200 {
+		t.Fatalf("verified uptimerobot IP should pass, got %d", wUptime.Code)
+	}
+
+	// Preview with sample User-Agent and verified crawler IP reports verified bot match.
+	preview, err := e.Edit("owner", Input{
+		Action:      "inspect",
+		Environment: "lab",
+		App:         "site",
+		Sample:      &Sample{Address: "198.51.100.42", Method: "GET", Path: "/", UserAgent: "Googlebot/2.1"},
+	})
+	if err != nil || preview.Decision != "allowed" || !strings.Contains(preview.BotMatch, "googlebot") {
+		t.Fatalf("unexpected verified-bot preview: %+v err=%v", preview, err)
+	}
+
+	// Preview with scraper User-Agent reports bot block and signal match.
+	scraperPreview, err := e.Edit("owner", Input{
+		Action:      "inspect",
+		Environment: "lab",
+		App:         "site",
+		Sample:      &Sample{Address: "192.0.2.88", Method: "GET", Path: "/", UserAgent: "curl/8.5.0"},
+	})
+	if err != nil || scraperPreview.Decision != "bot block" || !strings.Contains(scraperPreview.BotMatch, "bot-automation-ua") {
+		t.Fatalf("unexpected scraper preview: %+v err=%v", scraperPreview, err)
+	}
+
+	// Outage retains previous cached CIDR table and surfaces failure diagnostic.
+	failFeed.Store(true)
+	if err = e.RefreshBots(context.Background(), "owner"); err == nil {
+		t.Fatal("expected error when feeds fail")
+	}
+	stFail := e.BotFeedStatus()
+	if !stFail.Failed || stFail.Networks != 2 || stFail.Error == "" {
+		t.Fatalf("expected retained cache + diagnostic on outage, got %+v", stFail)
+	}
+	wStillAllowed := httptest.NewRecorder()
+	if !allowedRequest(e, wStillAllowed, crawlerReq, "lab", "site", "index.html") || wStillAllowed.Code != 200 {
+		t.Fatalf("verified crawler must remain allowed during feed outage, got %d", wStillAllowed.Code)
+	}
+
+	// Opt-in cached FCrDNS: zero lookups when disabled, passes when enabled and forward-confirmed.
+	resolver := &mockBotResolver{
+		ptrs: map[string][]string{
+			"192.0.2.200": {"crawl-192-0-2-200.googlebot.com."},
+			"192.0.2.201": {"crawl-spoof.googlebot.com."},
+		},
+		ips: map[string][]net.IPAddr{
+			"crawl-192-0-2-200.googlebot.com": {{IP: net.ParseIP("192.0.2.200")}},
+			"crawl-spoof.googlebot.com":       {{IP: net.ParseIP("198.51.100.1")}},
+		},
+	}
+	e.botRDNS.resolver = resolver
+
+	// Disabled by default: zero DNS calls.
+	rdnsReq := scraperRequest("GET", "/", "192.0.2.200")
+	rdnsReq.Header.Set("User-Agent", "curl/8.5.0 Googlebot/2.1")
+	wNoRDNS := httptest.NewRecorder()
+	if allowedRequest(e, wNoRDNS, rdnsReq, "lab", "site", "") || resolver.calls.Load() != 0 {
+		t.Fatalf("FCrDNS must not run when disabled; calls=%d code=%d", resolver.calls.Load(), wNoRDNS.Code)
+	}
+
+	// Enable botReverseDns explicitly.
+	if err = db.SavePolicy("owner", "*", `{"botMode":"block","verifiedBots":["googlebot"],"botReverseDns":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	wRDNS := httptest.NewRecorder()
+	if !allowedRequest(e, wRDNS, rdnsReq, "lab", "site", "") || wRDNS.Code != 200 {
+		t.Fatalf("forward-confirmed Googlebot should pass when botReverseDns enabled, got %d", wRDNS.Code)
+	}
+	// Second request hits cache without another LookupAddr call.
+	wRDNSCached := httptest.NewRecorder()
+	if !allowedRequest(e, wRDNSCached, rdnsReq, "lab", "site", "") || resolver.calls.Load() != 1 {
+		t.Fatalf("expected cached FCrDNS result, calls=%d", resolver.calls.Load())
+	}
+	// Spoofed PTR whose forward IP does not match must still be blocked.
+	spoofReq := scraperRequest("GET", "/", "192.0.2.201")
+	spoofReq.Header.Set("User-Agent", "curl/8.5.0 Googlebot/2.1")
+	wSpoof := httptest.NewRecorder()
+	if allowedRequest(e, wSpoof, spoofReq, "lab", "site", "") || wSpoof.Code != 403 {
+		t.Fatalf("spoofed PTR without matching forward IP must be blocked, got %d", wSpoof.Code)
+	}
+}

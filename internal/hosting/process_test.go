@@ -1,12 +1,15 @@
 package hosting
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -443,6 +446,321 @@ func BenchmarkProxyIdlePool(b *testing.B) {
 				b.Fatal(err)
 			}
 			b.ReportMetric(float64(dials.Load())*1000/float64(b.N), "dials/1k-req")
+		})
+	}
+}
+
+func TestProxyBufferPool(t *testing.T) {
+	t.Run("sizing", func(t *testing.T) {
+		pool := newProxyBufferPool()
+		buf := pool.Get()
+		if len(buf) != proxyCopyBufferSize {
+			t.Fatalf("len(buf) = %d, want %d", len(buf), proxyCopyBufferSize)
+		}
+		if cap(buf) < proxyCopyBufferSize {
+			t.Fatalf("cap(buf) = %d, want >= %d", cap(buf), proxyCopyBufferSize)
+		}
+		pool.Put(buf)
+
+		var zero proxyBufferPool
+		zbuf := zero.Get()
+		if len(zbuf) != proxyCopyBufferSize || cap(zbuf) < proxyCopyBufferSize {
+			t.Fatalf("zero pool returned len=%d cap=%d, want %d", len(zbuf), cap(zbuf), proxyCopyBufferSize)
+		}
+	})
+
+	t.Run("reuse_and_reslice", func(t *testing.T) {
+		pool := newProxyBufferPool()
+		reusedHits := 0
+		for range 64 {
+			buf := pool.Get()
+			orig := &buf[0]
+			pool.Put(buf[:16])
+
+			got := pool.Get()
+			if len(got) != proxyCopyBufferSize {
+				t.Fatalf("resliced len = %d, want %d", len(got), proxyCopyBufferSize)
+			}
+			if cap(got) < proxyCopyBufferSize {
+				t.Fatalf("resliced cap = %d, want >= %d", cap(got), proxyCopyBufferSize)
+			}
+			if &got[0] == orig {
+				reusedHits++
+			}
+			pool.Put(got)
+		}
+		if reusedHits == 0 {
+			t.Fatal("expected at least one buffer reuse across 64 Put/Get cycles")
+		}
+	})
+
+	t.Run("reject_undersized", func(t *testing.T) {
+		pool := newProxyBufferPool()
+		pool.Put(nil)
+		pool.Put(make([]byte, 0, proxyCopyBufferSize-1))
+		pool.Put(make([]byte, 1024))
+
+		for range 8 {
+			buf := pool.Get()
+			if len(buf) != proxyCopyBufferSize || cap(buf) < proxyCopyBufferSize {
+				t.Fatalf("got undersized buffer len=%d cap=%d, want %d", len(buf), cap(buf), proxyCopyBufferSize)
+			}
+		}
+	})
+
+	t.Run("concurrent", func(t *testing.T) {
+		pool := newProxyBufferPool()
+		const workers = 16
+		const iterations = 200
+
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for id := range workers {
+			go func(marker byte) {
+				defer wg.Done()
+				for range iterations {
+					buf := pool.Get()
+					if len(buf) != proxyCopyBufferSize {
+						t.Errorf("len(buf) = %d, want %d", len(buf), proxyCopyBufferSize)
+						return
+					}
+					buf[0] = marker
+					buf[len(buf)-1] = marker
+					if buf[0] != marker || buf[len(buf)-1] != marker {
+						t.Errorf("buffer corrupted for worker %d", marker)
+						return
+					}
+					pool.Put(buf)
+				}
+			}(byte(id + 1))
+		}
+		wg.Wait()
+	})
+}
+
+type discardResponseWriter struct {
+	header http.Header
+	status int
+}
+
+func (w *discardResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *discardResponseWriter) WriteHeader(code int) {
+	w.status = code
+}
+
+func (w *discardResponseWriter) Write(p []byte) (int, error) {
+	return len(p), nil
+}
+
+func newTestProxyHost(tb testing.TB, upstreamPort int) (*Host, state.Application) {
+	tb.Helper()
+	db, err := state.Open(filepath.Join(tb.TempDir(), "data"), "")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { _ = db.Close() })
+
+	h, err := New(db, "example.test")
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	proc := state.Process{
+		PID:        os.Getpid(),
+		Port:       upstreamPort,
+		Started:    1,
+		Executable: "test-proxy",
+	}
+	live := new(atomic.Bool)
+	live.Store(true)
+	h.liveness.trackSpawned(proc, live)
+
+	app := state.Application{
+		Environment: "lab",
+		Key:         "api",
+		Process:     proc,
+	}
+	return h, app
+}
+
+func TestHostProxyBufferPool(t *testing.T) {
+	smallBody := bytes.Repeat([]byte("a"), 1024)
+	largeBody := bytes.Repeat([]byte("0123456789abcdef"), 4096)
+	tinyBody := []byte("short")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Seen-Prefix", r.Header.Get("X-Forwarded-Prefix"))
+		w.Header().Set("RateLimit-Limit", "999")
+		w.Header().Set("RateLimit-Remaining", "998")
+		w.Header().Set("RateLimit-Reset", "60")
+		switch r.URL.Path {
+		case "/small":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(smallBody)
+		case "/large":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(largeBody)
+		case "/tiny":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(tinyBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer func() {
+		transport.CloseIdleConnections()
+		srv.Close()
+	}()
+
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	h, app := newTestProxyHost(t, port)
+	noopModify := func(*http.Response) error { return nil }
+
+	t.Run("headers_and_body_integrity", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("RateLimit-Limit", "10")
+		rec.Header().Set("RateLimit-Remaining", "9")
+		rec.Header().Set("RateLimit-Reset", "30")
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.test/lab/api/small", nil)
+		h.proxy(rec, req, app, "/lab/api/", "small", noopModify)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if !bytes.Equal(rec.Body.Bytes(), smallBody) {
+			t.Fatalf("small body mismatch: got %d bytes, want %d", rec.Body.Len(), len(smallBody))
+		}
+		if got := rec.Header().Get("X-Seen-Prefix"); got != "/lab/api" {
+			t.Fatalf("X-Forwarded-Prefix = %q, want %q", got, "/lab/api")
+		}
+		if got := rec.Header().Get("RateLimit-Limit"); got != "10" {
+			t.Fatalf("RateLimit-Limit = %q, want %q", got, "10")
+		}
+		if got := rec.Header().Get("RateLimit-Remaining"); got != "9" {
+			t.Fatalf("RateLimit-Remaining = %q, want %q", got, "9")
+		}
+		if got := rec.Header().Get("RateLimit-Reset"); got != "30" {
+			t.Fatalf("RateLimit-Reset = %q, want %q", got, "30")
+		}
+
+		largeRec := httptest.NewRecorder()
+		largeReq := httptest.NewRequest(http.MethodGet, "http://example.test/lab/api/large", nil)
+		h.proxy(largeRec, largeReq, app, "/lab/api/", "large", noopModify)
+		if largeRec.Code != http.StatusOK || !bytes.Equal(largeRec.Body.Bytes(), largeBody) {
+			t.Fatalf("large response mismatch: status=%d len=%d", largeRec.Code, largeRec.Body.Len())
+		}
+
+		tinyRec := httptest.NewRecorder()
+		tinyReq := httptest.NewRequest(http.MethodGet, "http://example.test/lab/api/tiny", nil)
+		h.proxy(tinyRec, tinyReq, app, "/lab/api/", "tiny", noopModify)
+		if tinyRec.Code != http.StatusOK || !bytes.Equal(tinyRec.Body.Bytes(), tinyBody) {
+			t.Fatalf("tiny response after large mismatch: status=%d body=%q", tinyRec.Code, tinyRec.Body.String())
+		}
+	})
+
+	t.Run("reduced_allocations", func(t *testing.T) {
+		upstream := &url.URL{Scheme: "http", Host: target(port)}
+		runUnpooled := func() {
+			w := &discardResponseWriter{header: make(http.Header)}
+			req := httptest.NewRequest(http.MethodGet, "http://example.test/small", nil)
+			rp := &httputil.ReverseProxy{
+				Transport: transport,
+				Rewrite: func(pr *httputil.ProxyRequest) {
+					pr.Out.URL.Path = "/small"
+					pr.Out.URL.RawPath = ""
+					pr.SetURL(upstream)
+					pr.SetXForwarded()
+					pr.Out.Header.Set("X-Forwarded-Prefix", "/lab/api")
+				},
+			}
+			rp.ServeHTTP(w, req)
+			if w.status != http.StatusOK {
+				t.Fatalf("unexpected status %d", w.status)
+			}
+		}
+		runPooled := func() {
+			w := &discardResponseWriter{header: make(http.Header)}
+			req := httptest.NewRequest(http.MethodGet, "http://example.test/lab/api/small", nil)
+			h.proxy(w, req, app, "/lab/api/", "small", noopModify)
+			if w.status != http.StatusOK {
+				t.Fatalf("unexpected status %d", w.status)
+			}
+		}
+
+		// Warm up keep-alive connections and buffer pool before measuring.
+		runUnpooled()
+		runPooled()
+
+		unpooled := testing.Benchmark(func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				runUnpooled()
+			}
+		})
+		pooled := testing.Benchmark(func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				runPooled()
+			}
+		})
+
+		// Under -race, Go's sync.Pool randomly drops 25% of Put items, reducing
+		// the expected 32 KiB/op savings to ~24 KiB/op. Require >= 16 KiB/op.
+		saved := unpooled.AllocedBytesPerOp() - pooled.AllocedBytesPerOp()
+		if saved < 16*1024 {
+			t.Fatalf("expected >= 16 KiB/op saved by proxyBuffers, got unpooled=%d B/op pooled=%d B/op (saved=%d B/op)",
+				unpooled.AllocedBytesPerOp(), pooled.AllocedBytesPerOp(), saved)
+		}
+	})
+}
+
+func BenchmarkProxyBufferPool(b *testing.B) {
+	sizes := []struct {
+		name string
+		size int
+	}{
+		{name: "1KiB", size: 1024},
+		{name: "64KiB", size: 64 * 1024},
+	}
+
+	for _, tc := range sizes {
+		b.Run(tc.name, func(b *testing.B) {
+			payload := bytes.Repeat([]byte("x"), tc.size)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(payload)
+			}))
+			defer func() {
+				transport.CloseIdleConnections()
+				srv.Close()
+			}()
+
+			port := srv.Listener.Addr().(*net.TCPAddr).Port
+			h, app := newTestProxyHost(b, port)
+			noopModify := func(*http.Response) error { return nil }
+
+			// Warm up the connection pool and buffer pool before timing.
+			warmW := &discardResponseWriter{header: make(http.Header)}
+			warmReq := httptest.NewRequest(http.MethodGet, "http://example.test/lab/api/payload", nil)
+			h.proxy(warmW, warmReq, app, "/lab/api/", "payload", noopModify)
+			if warmW.status != http.StatusOK {
+				b.Fatalf("warmup status = %d, want 200", warmW.status)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				w := &discardResponseWriter{header: make(http.Header)}
+				req := httptest.NewRequest(http.MethodGet, "http://example.test/lab/api/payload", nil)
+				h.proxy(w, req, app, "/lab/api/", "payload", noopModify)
+				if w.status != http.StatusOK {
+					b.Fatalf("status = %d, want 200", w.status)
+				}
+			}
 		})
 	}
 }
