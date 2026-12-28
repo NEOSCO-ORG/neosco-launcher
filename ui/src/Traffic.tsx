@@ -465,7 +465,9 @@ function display(v: Value) {
         : "Disabled"
       : typeof v === "object" && v !== null
         ? formatRuleOverrides(v)
-        : v.toLocaleString();
+        : v == null
+          ? "Not set"
+          : v.toLocaleString();
 }
 
 function Editor({
@@ -1716,12 +1718,15 @@ function PolicyHistory({
         refetch={historyQuery.refetch}
         loadingLabel="Loading revision history…"
       >
-        {(list) =>
-          list.revisions.length === 0 ? (
+        {(list) => {
+          const revisions = Array.isArray(list?.revisions)
+            ? list.revisions
+            : [];
+          return revisions.length === 0 ? (
             <p className="hint">No saved revisions for this scope yet.</p>
           ) : (
             <div className="policy-groups">
-              {list.revisions.map((rev) => (
+              {revisions.map((rev) => (
                 <article className="release" key={rev.id}>
                   <strong>
                     v{rev.version} ·{" "}
@@ -1761,8 +1766,8 @@ function PolicyHistory({
                 </article>
               ))}
             </div>
-          )
-        }
+          );
+        }}
       </QueryState>
     </section>
   );

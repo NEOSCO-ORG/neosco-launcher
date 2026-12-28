@@ -21,7 +21,6 @@ import {
   LiveUpdateControl,
   QueryState,
   RowActionButton,
-  StateView,
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
@@ -1796,25 +1795,6 @@ export function Applications({
           }}
         </QueryState>
       </>
-    );
-  if (error && !data)
-    return (
-      <StateView
-        as="section"
-        tone="error"
-        title="Application status unavailable"
-        actions={
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-          >
-            Check connection
-          </button>
-        }
-      >
-        <p>{error.message}</p>
-      </StateView>
     );
   return (
     <>

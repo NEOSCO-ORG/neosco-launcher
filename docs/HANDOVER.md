@@ -2049,11 +2049,49 @@ Reconciliation fixes:
   `DeploymentProps`, `openRequest`, and `onPendingChange` with `#81`'s
   `AppsSnapshot`, `LiveReleases`, and lazy-mounted `DeploymentForm`.
 
-Skipped (failed GitHub Actions, kept open and unmerged):
+Merged follow-up wave (2026-12-28):
 
-- `#65` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52061058750` failed)
-- `#67` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52061613612` failed)
-- `#68` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52060711065` failed)
-- `#73` (`verify (ubuntu-latest)` failed)
-- `#74` (`verify (ubuntu-latest)` and `verify (windows-latest)` failed)
-- `#77` (`verify (ubuntu-latest)` failed)
+- `#73` (`internal/hosting`): `sync.Pool` `BufferPool` for reverse proxy.
+- `#74` (`ui`): aligned Logs `LiveUpdateControl`, `dataUpdatedAt` in `QueryState`,
+  and Fleet spoke card states while preserving the `!application && error && !data`
+  guard and `StateView` import in `ui/src/Applications.tsx`.
+- `#77` (`desktop`): parallelized engine probes and deduped desktop status IPCs
+  while preserving the signed one-click desktop updater (`1e8a516`).
+- `#65` (`internal/traffic`, `internal/admin`, `ui`): dedicated
+  `POST /traffic/simulate` endpoint with ordered stage trace and non-mutating
+  `limiter.peek`.
+- `#67` (`internal/traffic`, `ui`): PoW WAF challenge mode, structured
+  `wafExceptions`, and per-rule `ruleOverrides`.
+- `#68` (`internal/traffic`, `internal/admin`, `ui`): 7th L7 `bot` stage (with
+  `normalizeStages` migrating legacy 6-stage orders), verified-bot CIDR feeds,
+  and `POST /traffic/bots`.
+- `#88` (`internal/state`, `internal/traffic`, `internal/admin`, `ui`): per-scope
+  SecOps policy revision history, field-level diff view, and one-click rollback
+  (`migration 049`).
+- `#89` (`internal/traffic`, `internal/hosting`, `ui`): configurable WAF body
+  inspection limits (`bodyInspectBytes`), detect-first overflow guardrails
+  (`bodyOverflow`), and body inspection status reporting.
+- `#90` (`internal/state`, `internal/traffic`, `internal/admin`, `ui`): attributed
+  bans, WAF-aware enforcement (`checkBan`), scoped `banExempt`, manual bans, and
+  per-app caps (renumbered to `migration 050`, `SchemaVersion = 50`).
+
+Reconciliation fixes:
+
+- `internal/traffic/bot.go`: renamed colliding bot challenge helpers to
+  `botChallengeSecret`, `verifyBotChallengeSolution`, and `hasValidBotClearance`.
+- `internal/traffic/stages.go`: unified `evalWAF` across `#65` simulate, `#67`
+  challenge/exceptions/overrides, and `#89` `bodyInspectionResult`/overflow/
+  `errBodyLimit`; preserved earlier `bot` stage `Matches`/`Score` when WAF has
+  no matches; passed `wafBanAttribution` to `e.strike`.
+- `internal/traffic/bans.go`: forwarded `banAttribution` in `recordStrike`,
+  added `bot:block` attribution in `strikeBot` with `checkBan` enforcement when
+  `botMode == "block"` and `botBanAfter > 0`, and updated `guard.go`,
+  `simulate.go`, and `simulate_test.go` to use `checkBan` and `newBans()`.
+- `internal/state/state.go` & `internal/state/traffic_test.go`: kept `#88`'s
+  `049.sql`, moved `#90`'s ban attribution migration to `050.sql`, bumped
+  `SchemaVersion = 50`, and updated the migration test to start at version `49`.
+- `internal/admin/openapi.json`: merged paths and schemas for `/traffic/simulate`,
+  `/traffic/revisions`, `/traffic/rollback`, and `#90` ban endpoints.
+- `ui/src/Traffic.tsx`: reconciled simulation, revision history/rollback, bot
+  stage controls, challenge options, `ruleOverrides`, `bodyInspectBytes`, and
+  `bodyOverflow` in the unified editor.
