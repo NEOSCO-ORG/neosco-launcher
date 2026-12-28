@@ -49,6 +49,10 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
           <label class="launcher-switch">
             <select><option>Local</option></select>
           </label>
+          <span class="launcher-switch-error" role="status">
+            <span>Launchers unavailable</span>
+            <button id="launcher-retry" type="button">Retry</button>
+          </span>
         </header>
         <section class="site">
           <input id="field" placeholder="At least 12 characters" />
@@ -69,12 +73,24 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
           <p>No audit events match the active filters.</p>
           <button id="clear-filters" type="button">Clear filters</button>
         </div>
+        <div class="actions live-updates">
+          <button id="live-pause" type="button" aria-pressed="true">
+            Pause updates
+          </button>
+          <button id="live-refresh" type="button">Refresh</button>
+        </div>
       </main>
     </div>
+    <dialog open>
+      <div class="actions">
+        <button id="dialog-cancel" type="button">Cancel</button>
+      </div>
+    </dialog>
   </body>
 </html>`);
 
   for (const theme of ["light", "dark"] as const) {
+    await page.mouse.move(0, 0);
     await page.evaluate((nextTheme) => {
       document.documentElement.dataset.theme = nextTheme;
     }, theme);
@@ -112,6 +128,12 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
         textarea: read("#area"),
         siteButton: read("#secondary"),
         filteredEmptyButton: read("#clear-filters"),
+        dialog: read("dialog"),
+        dialogCancelButton: read("#dialog-cancel"),
+        liveRefreshButton: read("#live-refresh"),
+        livePauseButton: read("#live-pause"),
+        launcherSwitchError: read(".launcher-switch-error"),
+        launcherRetryButton: read("#launcher-retry"),
         launcherSelect: read(".launcher-switch select"),
         workspaceSearch: read(".workspace-search"),
         workspaceSearchKbd: read(".workspace-search kbd"),
@@ -145,6 +167,67 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
     expect(styles.filteredEmptyButton.borderWidth).toBe("1px");
     expect(
       contrastRatio(styles.filteredEmptyButton.borderColor, styles.bodyBg),
+    ).toBeGreaterThanOrEqual(3);
+    expect(styles.dialogCancelButton.borderStyle).toBe("solid");
+    expect(styles.dialogCancelButton.borderWidth).toBe("1px");
+    expect(
+      contrastRatio(
+        styles.dialogCancelButton.borderColor,
+        styles.dialog.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(styles.liveRefreshButton.borderStyle).toBe("solid");
+    expect(styles.liveRefreshButton.borderWidth).toBe("1px");
+    expect(
+      contrastRatio(styles.liveRefreshButton.borderColor, styles.bodyBg),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(
+        styles.livePauseButton.borderColor,
+        styles.livePauseButton.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(styles.livePauseButton.borderColor, styles.bodyBg),
+    ).toBeGreaterThanOrEqual(3);
+    expect(styles.launcherRetryButton.borderStyle).toBe("solid");
+    expect(styles.launcherRetryButton.borderWidth).toBe("1px");
+    expect(
+      contrastRatio(
+        styles.launcherRetryButton.borderColor,
+        styles.launcherRetryButton.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(
+        styles.launcherRetryButton.borderColor,
+        styles.launcherSwitchError.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    await page.locator("#launcher-retry").hover();
+    const hoveredLauncherRetry = await page.evaluate(() => {
+      const computed = getComputedStyle(
+        document.querySelector("#launcher-retry")!,
+      );
+      return {
+        borderColor: computed.borderTopColor,
+        backgroundColor: computed.backgroundColor,
+      };
+    });
+    expect(hoveredLauncherRetry.backgroundColor).toBe(
+      theme === "light" ? "rgb(234, 240, 250)" : "rgb(35, 54, 87)",
+    );
+    expect(
+      contrastRatio(
+        hoveredLauncherRetry.borderColor,
+        hoveredLauncherRetry.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(
+        hoveredLauncherRetry.borderColor,
+        styles.launcherSwitchError.backgroundColor,
+      ),
     ).toBeGreaterThanOrEqual(3);
     expect(
       contrastRatio(
@@ -189,12 +272,16 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
       ),
     ).toBeGreaterThanOrEqual(4.5);
 
-    // Decorative containers continue using --line unchanged.
+    // Decorative containers continue using --line and --status-warn-border unchanged.
     const expectedLine =
       theme === "light" ? "rgb(223, 229, 239)" : "rgb(57, 73, 99)";
     expect(styles.siteBorder).toBe(expectedLine);
     expect(styles.sideBorder).toBe(expectedLine);
     expect(styles.resultsBorder).toBe(expectedLine);
+    expect(styles.dialog.borderColor).toBe(expectedLine);
+    expect(styles.launcherSwitchError.borderColor).toBe(
+      theme === "light" ? "rgb(242, 212, 163)" : "rgb(122, 85, 32)",
+    );
 
     // Focus border uses unified --focus-ring token; invalid border remains distinct.
     expect(styles.inputFocused.borderColor).toBe(
