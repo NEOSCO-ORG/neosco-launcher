@@ -5,13 +5,17 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/corazawaf/coraza/v3"
 )
 
 const (
@@ -20,9 +24,18 @@ const (
 	maxCustomWAFRules     = 64
 	maxDisabledWAFRules   = 256
 	maxDecodePasses       = 3
+	maxSecLangRules       = 64
+	maxSecLangLineBytes   = 4096
+
+	processorRuleBaseID = 990090
+	processorRuleEndID  = 990099
 )
 
 var errUnsupportedEncoding = errors.New("unsupported content encoding")
+
+type emptyFS struct{}
+
+func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
 
 type targetMask uint8
 
@@ -65,11 +78,14 @@ type rule struct {
 	targets     targetMask
 	pattern     *regexp.Regexp
 }
+
 type Match struct {
 	ID     string `json:"id"`
 	Score  int    `json:"score"`
 	Target string `json:"target,omitempty"`
+	Action string `json:"action,omitempty"`
 }
+
 type CuratedRule struct {
 	ID          string `json:"id"`
 	Score       int    `json:"score"`
@@ -78,6 +94,113 @@ type CuratedRule struct {
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+var (
+	forbiddenOperatorsRe = regexp.MustCompile(`(?i)(?:^|[\s"!])@(?:inspectfile|pmfromfile|pmf|ipmatchfromfile|geolookup|rbl|fuzzyhash)(?:[\s"']|$)`)
+	forbiddenActionsRe   = regexp.MustCompile(`(?i)(?:^|[\s,"'])(?:ctl\s*:\s*(?:ruleengine|auditengine|auditlogparts|debugloglevel)|exec\s*:|setenv\s*:|pause\s*:)`)
+	anomalyScoreRe       = regexp.MustCompile(`(?i)setvar\s*:\s*['"]?tx\.[a-z0-9_]*anomaly_score[a-z0-9_]*\s*=\s*\+(\d+)`)
+	disruptiveActionRe   = regexp.MustCompile(`(?i)(?:^|[\s,"'])(?:deny|drop)(?:[\s,"':]|$)`)
+	noLogActionRe        = regexp.MustCompile(`(?i)(?:^|[\s,"'])nolog(?:[\s,"']|$)`)
+	weakenDirectiveRe    = regexp.MustCompile(`(?i)(?:^\s*secruleremovebyid\b|ctl\s*:\s*ruleremove(?:target)?byid\b)`)
+)
+
+func secLangError(msg string) error {
+	return fmt.Errorf("%w: %s", ErrPolicy, msg)
+}
+
+func secLangWeakens(directive string) bool {
+	return weakenDirectiveRe.MatchString(directive)
+}
+
+func normalizeSecLangDirectives(entries []string) ([]string, error) {
+	if len(entries) > maxSecLangRules {
+		return nil, secLangError(fmt.Sprintf("at most %d SecLang directives are allowed", maxSecLangRules))
+	}
+	var out []string
+	for _, entry := range entries {
+		if len(entry) > maxSecLangLineBytes {
+			return nil, secLangError("SecLang directive exceeds 4096 bytes")
+		}
+		logical, err := splitSecLangLogicalLines(entry)
+		if err != nil {
+			return nil, err
+		}
+		if len(logical) == 0 {
+			return nil, secLangError("empty SecLang directive")
+		}
+		for _, line := range logical {
+			if err := validateSecLangDirective(line); err != nil {
+				return nil, err
+			}
+			out = append(out, line)
+			if len(out) > maxSecLangRules {
+				return nil, secLangError(fmt.Sprintf("at most %d SecLang directives are allowed", maxSecLangRules))
+			}
+		}
+	}
+	return out, nil
+}
+
+func splitSecLangLogicalLines(raw string) ([]string, error) {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var out []string
+	var buf strings.Builder
+	continuing := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !continuing {
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+		}
+		if strings.HasSuffix(trimmed, "\\") {
+			part := strings.TrimSpace(strings.TrimSuffix(trimmed, "\\"))
+			if buf.Len() > 0 && part != "" {
+				buf.WriteByte(' ')
+			}
+			buf.WriteString(part)
+			continuing = true
+			continue
+		}
+		if buf.Len() > 0 && trimmed != "" {
+			buf.WriteByte(' ')
+		}
+		buf.WriteString(trimmed)
+		continuing = false
+		if buf.Len() > 0 {
+			out = append(out, buf.String())
+			buf.Reset()
+		}
+	}
+	if continuing {
+		return nil, secLangError("unterminated line continuation in SecLang directive")
+	}
+	return out, nil
+}
+
+func validateSecLangDirective(line string) error {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return secLangError("empty SecLang directive")
+	}
+	name := strings.ToLower(fields[0])
+	switch name {
+	case "secrule", "secruleremovebyid", "secruleupdatetargetbyid":
+	default:
+		return secLangError(fmt.Sprintf("SecLang directive %q is not allowed", fields[0]))
+	}
+	if forbiddenOperatorsRe.MatchString(line) {
+		return secLangError("SecLang file or external lookup operators are not allowed")
+	}
+	if forbiddenActionsRe.MatchString(line) {
+		return secLangError("SecLang engine override or external execution actions are not allowed")
+	}
+	return nil
+}
+
+func escapeSecLangQuoted(s string) string {
+	return strings.ReplaceAll(s, `"`, `\"`)
+}
 
 func curatedRuleMetadata(b *wafBundle) []CuratedRule {
 	if b == nil {
@@ -178,7 +301,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	}
 	for _, raw := range p.Rules {
 		parts := strings.SplitN(raw, ":", 3)
-		if len(parts) != 3 || !idPattern.MatchString(parts[0]) || len(parts[2]) > 256 {
+		if len(parts) != 3 || !idPattern.MatchString(parts[0]) || len(parts[2]) > 256 || strings.ContainsAny(parts[2], "\r\n") {
 			return ErrPolicy
 		}
 		score, err := strconv.Atoi(parts[1])
@@ -206,6 +329,46 @@ func (p *policy) compileWAF(b *wafBundle) error {
 			pattern:  re,
 		})
 	}
+	secLangLines, err := normalizeSecLangDirectives(p.SecLangRules)
+	if err != nil {
+		return err
+	}
+	p.waf = nil
+	if len(secLangLines) == 0 {
+		return nil
+	}
+	engineMode := "DetectionOnly"
+	switch p.WAF {
+	case "off":
+		engineMode = "Off"
+	case "block":
+		engineMode = "On"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "SecRuleEngine %s\n", engineMode)
+	fmt.Fprintf(&sb, "SecRequestBodyAccess On\n")
+	fmt.Fprintf(&sb, "SecRequestBodyLimit %d\n", inspectionLimit)
+	fmt.Fprintf(&sb, "SecRequestBodyNoFilesLimit %d\n", inspectionLimit)
+	fmt.Fprintf(&sb, "SecRequestBodyInMemoryLimit %d\n", inspectionLimit)
+	fmt.Fprintf(&sb, "SecRequestBodyLimitAction ProcessPartial\n")
+	fmt.Fprintf(&sb, "SecAuditEngine Off\n")
+	fmt.Fprintf(&sb, `SecRule REQUEST_HEADERS:Content-Type "^(?i)text/" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=RAW"`+"\n", processorRuleBaseID)
+	fmt.Fprintf(&sb, `SecRule REQUEST_HEADERS:Content-Type "^(?i)(?:application/json|application/[^;\s]+\+json)(?:\s*;|$)" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=JSON"`+"\n", processorRuleBaseID+1)
+	fmt.Fprintf(&sb, `SecRule REQUEST_HEADERS:Content-Type "^(?i)(?:application/xml|text/xml|application/[^;\s]+\+xml)(?:\s*;|$)" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=XML"`+"\n", processorRuleBaseID+2)
+	fmt.Fprintf(&sb, `SecRule REQUEST_HEADERS:Content-Type "^(?i)multipart/" "id:%d,phase:1,pass,nolog,t:none,ctl:requestBodyAccess=Off"`+"\n", processorRuleBaseID+3)
+	for _, line := range secLangLines {
+		sb.WriteString(line)
+		sb.WriteByte('\n')
+	}
+	waf, err := coraza.NewWAF(
+		coraza.NewWAFConfig().
+			WithRootFS(emptyFS{}).
+			WithDirectives(sb.String()),
+	)
+	if err != nil {
+		return secLangError(fmt.Sprintf("SecLang compile error: %v", err))
+	}
+	p.waf = waf
 	return nil
 }
 
@@ -265,6 +428,19 @@ func isProtocolUpgrade(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func isInspectableMediaType(contentType string) bool {
+	media, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(media, "text/") ||
+		media == "application/json" ||
+		strings.HasSuffix(media, "+json") ||
+		media == "application/xml" ||
+		strings.HasSuffix(media, "+xml") ||
+		media == "application/x-www-form-urlencoded"
 }
 
 func contentEncodings(h http.Header) []string {
@@ -349,21 +525,20 @@ func tolerantQueryUnescape(s string) string {
 	return b.String()
 }
 
-func bodyPrefix(r *http.Request) (string, string, error) {
+func bodyPrefixBytes(r *http.Request) ([]byte, bool, error) {
 	if r.Body == nil || r.Body == http.NoBody || isProtocolUpgrade(r) {
-		return "", "", nil
+		return nil, false, nil
 	}
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || !(strings.HasPrefix(media, "text/") || media == "application/json" || strings.HasSuffix(media, "+json") || media == "application/x-www-form-urlencoded") {
-		return "", "", nil
+	if !isInspectableMediaType(r.Header.Get("Content-Type")) {
+		return nil, false, nil
 	}
 	encodings := contentEncodings(r.Header)
 	if len(encodings) > 0 {
 		if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
-			return "", "", nil
+			return nil, false, nil
 		}
 		if len(encodings) > 1 || (encodings[0] != "gzip" && encodings[0] != "x-gzip" && encodings[0] != "deflate") {
-			return "", "", errUnsupportedEncoding
+			return nil, false, errUnsupportedEncoding
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, inspectionLimit))
@@ -376,20 +551,14 @@ func bodyPrefix(r *http.Request) (string, string, error) {
 	inspected := raw
 	if len(encodings) == 1 {
 		if len(raw) == 0 {
-			return "", "", nil
+			return nil, false, nil
 		}
 		inspected, err = decompressPrefix(encodings[0], raw)
 		if err != nil {
-			return "", "", err
+			return nil, false, err
 		}
 	}
-	rawBody := string(inspected)
-	if media == "application/x-www-form-urlencoded" {
-		if decoded := tolerantQueryUnescape(rawBody); decoded != rawBody {
-			return rawBody, decoded, nil
-		}
-	}
-	return rawBody, "", nil
+	return inspected, len(inspected) > 0, nil
 }
 
 func decodePercentOnce(s string, plusToSpace bool) string {
@@ -541,12 +710,28 @@ type inspectedTarget struct {
 
 func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 	if len(bodies) == 0 {
-		return p.inspectRequest(path, query, "", nil)
+		matches, score, _ := p.inspectParts("GET", path, query, "HTTP/1.1", nil, nil, false)
+		return matches, score
 	}
-	return p.inspectRequest(path, query, bodies[0], nil, bodies[1:]...)
+	var bodyBytes []byte
+	hasBody := bodies[0] != ""
+	if hasBody {
+		bodyBytes = []byte(bodies[0])
+	}
+	var headers http.Header
+	if hasBody {
+		headers = http.Header{"Content-Type": {"text/plain"}}
+	}
+	matches, score := p.inspectRE2(path, query, bodies[0], headers, bodies[1:]...)
+	if p.waf != nil {
+		cMatches, cScore, _ := p.inspectCoraza("GET", path, query, "HTTP/1.1", headers, bodyBytes, hasBody)
+		matches = append(matches, cMatches...)
+		score += cScore
+	}
+	return matches, score
 }
 
-func (p *policy) inspectRequest(path, query, body string, headers http.Header, extraBodies ...string) ([]Match, int) {
+func (p *policy) inspectRE2(path, query, body string, headers http.Header, extraBodies ...string) ([]Match, int) {
 	if p.WAF == "off" || p.isPathExcluded(path) {
 		return nil, 0
 	}
@@ -628,4 +813,186 @@ func targetName(mask targetMask) string {
 	default:
 		return ""
 	}
+}
+
+func splitSampleTarget(path, query string) (string, string) {
+	cleanQuery := strings.TrimPrefix(strings.TrimSpace(query), "?")
+	if idx := strings.IndexByte(path, '?'); idx >= 0 {
+		pathQuery := path[idx+1:]
+		path = path[:idx]
+		if cleanQuery == "" {
+			cleanQuery = pathQuery
+		} else if pathQuery != "" {
+			cleanQuery = pathQuery + "&" + cleanQuery
+		}
+	}
+	return path, cleanQuery
+}
+
+func (p *policy) inspectRequest(method, path string, r *http.Request) ([]Match, int, bool, error) {
+	if p.WAF == "off" || p.isPathExcluded(path) {
+		return nil, 0, false, nil
+	}
+	if isProtocolUpgrade(r) {
+		return nil, 0, false, nil
+	}
+	body, hasBody, bodyErr := bodyPrefixBytes(r)
+	headers := r.Header.Clone()
+	if r.Host != "" && headers.Get("Host") == "" {
+		headers.Set("Host", r.Host)
+	}
+	proto := r.Proto
+	if proto == "" {
+		proto = "HTTP/1.1"
+	}
+	query := ""
+	if r.URL != nil {
+		query = r.URL.RawQuery
+	}
+	matches, score, interrupted := p.inspectParts(method, path, query, proto, headers, body, hasBody)
+	return matches, score, interrupted, bodyErr
+}
+
+func (p *policy) inspectSample(method, path string, s *Sample) ([]Match, int, bool) {
+	if p.WAF == "off" || p.isPathExcluded(path) {
+		return nil, 0, false
+	}
+	samplePath, query := splitSampleTarget(s.Path, s.Query)
+	if path != "" {
+		samplePath = path
+	}
+	headers := http.Header{}
+	for k, v := range s.Headers {
+		if strings.TrimSpace(k) != "" {
+			headers.Add(k, v)
+		}
+	}
+	if s.Cookies != "" {
+		if existing := headers.Get("Cookie"); existing != "" {
+			headers.Set("Cookie", existing+"; "+s.Cookies)
+		} else {
+			headers.Set("Cookie", s.Cookies)
+		}
+	}
+	var body []byte
+	hasBody := false
+	if s.Body != "" {
+		if headers.Get("Content-Type") == "" {
+			headers.Set("Content-Type", "text/plain")
+		}
+		if isInspectableMediaType(headers.Get("Content-Type")) {
+			raw := []byte(s.Body)
+			if len(raw) > inspectionLimit {
+				raw = raw[:inspectionLimit]
+			}
+			body = raw
+			hasBody = true
+		}
+	}
+	return p.inspectParts(method, samplePath, query, "HTTP/1.1", headers, body, hasBody)
+}
+
+func (p *policy) inspectParts(method, path, query, proto string, headers http.Header, body []byte, hasBody bool) ([]Match, int, bool) {
+	if p.WAF == "off" || p.isPathExcluded(path) {
+		return nil, 0, false
+	}
+	rawBody := ""
+	var extraBodies []string
+	if hasBody && len(body) > 0 {
+		rawBody = string(body)
+		if media, _, err := mime.ParseMediaType(headers.Get("Content-Type")); err == nil && media == "application/x-www-form-urlencoded" {
+			if decoded := tolerantQueryUnescape(rawBody); decoded != rawBody {
+				extraBodies = append(extraBodies, decoded)
+			}
+		}
+	}
+	matches, score := p.inspectRE2(path, query, rawBody, headers, extraBodies...)
+	interrupted := false
+	if p.waf != nil {
+		cMatches, cScore, cInterrupted := p.inspectCoraza(method, path, query, proto, headers, body, hasBody)
+		matches = append(matches, cMatches...)
+		score += cScore
+		interrupted = cInterrupted
+	}
+	return matches, score, interrupted
+}
+
+func (p *policy) inspectCoraza(method, path, query, proto string, headers http.Header, body []byte, hasBody bool) ([]Match, int, bool) {
+	if p.WAF == "off" || p.waf == nil || p.isPathExcluded(path) {
+		return nil, 0, false
+	}
+	tx := p.waf.NewTransaction()
+	defer tx.Close()
+
+	uri := path
+	if query != "" {
+		uri += "?" + query
+	}
+	tx.ProcessURI(uri, method, proto)
+	for name, values := range headers {
+		for _, v := range values {
+			tx.AddRequestHeader(name, v)
+		}
+	}
+	it := tx.ProcessRequestHeaders()
+	if it == nil {
+		if hasBody && len(body) > 0 {
+			it, _, _ = tx.WriteRequestBody(body)
+		}
+		if it == nil {
+			it, _ = tx.ProcessRequestBody()
+		}
+	}
+
+	seen := map[int]bool{}
+	var matches []Match
+	score := 0
+	interrupted := it != nil && p.WAF == "block"
+	for _, mr := range tx.MatchedRules() {
+		ruleID := mr.Rule().ID()
+		if ruleID >= processorRuleBaseID && ruleID <= processorRuleEndID {
+			continue
+		}
+		if seen[ruleID] {
+			continue
+		}
+		seen[ruleID] = true
+		idStr := strconv.Itoa(ruleID)
+		if p.isRuleExcluded(idStr, path) {
+			continue
+		}
+		raw := mr.Rule().Raw()
+		isDeny := disruptiveActionRe.MatchString(raw)
+		extractedScore := extractAnomalyScore(raw)
+		if !isDeny && noLogActionRe.MatchString(raw) && extractedScore == 0 {
+			continue
+		}
+		action := "pass"
+		ruleScore := extractedScore
+		if isDeny {
+			action = "deny"
+			if ruleScore < p.Threshold {
+				ruleScore = p.Threshold
+			}
+		} else if !noLogActionRe.MatchString(raw) {
+			action = "log"
+		}
+		matches = append(matches, Match{
+			ID:     idStr,
+			Score:  ruleScore,
+			Action: action,
+		})
+		score += ruleScore
+	}
+	return matches, score, interrupted
+}
+
+func extractAnomalyScore(raw string) int {
+	total := 0
+	for _, m := range anomalyScoreRe.FindAllStringSubmatch(raw, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			total += n
+		}
+	}
+	return total
 }

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -19,15 +20,15 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	view, err := s.host.Traffic.Edit(v.user, req)
-	switch err {
-	case nil:
+	switch {
+	case err == nil:
 		if req.Action == "save" {
 			s.publishChange([]string{"traffic", "audit"}, req.Environment)
 		}
 		respond(w, 200, view)
-	case traffic.ErrPolicy:
+	case errors.Is(err, traffic.ErrPolicy):
 		fail(w, 400, "settings", err.Error())
-	case traffic.ErrRevision:
+	case errors.Is(err, traffic.ErrRevision):
 		fail(w, 409, "revision", err.Error())
 	default:
 		appError(w, err)

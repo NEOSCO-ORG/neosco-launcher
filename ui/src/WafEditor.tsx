@@ -15,7 +15,12 @@ export type CuratedRule = {
   description: string;
   pattern: string;
 };
-export type WafMatch = { id: string; score: number };
+export type WafMatch = {
+  id: string;
+  score: number;
+  target?: string;
+  action?: string;
+};
 export type WafTriageDraft = {
   rule: string;
   path: string;
@@ -49,6 +54,8 @@ export type TrafficView = {
   curatedRules?: CuratedRule[];
   sampleMatches?: WafMatch[];
   sampleScore?: number;
+  matches?: WafMatch[];
+  score?: number;
   revision: string;
   invalid: boolean;
   warning: string;

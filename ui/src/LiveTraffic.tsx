@@ -43,7 +43,7 @@ type Entry = {
   reason: string;
   client?: string;
   address?: string;
-  matches?: { id: string; score: number; target?: string }[];
+  matches?: { id: string; score: number; target?: string; action?: string }[];
   score?: number;
   threshold?: number;
   acknowledged?: Acknowledgment;
@@ -624,13 +624,15 @@ export function LiveTraffic({
                 <span>
                   {row.reason} · Score {row.score} of {row.threshold} ·{" "}
                   {row.matches
-                    .map(
-                      (m) =>
+                    .map((m) => {
+                      const details = [m.target, m.action].filter(Boolean);
+                      return (
                         m.id +
                         " +" +
                         m.score +
-                        (m.target ? " (" + m.target + ")" : ""),
-                    )
+                        (details.length ? " (" + details.join(", ") + ")" : "")
+                      );
+                    })
                     .join(", ")}
                 </span>
                 {row.matches.some((m) => curatedDescriptions[m.id]) && (

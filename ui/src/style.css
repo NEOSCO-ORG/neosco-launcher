@@ -1755,3 +1755,13 @@ input:not(:placeholder-shown):invalid:has(+ .field-tip) {
 .link-button:hover {
   opacity: 0.85;
 }
+.waf-category-grid {
+  display: grid;
+  gap: 0.45rem;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.mono {
+  font-family: ui-monospace, monospace;
+}
