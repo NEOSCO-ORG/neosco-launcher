@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Environment, type Session } from "./api";
 import { useDraft } from "./drafts";
 import { useSSEStream, type SSEMessage, type SSEStreamStatus } from "./events";
+import { useLauncherContext } from "./LauncherContext";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { Feedback, FilteredEmptyState, LiveUpdateControl } from "./shared";
 import type { WafTriageDraft } from "./WafEditor";
@@ -133,6 +134,7 @@ export function LiveTraffic({
   session: Session;
   environments: Environment[];
 }) {
+  const launcher = useLauncherContext();
   const route = useLauncherRoute();
   const filterHandoff = useDraft<LiveFilterDraft>("live-filter");
   const [initialFilters] = useState<LiveFilterDraft>(() => {
@@ -450,7 +452,8 @@ export function LiveTraffic({
         pending={pending}
       />
       <p>
-        Admission decisions from the last 2,000 requests on this launcher.
+        Admission decisions from the last 2,000 requests{" "}
+        {launcher.isRemote ? `on ${launcher.label}` : "on this launcher"}.
         Viewers see totals only. Client references rotate daily.
       </p>
       <div className="actions">
@@ -568,6 +571,7 @@ export function LiveTraffic({
                 : "Reconnecting"}
           </strong>
           <span>
+            {launcher.label} ·{" "}
             {stream.status === "unauthorized"
               ? "Sign in again or retry to restore live traffic updates. Displayed events may be stale."
               : stream.status === "offline"
