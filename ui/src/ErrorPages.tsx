@@ -70,6 +70,7 @@ export function ErrorPages({ session, scope }: Props) {
         isFetching={page.isFetching}
         error={page.error}
         data={page.data}
+        dataUpdatedAt={page.dataUpdatedAt}
         refetch={page.refetch}
         loadingLabel="Loading error page…"
       >

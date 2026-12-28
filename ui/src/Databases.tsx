@@ -593,11 +593,17 @@ export function Databases({
         isFetching={databases.isFetching}
         error={databases.error}
         data={databases.data}
+        dataUpdatedAt={databases.dataUpdatedAt}
         refetch={databases.refetch}
         loadingLabel="Loading databases…"
         empty={
           <div className="empty">
             <h2>No databases connected</h2>
+            <p>
+              {session.global
+                ? "Use Add database above to create a managed SQLite database or connect an existing PostgreSQL, SQL Server, Oracle, MySQL, or MariaDB server for this environment."
+                : "A global administrator can use Add database to create a managed SQLite database or connect an existing database server for this environment."}
+            </p>
           </div>
         }
       >

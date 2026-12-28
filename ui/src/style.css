@@ -1924,3 +1924,26 @@ input:not(:placeholder-shown):invalid:has(+ .field-tip) {
 .mono {
   font-family: ui-monospace, monospace;
 }
+.outcome-summary.error {
+  color: var(--status-error-text);
+  background: var(--status-error-bg);
+  border: 1px solid var(--status-error-border);
+  border-radius: 8px;
+  padding: 10px;
+}
+.outcome-summary.error small {
+  color: inherit;
+}
+.outcome-body {
+  display: grid;
+  gap: 4px;
+}
+.outcome-items {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+.outcome-item-failed {
+  color: var(--status-error-text);
+}

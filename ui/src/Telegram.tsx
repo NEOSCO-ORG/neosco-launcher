@@ -81,6 +81,7 @@ export function Telegram({ session }: { session: Session }) {
         isFetching={telegram.isFetching}
         error={telegram.error}
         data={telegram.data}
+        dataUpdatedAt={telegram.dataUpdatedAt}
         refetch={telegram.refetch}
         loadingLabel="Loading Telegram commands…"
       >
@@ -99,6 +100,7 @@ export function Telegram({ session }: { session: Session }) {
                   isFetching={alerts.isFetching}
                   error={alerts.error}
                   data={alerts.data}
+                  dataUpdatedAt={alerts.dataUpdatedAt}
                   refetch={alerts.refetch}
                   loadingLabel="Loading Telegram destinations…"
                   isEmpty={(list) =>

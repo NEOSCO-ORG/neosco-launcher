@@ -1,8 +1,15 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { api, queries, type Environment, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, QueryState, RowActionButton } from "./shared";
+import {
+  Feedback,
+  FilteredEmptyState,
+  LiveUpdateControl,
+  QueryState,
+  RowActionButton,
+  usePolledQuery,
+} from "./shared";
 
 type Ban = {
   id: string;
@@ -33,10 +40,10 @@ export function Blocklist({
   environments?: Environment[];
 }) {
   const queryKey = ["bans", session.username];
-  const bans = useQuery({
+  const bans = usePolledQuery({
     queryKey,
     queryFn: () => api<Ban[]>("traffic/bans"),
-    refetchInterval: 10000,
+    intervalMs: 10000,
   });
 
   const adminEnvs = useMemo(
@@ -216,6 +223,7 @@ export function Blocklist({
   return (
     <section className="site">
       <h2>Temporary bans</h2>
+      <LiveUpdateControl {...bans.liveControlProps} />
       <p>
         Each ban applies to one application. Automatic bans enforce only while
         WAF mode is set to Block; manual bans enforce regardless of WAF mode.
@@ -433,13 +441,28 @@ export function Blocklist({
         isFetching={bans.isFetching}
         error={bans.error}
         data={bans.data}
+        dataUpdatedAt={bans.dataUpdatedAt}
         refetch={bans.refetch}
         loadingLabel="Loading temporary bans…"
         empty={<p>No active bans.</p>}
       >
-        {() =>
+        {(data) =>
           filtered.length === 0 ? (
-            <p>No bans match the current filters.</p>
+            <FilteredEmptyState
+              totalCount={data.length}
+              hasActiveFilter={Boolean(
+                envFilter || appFilter || sourceFilter || ruleFilter.trim(),
+              )}
+              emptyMessage="No active bans."
+              filteredMessage="No bans match the current filters."
+              clearLabel="Clear filters"
+              onClear={() => {
+                setEnvFilter("");
+                setAppFilter("");
+                setSourceFilter("");
+                setRuleFilter("");
+              }}
+            />
           ) : (
             filtered.map((b) => {
               const source = b.source ?? "auto";

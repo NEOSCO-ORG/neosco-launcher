@@ -895,11 +895,7 @@ test("Sources channel artifacts mount zero closed Deployment forms, preserve Cur
     // Cancel via Escape -> unmounts form and resets inputs on reopen.
     await page.keyboard.press("Escape");
     await expect(reviewDialog).toBeHidden();
-    expect(
-      await page.evaluate(
-        () => document.querySelectorAll(".release dialog form").length,
-      ),
-    ).toBe(0);
+    await expect(page.locator(".release dialog form")).toHaveCount(0);
 
     await page
       .getByRole("button", { name: "Review deployment" })
@@ -913,11 +909,7 @@ test("Sources channel artifacts mount zero closed Deployment forms, preserve Cur
     await reviewDialog.getByLabel("API path within the process").fill("/v1");
     await reviewDialog.getByRole("button", { name: "Deploy site" }).click();
     await expect(reviewDialog).toBeHidden();
-    expect(
-      await page.evaluate(
-        () => document.querySelectorAll(".release dialog form").length,
-      ),
-    ).toBe(0);
+    await expect(page.locator(".release dialog form")).toHaveCount(0);
     await expect(page.getByText(/Installed 2\.0\.0 on portal/)).toBeVisible();
     await expect(
       page.getByText("Currently live on Service 1 (svc-1)"),

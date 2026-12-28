@@ -121,6 +121,7 @@ export function LauncherLogs({ session }: Props) {
         isFetching={view.isFetching}
         error={view.error}
         data={view.data}
+        dataUpdatedAt={view.dataUpdatedAt}
         refetch={view.refetch}
         loadingLabel="Loading log settings…"
       >
