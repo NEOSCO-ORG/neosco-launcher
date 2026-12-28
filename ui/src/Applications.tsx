@@ -6,15 +6,10 @@ import { EnvironmentControls } from "./EnvironmentControls";
 import { Supervision, type Policy, type Recovery } from "./Supervision";
 import { Executable, RuntimeEditor } from "./Runtimes";
 import { Maintenance, type WindowEntry } from "./Maintenance";
-import { Databases } from "./Databases";
 import { Grants } from "./SharedSecrets";
-import {
-  appAddress,
-  Deployment,
-  type HistoryEntry,
-  type Approval,
-} from "./Deployment";
-import { Sources } from "./Sources";
+import { appAddress } from "./appAddress";
+import { DeploymentTrigger } from "./DeploymentTrigger";
+import type { HistoryEntry, Approval } from "./Deployment";
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Plus, X } from "lucide-react";
@@ -1453,7 +1448,7 @@ function Item({
                 (app.version
                   ? session.global &&
                     app.desired?.release && (
-                      <Deployment
+                      <DeploymentTrigger
                         kind={app.kind}
                         session={session}
                         env={env}
@@ -1498,7 +1493,7 @@ function Item({
           ) : app.version ? (
             session.global &&
             app.desired?.release && (
-              <Deployment
+              <DeploymentTrigger
                 kind={app.kind}
                 env={env}
                 session={session}
@@ -1655,7 +1650,7 @@ function Item({
               <small>{entry.installed} UTC</small>
               <code>{entry.release?.sha256}</code>
               {(i > 0 || !session.global) && entry.release && (
-                <Deployment
+                <DeploymentTrigger
                   kind={app.kind}
                   session={session}
                   env={env}
@@ -1681,12 +1676,10 @@ export function Applications({
   session,
   env,
   back,
-  view,
   viewChange,
 }: Props & {
   application: string;
   back: () => void;
-  view: string;
   viewChange: (view: string) => void;
 }) {
   const appsQuery = useQuery({
@@ -1712,12 +1705,6 @@ export function Applications({
   const { data, error, refetch, isFetching, isPending } = appsQuery;
   const canBrowse = session.global || session.roles[env.key] === "admin";
   const canInspect = canBrowse || session.roles[env.key] === "operator";
-  if (view === "databases" && canInspect)
-    return (
-      <Databases env={env} session={session} back={() => viewChange("")} />
-    );
-  if (view === "sources" && canBrowse)
-    return <Sources session={session} env={env} back={() => viewChange("")} />;
   if (!application && error && !data)
     return (
       <StateView

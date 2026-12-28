@@ -69,6 +69,12 @@ import { useLauncherRum } from "./rum";
 const Applications = lazy(() =>
   import("./Applications").then((m) => ({ default: m.Applications })),
 );
+const Databases = lazy(() =>
+  import("./Databases").then((m) => ({ default: m.Databases })),
+);
+const Sources = lazy(() =>
+  import("./Sources").then((m) => ({ default: m.Sources })),
+);
 const Metrics = lazy(() =>
   import("./Metrics").then((m) => ({ default: m.Metrics })),
 );
@@ -1126,15 +1132,31 @@ export function Workspace({ session }: { session: Session }) {
                   ) : (
                     <Suspense fallback={<p role="status">Loading section…</p>}>
                       {current ? (
-                        <Applications
-                          key={current.key}
-                          application={route.application}
-                          env={current}
-                          session={session}
-                          view={route.view}
-                          viewChange={(view) => navigateRoute({ view })}
-                          back={() => select("")}
-                        />
+                        route.view === "databases" &&
+                        (admin || role === "operator") ? (
+                          <Databases
+                            key={current.key}
+                            env={current}
+                            session={session}
+                            back={() => navigateRoute({ view: "" })}
+                          />
+                        ) : route.view === "sources" && admin ? (
+                          <Sources
+                            key={current.key}
+                            session={session}
+                            env={current}
+                            back={() => navigateRoute({ view: "" })}
+                          />
+                        ) : (
+                          <Applications
+                            key={current.key}
+                            application={route.application}
+                            env={current}
+                            session={session}
+                            viewChange={(view) => navigateRoute({ view })}
+                            back={() => select("")}
+                          />
+                        )
                       ) : tab === "Metrics" ? (
                         <Metrics session={session} />
                       ) : tab === "SecOps" ? (

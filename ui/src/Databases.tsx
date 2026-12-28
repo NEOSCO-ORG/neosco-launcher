@@ -1,7 +1,6 @@
 import { useDraft } from "./drafts";
 import { KeyField } from "./FormFields";
-import { Backups } from "./Backups";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
@@ -14,6 +13,10 @@ import {
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
+
+const Backups = lazy(() =>
+  import("./Backups").then((m) => ({ default: m.Backups })),
+);
 
 const engines = {
   sqlite: "SQLite",
@@ -630,14 +633,16 @@ export function Databases({
                   session={session}
                 />
               )}
-              <Backups
-                network={profile.engine !== "sqlite"}
-                key={profile.key}
-                session={session}
-                path={path + "/" + profile.key}
-                target={env.key + "/" + profile.key}
-                admin={admin}
-              />
+              <Suspense fallback={<p role="status">Loading backups…</p>}>
+                <Backups
+                  network={profile.engine !== "sqlite"}
+                  key={profile.key}
+                  session={session}
+                  path={path + "/" + profile.key}
+                  target={env.key + "/" + profile.key}
+                  admin={admin}
+                />
+              </Suspense>
             </>
           );
         }}

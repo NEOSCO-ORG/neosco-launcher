@@ -4,11 +4,16 @@ import { join } from "node:path";
 const distDir = "dist";
 const assetsDir = join(distDir, "assets");
 const maxEntryBytes = 100_000;
+const maxApplicationsBytes = 60_000;
 const maxChunkBytes = 500_000;
 
 const requiredLazyPrefixes = [
   "Workspace-",
   "Applications-",
+  "Databases-",
+  "Sources-",
+  "Backups-",
+  "Deployment-",
   "Traffic-",
   "Fleet-",
   "Alerts-",
@@ -50,6 +55,11 @@ for (const file of jsFiles) {
   if (size > maxChunkBytes) {
     throw new Error(
       `Chunk ${file} is ${size} bytes, exceeding the ${maxChunkBytes}-byte limit`,
+    );
+  }
+  if (file.startsWith("Applications-") && size > maxApplicationsBytes) {
+    throw new Error(
+      `Applications chunk ${file} is ${size} bytes, exceeding the ${maxApplicationsBytes}-byte budget`,
     );
   }
 }
