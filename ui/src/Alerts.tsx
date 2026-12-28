@@ -290,6 +290,7 @@ function Destinations(props: Props) {
         isFetching={destinations.isFetching}
         error={destinations.error}
         data={destinations.data}
+        dataUpdatedAt={destinations.dataUpdatedAt}
         refetch={destinations.refetch}
         loadingLabel="Loading destinations…"
         empty={<p>No destinations configured. Incidents stay local.</p>}
@@ -388,6 +389,7 @@ export function Alerts(props: Props) {
           isFetching={incidents.isFetching}
           error={incidents.error}
           data={incidents.data}
+          dataUpdatedAt={incidents.dataUpdatedAt}
           refetch={incidents.refetch}
           loadingLabel="Loading incidents…"
           empty={<p>No incidents recorded.</p>}

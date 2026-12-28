@@ -1,8 +1,15 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { api, queries, type Environment, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Feedback, QueryState, RowActionButton } from "./shared";
+import {
+  Feedback,
+  FilteredEmptyState,
+  LiveUpdateControl,
+  QueryState,
+  RowActionButton,
+  usePolledQuery,
+} from "./shared";
 
 type Ban = {
   id: string;
@@ -23,6 +30,19 @@ type FlushTarget = {
   app: string;
   ruleId: string;
   summary: string;
+  sourceFilter: string;
+  totalCount: number;
+  visibleCount: number;
+  manualCount: number;
+  hiddenManualCount: number;
+};
+
+type ManualBanDraft = {
+  environment: string;
+  app: string;
+  address: string;
+  minutes: number;
+  reason: string;
 };
 
 export function Blocklist({
@@ -33,10 +53,10 @@ export function Blocklist({
   environments?: Environment[];
 }) {
   const queryKey = ["bans", session.username];
-  const bans = useQuery({
+  const bans = usePolledQuery({
     queryKey,
     queryFn: () => api<Ban[]>("traffic/bans"),
-    refetchInterval: 10000,
+    intervalMs: 10000,
   });
 
   const adminEnvs = useMemo(
@@ -58,6 +78,9 @@ export function Blocklist({
   const [unbanning, setUnbanning] = useState<Ban | null>(null);
   const [confirmBulk, setConfirmBulk] = useState(false);
   const [flushing, setFlushing] = useState<FlushTarget | null>(null);
+  const [pendingManual, setPendingManual] = useState<ManualBanDraft | null>(
+    null,
+  );
   const [statusMessage, setStatusMessage] = useState("");
 
   // Manual ban form
@@ -199,11 +222,33 @@ export function Blocklist({
     if (trimmedRule) {
       parts.push(`rule "${trimmedRule}"`);
     }
+    const allMatching = (bans.data ?? []).filter((b) => {
+      if (!session.global && session.roles[b.environment] !== "admin") {
+        return false;
+      }
+      if (envFilter && b.environment !== envFilter) return false;
+      if (effectiveApp && b.app !== effectiveApp) return false;
+      if (trimmedRule && (b.ruleId ?? "") !== trimmedRule) return false;
+      return true;
+    });
+    const manualCount = allMatching.filter(
+      (b) => (b.source ?? "auto") === "manual",
+    ).length;
+    const visibleCount = sourceFilter
+      ? allMatching.filter((b) => (b.source ?? "auto") === sourceFilter).length
+      : allMatching.length;
+    const hiddenManualCount =
+      sourceFilter && sourceFilter !== "manual" ? manualCount : 0;
     return {
       environment: envFilter,
       app: effectiveApp,
       ruleId: trimmedRule,
       summary: parts.join(" · "),
+      sourceFilter,
+      totalCount: allMatching.length,
+      visibleCount,
+      manualCount,
+      hiddenManualCount,
     };
   }
 
@@ -216,6 +261,7 @@ export function Blocklist({
   return (
     <section className="site">
       <h2>Temporary bans</h2>
+      <LiveUpdateControl {...bans.liveControlProps} />
       <p>
         Each ban applies to one application. Automatic bans enforce only while
         WAF mode is set to Block; manual bans enforce regardless of WAF mode.
@@ -232,7 +278,7 @@ export function Blocklist({
             e.preventDefault();
             createManual.reset();
             setStatusMessage("");
-            createManual.mutate({
+            setPendingManual({
               environment: activeEnvForManual,
               app: activeAppForManual,
               address: manualAddress.trim(),
@@ -433,13 +479,28 @@ export function Blocklist({
         isFetching={bans.isFetching}
         error={bans.error}
         data={bans.data}
+        dataUpdatedAt={bans.dataUpdatedAt}
         refetch={bans.refetch}
         loadingLabel="Loading temporary bans…"
         empty={<p>No active bans.</p>}
       >
-        {() =>
+        {(data) =>
           filtered.length === 0 ? (
-            <p>No bans match the current filters.</p>
+            <FilteredEmptyState
+              totalCount={data.length}
+              hasActiveFilter={Boolean(
+                envFilter || appFilter || sourceFilter || ruleFilter.trim(),
+              )}
+              emptyMessage="No active bans."
+              filteredMessage="No bans match the current filters."
+              clearLabel="Clear filters"
+              onClear={() => {
+                setEnvFilter("");
+                setAppFilter("");
+                setSourceFilter("");
+                setRuleFilter("");
+              }}
+            />
           ) : (
             filtered.map((b) => {
               const source = b.source ?? "auto";
@@ -545,8 +606,54 @@ export function Blocklist({
         open={Boolean(flushing)}
         title="Flush temporary bans"
         ariaLabel="Flush temporary bans"
+        formKey={
+          flushing
+            ? `${flushing.environment}|${flushing.app}|${flushing.ruleId}|${flushing.sourceFilter}|${flushing.hiddenManualCount}`
+            : "closed"
+        }
         message={
-          flushing ? `Flush all active bans matching ${flushing.summary}?` : ""
+          flushing
+            ? `Flush ${flushing.totalCount} active ${flushing.totalCount === 1 ? "ban" : "bans"} matching ${flushing.summary}?`
+            : ""
+        }
+        impact={
+          flushing && (
+            <>
+              <p>
+                {flushing.sourceFilter ? (
+                  <>
+                    Showing {flushing.visibleCount} matching{" "}
+                    {flushing.visibleCount === 1 ? "ban" : "bans"} with the{" "}
+                    {flushing.sourceFilter === "auto" ? "Automatic" : "Manual"}{" "}
+                    source filter. Flushing applies across all sources and will
+                    delete {flushing.totalCount} total matching{" "}
+                    {flushing.totalCount === 1 ? "ban" : "bans"} (
+                    {flushing.totalCount - flushing.manualCount} automatic,{" "}
+                    {flushing.manualCount} manual).
+                  </>
+                ) : (
+                  <>
+                    Matches {flushing.totalCount} active{" "}
+                    {flushing.totalCount === 1 ? "ban" : "bans"} (
+                    {flushing.totalCount - flushing.manualCount} automatic,{" "}
+                    {flushing.manualCount} manual).
+                  </>
+                )}
+              </p>
+              {flushing.hiddenManualCount > 0 && (
+                <p role="alert" className="warning">
+                  Your active source filter hides {flushing.hiddenManualCount}{" "}
+                  manual {flushing.hiddenManualCount === 1 ? "ban" : "bans"} in
+                  this scope that will also be deleted by this flush.
+                </p>
+              )}
+            </>
+          )
+        }
+        checkboxLabel={
+          flushing && flushing.hiddenManualCount > 0
+            ? `I understand this flush will also delete ${flushing.hiddenManualCount} hidden manual ${flushing.hiddenManualCount === 1 ? "ban" : "bans"}.`
+            : undefined
         }
         hint="This removes matching active bans in your admin scope and resets their escalation levels."
         confirmLabel="Flush bans"
@@ -561,6 +668,53 @@ export function Blocklist({
         onClose={() => {
           setFlushing(null);
           if (!flushBans.isPending) flushBans.reset();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingManual)}
+        title="Add manual temporary ban"
+        ariaLabel="Confirm manual temporary ban"
+        message={
+          pendingManual
+            ? `Ban ${pendingManual.address} on ${pendingManual.environment}/${pendingManual.app} for ${pendingManual.minutes} ${pendingManual.minutes === 1 ? "minute" : "minutes"}?`
+            : ""
+        }
+        impact={
+          pendingManual && (
+            <>
+              <p>
+                Environment: <strong>{pendingManual.environment}</strong> ·
+                Application: <strong>{pendingManual.app}</strong>
+              </p>
+              <p>
+                IP address: <strong>{pendingManual.address}</strong> · Duration:{" "}
+                <strong>
+                  {pendingManual.minutes}{" "}
+                  {pendingManual.minutes === 1 ? "minute" : "minutes"}
+                </strong>
+              </p>
+              <p>
+                Reason: <strong>{pendingManual.reason}</strong>
+              </p>
+            </>
+          )
+        }
+        hint="Manual bans enforce immediately regardless of WAF mode."
+        confirmLabel="Confirm manual ban"
+        pendingLabel="Adding ban…"
+        danger
+        isPending={createManual.isPending}
+        error={pendingManual ? createManual.error : null}
+        onConfirm={() => {
+          if (!pendingManual) return;
+          createManual.mutate(pendingManual, {
+            onSuccess: () => setPendingManual(null),
+          });
+        }}
+        onClose={() => {
+          setPendingManual(null);
+          if (!createManual.isPending) createManual.reset();
         }}
       />
     </section>

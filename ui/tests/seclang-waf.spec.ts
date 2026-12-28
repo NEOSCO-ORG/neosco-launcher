@@ -96,6 +96,11 @@ test("SecLang WAF editor validates directives, previews headers/body, and warns 
     }
 
     await page.getByRole("button", { name: "Apply policy" }).click();
+    const applyDialog = page.getByRole("dialog", {
+      name: "Confirm policy apply",
+    });
+    await expect(applyDialog).toBeVisible();
+    await applyDialog.getByRole("button", { name: "Apply policy" }).click();
     await expect(page.getByText("Policy saved")).toBeVisible();
 
     // 3. Tune false positive with ctl:ruleRemoveById=941100 and verify preview becomes allowed + weaker warning.

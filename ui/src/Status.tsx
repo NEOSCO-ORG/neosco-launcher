@@ -264,6 +264,7 @@ export function PublicStatus({ session }: { session: Session }) {
         isFetching={status.isFetching}
         error={status.error}
         data={status.data}
+        dataUpdatedAt={status.dataUpdatedAt}
         refetch={status.refetch}
         loadingLabel="Loading public status settings…"
       >

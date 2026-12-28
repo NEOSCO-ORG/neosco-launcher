@@ -9,9 +9,9 @@ import { navigateRoute } from "./navigation";
 import {
   Feedback,
   JumpTo,
+  OperationOutcome,
   QueryState,
   RowActionButton,
-  StatusRegion,
   TargetNodeBadge,
   useLauncherContext,
 } from "./shared";
@@ -547,54 +547,43 @@ function BulkUpdates({
             </p>
           )}
           <Feedback error={check.error ?? apply.error} />
-          <StatusRegion>
-            {check.data && (
-              <p>
-                {(() => {
-                  const checked = check.data.length;
-                  const available = check.data.filter(
-                    (row) => !row.result.error && row.result.available,
-                  ).length;
-                  const errors = check.data.filter((row) =>
-                    Boolean(row.result.error),
-                  ).length;
-                  return `Checked ${checked} ${checked === 1 ? "launcher" : "launchers"} · ${available} ${available === 1 ? "update" : "updates"} available · ${errors} ${errors === 1 ? "error" : "errors"}`;
-                })()}
-              </p>
-            )}
-          </StatusRegion>
-          {check.data && (
-            <div className="rows">
-              {check.data.map((row) => (
-                <div className="env" key={row.key}>
-                  <strong>{row.name}</strong>
-                  {row.result.error ? (
-                    <span>{row.result.error}</span>
-                  ) : (
-                    <span>
-                      {row.result.available
+          {check.data &&
+            (() => {
+              const checked = check.data.length;
+              const available = check.data.filter(
+                (row) => !row.result.error && row.result.available,
+              ).length;
+              const errors = check.data.filter((row) =>
+                Boolean(row.result.error),
+              ).length;
+              return (
+                <OperationOutcome
+                  failed={errors > 0}
+                  title={`Checked ${checked} ${checked === 1 ? "launcher" : "launchers"} · ${available} ${available === 1 ? "update" : "updates"} available · ${errors} ${errors === 1 ? "error" : "errors"}`}
+                  items={check.data.map((row) => ({
+                    key: row.key,
+                    label: row.name,
+                    detail: row.result.error
+                      ? row.result.error
+                      : row.result.available
                         ? `Version ${row.result.version} available · current ${row.result.current ?? "unknown"}`
-                        : "Launcher is up to date"}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+                        : "Launcher is up to date",
+                    failed: Boolean(row.result.error),
+                  }))}
+                />
+              );
+            })()}
           {apply.data && (
-            <div className="release" role="status">
-              <strong>
-                Bulk update {apply.data.complete ? "complete" : "paused"} ·
-                updated {apply.data.updated}, failed {apply.data.failed}, paused{" "}
-                {apply.data.paused}
-              </strong>
-              {apply.data.results.map((row) => (
-                <span key={row.key}>
-                  {row.name} · {row.status}
-                  {row.message ? " · " + row.message : ""}
-                </span>
-              ))}
-            </div>
+            <OperationOutcome
+              failed={apply.data.failed > 0}
+              title={`Bulk update ${apply.data.complete ? "complete" : "paused"} · updated ${apply.data.updated}, failed ${apply.data.failed}, paused ${apply.data.paused}`}
+              items={apply.data.results.map((row) => ({
+                key: row.key,
+                label: row.name,
+                detail: `${row.status}${row.message ? " · " + row.message : ""}`,
+                failed: row.status === "failed",
+              }))}
+            />
           )}
           <ConfirmDialog
             open={reviewOpen}
