@@ -80,6 +80,7 @@ test("resolveRouteTitle formats all sections, nested views, remote context, and 
 
   for (const [sub, label] of [
     ["rules", "Security rules"],
+    ["waf", "WAF"],
     ["pages", "Error pages"],
     ["analytics", "Analytics"],
     ["live", "Live traffic"],
@@ -244,11 +245,12 @@ test("web console updates document.title across auth, sections, subviews, and fa
       await expect(page).toHaveTitle(`${section} - Neosco Launcher`);
     }
 
-    // Verify all 5 SecOps sub-tabs
+    // Verify all 6 SecOps sub-tabs
     await page.getByRole("button", { name: "SecOps", exact: true }).click();
     await expect(page).toHaveTitle("SecOps - Neosco Launcher");
     for (const label of [
       "Security rules",
+      "WAF",
       "Error pages",
       "Analytics",
       "Live traffic",

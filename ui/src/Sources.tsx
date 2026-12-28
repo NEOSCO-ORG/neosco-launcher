@@ -1,5 +1,11 @@
 import { KeyField, BaseURL } from "./FormFields";
-import { Deployment, type Compatibility } from "./Deployment";
+import {
+  Deployment,
+  LiveReleases,
+  type AppsSnapshot,
+  type Approval,
+  type Compatibility,
+} from "./Deployment";
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
@@ -274,6 +280,11 @@ function Browser({
     queryFn: () => api<Index>(url + "/" + selection),
     gcTime: 0,
   });
+  const apps = useQuery({
+    queryKey: ["apps", env.key, session.username],
+    queryFn: () => api<AppsSnapshot>("environments/" + env.key + "/apps"),
+    enabled: false,
+  });
   const releaseSummary =
     selected && !release.isFetching && !release.error && release.data
       ? release.data.artifacts.length === 0
@@ -360,19 +371,8 @@ function Browser({
                           item.compatibility?.standalone) ||
                           item.kind === "process") &&
                         item.source?.commit ? (
-                          <Deployment
-                            kind={item.kind}
-                            compatibility={item.compatibility}
-                            available={catalogs
-                              .filter(
-                                (c) =>
-                                  c.repository !== selection.split("/")[0] &&
-                                  c.channels.includes(index.channel),
-                              )
-                              .map((c) => c.repository)}
-                            env={env}
-                            session={session}
-                            release={{
+                          (() => {
+                            const artifactRelease: Approval = {
                               source: name,
                               repository: selection.split("/")[0]!,
                               channel: index.channel,
@@ -381,8 +381,32 @@ function Browser({
                               version: item.version,
                               sha256: item.sha256,
                               commit: item.source.commit,
-                            }}
-                          />
+                            };
+                            return (
+                              <>
+                                <Deployment
+                                  kind={item.kind}
+                                  compatibility={item.compatibility}
+                                  available={catalogs
+                                    .filter(
+                                      (c) =>
+                                        c.repository !==
+                                          selection.split("/")[0] &&
+                                        c.channels.includes(index.channel),
+                                    )
+                                    .map((c) => c.repository)}
+                                  env={env}
+                                  session={session}
+                                  release={artifactRelease}
+                                />
+                                <LiveReleases
+                                  env={env}
+                                  release={artifactRelease}
+                                  snapshot={apps.error ? undefined : apps.data}
+                                />
+                              </>
+                            );
+                          })()
                         ) : (
                           <small>Inspection only</small>
                         )}

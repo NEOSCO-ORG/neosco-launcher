@@ -1,7 +1,6 @@
 import { useDraft } from "./drafts";
 import { KeyField } from "./FormFields";
-import { Backups } from "./Backups";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
@@ -14,6 +13,10 @@ import {
   StatusRegion,
   TargetNodeBadge,
 } from "./shared";
+
+const Backups = lazy(() =>
+  import("./Backups").then((m) => ({ default: m.Backups })),
+);
 
 const engines = {
   sqlite: "SQLite",
@@ -275,6 +278,7 @@ function DeleteDatabase({
             ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory. Audit records are retained. This action cannot be undone."
             : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained. Audit records are retained. This action cannot be undone."
         }
+        checkboxLabel="I understand the profile, history and launcher-managed files will be removed"
         isPending={remove.isPending}
         error={remove.error}
         confirmLabel="Confirm deletion"
@@ -282,13 +286,8 @@ function DeleteDatabase({
         confirmAriaLabel="Confirm deletion"
         danger
         onClose={() => setOpen(false)}
-        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
-      >
-        <label className="toggle">
-          <input type="checkbox" name="confirm" required />I understand the
-          profile, history and launcher-managed files will be removed
-        </label>
-      </ConfirmDialog>
+        onConfirm={() => remove.mutate(true)}
+      />
     </>
   );
 }
@@ -630,14 +629,16 @@ export function Databases({
                   session={session}
                 />
               )}
-              <Backups
-                network={profile.engine !== "sqlite"}
-                key={profile.key}
-                session={session}
-                path={path + "/" + profile.key}
-                target={env.key + "/" + profile.key}
-                admin={admin}
-              />
+              <Suspense fallback={<p role="status">Loading backups…</p>}>
+                <Backups
+                  network={profile.engine !== "sqlite"}
+                  key={profile.key}
+                  session={session}
+                  path={path + "/" + profile.key}
+                  target={env.key + "/" + profile.key}
+                  admin={admin}
+                />
+              </Suspense>
             </>
           );
         }}

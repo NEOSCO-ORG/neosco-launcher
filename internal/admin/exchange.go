@@ -106,7 +106,7 @@ func (s *Server) exchangeLogin(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "link", "This sign-in link is invalid or expired.")
 		return
 	}
-	_, identity, err := s.db.Lookup(link.user)
+	identity, err := s.db.LookupIdentity(link.user)
 	if err != nil || !identity.Global || identity.Disabled {
 		fail(w, 401, "link", "This sign-in link is invalid or expired.")
 		return

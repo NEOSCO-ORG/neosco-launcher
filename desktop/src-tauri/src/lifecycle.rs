@@ -174,7 +174,7 @@ impl Prepared {
             notice: None,
             service_supported,
             service_install_command: command,
-            desktop_update_note: "Desktop updates are explicit. This shell never auto-updates and will not overwrite a package-managed or desktop-managed engine binary.".into(),
+            desktop_update_note: "Desktop updates are explicit and verified with Ed25519 signatures and SHA-256 checksums. This shell never auto-updates in the background.".into(),
         }
     }
 
@@ -248,6 +248,63 @@ pub trait EngineProcess: Send {
     fn kill(&mut self) -> Result<(), String>;
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateCheck {
+    pub supported: bool,
+    pub key_configured: bool,
+    pub current: String,
+    pub url: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub installer_available: bool,
+    #[serde(default)]
+    pub artifact_path: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub release_url: Option<String>,
+    #[serde(default)]
+    pub checked_at: i64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdatePlan {
+    pub path: PathBuf,
+    pub version: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopUpdateMode {
+    MacServiceRunning { pid: u32 },
+    MacServiceStopped,
+    WindowsServiceRunning,
+    UserMode,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateOutcome {
+    pub version: String,
+    pub exiting: bool,
+}
+
 pub trait Host {
     fn system_service_supported(&self) -> bool;
     fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
@@ -258,6 +315,40 @@ pub trait Host {
     }
     fn operate_launchd(&mut self, _action: ServiceAction, _pid: Option<u32>) -> Result<(), String> {
         Err("Mac service controls are unavailable on this host.".into())
+    }
+    fn desktop_update_supported(&self) -> bool {
+        false
+    }
+    fn check_desktop_update(&mut self, _paths: &EnginePaths) -> Result<DesktopUpdateCheck, String> {
+        Err(
+            "One-click desktop updates are only available for Windows and macOS desktop packages."
+                .into(),
+        )
+    }
+    fn download_desktop_update(
+        &mut self,
+        _paths: &EnginePaths,
+        _version: &str,
+        _sha256: &str,
+    ) -> Result<DesktopUpdatePlan, String> {
+        Err(
+            "One-click desktop updates are only available for Windows and macOS desktop packages."
+                .into(),
+        )
+    }
+    fn apply_desktop_update(
+        &mut self,
+        _paths: &EnginePaths,
+        _plan: &DesktopUpdatePlan,
+        _mode: DesktopUpdateMode,
+    ) -> Result<(), String> {
+        Err(
+            "One-click desktop updates are only available for Windows and macOS desktop packages."
+                .into(),
+        )
+    }
+    fn relaunch_desktop(&mut self) -> Result<(), String> {
+        Ok(())
     }
     fn expected_version(&mut self, engine: &Path) -> Result<String, String>;
     fn read_discovery(&mut self, path: &Path) -> Result<Option<Discovery>, String>;
@@ -1051,6 +1142,123 @@ pub fn install_service_with_recovery(
             })
         }
     }
+}
+
+fn validate_desktop_update_review(version: &str, sha256: &str) -> Result<(String, String), String> {
+    let version = version.trim();
+    let sha256 = sha256.trim();
+    if version.is_empty() || version.starts_with('v') || semver::Version::parse(version).is_err() {
+        return Err("Review a valid update version before installing.".into());
+    }
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("Review a valid installer SHA-256 checksum before installing.".into());
+    }
+    Ok((version.to_string(), sha256.to_string()))
+}
+
+pub fn check_desktop_update(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+) -> Result<DesktopUpdateCheck, String> {
+    if !host.desktop_update_supported() {
+        return Ok(DesktopUpdateCheck {
+            supported: false,
+            key_configured: false,
+            current: env!("CARGO_PKG_VERSION").into(),
+            url: String::new(),
+            version: None,
+            commit: None,
+            published_at: None,
+            notes: None,
+            available: false,
+            installer_available: false,
+            artifact_path: None,
+            sha256: None,
+            size: None,
+            release_url: None,
+            checked_at: 0,
+            error: Some(
+                "One-click desktop updates are available for Windows and macOS desktop packages."
+                    .into(),
+            ),
+        });
+    }
+    host.check_desktop_update(paths)
+}
+
+/// Download and verify a reviewed desktop installer before touching any running
+/// engine or host service, then apply the update and prepare to exit.
+pub fn apply_desktop_update(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    discovery: Option<&Discovery>,
+    owned: bool,
+    reviewed_version: &str,
+    reviewed_sha256: &str,
+) -> Result<DesktopUpdateOutcome, String> {
+    if !host.desktop_update_supported() {
+        return Err(
+            "One-click desktop updates are only available for Windows and macOS desktop packages."
+                .into(),
+        );
+    }
+    let (version, sha256) = validate_desktop_update_review(reviewed_version, reviewed_sha256)?;
+    let plan = host.download_desktop_update(paths, &version, &sha256)?;
+    if plan.version != version || plan.sha256 != sha256 {
+        return Err("Downloaded update does not match the reviewed version and checksum.".into());
+    }
+    let mode = if host.launchd_manages(paths)? {
+        match host.launchd_pid()? {
+            Some(pid) => DesktopUpdateMode::MacServiceRunning { pid },
+            None => DesktopUpdateMode::MacServiceStopped,
+        }
+    } else if discovery.is_some_and(|d| d.service_manager.as_deref() == Some("windows")) {
+        DesktopUpdateMode::WindowsServiceRunning
+    } else {
+        DesktopUpdateMode::UserMode
+    };
+    let is_windows_installer = plan
+        .path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if mode == DesktopUpdateMode::UserMode && is_windows_installer {
+        if owned {
+            if let Some(d) = discovery {
+                host.stop_engine(d)?;
+                let _ = host.wait_unavailable(&paths.runtime_path, d, paths.timeouts.shutdown);
+            }
+        }
+        host.apply_desktop_update(paths, &plan, mode)?;
+        return Ok(DesktopUpdateOutcome {
+            version,
+            exiting: true,
+        });
+    }
+    if mode == DesktopUpdateMode::WindowsServiceRunning {
+        host.apply_desktop_update(paths, &plan, mode)?;
+        return Ok(DesktopUpdateOutcome {
+            version,
+            exiting: true,
+        });
+    }
+    // macOS (or DMG) path: replace the .app first so cancelling administrator
+    // authorization leaves any running user-mode engine intact.
+    host.apply_desktop_update(paths, &plan, mode.clone())?;
+    if mode == DesktopUpdateMode::UserMode && owned {
+        if let Some(d) = discovery {
+            let _ = host.stop_engine(d);
+            let _ = host.wait_unavailable(&paths.runtime_path, d, paths.timeouts.shutdown);
+        }
+    }
+    host.relaunch_desktop()?;
+    Ok(DesktopUpdateOutcome {
+        version,
+        exiting: true,
+    })
 }
 
 pub fn append_desktop_log(path: &Path, message: &str) {

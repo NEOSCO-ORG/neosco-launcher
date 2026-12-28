@@ -1364,3 +1364,242 @@ fn inspect_engine_launchd_preserves_unreachable_and_identity_precedence_over_adm
     let err = inspect_engine(&mut host, &paths, BUILD).unwrap_err();
     assert_eq!(err, "Cannot verify console access (HTTP 500).");
 }
+
+struct UpdateFakeHost {
+    supported: bool,
+    launchd: bool,
+    pid: Option<u32>,
+    plan_ext: &'static str,
+    download_err: Option<String>,
+    apply_err: Option<String>,
+    events: Vec<String>,
+}
+
+impl UpdateFakeHost {
+    fn new(plan_ext: &'static str) -> Self {
+        Self {
+            supported: true,
+            launchd: false,
+            pid: None,
+            plan_ext,
+            download_err: None,
+            apply_err: None,
+            events: Vec::new(),
+        }
+    }
+}
+
+impl Host for UpdateFakeHost {
+    fn system_service_supported(&self) -> bool {
+        true
+    }
+    fn launchd_manages(&self, _paths: &EnginePaths) -> Result<bool, String> {
+        Ok(self.launchd)
+    }
+    fn launchd_pid(&self) -> Result<Option<u32>, String> {
+        Ok(self.pid)
+    }
+    fn desktop_update_supported(&self) -> bool {
+        self.supported
+    }
+    fn check_desktop_update(&mut self, _paths: &EnginePaths) -> Result<DesktopUpdateCheck, String> {
+        self.events.push("check".into());
+        Ok(DesktopUpdateCheck {
+            supported: true,
+            key_configured: true,
+            current: env!("CARGO_PKG_VERSION").into(),
+            url: "https://example.test/update.json".into(),
+            version: Some("0.7.7".into()),
+            commit: Some("a".repeat(40)),
+            published_at: None,
+            notes: Some("Fixes".into()),
+            available: true,
+            installer_available: true,
+            artifact_path: Some("installer".into()),
+            sha256: Some("b".repeat(64)),
+            size: Some(42),
+            release_url: None,
+            checked_at: 100,
+            error: None,
+        })
+    }
+    fn download_desktop_update(
+        &mut self,
+        paths: &EnginePaths,
+        version: &str,
+        sha256: &str,
+    ) -> Result<DesktopUpdatePlan, String> {
+        self.events.push("download".into());
+        if let Some(err) = &self.download_err {
+            return Err(err.clone());
+        }
+        Ok(DesktopUpdatePlan {
+            path: paths
+                .data_dir
+                .join("updates/staged")
+                .join(format!("desktop-1.{}", self.plan_ext)),
+            version: version.into(),
+            sha256: sha256.into(),
+            size: 42,
+        })
+    }
+    fn apply_desktop_update(
+        &mut self,
+        _paths: &EnginePaths,
+        _plan: &DesktopUpdatePlan,
+        mode: DesktopUpdateMode,
+    ) -> Result<(), String> {
+        self.events.push(format!("apply:{mode:?}"));
+        if let Some(err) = &self.apply_err {
+            return Err(err.clone());
+        }
+        Ok(())
+    }
+    fn relaunch_desktop(&mut self) -> Result<(), String> {
+        self.events.push("relaunch".into());
+        Ok(())
+    }
+    fn expected_version(&mut self, _engine: &Path) -> Result<String, String> {
+        Ok("0.7.6".into())
+    }
+    fn read_discovery(&mut self, _path: &Path) -> Result<Option<Discovery>, String> {
+        Ok(None)
+    }
+    fn readyz(&mut self, _discovery: &Discovery) -> Result<ReadyInfo, String> {
+        Err("offline".into())
+    }
+    fn admin_blocked(&mut self, _discovery: &Discovery) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn create_login_link(&mut self, _discovery: &Discovery) -> Result<LoginLink, ApiFailure> {
+        Err(ApiFailure {
+            status: None,
+            message: "offline".into(),
+            setup_required: false,
+        })
+    }
+    fn preview_admin_recovery(
+        &mut self,
+        _discovery: &Discovery,
+    ) -> Result<AdminRecoveryPreview, String> {
+        Err("unused".into())
+    }
+    fn recover_admin_access(
+        &mut self,
+        _discovery: &Discovery,
+        _reset: bool,
+    ) -> Result<AdminRecoveryResult, String> {
+        Err("unused".into())
+    }
+    fn stop_apps(&mut self, _discovery: &Discovery) -> Result<StopSummary, String> {
+        self.events.push("stop_apps".into());
+        Ok(StopSummary {
+            stopped: 0,
+            failed: 0,
+        })
+    }
+    fn stop_engine(&mut self, _discovery: &Discovery) -> Result<(), String> {
+        self.events.push("stop_engine".into());
+        Ok(())
+    }
+    fn wait_unavailable(
+        &mut self,
+        _runtime_path: &Path,
+        _discovery: &Discovery,
+        _timeout: Duration,
+    ) -> Result<(), String> {
+        self.events.push("wait_unavailable".into());
+        Ok(())
+    }
+    fn launch(&mut self, _spec: &LaunchSpec) -> Result<Box<dyn EngineProcess>, String> {
+        Err("unused".into())
+    }
+    fn install_service(&mut self, _engine: &Path, _data_dir: &Path) -> Result<String, String> {
+        Err("unused".into())
+    }
+    fn tail_log(&self, _path: &Path, _max_bytes: usize) -> String {
+        String::new()
+    }
+}
+
+#[test]
+fn desktop_update_orchestration_covers_service_stopped_and_platform_modes() {
+    let paths = paths();
+    let sha = "b".repeat(64);
+
+    // Unsupported platform
+    let mut unsupported = UpdateFakeHost::new("dmg");
+    unsupported.supported = false;
+    assert!(
+        !check_desktop_update(&mut unsupported, &paths)
+            .unwrap()
+            .supported
+    );
+    assert!(apply_desktop_update(&mut unsupported, &paths, None, false, "0.7.7", &sha).is_err());
+
+    // Invalid review arguments fail before downloading
+    let mut host = UpdateFakeHost::new("dmg");
+    assert!(apply_desktop_update(&mut host, &paths, None, false, "v0.7.7", &sha).is_err());
+    assert!(apply_desktop_update(&mut host, &paths, None, false, "0.7.7", "bad").is_err());
+    assert!(host.events.is_empty());
+
+    // Download failure leaves running engine untouched
+    let d = discovery("0.7.6");
+    host.download_err = Some("integrity mismatch".into());
+    assert!(apply_desktop_update(&mut host, &paths, Some(&d), true, "0.7.7", &sha).is_err());
+    assert_eq!(host.events, vec!["download"]);
+
+    // macOS service stopped: works offline without discovery
+    let mut mac_stopped = UpdateFakeHost::new("dmg");
+    mac_stopped.launchd = true;
+    mac_stopped.pid = None;
+    let out = apply_desktop_update(&mut mac_stopped, &paths, None, false, "0.7.7", &sha).unwrap();
+    assert!(out.exiting);
+    assert_eq!(
+        mac_stopped.events,
+        vec!["download", "apply:MacServiceStopped", "relaunch"]
+    );
+
+    // macOS service running: carries reviewed PID
+    let mut mac_running = UpdateFakeHost::new("dmg");
+    mac_running.launchd = true;
+    mac_running.pid = Some(1111);
+    apply_desktop_update(&mut mac_running, &paths, Some(&d), false, "0.7.7", &sha).unwrap();
+    assert_eq!(
+        mac_running.events,
+        vec![
+            "download",
+            "apply:MacServiceRunning { pid: 1111 }",
+            "relaunch"
+        ]
+    );
+
+    // macOS user mode cancel leaves owned engine running
+    let mut mac_cancel = UpdateFakeHost::new("dmg");
+    mac_cancel.apply_err = Some("cancelled".into());
+    assert!(apply_desktop_update(&mut mac_cancel, &paths, Some(&d), true, "0.7.7", &sha).is_err());
+    assert_eq!(mac_cancel.events, vec!["download", "apply:UserMode"]);
+
+    // Windows user mode stops owned engine before launching installer (/RELAUNCH handles relaunch)
+    let mut win_user = UpdateFakeHost::new("exe");
+    apply_desktop_update(&mut win_user, &paths, Some(&d), true, "0.7.7", &sha).unwrap();
+    assert_eq!(
+        win_user.events,
+        vec![
+            "download",
+            "stop_engine",
+            "wait_unavailable",
+            "apply:UserMode"
+        ]
+    );
+
+    // Windows service mode delegates service stop/upgrade/start/relaunch to apply
+    let mut win_service = UpdateFakeHost::new("exe");
+    let mut sd = discovery("0.7.6");
+    sd.service_manager = Some("windows".into());
+    apply_desktop_update(&mut win_service, &paths, Some(&sd), false, "0.7.7", &sha).unwrap();
+    assert_eq!(
+        win_service.events,
+        vec!["download", "apply:WindowsServiceRunning"]
+    );
+}

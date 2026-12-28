@@ -22,22 +22,25 @@ const (
 	FirstPort     = 20000
 	BlockSize     = 16
 	applicationID = 0x4e454f31
-	SchemaVersion = 47
+	SchemaVersion = 48
 )
 
 type Store struct {
-	ports       PortPlan
-	vault       vault
-	db          *sql.DB
-	readDB      *sql.DB
-	allowlist   atomic.Pointer[allowlistSnapshot]
-	allowlistMu sync.Mutex
-	pruneMu     sync.Mutex
-	onArchive   func()
-	lock        *flock.Flock
-	closeMu     sync.Mutex
-	closed      bool
-	onClose     []func()
+	ports        PortPlan
+	vault        vault
+	db           *sql.DB
+	readDB       *sql.DB
+	allowlist    atomic.Pointer[allowlistSnapshot]
+	allowlistMu  sync.Mutex
+	identities   atomic.Pointer[identitySnapshot]
+	identitiesMu sync.Mutex
+	pruneMu      sync.Mutex
+	onArchive    func()
+	onExportRead func()
+	lock         *flock.Flock
+	closeMu      sync.Mutex
+	closed       bool
+	onClose      []func()
 }
 
 func Open(dir, seedPort string) (*Store, error) {
@@ -106,6 +109,9 @@ func OpenDriver(dir, seedPort, driver string) (*Store, error) {
 	store.readDB = readDB
 	if err = readDB.Ping(); err != nil {
 		return nil, fmt.Errorf("ping read-only state: %w", err)
+	}
+	if err = store.refreshIdentities(); err != nil {
+		return nil, fmt.Errorf("load identities: %w", err)
 	}
 	if err = store.loadVault(dir); err != nil {
 		return nil, err
@@ -302,6 +308,8 @@ func (s *Store) Admin() (*Account, error) {
 }
 
 func (s *Store) Claim(a Account) error {
+	s.identitiesMu.Lock()
+	defer s.identitiesMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -319,7 +327,10 @@ func (s *Store) Claim(a Account) error {
 	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'setup','launcher')", a.Username); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.refreshIdentitiesLocked()
 }
 
 type Environment struct {
