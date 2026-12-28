@@ -497,3 +497,191 @@ func TestRuleOverridesIndependentEnforcement(t *testing.T) {
 		t.Fatalf("unexpected override events: %+v", ev)
 	}
 }
+
+func TestCorazaRuleOverridesInBlockMode(t *testing.T) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"ruleOverrides": map[string]string{
+			"20001": "detect",
+			"20002": "challenge",
+			"20003": "off",
+		},
+		"secLangRules": []string{
+			`SecRule ARGS:q "@contains hit-detect" "id:20001,phase:2,deny,status:403,t:none"`,
+			`SecRule ARGS:q "@contains hit-challenge" "id:20002,phase:2,deny,status:403,t:none"`,
+			`SecRule ARGS:q "@contains hit-off" "id:20003,phase:2,deny,status:403,t:none"`,
+			`SecRule ARGS:q "@contains hit-block" "id:20004,phase:2,deny,status:403,t:none"`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{layers: map[string]string{"*": string(rawPolicy)}, cache: map[string]*policy{}}
+
+	// 1. Overridden to detect -> allowed with detected action.
+	r1 := httptest.NewRequest("GET", "/app?q=hit-detect", nil)
+	r1.RemoteAddr = "192.0.2.10:1234"
+	w1 := httptest.NewRecorder()
+	if !allowedRequest(e, w1, r1, "lab", "app", "app") || w1.Code != 200 {
+		t.Fatalf("expected detect-overridden Coraza deny rule to allow, got status=%d", w1.Code)
+	}
+
+	// 2. Overridden to challenge -> serves PoW challenge interstitial (403 with challenge form) instead of plain block.
+	r2 := httptest.NewRequest("GET", "/app?q=hit-challenge", nil)
+	r2.RemoteAddr = "192.0.2.10:1234"
+	r2.Header.Set("Accept", "text/html")
+	w2 := httptest.NewRecorder()
+	if allowedRequest(e, w2, r2, "lab", "app", "app") || w2.Code != http.StatusForbidden || !strings.Contains(w2.Body.String(), ".well-known/neosco-challenge") {
+		t.Fatalf("expected challenge-overridden Coraza deny rule to serve challenge interstitial, got status=%d body=%q", w2.Code, w2.Body.String())
+	}
+
+	// 3. Overridden to off -> removed by SecRuleRemoveById, allowed with score 0.
+	r3 := httptest.NewRequest("GET", "/app?q=hit-off", nil)
+	r3.RemoteAddr = "192.0.2.10:1234"
+	w3 := httptest.NewRecorder()
+	if !allowedRequest(e, w3, r3, "lab", "app", "app") || w3.Code != 200 {
+		t.Fatalf("expected off-overridden Coraza deny rule to allow, got status=%d", w3.Code)
+	}
+
+	// 4. Non-overridden deny rule -> blocked with 403.
+	r4 := httptest.NewRequest("GET", "/app?q=hit-block", nil)
+	r4.RemoteAddr = "192.0.2.10:1234"
+	w4 := httptest.NewRecorder()
+	if allowedRequest(e, w4, r4, "lab", "app", "app") || w4.Code != 403 {
+		t.Fatalf("expected non-overridden Coraza deny rule to block, got status=%d", w4.Code)
+	}
+
+	ev := e.Events(state.Identity{Global: true}, "").Events
+	if len(ev) != 4 {
+		t.Fatalf("expected 4 events, got %d", len(ev))
+	}
+	if ev[0].Action != "detected" || ev[1].Reason != "WAF challenge" || ev[2].Action != "allowed" || ev[2].Score != 0 || ev[3].Action != "blocked" {
+		t.Fatalf("unexpected Coraza override events: %+v", ev)
+	}
+}
+
+func TestCorazaWAFExceptionsScopedAndFailClosed(t *testing.T) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"wafExceptions": []map[string]any{
+			{
+				"id":      "req-wide",
+				"paths":   []string{"/exempt-all"},
+				"ruleIds": []string{"30001"},
+			},
+			{
+				"id":      "query-param",
+				"ruleIds": []string{"30001"},
+				"params":  []string{"safe_q"},
+			},
+			{
+				"id":      "json-param",
+				"ruleIds": []string{"30001"},
+				"params":  []string{"note"},
+			},
+			{
+				"id":      "hdr-exempt",
+				"ruleIds": []string{"30002"},
+				"headers": []string{"X-Safe-Header"},
+			},
+			{
+				"id":      "coarse-attempt",
+				"ruleIds": []string{"30003", "30004"},
+				"params":  []string{"safe_q", "note"},
+			},
+		},
+		"secLangRules": []string{
+			`SecRule ARGS "@contains bad-payload" "id:30001,phase:2,deny,status:403,t:none"`,
+			`SecRule REQUEST_HEADERS "@contains bad-hdr" "id:30002,phase:1,deny,status:403,t:none"`,
+			`SecRule REQUEST_BODY "@contains bad-body" "id:30003,phase:2,deny,status:403,t:none"`,
+			`SecRule QUERY_STRING "@contains bad-qs" "id:30004,phase:1,deny,status:403,t:none"`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{layers: map[string]string{"*": string(rawPolicy)}, cache: map[string]*policy{}}
+
+	// 1. Request-wide exception suppresses 30001 with zero score and records label.
+	r1 := httptest.NewRequest("GET", "/exempt-all?other=bad-payload", nil)
+	r1.RemoteAddr = "192.0.2.10:1234"
+	w1 := httptest.NewRecorder()
+	if !allowedRequest(e, w1, r1, "lab", "app", "exempt-all") || w1.Code != 200 {
+		t.Fatalf("expected request-wide exception to allow, got status=%d", w1.Code)
+	}
+
+	// 2. Parameter-scoped exception suppresses 30001 on query param safe_q.
+	r2 := httptest.NewRequest("GET", "/other?safe_q=bad-payload&clean=ok", nil)
+	r2.RemoteAddr = "192.0.2.10:1234"
+	w2 := httptest.NewRecorder()
+	if !allowedRequest(e, w2, r2, "lab", "app", "other") || w2.Code != 200 {
+		t.Fatalf("expected query param exception to allow, got status=%d", w2.Code)
+	}
+
+	// 3. Parameter-scoped exception does NOT suppress when another param also matches 30001.
+	r3 := httptest.NewRequest("GET", "/other?safe_q=bad-payload&evil=bad-payload", nil)
+	r3.RemoteAddr = "192.0.2.10:1234"
+	w3 := httptest.NewRecorder()
+	if allowedRequest(e, w3, r3, "lab", "app", "other") || w3.Code != 403 {
+		t.Fatalf("expected non-exempt param to still block, got status=%d", w3.Code)
+	}
+
+	// 4. Parameter-scoped exception suppresses 30001 on JSON body field "note" (Coraza key "json.note").
+	r4 := httptest.NewRequest("POST", "/other", strings.NewReader(`{"note":"bad-payload","title":"ok"}`))
+	r4.RemoteAddr = "192.0.2.10:1234"
+	r4.Header.Set("Content-Type", "application/json")
+	w4 := httptest.NewRecorder()
+	if !allowedRequest(e, w4, r4, "lab", "app", "other") || w4.Code != 200 {
+		t.Fatalf("expected JSON param exception to allow, got status=%d", w4.Code)
+	}
+
+	// 5. Header-scoped exception suppresses 30002 on X-Safe-Header, but NOT on X-Other-Header.
+	r5 := httptest.NewRequest("GET", "/other", nil)
+	r5.RemoteAddr = "192.0.2.10:1234"
+	r5.Header.Set("X-Safe-Header", "bad-hdr")
+	w5 := httptest.NewRecorder()
+	if !allowedRequest(e, w5, r5, "lab", "app", "other") || w5.Code != 200 {
+		t.Fatalf("expected header exception to allow, got status=%d", w5.Code)
+	}
+	r6 := httptest.NewRequest("GET", "/other", nil)
+	r6.RemoteAddr = "192.0.2.10:1234"
+	r6.Header.Set("X-Other-Header", "bad-hdr")
+	w6 := httptest.NewRecorder()
+	if allowedRequest(e, w6, r6, "lab", "app", "other") || w6.Code != 403 {
+		t.Fatalf("expected non-exempt header to still block, got status=%d", w6.Code)
+	}
+
+	// 6. Fail closed on coarse variables REQUEST_BODY and QUERY_STRING (empty Key()).
+	r7 := httptest.NewRequest("POST", "/other", strings.NewReader(`note=bad-body`))
+	r7.RemoteAddr = "192.0.2.10:1234"
+	r7.Header.Set("Content-Type", "text/plain")
+	w7 := httptest.NewRecorder()
+	if allowedRequest(e, w7, r7, "lab", "app", "other") || w7.Code != 403 {
+		t.Fatalf("expected REQUEST_BODY to fail closed against param exception, got status=%d", w7.Code)
+	}
+	r8 := httptest.NewRequest("GET", "/other?safe_q=bad-qs", nil)
+	r8.RemoteAddr = "192.0.2.10:1234"
+	w8 := httptest.NewRecorder()
+	if allowedRequest(e, w8, r8, "lab", "app", "other") || w8.Code != 403 {
+		t.Fatalf("expected QUERY_STRING to fail closed against param exception, got status=%d", w8.Code)
+	}
+
+	ev := e.Events(state.Identity{Global: true}, "").Events
+	if len(ev) != 8 {
+		t.Fatalf("expected 8 events, got %d", len(ev))
+	}
+	for _, check := range []struct {
+		idx   int
+		label string
+	}{
+		{0, "req-wide"},
+		{1, "query-param"},
+		{3, "json-param"},
+		{4, "hdr-exempt"},
+	} {
+		got := ev[check.idx]
+		if got.Action != "allowed" || got.Score != 0 || len(got.Matches) != 0 || len(got.Exceptions) != 1 || got.Exceptions[0] != check.label {
+			t.Fatalf("event %d: expected allowed, score=0, exception=%q, got %+v", check.idx, check.label, got)
+		}
+	}
+}

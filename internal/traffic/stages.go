@@ -207,7 +207,7 @@ func (p *policy) evalWAF(verb, requestPath string, ip netip.Addr, req *http.Requ
 		} else if bodyInfo.contentTypeSignal != "" && len(matched) == 1 {
 			out.reason = strings.ReplaceAll(bodyInfo.contentTypeSignal, "-", " ")
 		}
-		if blockScore >= p.Threshold || (res.interrupted && p.WAF == "block") {
+		if blockScore >= p.Threshold || res.interrupted {
 			out.blocked = true
 			if baseRuleTriggered {
 				out.reason = "WAF block"

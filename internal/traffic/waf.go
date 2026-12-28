@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -18,6 +19,8 @@ import (
 	"strings"
 
 	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/types"
+	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
 const (
@@ -251,6 +254,33 @@ type CuratedRule struct {
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
+func parseNumericRuleID(id string) (int, bool) {
+	if id == "" || len(id) > 10 || id[0] == '0' {
+		return 0, false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < '0' || id[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(id)
+	if err != nil || n <= 0 || n > math.MaxInt32 {
+		return 0, false
+	}
+	if n >= processorRuleBaseID && n <= processorRuleEndID {
+		return 0, false
+	}
+	return n, true
+}
+
+func validRuleReferenceID(id string) bool {
+	if idPattern.MatchString(id) {
+		return true
+	}
+	_, ok := parseNumericRuleID(id)
+	return ok
+}
+
 var (
 	forbiddenOperatorsRe = regexp.MustCompile(`(?i)(?:^|[\s"!])@(?:inspectfile|pmfromfile|pmf|ipmatchfromfile|geolookup|rbl|fuzzyhash)(?:[\s"']|$)`)
 	forbiddenActionsRe   = regexp.MustCompile(`(?i)(?:^|[\s,"'])(?:ctl\s*:\s*(?:ruleengine|auditengine|auditlogparts|debugloglevel)|exec\s*:|setenv\s*:|pause\s*:)`)
@@ -414,7 +444,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		disabled[id] = struct{}{}
 	}
 	for _, id := range p.WAFDisabledRules {
-		if !idPattern.MatchString(id) {
+		if !validRuleReferenceID(id) {
 			return ErrPolicy
 		}
 		disabled[id] = struct{}{}
@@ -440,7 +470,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 			continue
 		}
 		ruleID, path, ok := strings.Cut(v, ":")
-		if !ok || !idPattern.MatchString(ruleID) || !validExcludePath(path) {
+		if !ok || !validRuleReferenceID(ruleID) || !validExcludePath(path) {
 			return ErrPolicy
 		}
 		if p.ruleExcludes == nil {
@@ -492,7 +522,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		})
 	}
 	for id, mode := range p.RuleOverrides {
-		if !idPattern.MatchString(id) || wafRank(mode) < 0 {
+		if !validRuleReferenceID(id) || wafRank(mode) < 0 {
 			return ErrPolicy
 		}
 	}
@@ -514,7 +544,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 			}
 		}
 		for _, id := range ex.RuleIDs {
-			if !idPattern.MatchString(id) {
+			if !validRuleReferenceID(id) {
 				return ErrPolicy
 			}
 		}
@@ -558,12 +588,9 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	if len(secLangLines) == 0 {
 		return nil
 	}
-	engineMode := "DetectionOnly"
-	switch p.WAF {
-	case "off":
-		engineMode = "Off"
-	case "block":
-		engineMode = "On"
+	engineMode := "Off"
+	if p.hasActiveWAF() {
+		engineMode = "DetectionOnly"
 	}
 	limit := p.bodyInspectLimit()
 	var sb strings.Builder
@@ -581,6 +608,29 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	for _, line := range secLangLines {
 		sb.WriteString(line)
 		sb.WriteByte('\n')
+	}
+	removedNumeric := map[int]struct{}{}
+	for _, id := range p.WAFDisabledRules {
+		if n, ok := parseNumericRuleID(id); ok {
+			removedNumeric[n] = struct{}{}
+		}
+	}
+	for id, mode := range p.RuleOverrides {
+		if mode == "off" {
+			if n, ok := parseNumericRuleID(id); ok {
+				removedNumeric[n] = struct{}{}
+			}
+		}
+	}
+	if len(removedNumeric) > 0 {
+		ids := make([]int, 0, len(removedNumeric))
+		for id := range removedNumeric {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			fmt.Fprintf(&sb, "SecRuleRemoveById %d\n", id)
+		}
 	}
 	waf, err := coraza.NewWAF(
 		coraza.NewWAFConfig().
@@ -1147,9 +1197,8 @@ func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 	}
 	res := p.inspectRE2Detailed("GET", path, query, bodies[0], netip.Addr{}, headers, bodies[1:]...)
 	if p.waf != nil {
-		cMatches, cScore, _ := p.inspectCoraza("GET", path, query, "HTTP/1.1", headers, bodyBytes, hasBody)
-		res.matches = append(res.matches, cMatches...)
-		res.score += cScore
+		cMatches := p.inspectCoraza("GET", path, query, "HTTP/1.1", netip.Addr{}, headers, bodyBytes, hasBody)
+		p.applyCorazaMatches(&res, inspectRequest{method: "GET", path: path}, cMatches)
 	}
 	return res.matches, res.score
 }
@@ -1436,46 +1485,130 @@ func (p *policy) inspectParts(method, path, query, proto string, ip netip.Addr, 
 	}
 	res := p.inspectRE2Detailed(method, path, query, rawBody, ip, headers, extraBodies...)
 	if p.waf != nil {
-		cMatches, _, cInterrupted := p.inspectCoraza(method, path, query, proto, headers, body, hasBody)
+		cMatches := p.inspectCoraza(method, path, query, proto, ip, headers, body, hasBody)
 		reqMeta := inspectRequest{method: method, ip: ip, path: path}
-		for _, m := range cMatches {
-			mode := p.ruleMode(m.ID)
-			if mode == "off" {
-				continue
-			}
-			skip := false
-			for i := range p.exceptions {
-				ex := &p.exceptions[i]
-				if len(ex.params) == 0 && len(ex.headers) == 0 && ex.matchesRequestAndRule(reqMeta, m.ID) {
-					res.exceptions = appendUnique(res.exceptions, ex.label)
-					skip = true
-					break
-				}
-			}
-			if skip {
-				continue
-			}
-			res.matches = append(res.matches, m)
-			res.score += m.Score
-			if mode == "block" {
-				res.blockScore += m.Score
-				res.challengeScore += m.Score
-			} else if mode == "challenge" {
-				res.challengeScore += m.Score
-			}
-		}
-		res.interrupted = cInterrupted
+		p.applyCorazaMatches(&res, reqMeta, cMatches)
 	}
 	return res
 }
 
-func (p *policy) inspectCoraza(method, path, query, proto string, headers http.Header, body []byte, hasBody bool) ([]Match, int, bool) {
-	if p.WAF == "off" || p.waf == nil || p.isPathExcluded(path) {
-		return nil, 0, false
+type corazaMatch struct {
+	match        Match
+	matchedDatas []types.MatchData
+	isDeny       bool
+}
+
+func corazaMatchCovered(matchedDatas []types.MatchData, skipParams, skipHeaders map[string]string) (bool, []string) {
+	if len(matchedDatas) == 0 {
+		return false, nil
+	}
+	var labels []string
+	for _, md := range matchedDatas {
+		key := md.Key()
+		if key == "" {
+			return false, nil
+		}
+		var (
+			label string
+			ok    bool
+		)
+		switch md.Variable() {
+		case variables.Args, variables.ArgsGet, variables.ArgsPost,
+			variables.ArgsNames, variables.ArgsGetNames, variables.ArgsPostNames:
+			if len(skipParams) > 0 {
+				label, ok = skipParams[key]
+				if !ok {
+					if rest, stripped := strings.CutPrefix(key, "json."); stripped && rest != "" {
+						label, ok = skipParams[rest]
+					}
+				}
+			}
+		case variables.RequestHeaders, variables.RequestHeadersNames:
+			if len(skipHeaders) > 0 {
+				label, ok = skipHeaders[http.CanonicalHeaderKey(key)]
+			}
+		default:
+			return false, nil
+		}
+		if !ok {
+			return false, nil
+		}
+		labels = appendUnique(labels, label)
+	}
+	return true, labels
+}
+
+func (p *policy) applyCorazaMatches(res *inspectResult, reqMeta inspectRequest, cMatches []corazaMatch) {
+	for _, cm := range cMatches {
+		mode := p.ruleMode(cm.match.ID)
+		if mode == "off" {
+			continue
+		}
+		skip := false
+		var skipParams map[string]string
+		var skipHeaders map[string]string
+		for i := range p.exceptions {
+			ex := &p.exceptions[i]
+			if !ex.matchesRequestAndRule(reqMeta, cm.match.ID) {
+				continue
+			}
+			if len(ex.params) == 0 && len(ex.headers) == 0 {
+				res.exceptions = appendUnique(res.exceptions, ex.label)
+				skip = true
+				break
+			}
+			for param := range ex.params {
+				if skipParams == nil {
+					skipParams = map[string]string{}
+				}
+				if _, exists := skipParams[param]; !exists {
+					skipParams[param] = ex.label
+				}
+			}
+			for hdr := range ex.headers {
+				if skipHeaders == nil {
+					skipHeaders = map[string]string{}
+				}
+				if _, exists := skipHeaders[hdr]; !exists {
+					skipHeaders[hdr] = ex.label
+				}
+			}
+		}
+		if skip {
+			continue
+		}
+		if len(skipParams) > 0 || len(skipHeaders) > 0 {
+			if covered, labels := corazaMatchCovered(cm.matchedDatas, skipParams, skipHeaders); covered {
+				for _, label := range labels {
+					res.exceptions = appendUnique(res.exceptions, label)
+				}
+				continue
+			}
+		}
+		res.matches = append(res.matches, cm.match)
+		res.score += cm.match.Score
+		if mode == "block" {
+			res.blockScore += cm.match.Score
+			res.challengeScore += cm.match.Score
+			if cm.isDeny {
+				res.interrupted = true
+			}
+		} else if mode == "challenge" {
+			res.challengeScore += cm.match.Score
+		}
+	}
+}
+
+func (p *policy) inspectCoraza(method, path, query, proto string, ip netip.Addr, headers http.Header, body []byte, hasBody bool) []corazaMatch {
+	if !p.hasActiveWAF() || p.waf == nil || p.isPathExcluded(path) {
+		return nil
 	}
 	tx := p.waf.NewTransaction()
 	defer tx.Close()
 
+	if ip.IsValid() {
+		tx.ProcessConnection(ip.Unmap().String(), 0, "", 0)
+	}
 	uri := path
 	if query != "" {
 		uri += "?" + query
@@ -1496,19 +1629,17 @@ func (p *policy) inspectCoraza(method, path, query, proto string, headers http.H
 		}
 	}
 
-	seen := map[int]bool{}
-	var matches []Match
-	score := 0
-	interrupted := it != nil && p.WAF == "block"
+	byID := map[int]int{}
+	var matches []corazaMatch
 	for _, mr := range tx.MatchedRules() {
 		ruleID := mr.Rule().ID()
 		if ruleID >= processorRuleBaseID && ruleID <= processorRuleEndID {
 			continue
 		}
-		if seen[ruleID] {
+		if idx, exists := byID[ruleID]; exists {
+			matches[idx].matchedDatas = append(matches[idx].matchedDatas, mr.MatchedDatas()...)
 			continue
 		}
-		seen[ruleID] = true
 		idStr := strconv.Itoa(ruleID)
 		if p.isRuleExcluded(idStr, path) {
 			continue
@@ -1529,14 +1660,18 @@ func (p *policy) inspectCoraza(method, path, query, proto string, headers http.H
 		} else if !noLogActionRe.MatchString(raw) {
 			action = "log"
 		}
-		matches = append(matches, Match{
-			ID:     idStr,
-			Score:  ruleScore,
-			Action: action,
+		byID[ruleID] = len(matches)
+		matches = append(matches, corazaMatch{
+			match: Match{
+				ID:     idStr,
+				Score:  ruleScore,
+				Action: action,
+			},
+			matchedDatas: append([]types.MatchData(nil), mr.MatchedDatas()...),
+			isDeny:       isDeny,
 		})
-		score += ruleScore
 	}
-	return matches, score, interrupted
+	return matches
 }
 
 func extractAnomalyScore(raw string) int {

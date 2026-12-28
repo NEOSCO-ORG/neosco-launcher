@@ -1271,3 +1271,203 @@ func TestBodyInspectionLimitsAndOverflowGuardrails(t *testing.T) {
 		})
 	}
 }
+
+func TestCorazaNumericRuleIDValidationAndDisabledExclude(t *testing.T) {
+	// Valid numeric Coraza rule IDs accepted in wafDisabledRules, exclude, ruleOverrides, wafExceptions.ruleIds.
+	validPolicy := `{
+		"waf": "block",
+		"wafDisabledRules": ["941100", "script-element"],
+		"exclude": ["10010:/allowed", "sql-union:/also-allowed"],
+		"ruleOverrides": {"10011": "detect", "10012": "off", "active-uri": "challenge"},
+		"wafExceptions": [
+			{"id": "allow-numeric", "ruleIds": ["10013", "script-element"], "params": ["q"]}
+		],
+		"secLangRules": [
+			"SecRule ARGS:q \"@contains trigger\" \"id:941100,phase:2,deny,status:403,t:none\"",
+			"SecRule ARGS:q \"@contains trigger\" \"id:10010,phase:2,deny,status:403,t:none\""
+		]
+	}`
+	if _, _, err := merge(defaults(), "*", validPolicy); err != nil {
+		t.Fatalf("expected valid numeric Coraza rule IDs to compile, got %v", err)
+	}
+
+	// Invalid numeric IDs (non-positive, leading zero, malformed, overflow, reserved 990090-990099) must be rejected.
+	badIDs := []string{"0", "-1", "010010", "10010abc", "9999999999", "990090", "990093", "990099"}
+	for _, bad := range badIDs {
+		for _, payload := range []map[string]any{
+			{"wafDisabledRules": []string{bad}},
+			{"exclude": []string{bad + ":/path"}},
+			{"ruleOverrides": map[string]string{bad: "detect"}},
+			{"wafExceptions": []map[string]any{{"ruleIds": []string{bad}}}},
+		} {
+			raw, _ := json.Marshal(payload)
+			if _, _, err := merge(defaults(), "*", string(raw)); !errors.Is(err, ErrPolicy) {
+				t.Fatalf("expected ErrPolicy for %s, got %v", string(raw), err)
+			}
+		}
+	}
+
+	// Preserve strict idPattern for categories, custom RE2 rule names, and exception labels.
+	for _, raw := range []string{
+		`{"wafCategories":["10010"]}`,
+		`{"rules":["10010:5:bad"]}`,
+		`{"wafExceptions":[{"id":"10010","paths":["/ok"]}]}`,
+	} {
+		if _, _, err := merge(defaults(), "*", raw); !errors.Is(err, ErrPolicy) {
+			t.Fatalf("expected strict idPattern rejection for %s, got %v", raw, err)
+		}
+	}
+
+	// Verify wafDisabledRules removes numeric Coraza rule and exclude skips it only on the excluded path.
+	e := &Engine{layers: map[string]string{"*": validPolicy}, cache: map[string]*policy{}}
+	// On /allowed: 941100 is disabled via SecRuleRemoveById, 10010 is excluded on /allowed -> allowed with score 0.
+	rAllowed := httptest.NewRequest("GET", "/allowed?q=trigger", nil)
+	rAllowed.RemoteAddr = "192.0.2.10:1234"
+	wAllowed := httptest.NewRecorder()
+	if !allowedRequest(e, wAllowed, rAllowed, "lab", "site", "allowed") || wAllowed.Code != 200 {
+		t.Fatalf("expected disabled/excluded numeric rules to allow /allowed, got status=%d", wAllowed.Code)
+	}
+	// On /other: 941100 is still disabled, but 10010 blocks.
+	rOther := httptest.NewRequest("GET", "/other?q=trigger", nil)
+	rOther.RemoteAddr = "192.0.2.10:1234"
+	wOther := httptest.NewRecorder()
+	if allowedRequest(e, wOther, rOther, "lab", "site", "other") || wOther.Code != 403 {
+		t.Fatalf("expected rule 10010 to block /other, got status=%d", wOther.Code)
+	}
+	events := e.Events(state.Identity{Global: true}, "").Events
+	if len(events) != 2 || events[0].Score != 0 || len(events[1].Matches) != 1 || events[1].Matches[0].ID != "10010" {
+		t.Fatalf("unexpected events for disabled/excluded numeric rules: %+v", events)
+	}
+}
+
+func TestCorazaRemoteAddrLiveAndSimulation(t *testing.T) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"secLangRules": []string{
+			`SecRule REMOTE_ADDR "@ipMatch 198.51.100.0/24" "id:10050,phase:1,deny,status:403,t:none"`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{layers: map[string]string{"*": string(rawPolicy)}, cache: map[string]*policy{}}
+
+	// Live request from matching IP -> blocked by 10050.
+	rMatch := httptest.NewRequest("GET", "/app", nil)
+	rMatch.RemoteAddr = "198.51.100.42:5555"
+	wMatch := httptest.NewRecorder()
+	if allowedRequest(e, wMatch, rMatch, "lab", "site", "app") || wMatch.Code != 403 {
+		t.Fatalf("expected REMOTE_ADDR rule to block 198.51.100.42, got status=%d", wMatch.Code)
+	}
+	// Live request from non-matching IP -> allowed.
+	rSafe := httptest.NewRequest("GET", "/app", nil)
+	rSafe.RemoteAddr = "192.0.2.10:5555"
+	wSafe := httptest.NewRecorder()
+	if !allowedRequest(e, wSafe, rSafe, "lab", "site", "app") || wSafe.Code != 200 {
+		t.Fatalf("expected non-matching REMOTE_ADDR to be allowed, got status=%d", wSafe.Code)
+	}
+
+	// Sample simulation from matching IP -> blocked by 10050.
+	simMatch, err := e.Simulate(SimulationInput{
+		Sample: &Sample{Address: "198.51.100.77", Method: "GET", Path: "/app"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if simMatch.Result.Decision != "WAF block" || len(simMatch.Result.Matches) != 1 || simMatch.Result.Matches[0].ID != "10050" {
+		t.Fatalf("expected simulation REMOTE_ADDR block by 10050, got %+v", simMatch.Result)
+	}
+	// Sample simulation from non-matching IP -> allowed.
+	simSafe, err := e.Simulate(SimulationInput{
+		Sample: &Sample{Address: "192.0.2.10", Method: "GET", Path: "/app"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if simSafe.Result.Decision != "allowed" || len(simSafe.Result.Matches) != 0 {
+		t.Fatalf("expected simulation non-matching REMOTE_ADDR to allow, got %+v", simSafe.Result)
+	}
+}
+
+func TestCorazaOffModeWithActiveRuleOverridesLiveAndSimulation(t *testing.T) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "off",
+		"ruleOverrides": map[string]string{
+			"10060": "detect",
+			"10061": "block",
+		},
+		"secLangRules": []string{
+			`SecRule ARGS:q "@contains detect-me" "id:10060,phase:2,deny,status:403,t:none"`,
+			`SecRule ARGS:q "@contains block-me" "id:10061,phase:2,deny,status:403,t:none"`,
+			`SecRule ARGS:q "@contains stay-off" "id:10062,phase:2,deny,status:403,t:none"`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{layers: map[string]string{"*": string(rawPolicy)}, cache: map[string]*policy{}}
+
+	// 1. Overridden to detect: allowed in live traffic and detected in simulation.
+	rDetect := httptest.NewRequest("GET", "/app?q=detect-me", nil)
+	rDetect.RemoteAddr = "192.0.2.10:1234"
+	wDetect := httptest.NewRecorder()
+	if !allowedRequest(e, wDetect, rDetect, "lab", "site", "app") || wDetect.Code != 200 {
+		t.Fatalf("expected detect override in global off mode to allow, got status=%d", wDetect.Code)
+	}
+	simDetect, err := e.Simulate(SimulationInput{
+		Sample: &Sample{Address: "192.0.2.10", Method: "GET", Path: "/app", Query: "q=detect-me"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if simDetect.Result.Decision != "allowed with WAF detection" || len(simDetect.Result.Matches) != 1 || simDetect.Result.Matches[0].ID != "10060" {
+		t.Fatalf("expected simulation detect override match 10060, got %+v", simDetect.Result)
+	}
+
+	// 2. Overridden to block: blocked in both live traffic and simulation.
+	rBlock := httptest.NewRequest("GET", "/app?q=block-me", nil)
+	rBlock.RemoteAddr = "192.0.2.10:1234"
+	wBlock := httptest.NewRecorder()
+	if allowedRequest(e, wBlock, rBlock, "lab", "site", "app") || wBlock.Code != 403 {
+		t.Fatalf("expected block override in global off mode to block, got status=%d", wBlock.Code)
+	}
+	simBlock, err := e.Simulate(SimulationInput{
+		Sample: &Sample{Address: "192.0.2.10", Method: "GET", Path: "/app", Query: "q=block-me"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if simBlock.Result.Decision != "WAF block" || len(simBlock.Result.Matches) != 1 || simBlock.Result.Matches[0].ID != "10061" {
+		t.Fatalf("expected simulation block override by 10061, got %+v", simBlock.Result)
+	}
+
+	// 3. Non-overridden rule 10062 stays off: allowed with zero matches.
+	rOff := httptest.NewRequest("GET", "/app?q=stay-off", nil)
+	rOff.RemoteAddr = "192.0.2.10:1234"
+	wOff := httptest.NewRecorder()
+	if !allowedRequest(e, wOff, rOff, "lab", "site", "app") || wOff.Code != 200 {
+		t.Fatalf("expected non-overridden rule in global off mode to allow, got status=%d", wOff.Code)
+	}
+	events := e.Events(state.Identity{Global: true}, "").Events
+	if len(events) != 3 || events[0].Action != "detected" || events[1].Action != "blocked" || events[2].Action != "allowed" || len(events[2].Matches) != 0 {
+		t.Fatalf("unexpected events for off-mode overrides: %+v", events)
+	}
+
+	// 4. Global WAF off with no active overrides skips Coraza completely.
+	offPolicy, _ := json.Marshal(map[string]any{
+		"waf": "off",
+		"secLangRules": []string{
+			`SecRule ARGS:q "@contains block-me" "id:10061,phase:2,deny,status:403,t:none"`,
+		},
+	})
+	eOff := &Engine{layers: map[string]string{"*": string(offPolicy)}, cache: map[string]*policy{}}
+	rSkip := httptest.NewRequest("GET", "/app?q=block-me", nil)
+	rSkip.RemoteAddr = "192.0.2.10:1234"
+	wSkip := httptest.NewRecorder()
+	if !allowedRequest(eOff, wSkip, rSkip, "lab", "site", "app") || wSkip.Code != 200 {
+		t.Fatalf("expected global off with no overrides to skip Coraza, got status=%d", wSkip.Code)
+	}
+	if evOff := eOff.Events(state.Identity{Global: true}, "").Events; len(evOff) != 1 || evOff[0].Action != "allowed" || len(evOff[0].Matches) != 0 {
+		t.Fatalf("expected no matches when WAF is completely off, got %+v", evOff)
+	}
+}

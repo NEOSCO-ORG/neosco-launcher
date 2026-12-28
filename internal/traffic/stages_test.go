@@ -3,6 +3,7 @@ package traffic
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"testing"
 
@@ -89,5 +90,86 @@ func TestFixedGuardsAndExceptions(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatal(tc, w.Code)
 		}
+	}
+}
+
+func TestEvalWAFCorazaInterruptSemantics(t *testing.T) {
+	ip := netip.MustParseAddr("192.0.2.10")
+	rule := `SecRule ARGS:q "@contains trigger" "id:40010,phase:2,deny,status:403,t:none"`
+
+	cases := []struct {
+		name            string
+		settings        map[string]any
+		wantBlocked     bool
+		wantChallenge   bool
+		wantInterrupted bool
+		wantMatches     int
+		wantExceptions  int
+	}{
+		{
+			name:            "global block with surviving deny rule interrupts and blocks",
+			settings:        map[string]any{"waf": "block", "secLangRules": []string{rule}},
+			wantBlocked:     true,
+			wantInterrupted: true,
+			wantMatches:     1,
+		},
+		{
+			name:            "global off with block override interrupts and blocks",
+			settings:        map[string]any{"waf": "off", "ruleOverrides": map[string]string{"40010": "block"}, "secLangRules": []string{rule}},
+			wantBlocked:     true,
+			wantInterrupted: true,
+			wantMatches:     1,
+		},
+		{
+			name:            "global block with detect override does not interrupt or block",
+			settings:        map[string]any{"waf": "block", "ruleOverrides": map[string]string{"40010": "detect"}, "secLangRules": []string{rule}},
+			wantBlocked:     false,
+			wantInterrupted: false,
+			wantMatches:     1,
+		},
+		{
+			name:            "global block with challenge override challenges without blocking",
+			settings:        map[string]any{"waf": "block", "ruleOverrides": map[string]string{"40010": "challenge"}, "secLangRules": []string{rule}},
+			wantBlocked:     false,
+			wantChallenge:   true,
+			wantInterrupted: false,
+			wantMatches:     1,
+		},
+		{
+			name: "global block with scoped exception clears interrupt and matches",
+			settings: map[string]any{
+				"waf":           "block",
+				"wafExceptions": []map[string]any{{"id": "skip-q", "ruleIds": []string{"40010"}, "params": []string{"q"}}},
+				"secLangRules":  []string{rule},
+			},
+			wantBlocked:     false,
+			wantInterrupted: false,
+			wantMatches:     0,
+			wantExceptions:  1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings, _, err := merge(defaults(), "*", string(raw))
+			if err != nil {
+				t.Fatalf("merge failed: %v", err)
+			}
+			p, err := compile(settings)
+			if err != nil {
+				t.Fatalf("compile failed: %v", err)
+			}
+			req := httptest.NewRequest("GET", "/app?q=trigger", nil)
+			out := p.evalWAF("GET", "/app", ip, req, nil, "", "")
+			if out.blocked != tc.wantBlocked || out.challenge != tc.wantChallenge || out.interrupted != tc.wantInterrupted || len(out.matches) != tc.wantMatches || len(out.exceptions) != tc.wantExceptions {
+				t.Fatalf("got blocked=%v challenge=%v interrupted=%v matches=%d exceptions=%d; want blocked=%v challenge=%v interrupted=%v matches=%d exceptions=%d",
+					out.blocked, out.challenge, out.interrupted, len(out.matches), len(out.exceptions),
+					tc.wantBlocked, tc.wantChallenge, tc.wantInterrupted, tc.wantMatches, tc.wantExceptions)
+			}
+		})
 	}
 }
