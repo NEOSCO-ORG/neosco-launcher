@@ -285,6 +285,7 @@ func New(db *state.Store) (*Engine, error) {
 		bans:   newBans(),
 		acks:   acknowledgments{entries: map[ackKey]state.Acknowledgment{}},
 	}
+	e.history.wafBundle = &e.wafBundle
 	if err = e.Pages.load(db); err != nil {
 		return nil, err
 	}

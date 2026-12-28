@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/traffic"
@@ -374,10 +375,16 @@ func TestReloadWAFBundleSurfacesErrors(t *testing.T) {
 		return raw
 	}
 
-	validSigned := makeSigned("2026.12.10", "2026-12-29T00:00:00Z", "script-element", priv)
-	rollbackSigned := makeSigned("2026.12.9", "2026-12-28T12:00:00Z", "script-element", priv)
-	incompatibleSigned := makeSigned("2026.12.11", "2026-12-29T01:00:00Z", "removed-script-element", priv)
-	wrongKeySigned := makeSigned("2026.12.12", "2026-12-29T02:00:00Z", "script-element", otherPriv)
+	baseline := h.Traffic.WAFStatus()
+	published, err := time.Parse(time.RFC3339, baseline.PublishedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validVersion := baseline.Version + ".10"
+	validSigned := makeSigned(validVersion, published.Add(time.Hour).Format(time.RFC3339), "script-element", priv)
+	rollbackSigned := makeSigned(baseline.Version+".9", baseline.PublishedAt, "script-element", priv)
+	incompatibleSigned := makeSigned(baseline.Version+".11", published.Add(2*time.Hour).Format(time.RFC3339), "removed-script-element", priv)
+	wrongKeySigned := makeSigned(baseline.Version+".12", published.Add(3*time.Hour).Format(time.RFC3339), "script-element", otherPriv)
 
 	var body atomic.Value
 	body.Store(validSigned)
@@ -397,7 +404,7 @@ func TestReloadWAFBundleSurfacesErrors(t *testing.T) {
 	// Valid refresh returns HTTP 200.
 	okRes := request(t, s, "traffic/waf-bundle", "{}", owner, csrf, 200)
 	var st traffic.WAFBundleStatus
-	if err := json.Unmarshal(okRes.Body.Bytes(), &st); err != nil || st.Version != "2026.12.10" || st.Failed {
+	if err := json.Unmarshal(okRes.Body.Bytes(), &st); err != nil || st.Version != validVersion || st.Failed {
 		t.Fatalf("unexpected 200 response: %s", okRes.Body.String())
 	}
 
@@ -429,7 +436,7 @@ func TestReloadWAFBundleSurfacesErrors(t *testing.T) {
 			if errResp.Code != tc.wantCode || !strings.Contains(strings.ToLower(errResp.Message), tc.wantMessage) {
 				t.Fatalf("unexpected error response: %+v", errResp)
 			}
-			if cur := h.Traffic.WAFStatus(); cur.Version != "2026.12.10" || !cur.Failed {
+			if cur := h.Traffic.WAFStatus(); cur.Version != validVersion || !cur.Failed {
 				t.Fatalf("active bundle changed on error: %+v", cur)
 			}
 		})

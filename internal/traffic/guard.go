@@ -84,7 +84,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		if event.Country == "" && ip.IsValid() {
 			event.Country = e.countryForIP(ip)
 		}
-		e.history.record(event, ip, time.Now())
+		e.recordEvent(event, ip, time.Now())
 	}()
 	reject := func(code int, reason string) *Admission {
 		event.Reason = reason
@@ -101,7 +101,17 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
 	}
-	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p}
+	admission := &Admission{
+		engine: e,
+		key:    key,
+		env:    env,
+		app:    app,
+		ip:     ip,
+		method: event.Method,
+		path:   event.Path,
+		host:   event.Host,
+		policy: p,
+	}
 	keep := false
 	defer func() {
 		if !keep {
@@ -132,8 +142,8 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 				return reject(403, "address restriction")
 			}
 		}
-		clientHash := e.rates.clientKeyHash(key, ip, now)
-		if e.challenge.handleSubmission(w, r, key, clientHash, now) {
+		clientHashes := e.rates.clientKeyHashes(key, ip, now)
+		if e.challenge.handleSubmission(w, r, key, clientHashes, now) {
 			event.Action = "allowed"
 			event.Stage = "rate"
 			event.Source = p.source("rateRules")
@@ -171,13 +181,17 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			return nil
 		}
 		if result == "bot challenge" {
+			event.Action = "challenged"
 			event.Reason = result
+			event.Status = http.StatusTooManyRequests
 			e.writeBotChallenge(w, r, env, app, ip, time.Now())
 			return nil
 		}
 		if result == "rate challenge" {
 			now := time.Now()
+			event.Action = "challenged"
 			event.Reason = result
+			event.Status = http.StatusTooManyRequests
 			clientHash := e.rates.clientKeyHash(key, ip, now)
 			e.challenge.writeInterstitial(w, r, key, clientHash, now)
 			return nil
