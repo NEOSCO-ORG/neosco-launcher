@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"io"
@@ -551,5 +552,122 @@ func TestSecurityLogsAndQueueOverflow(t *testing.T) {
 	}
 	if e.Status().Dropped != 76 || len(e.secQueue) != securityQueueLimit {
 		t.Fatalf("expected 76 dropped and queue len %d, got dropped=%d len=%d", securityQueueLimit, e.Status().Dropped, len(e.secQueue))
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSecurityChallengedLogAndBoundedRetry(t *testing.T) {
+	// 1. Challenged events are exported with WARN severity and status code, and survive a transient timeout.
+	var (
+		failLogs = true
+		gotLogs  *logs.LogsData
+	)
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/logs" {
+			if failLogs {
+				return nil, context.DeadlineExceeded
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			var data logs.LogsData
+			if err := proto.Unmarshal(body, &data); err != nil {
+				return nil, err
+			}
+			gotLogs = &data
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"application/x-protobuf"}},
+			Body:       io.NopCloser(bytes.NewReader(nil)),
+		}, nil
+	})
+
+	var e Exporter
+	e.apply(&Settings{Endpoint: "https://collector.example.test", Level: "error"})
+	e.RecordSecurity(SecurityEvent{
+		At:          time.Now(),
+		Environment: "lab",
+		App:         "site",
+		Action:      "challenged",
+		Stage:       "bot",
+		Reason:      "bot challenge",
+		ClientHash:  "0011223344556677",
+		Method:      "GET",
+		Path:        "/docs",
+		Status:      429,
+	})
+
+	// First flush times out -> event is requeued, Dropped remains 0.
+	e.flush(t.Context(), transport, func() []Point { return nil })
+	if e.Status().State != "failed" {
+		t.Fatalf("expected failed flush on timeout, got %+v", e.Status())
+	}
+	if e.Status().Dropped != 0 || len(e.secQueue) != 1 {
+		t.Fatalf("expected 1 requeued event and 0 dropped, got len=%d dropped=%d", len(e.secQueue), e.Status().Dropped)
+	}
+
+	// Second flush succeeds -> event delivered with WARN severity and status 429.
+	failLogs = false
+	e.flush(t.Context(), transport, func() []Point { return nil })
+	if e.Status().State != "accepted" || e.Status().Dropped != 0 || len(e.secQueue) != 0 {
+		t.Fatalf("expected accepted retry with 0 dropped and empty queue, got status=%+v len=%d", e.Status(), len(e.secQueue))
+	}
+	if gotLogs == nil || len(gotLogs.ResourceLogs) != 1 || len(gotLogs.ResourceLogs[0].ScopeLogs[0].LogRecords) != 1 {
+		t.Fatalf("expected 1 security.challenged log record, got %+v", gotLogs)
+	}
+	rec := gotLogs.ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	if rec.Body.GetStringValue() != "security.challenged" || rec.SeverityText != "WARN" || rec.SeverityNumber != logs.SeverityNumber_SEVERITY_NUMBER_WARN {
+		t.Fatalf("unexpected log record: body=%q sev=%s/%v", rec.Body.GetStringValue(), rec.SeverityText, rec.SeverityNumber)
+	}
+	var gotStatus int64
+	for _, kv := range rec.Attributes {
+		if kv.Key == "http.response.status_code" {
+			gotStatus = kv.Value.GetIntValue()
+		}
+	}
+	if gotStatus != 429 {
+		t.Fatalf("expected http.response.status_code=429, got %d", gotStatus)
+	}
+
+	// 2. Exhausting securityMaxRetries drops the batch and increments Dropped by the exact count.
+	failLogs = true
+	for range 5 {
+		e.RecordSecurity(SecurityEvent{Environment: "lab", App: "site", Action: "challenged", Reason: "rate challenge", Status: 429})
+	}
+	for attempt := range securityMaxRetries {
+		e.flush(t.Context(), transport, func() []Point { return nil })
+		if e.Status().Dropped != 0 || len(e.secQueue) != 5 {
+			t.Fatalf("attempt %d: expected 5 requeued and 0 dropped, got len=%d dropped=%d", attempt+1, len(e.secQueue), e.Status().Dropped)
+		}
+	}
+	// Final failing flush exhausts retries.
+	e.flush(t.Context(), transport, func() []Point { return nil })
+	if e.Status().Dropped != 5 || len(e.secQueue) != 0 {
+		t.Fatalf("expected 5 dropped after exhausting retries, got len=%d dropped=%d", len(e.secQueue), e.Status().Dropped)
+	}
+
+	// 3. Requeue capacity cap: 600 failed events + 500 concurrent new events -> 1024 queued, 76 evicted and added to Dropped.
+	var eCap Exporter
+	eCap.apply(&Settings{Endpoint: "https://collector.example.test", Level: "error"})
+	for range 600 {
+		eCap.RecordSecurity(SecurityEvent{Environment: "lab", App: "site", Action: "blocked", Reason: "WAF block", Status: 403})
+	}
+	overflowTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/logs" {
+			for range 500 {
+				eCap.RecordSecurity(SecurityEvent{Environment: "lab", App: "site", Action: "challenged", Reason: "bot challenge", Status: 429})
+			}
+			return nil, context.DeadlineExceeded
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+	})
+	eCap.flush(t.Context(), overflowTransport, func() []Point { return nil })
+	if len(eCap.secQueue) != securityQueueLimit || eCap.Status().Dropped != 76 {
+		t.Fatalf("expected queue len %d and dropped 76 on requeue overflow, got len=%d dropped=%d", securityQueueLimit, len(eCap.secQueue), eCap.Status().Dropped)
 	}
 }

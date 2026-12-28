@@ -229,7 +229,7 @@ test("semantic shell landmarks, breadcrumbs, SecOps navigation, headings, and fi
     if (process.env.CAPTURE_SCREENSHOTS) {
       await page.screenshot({ path: "/tmp/secops-desktop.png" });
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.screenshot({ path: "/tmp/secops-mobile.png" });
+      await page.screenshot({ path: "/tmp/secops-narrow.png" });
       await page.setViewportSize({ width: 1280, height: 800 });
     }
 

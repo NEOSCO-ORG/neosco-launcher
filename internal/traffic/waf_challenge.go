@@ -260,6 +260,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 		w.Header().Set("Allow", "POST")
 		event.Action = "challenged"
 		event.Reason = "challenge method not allowed"
+		event.Status = http.StatusMethodNotAllowed
 		e.Pages.Write(w, r, env, app, http.StatusMethodNotAllowed, false)
 		return
 	}
@@ -267,6 +268,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	if err != nil {
 		event.Action = "challenged"
 		event.Reason = "challenge failed"
+		event.Status = http.StatusForbidden
 		e.Pages.Write(w, r, env, app, http.StatusForbidden, false)
 		return
 	}
@@ -274,6 +276,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	if err != nil {
 		event.Action = "challenged"
 		event.Reason = "challenge failed"
+		event.Status = http.StatusForbidden
 		e.Pages.Write(w, r, env, app, http.StatusForbidden, false)
 		return
 	}
@@ -286,6 +289,7 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	if !e.verifyChallengeSolution(env, app, ip, p.ChallengeDifficulty, token, nonce, now) {
 		event.Action = "challenged"
 		event.Reason = "challenge failed"
+		event.Status = http.StatusForbidden
 		e.Pages.Write(w, r, env, app, http.StatusForbidden, false)
 		return
 	}
@@ -305,5 +309,6 @@ func (e *Engine) handleChallengeVerify(w http.ResponseWriter, r *http.Request, e
 	})
 	event.Action = "allowed"
 	event.Reason = "challenge verified"
+	event.Status = http.StatusSeeOther
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
