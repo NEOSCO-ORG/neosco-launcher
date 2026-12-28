@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -10,7 +10,14 @@ const targetPaths = [
   fileURLToPath(new URL("../desktop/src-tauri/ui/style.css", import.meta.url)),
   fileURLToPath(new URL("./src/style.css", import.meta.url)),
 ];
-const tsxRootDir = fileURLToPath(new URL("./src", import.meta.url));
+const extraScriptPaths = [
+  fileURLToPath(new URL("../desktop/src-tauri/ui/main.js", import.meta.url)),
+];
+const htmlTargetPaths = [
+  fileURLToPath(new URL("../desktop/src-tauri/ui/index.html", import.meta.url)),
+  fileURLToPath(new URL("./index.html", import.meta.url)),
+];
+const scriptRootDir = fileURLToPath(new URL("./src", import.meta.url));
 
 function stripCommentsPreserveLines(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, (match) =>
@@ -18,8 +25,14 @@ function stripCommentsPreserveLines(css) {
   );
 }
 
-function stripTsxCommentsPreserveLines(source) {
+function stripScriptCommentsPreserveLines(source) {
   return source.replace(/\/\*[\s\S]*?\*\/|(?<![:\\])\/\/[^\n]*/g, (match) =>
+    match.replace(/[^\n]/g, " "),
+  );
+}
+
+function stripHtmlCommentsPreserveLines(html) {
+  return html.replace(/<!--[\s\S]*?-->/g, (match) =>
     match.replace(/[^\n]/g, " "),
   );
 }
@@ -39,26 +52,21 @@ function extractTokenNames(css) {
   return tokens;
 }
 
-async function collectTsxFiles(dir) {
+async function collectScriptFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
     const fullPath = join(dir, entry.name);
     if (entry.isDirectory()) {
-      files.push(...(await collectTsxFiles(fullPath)));
-    } else if (entry.isFile() && entry.name.endsWith(".tsx")) {
+      files.push(...(await collectScriptFiles(fullPath)));
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))
+    ) {
       files.push(fullPath);
     }
   }
   return files.sort();
-}
-
-const tokensCss = await readFile(tokensPath, "utf8");
-const canonicalTokens = extractTokenNames(tokensCss);
-if (canonicalTokens.size === 0) {
-  throw new Error(
-    `Expected CSS custom properties in ${relative(repoRoot, tokensPath)}`,
-  );
 }
 
 const hexColorPattern =
@@ -68,14 +76,15 @@ const lightDarkPattern = /\blight-dark\s*\(/i;
 const customPropDeclPattern = /(?:^|[{;\s])(--[a-zA-Z0-9_-]+)\s*:/g;
 const varRefPattern = /\bvar\(\s*(--[a-zA-Z0-9_-]+)/g;
 const svgUrlFragmentPattern = /\burl\(\s*#[^)]+\)/g;
-const inlineStyleAttrPattern = /(?<![.\w])style\s*=\s*(?:\{|["'])/;
+const inlineStyleAttrPattern = /(?<![.\w-])style\s*=\s*(?:\{|["'])/i;
 const jsStyleDeclPattern = /\b(?:const|let|var)\s+style\s*=/;
+const domStyleAccessPattern = /(?:\?\.|\.)style(?:\.[a-zA-Z_$][\w$]*|\[)/;
+const setAttributeStylePattern = /\bsetAttribute\s*\(\s*["'`]style["'`]/i;
+const htmlInlineStyleAttrPattern = /(?<![.\w-])style\s*=/i;
+const htmlStyleTagPattern = /<style\b/i;
 
-const violations = [];
-
-for (const filePath of targetPaths) {
-  const raw = await readFile(filePath, "utf8");
-  const displayPath = relative(repoRoot, filePath);
+export function checkCssSource(raw, displayPath, canonicalTokens) {
+  const violations = [];
   const noComments = stripCommentsPreserveLines(raw);
   const cleaned = stripQuotedStringsPreserveLines(noComments);
   const localTokens = extractTokenNames(cleaned);
@@ -140,13 +149,13 @@ for (const filePath of targetPaths) {
       );
     }
   }
+
+  return violations;
 }
 
-const tsxFiles = await collectTsxFiles(tsxRootDir);
-for (const filePath of tsxFiles) {
-  const raw = await readFile(filePath, "utf8");
-  const displayPath = relative(repoRoot, filePath);
-  const noComments = stripTsxCommentsPreserveLines(raw);
+export function checkScriptSource(raw, displayPath) {
+  const violations = [];
+  const noComments = stripScriptCommentsPreserveLines(raw);
   const lines = noComments.split("\n");
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -158,7 +167,13 @@ for (const filePath of tsxFiles) {
     );
     for (const hexMatch of lineWithoutUrls.matchAll(hexColorPattern)) {
       violations.push(
-        `${displayPath}:${lineNumber}: hardcoded hex color literal ${hexMatch[0]} is forbidden in TSX`,
+        `${displayPath}:${lineNumber}: hardcoded hex color literal ${hexMatch[0]} is forbidden outside tokens.css`,
+      );
+    }
+
+    for (const fnMatch of lineWithoutUrls.matchAll(colorFunctionPattern)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: raw color function ${fnMatch[1]}() is forbidden outside tokens.css`,
       );
     }
 
@@ -167,13 +182,108 @@ for (const filePath of tsxFiles) {
         `${displayPath}:${lineNumber}: inline style attribute is forbidden under strict CSP`,
       );
     }
+
+    if (domStyleAccessPattern.test(line)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: DOM .style mutation is forbidden under strict CSP`,
+      );
+    }
+
+    if (setAttributeStylePattern.test(line)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: setAttribute("style", ...) is forbidden under strict CSP`,
+      );
+    }
+  }
+
+  return violations;
+}
+
+export function checkHtmlSource(raw, displayPath) {
+  const violations = [];
+  const noComments = stripHtmlCommentsPreserveLines(raw);
+  const lines = noComments.split("\n");
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineNumber = i + 1;
+
+    const lineWithoutUrls = line.replace(svgUrlFragmentPattern, (match) =>
+      " ".repeat(match.length),
+    );
+    for (const hexMatch of lineWithoutUrls.matchAll(hexColorPattern)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: hardcoded hex color literal ${hexMatch[0]} is forbidden in HTML`,
+      );
+    }
+
+    for (const fnMatch of lineWithoutUrls.matchAll(colorFunctionPattern)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: raw color function ${fnMatch[1]}() is forbidden in HTML`,
+      );
+    }
+
+    if (htmlInlineStyleAttrPattern.test(line)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: inline style attribute is forbidden under strict CSP`,
+      );
+    }
+
+    if (htmlStyleTagPattern.test(line)) {
+      violations.push(
+        `${displayPath}:${lineNumber}: inline <style> block is forbidden under strict CSP`,
+      );
+    }
+  }
+
+  return violations;
+}
+
+async function main() {
+  const tokensCss = await readFile(tokensPath, "utf8");
+  const canonicalTokens = extractTokenNames(tokensCss);
+  if (canonicalTokens.size === 0) {
+    throw new Error(
+      `Expected CSS custom properties in ${relative(repoRoot, tokensPath)}`,
+    );
+  }
+
+  const violations = [];
+
+  for (const filePath of targetPaths) {
+    const raw = await readFile(filePath, "utf8");
+    const displayPath = relative(repoRoot, filePath);
+    violations.push(...checkCssSource(raw, displayPath, canonicalTokens));
+  }
+
+  const scriptFiles = [
+    ...(await collectScriptFiles(scriptRootDir)),
+    ...extraScriptPaths,
+  ];
+  for (const filePath of scriptFiles) {
+    const raw = await readFile(filePath, "utf8");
+    const displayPath = relative(repoRoot, filePath);
+    violations.push(...checkScriptSource(raw, displayPath));
+  }
+
+  for (const filePath of htmlTargetPaths) {
+    const raw = await readFile(filePath, "utf8");
+    const displayPath = relative(repoRoot, filePath);
+    violations.push(...checkHtmlSource(raw, displayPath));
+  }
+
+  if (violations.length > 0) {
+    console.error("CSS token check failed:");
+    for (const violation of violations) {
+      console.error(`  ${violation}`);
+    }
+    process.exit(1);
   }
 }
 
-if (violations.length > 0) {
-  console.error("CSS token check failed:");
-  for (const violation of violations) {
-    console.error(`  ${violation}`);
-  }
-  process.exit(1);
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  await main();
 }

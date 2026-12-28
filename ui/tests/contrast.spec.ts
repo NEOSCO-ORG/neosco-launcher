@@ -58,6 +58,12 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
           <textarea id="area" placeholder="One entry per line"></textarea>
           <button id="secondary" type="button">Cancel</button>
           <div class="results"><table><tbody><tr><td>Row</td></tr></tbody></table></div>
+          <ol class="sim-trace">
+            <li>
+              <span class="sim-stage-name">WAF</span>
+              <span class="sim-outcome sim-outcome-detected">detected</span>
+            </li>
+          </ol>
         </section>
         <div class="filtered-empty">
           <p>No audit events match the active filters.</p>
@@ -111,6 +117,8 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
         workspaceSearchKbd: read(".workspace-search kbd"),
         inputPlaceholder: read("#field", "::placeholder"),
         textareaPlaceholder: read("#area", "::placeholder"),
+        simTraceItem: read(".sim-trace li"),
+        simOutcomeDetected: read(".sim-trace li .sim-outcome-detected"),
       };
     });
 
@@ -170,6 +178,14 @@ test("web console control borders and placeholders meet WCAG AA contrast in ligh
       contrastRatio(
         styles.textareaPlaceholder.color,
         styles.textarea.backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // Simulator outcome badge text must achieve >= 4.5:1 contrast against its card row.
+    expect(
+      contrastRatio(
+        styles.simOutcomeDetected.color,
+        styles.simTraceItem.backgroundColor,
       ),
     ).toBeGreaterThanOrEqual(4.5);
 

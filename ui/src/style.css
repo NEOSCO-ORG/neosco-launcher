@@ -1814,7 +1814,7 @@ input:not(:placeholder-shown):invalid:has(+ .field-tip) {
   color: var(--chart-blocked);
 }
 .sim-outcome-detected {
-  color: var(--chart-detected);
+  color: var(--status-warning-text);
 }
 .sim-outcome-bypassed {
   color: var(--blue);
