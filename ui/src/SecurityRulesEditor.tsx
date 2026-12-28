@@ -18,7 +18,7 @@ import { NetworkList } from "./NetworkList";
 import type { TrafficView } from "./WafEditor";
 import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useMutation, type UseQueryResult } from "@tanstack/react-query";
 import { queries, api, ApiError, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Feedback, JumpTo, QueryState, StatusRegion } from "./shared";
@@ -407,7 +407,7 @@ type PolicyRevisionEntry = {
   settings: Record<string, unknown>;
   diff: PolicyFieldDiff[];
 };
-type PolicyRevisionList = {
+export type PolicyRevisionList = {
   scope: string;
   revision: string;
   revisions: PolicyRevisionEntry[];
@@ -458,11 +458,13 @@ export function SecurityRulesEditor({
   session,
   scope,
   current,
+  historyQuery,
   update,
 }: {
   session: Session;
   scope: Scope;
   current: View;
+  historyQuery: UseQueryResult<PolicyRevisionList>;
   update: (view: View) => void;
 }) {
   const cache = useDraft<{
@@ -1539,6 +1541,7 @@ export function SecurityRulesEditor({
         scope={scope}
         current={current}
         dirty={dirty}
+        historyQuery={historyQuery}
         onApplied={applyView}
         onReload={reloadPolicy}
       />
@@ -1607,6 +1610,7 @@ function PolicyHistory({
   scope,
   current,
   dirty,
+  historyQuery,
   onApplied,
   onReload,
 }: {
@@ -1614,6 +1618,7 @@ function PolicyHistory({
   scope: Scope;
   current: View;
   dirty: boolean;
+  historyQuery: UseQueryResult<PolicyRevisionList>;
   onApplied: (view: View) => void;
   onReload: () => void;
 }) {
@@ -1625,23 +1630,6 @@ function PolicyHistory({
   const scopeLabel = scope.app
     ? `${scope.environment}/${scope.app}`
     : scope.environment || "Global";
-  const params = new URLSearchParams();
-  if (scope.environment) params.set("environment", scope.environment);
-  if (scope.app) params.set("app", scope.app);
-  const queryRoute = params.toString()
-    ? "traffic/revisions?" + params.toString()
-    : "traffic/revisions";
-
-  const historyQuery = useQuery({
-    queryKey: [
-      "traffic-revisions",
-      session.username,
-      scope.environment,
-      scope.app,
-    ],
-    queryFn: () => api<PolicyRevisionList>(queryRoute),
-    refetchOnWindowFocus: false,
-  });
 
   const previewRollback = useMutation({
     mutationFn: (version: number) =>

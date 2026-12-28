@@ -1,9 +1,10 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, queries, type Session, type Environment } from "./api";
+import { api, ApiError, queries, type Session, type Environment } from "./api";
 import { QueryState, SectionNav, type SectionNavItem } from "./shared";
 import { navigateRoute, routeURL, useLauncherRoute } from "./navigation";
 import type { TrafficView } from "./WafEditor";
+import type { PolicyRevisionList } from "./SecurityRulesEditor";
 
 const SecurityRulesEditor = lazy(() =>
   import("./SecurityRulesEditor").then((m) => ({
@@ -37,6 +38,10 @@ function inspect(session: Session, scope: Scope) {
   );
 }
 
+function isMissingError(error: unknown) {
+  return error instanceof ApiError && error.code === "missing";
+}
+
 export function Traffic({ session, environments }: Props) {
   const route = useLauncherRoute();
   const allowed = environments.filter(
@@ -66,6 +71,8 @@ export function Traffic({ session, environments }: Props) {
       scopeEnv: next.environment,
       scopeApp: next.environment ? next.app : "",
     });
+  const scopeKey = `${scope.environment}/${scope.app}`;
+  const [missingPagesScope, setMissingPagesScope] = useState("");
   const traffic = useQuery({
     queryKey: ["traffic", session.username, scope.environment],
     queryFn: () =>
@@ -76,19 +83,38 @@ export function Traffic({ session, environments }: Props) {
   const target = useQuery({
     queryKey: ["traffic", session.username, scope.environment, scope.app],
     queryFn: () => inspect(session, scope),
-    enabled:
-      policyTab &&
-      !!scope.app &&
-      !missingEnvironment &&
-      !!traffic.data?.routes.some((r) => r.app === scope.app),
+    enabled: policyTab && !!scope.app && !missingEnvironment,
     refetchOnWindowFocus: false,
   });
 
   const data = traffic.data;
+  const missingAppFromTraffic =
+    !!scope.app &&
+    ((!!data && !data.routes.some((r) => r.app === scope.app)) ||
+      (policyTab && isMissingError(target.error)) ||
+      (tab === "pages" && missingPagesScope === scopeKey));
+  const revisionParams = new URLSearchParams();
+  if (scope.environment) revisionParams.set("environment", scope.environment);
+  if (scope.app) revisionParams.set("app", scope.app);
+  const revisionsRoute = revisionParams.toString()
+    ? "traffic/revisions?" + revisionParams.toString()
+    : "traffic/revisions";
+  const historyQuery = useQuery({
+    queryKey: [
+      "traffic-revisions",
+      session.username,
+      scope.environment,
+      scope.app,
+    ],
+    queryFn: () => api<PolicyRevisionList>(revisionsRoute),
+    enabled: rules && !missingEnvironment && !missingAppFromTraffic,
+    refetchOnWindowFocus: false,
+  });
   const missingApp =
-    !!scope.app && !!data && !data.routes.some((r) => r.app === scope.app);
-  const activeQuery =
-    policyTab && scope.app && !traffic.error && data ? target : traffic;
+    missingAppFromTraffic ||
+    (!!scope.app && rules && isMissingError(historyQuery.error));
+  const activeQuery = policyTab && scope.app ? target : traffic;
+  const selectedEnvironment = allowed.find((e) => e.key === scope.environment);
   const sectionNavItems: SectionNavItem[] = [
     ...(manage
       ? [
@@ -167,12 +193,13 @@ export function Traffic({ session, environments }: Props) {
             This policy scope no longer exists or is outside your access.
           </p>
           <button
-            onClick={() =>
+            onClick={() => {
+              setMissingPagesScope("");
               select({
                 environment: missingEnvironment ? "" : scope.environment,
                 app: "",
-              })
-            }
+              });
+            }}
           >
             {missingEnvironment
               ? "Return to available policies"
@@ -209,91 +236,93 @@ export function Traffic({ session, environments }: Props) {
                 >
                   <option value="">All applications</option>
                   {!data && scope.app && (
-                    <option value={scope.app}>{scope.app}</option>
+                    <option value={scope.app}>
+                      {selectedEnvironment?.apps?.find(
+                        (a) => a.key === scope.app,
+                      )?.displayName || scope.app}
+                    </option>
                   )}
                   {data?.routes
                     .filter((r) => r.app)
                     .map((r) => (
                       <option key={r.app} value={r.app}>
-                        {allowed
-                          .find((e) => e.key === scope.environment)
-                          ?.apps?.find((a) => a.key === r.app)?.displayName ||
-                          r.app}
+                        {selectedEnvironment?.apps?.find((a) => a.key === r.app)
+                          ?.displayName || r.app}
                       </option>
                     ))}
                 </select>
               </label>
             )}
           </div>
-          <QueryState
-            isPending={activeQuery.isPending}
-            isFetching={activeQuery.isFetching}
-            error={activeQuery.error}
-            data={activeQuery.data}
-            dataUpdatedAt={activeQuery.dataUpdatedAt}
-            refetch={activeQuery.refetch}
-            loadingLabel={
-              tab === "pages"
-                ? "Loading error page scopes…"
-                : wafTab
-                  ? "Loading WAF rules…"
-                  : "Loading security rules…"
-            }
-          >
-            {(current) =>
-              tab === "pages" ? (
-                <Suspense fallback={<p role="status">Loading error pages…</p>}>
-                  <ErrorPages
-                    key={scope.environment + "/" + scope.app}
-                    session={session}
-                    scope={scope}
-                  />
-                </Suspense>
-              ) : wafTab ? (
-                <Suspense fallback={<p role="status">Loading WAF editor…</p>}>
-                  <WafEditor
-                    key={"waf-" + scope.environment + "/" + scope.app}
-                    session={session}
-                    scope={scope}
-                    current={current}
-                    update={(view) =>
-                      queries.setQueryData(
-                        [
-                          "traffic",
-                          session.username,
-                          scope.environment,
-                          ...(scope.app ? [scope.app] : []),
-                        ],
-                        view,
-                      )
-                    }
-                  />
-                </Suspense>
-              ) : (
-                <Suspense
-                  fallback={<p role="status">Loading security rules…</p>}
-                >
-                  <SecurityRulesEditor
-                    key={scope.environment + "/" + scope.app}
-                    session={session}
-                    scope={scope}
-                    current={current}
-                    update={(view) =>
-                      queries.setQueryData(
-                        [
-                          "traffic",
-                          session.username,
-                          scope.environment,
-                          ...(scope.app ? [scope.app] : []),
-                        ],
-                        view,
-                      )
-                    }
-                  />
-                </Suspense>
-              )
-            }
-          </QueryState>
+          {tab === "pages" ? (
+            <Suspense fallback={<p role="status">Loading error pages…</p>}>
+              <ErrorPages
+                key={scope.environment + "/" + scope.app}
+                session={session}
+                scope={scope}
+                onMissingScope={() => setMissingPagesScope(scopeKey)}
+              />
+            </Suspense>
+          ) : (
+            <QueryState
+              isPending={activeQuery.isPending}
+              isFetching={activeQuery.isFetching}
+              error={activeQuery.error}
+              data={activeQuery.data}
+              dataUpdatedAt={activeQuery.dataUpdatedAt}
+              refetch={activeQuery.refetch}
+              loadingLabel={
+                wafTab ? "Loading WAF rules…" : "Loading security rules…"
+              }
+            >
+              {(current) =>
+                wafTab ? (
+                  <Suspense fallback={<p role="status">Loading WAF editor…</p>}>
+                    <WafEditor
+                      key={"waf-" + scope.environment + "/" + scope.app}
+                      session={session}
+                      scope={scope}
+                      current={current}
+                      update={(view) =>
+                        queries.setQueryData(
+                          [
+                            "traffic",
+                            session.username,
+                            scope.environment,
+                            ...(scope.app ? [scope.app] : []),
+                          ],
+                          view,
+                        )
+                      }
+                    />
+                  </Suspense>
+                ) : (
+                  <Suspense
+                    fallback={<p role="status">Loading security rules…</p>}
+                  >
+                    <SecurityRulesEditor
+                      key={scope.environment + "/" + scope.app}
+                      session={session}
+                      scope={scope}
+                      current={current}
+                      historyQuery={historyQuery}
+                      update={(view) =>
+                        queries.setQueryData(
+                          [
+                            "traffic",
+                            session.username,
+                            scope.environment,
+                            ...(scope.app ? [scope.app] : []),
+                          ],
+                          view,
+                        )
+                      }
+                    />
+                  </Suspense>
+                )
+              }
+            </QueryState>
+          )}
         </>
       )}
     </>

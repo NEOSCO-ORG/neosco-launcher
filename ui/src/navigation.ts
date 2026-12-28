@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 const basePath = "/neosco-launcher/";
 
-const sectionPaths: Record<string, string> = {
+const sectionPaths = {
   Environments: "environments",
   Users: "users",
   "Shared secrets": "shared-secrets",
@@ -15,7 +15,43 @@ const sectionPaths: Record<string, string> = {
   Metrics: "monitoring",
   Security: "security",
   Installation: "installation",
+} as const satisfies Record<string, string>;
+
+export type SectionName = keyof typeof sectionPaths;
+export type SectionScope = "hub" | "mixed" | "launcher";
+export type SectionMeta = {
+  scope: SectionScope;
+  requiresOverview: boolean;
 };
+
+export const sectionMeta: Record<SectionName, SectionMeta> = {
+  Environments: { scope: "launcher", requiresOverview: true },
+  Users: { scope: "launcher", requiresOverview: true },
+  "Shared secrets": { scope: "launcher", requiresOverview: true },
+  "Audit log": { scope: "launcher", requiresOverview: true },
+  "Public status": { scope: "launcher", requiresOverview: true },
+  Fleet: { scope: "hub", requiresOverview: false },
+  Alerts: { scope: "launcher", requiresOverview: true },
+  SecOps: { scope: "launcher", requiresOverview: true },
+  Metrics: { scope: "launcher", requiresOverview: true },
+  Security: { scope: "mixed", requiresOverview: false },
+  Installation: { scope: "launcher", requiresOverview: true },
+};
+
+function isSectionName(value: string): value is SectionName {
+  return Object.hasOwn(sectionPaths, value);
+}
+
+export function getSectionMeta(section: string): SectionMeta {
+  return isSectionName(section)
+    ? sectionMeta[section]
+    : sectionMeta.Environments;
+}
+
+export function routeRequiresOverview(route: LauncherRoute): boolean {
+  if (route.environment) return true;
+  return getSectionMeta(route.section).requiresOverview;
+}
 const pathSections = Object.fromEntries(
   Object.entries(sectionPaths).map(([section, path]) => [path, section]),
 );
@@ -77,7 +113,7 @@ export function resolveRouteTitle(
     return formatDocumentTitle("Switching launcher", launcherLabel);
   }
 
-  if (options.connectionError) {
+  if (options.connectionError && routeRequiresOverview(route)) {
     const target =
       options.launcherName?.trim() ||
       (route.launcher ? "Remote launcher" : "Local launcher");
@@ -116,7 +152,7 @@ export function resolveRouteTitle(
     return formatDocumentTitle(subLabel, "SecOps", launcherLabel);
   }
 
-  const section = sectionPaths[route.section] ? route.section : "Environments";
+  const section = isSectionName(route.section) ? route.section : "Environments";
   return formatDocumentTitle(section, launcherLabel);
 }
 
@@ -132,7 +168,7 @@ const emptyRoute: LauncherRoute = {
 };
 
 function clean(route: LauncherRoute): LauncherRoute {
-  const section = sectionPaths[route.section] ? route.section : "Environments";
+  const section = isSectionName(route.section) ? route.section : "Environments";
   const environment =
     section === "Environments" && keyPattern.test(route.environment)
       ? route.environment
@@ -277,7 +313,9 @@ export function routeURL(route: LauncherRoute) {
       : "";
     if (scope) params.set("scope", scope);
   }
-  let path = sectionPaths[next.section];
+  let path: string = isSectionName(next.section)
+    ? sectionPaths[next.section]
+    : sectionPaths.Environments;
   if (next.section === "Environments") {
     if (next.environment) {
       path += "/" + encodeURIComponent(next.environment);

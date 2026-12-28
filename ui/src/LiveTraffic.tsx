@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, queries, type Environment, type Session } from "./api";
 import { useDraft } from "./drafts";
@@ -105,18 +105,210 @@ const statusLabels: Record<SSEStreamStatus, string> = {
   unauthorized: "Session expired",
 };
 
+const MAX_TIMESTAMP_CACHE_SIZE = 4000;
+const ackRuleCache = new WeakMap<Entry, string>();
+const timestampCache = new Map<number, string>();
+
 function eventAckRule(row: Entry): string {
-  if (row.matches && row.matches.length === 1) {
-    return row.matches[0].id;
+  const cached = ackRuleCache.get(row);
+  if (cached !== undefined) {
+    return cached;
   }
-  if (row.matches && row.matches.length > 1) {
-    return row.matches
+  let rule: string;
+  if (row.matches && row.matches.length === 1) {
+    rule = row.matches[0].id;
+  } else if (row.matches && row.matches.length > 1) {
+    rule = row.matches
       .map((m) => m.id)
       .sort()
       .join(",");
+  } else {
+    rule = row.reason;
   }
-  return row.reason;
+  ackRuleCache.set(row, rule);
+  return rule;
 }
+
+function formatTimestamp(ts: number): string {
+  const cached = timestampCache.get(ts);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (timestampCache.size >= MAX_TIMESTAMP_CACHE_SIZE) {
+    timestampCache.clear();
+  }
+  const formatted = new Date(ts).toLocaleString();
+  timestampCache.set(ts, formatted);
+  return formatted;
+}
+
+type AckActionInput = {
+  action: "acknowledge" | "clear";
+  environment: string;
+  app: string;
+  rule: string;
+  path: string;
+};
+
+type VisibleEvent = {
+  row: Entry;
+  ruleKey: string;
+  ack: Acknowledgment | undefined;
+};
+
+const LiveTrafficEventList = memo(function LiveTrafficEventList({
+  items,
+  session,
+  ackPending,
+  onAckAction,
+  onStageWafExclusion,
+}: {
+  items: VisibleEvent[];
+  session: Session;
+  ackPending: boolean;
+  onAckAction: (input: AckActionInput) => void;
+  onStageWafExclusion: (row: Entry, ruleId: string) => void;
+}) {
+  return (
+    <>
+      {items.map(({ row, ruleKey, ack }) => {
+        const envRole = session.global
+          ? "admin"
+          : session.roles[row.environment];
+        const canAck = envRole === "operator" || envRole === "admin";
+        const canEditWaf = envRole === "admin";
+        const rowPath = row.path || "/";
+        const bodyBadge = row.bodyInspection
+          ? bodyInspectionBadges[row.bodyInspection]
+          : undefined;
+        return (
+          <article className="release" key={row.id}>
+            <div className="event-header">
+              <strong>
+                {row.environment}/{row.app} · {row.action}
+                {row.status ? ` · HTTP ${row.status}` : ""}
+                {row.path ? ` · ${row.path}` : ""}
+              </strong>
+              <div className="event-badges">
+                {bodyBadge && (
+                  <span className={bodyBadge.className}>{bodyBadge.label}</span>
+                )}
+                {ack && (
+                  <span className="ack-badge">
+                    Acknowledged by {ack.actor} ·{" "}
+                    {formatTimestamp(ack.acknowledgedAt)}
+                  </span>
+                )}
+              </div>
+            </div>
+            {(row.method || row.path || row.host) && (
+              <span>
+                {[[row.method, row.path].filter(Boolean).join(" "), row.host]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            )}
+            <span>
+              {formatTimestamp(row.at)} ·{" "}
+              {row.address ?? row.client ?? "Unknown peer"}
+              {row.country ? ` · ${row.country}` : ""}
+            </span>
+            {row.stage && (
+              <span>
+                Stage · {row.stage} ·{" "}
+                {row.source === "*" ? "Global" : row.source}
+              </span>
+            )}
+            {row.matches ? (
+              <>
+                <span>
+                  {row.reason} · Score {row.score} of {row.threshold} ·{" "}
+                  {row.matches
+                    .map((m) => {
+                      const details = [m.target, m.action].filter(Boolean);
+                      return (
+                        m.id +
+                        " +" +
+                        m.score +
+                        (details.length ? " (" + details.join(", ") + ")" : "")
+                      );
+                    })
+                    .join(", ")}
+                </span>
+                {row.matches.some((m) => curatedDescriptions[m.id]) && (
+                  <small>
+                    {row.matches
+                      .filter((m) => curatedDescriptions[m.id])
+                      .map((m) => `${m.id}: ${curatedDescriptions[m.id]}`)
+                      .join(" ")}
+                  </small>
+                )}
+              </>
+            ) : (
+              row.reason !== "allowed" && <span>{row.reason}</span>
+            )}
+            {row.exceptions && row.exceptions.length > 0 && (
+              <span>WAF exceptions · {row.exceptions.join(", ")}</span>
+            )}
+            {(canAck ||
+              (canEditWaf && row.matches && row.matches.length > 0)) && (
+              <div className="event-actions">
+                {canAck &&
+                  (ack ? (
+                    <button
+                      type="button"
+                      disabled={ackPending}
+                      onClick={() =>
+                        onAckAction({
+                          action: "clear",
+                          environment: row.environment,
+                          app: row.app,
+                          rule: ack.rule,
+                          path: ack.path,
+                        })
+                      }
+                    >
+                      Clear acknowledgment
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={ackPending}
+                      onClick={() =>
+                        onAckAction({
+                          action: "acknowledge",
+                          environment: row.environment,
+                          app: row.app,
+                          rule: ruleKey,
+                          path: rowPath,
+                        })
+                      }
+                    >
+                      Acknowledge
+                    </button>
+                  ))}
+                {canEditWaf &&
+                  row.matches &&
+                  row.matches.length > 0 &&
+                  row.matches.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onStageWafExclusion(row, m.id)}
+                    >
+                      {row.matches && row.matches.length === 1
+                        ? "Exclude rule on path"
+                        : `Exclude ${m.id} on path`}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </article>
+        );
+      })}
+    </>
+  );
+});
 
 function ackMapKey(
   environment: string,
@@ -252,24 +444,36 @@ export function LiveTraffic({
     },
   });
 
-  const lookupAck = (row: Entry): Acknowledgment | undefined => {
-    const path = row.path || "/";
-    const exact = acksMap.get(
-      ackMapKey(row.environment, row.app, eventAckRule(row), path),
-    );
-    if (exact) return exact;
-    if (row.matches && row.matches.length > 1) {
-      for (const m of row.matches) {
-        const single = acksMap.get(
-          ackMapKey(row.environment, row.app, m.id, path),
-        );
-        if (single) return single;
-      }
-    }
-    return acksQuery.data ? undefined : row.acknowledged;
-  };
+  const { mutate: mutateAck } = ackMutation;
+  const onAckAction = useCallback(
+    (input: AckActionInput) => {
+      mutateAck(input);
+    },
+    [mutateAck],
+  );
 
-  const stageWafExclusion = (row: Entry, ruleId: string) => {
+  const lookupAck = useCallback(
+    (row: Entry, precomputedRuleKey?: string): Acknowledgment | undefined => {
+      const path = row.path || "/";
+      const ruleKey = precomputedRuleKey ?? eventAckRule(row);
+      const exact = acksMap.get(
+        ackMapKey(row.environment, row.app, ruleKey, path),
+      );
+      if (exact) return exact;
+      if (row.matches && row.matches.length > 1) {
+        for (const m of row.matches) {
+          const single = acksMap.get(
+            ackMapKey(row.environment, row.app, m.id, path),
+          );
+          if (single) return single;
+        }
+      }
+      return acksQuery.data ? undefined : row.acknowledged;
+    },
+    [acksMap, acksQuery.data],
+  );
+
+  const stageWafExclusion = useCallback((row: Entry, ruleId: string) => {
     const path = row.path || "/";
     // Write to the same session draft key read by WafEditor on mount.
     // We use a direct helper via window/drafts by navigating after staging.
@@ -279,7 +483,7 @@ export function LiveTraffic({
       rule: ruleId,
       path,
     });
-  };
+  }, []);
 
   const [pendingTriage, setPendingTriage] = useState<{
     environment: string;
@@ -390,33 +594,47 @@ export function LiveTraffic({
   const ruleQuery = ruleFilter.trim().toLowerCase();
   const clientQuery = clientFilter.trim().toLowerCase();
 
-  const visible = rows
-    .filter((row) => {
-      if (filter && row.action !== filter) return false;
-      if (envFilter && row.environment !== envFilter) return false;
-      if (appFilter && row.app !== appFilter) return false;
-      if (stageFilter && (row.stage ?? "") !== stageFilter) return false;
+  const visible = useMemo<VisibleEvent[]>(() => {
+    const result: VisibleEvent[] = [];
+    for (let i = rows.length - 1; i >= 0 && result.length < 100; i--) {
+      const row = rows[i];
+      if (filter && row.action !== filter) continue;
+      if (envFilter && row.environment !== envFilter) continue;
+      if (appFilter && row.app !== appFilter) continue;
+      if (stageFilter && (row.stage ?? "") !== stageFilter) continue;
       if (ruleQuery) {
         const matchesRule =
           row.reason.toLowerCase().includes(ruleQuery) ||
           (row.bodyInspection?.toLowerCase().includes(ruleQuery) ?? false) ||
           (row.matches?.some((m) => m.id.toLowerCase().includes(ruleQuery)) ??
             false);
-        if (!matchesRule) return false;
+        if (!matchesRule) continue;
       }
       if (clientQuery) {
         const peer = (row.address ?? row.client ?? "").toLowerCase();
-        if (!peer.includes(clientQuery)) return false;
+        if (!peer.includes(clientQuery)) continue;
       }
+      const ruleKey = eventAckRule(row);
+      const ack = lookupAck(row, ruleKey);
       if (ackFilter) {
-        const isAcked = !!lookupAck(row);
-        if (ackFilter === "acknowledged" && !isAcked) return false;
-        if (ackFilter === "unacknowledged" && isAcked) return false;
+        const isAcked = !!ack;
+        if (ackFilter === "acknowledged" && !isAcked) continue;
+        if (ackFilter === "unacknowledged" && isAcked) continue;
       }
-      return true;
-    })
-    .slice(-100)
-    .reverse();
+      result.push({ row, ruleKey, ack });
+    }
+    return result;
+  }, [
+    rows,
+    filter,
+    envFilter,
+    appFilter,
+    stageFilter,
+    ruleQuery,
+    clientQuery,
+    ackFilter,
+    lookupAck,
+  ]);
   const hasSecondaryFilters = !!(
     envFilter ||
     appFilter ||
@@ -640,143 +858,13 @@ export function LiveTraffic({
       ) : visible.length > 0 ? (
         <p>Showing the latest {visible.length} matching events.</p>
       ) : null}
-      {visible.map((row) => {
-        const ack = lookupAck(row);
-        const envRole = session.global
-          ? "admin"
-          : session.roles[row.environment];
-        const canAck = envRole === "operator" || envRole === "admin";
-        const canEditWaf = envRole === "admin";
-        const ruleKey = eventAckRule(row);
-        const rowPath = row.path || "/";
-        const bodyBadge = row.bodyInspection
-          ? bodyInspectionBadges[row.bodyInspection]
-          : undefined;
-        return (
-          <article className="release" key={row.id}>
-            <div className="event-header">
-              <strong>
-                {row.environment}/{row.app} · {row.action}
-                {row.status ? ` · HTTP ${row.status}` : ""}
-                {row.path ? ` · ${row.path}` : ""}
-              </strong>
-              <div className="event-badges">
-                {bodyBadge && (
-                  <span className={bodyBadge.className}>{bodyBadge.label}</span>
-                )}
-                {ack && (
-                  <span className="ack-badge">
-                    Acknowledged by {ack.actor} ·{" "}
-                    {new Date(ack.acknowledgedAt).toLocaleString()}
-                  </span>
-                )}
-              </div>
-            </div>
-            {(row.method || row.path || row.host) && (
-              <span>
-                {[[row.method, row.path].filter(Boolean).join(" "), row.host]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            )}
-            <span>
-              {new Date(row.at).toLocaleString()} ·{" "}
-              {row.address ?? row.client ?? "Unknown peer"}
-              {row.country ? ` · ${row.country}` : ""}
-            </span>
-            {row.stage && (
-              <span>
-                Stage · {row.stage} ·{" "}
-                {row.source === "*" ? "Global" : row.source}
-              </span>
-            )}
-            {row.matches ? (
-              <>
-                <span>
-                  {row.reason} · Score {row.score} of {row.threshold} ·{" "}
-                  {row.matches
-                    .map((m) => {
-                      const details = [m.target, m.action].filter(Boolean);
-                      return (
-                        m.id +
-                        " +" +
-                        m.score +
-                        (details.length ? " (" + details.join(", ") + ")" : "")
-                      );
-                    })
-                    .join(", ")}
-                </span>
-                {row.matches.some((m) => curatedDescriptions[m.id]) && (
-                  <small>
-                    {row.matches
-                      .filter((m) => curatedDescriptions[m.id])
-                      .map((m) => `${m.id}: ${curatedDescriptions[m.id]}`)
-                      .join(" ")}
-                  </small>
-                )}
-              </>
-            ) : (
-              row.reason !== "allowed" && <span>{row.reason}</span>
-            )}
-            {row.exceptions && row.exceptions.length > 0 && (
-              <span>WAF exceptions · {row.exceptions.join(", ")}</span>
-            )}
-            {(canAck ||
-              (canEditWaf && row.matches && row.matches.length > 0)) && (
-              <div className="event-actions">
-                {canAck &&
-                  (ack ? (
-                    <button
-                      type="button"
-                      disabled={ackMutation.isPending}
-                      onClick={() =>
-                        ackMutation.mutate({
-                          action: "clear",
-                          environment: row.environment,
-                          app: row.app,
-                          rule: ack.rule,
-                          path: ack.path,
-                        })
-                      }
-                    >
-                      Clear acknowledgment
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={ackMutation.isPending}
-                      onClick={() =>
-                        ackMutation.mutate({
-                          action: "acknowledge",
-                          environment: row.environment,
-                          app: row.app,
-                          rule: ruleKey,
-                          path: rowPath,
-                        })
-                      }
-                    >
-                      Acknowledge
-                    </button>
-                  ))}
-                {canEditWaf &&
-                  row.matches &&
-                  row.matches.length > 0 &&
-                  row.matches.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => stageWafExclusion(row, m.id)}
-                    >
-                      {row.matches && row.matches.length === 1
-                        ? "Exclude rule on path"
-                        : `Exclude ${m.id} on path`}
-                    </button>
-                  ))}
-              </div>
-            )}
-          </article>
-        );
-      })}
+      <LiveTrafficEventList
+        items={visible}
+        session={session}
+        ackPending={ackMutation.isPending}
+        onAckAction={onAckAction}
+        onStageWafExclusion={stageWafExclusion}
+      />
     </section>
   );
 }
