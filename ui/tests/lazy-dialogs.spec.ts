@@ -461,8 +461,13 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     // 5. RestartProcess
     await card.getByRole("button", { name: "Restart" }).click();
     const restartDialog = page.getByRole("dialog", { name: /^Restart / });
+    const restartConfirm = restartDialog.getByRole("button", {
+      name: "Restart current version",
+    });
     await expect(restartDialog).toBeVisible();
+    await expect(restartConfirm).toBeDisabled();
     await restartDialog.getByLabel("I accept the service interruption").check();
+    await expect(restartConfirm).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(restartDialog).toBeHidden();
 
@@ -470,10 +475,10 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     await expect(
       restartDialog.getByLabel("I accept the service interruption"),
     ).not.toBeChecked();
+    await expect(restartConfirm).toBeDisabled();
     await restartDialog.getByLabel("I accept the service interruption").check();
-    await restartDialog
-      .getByRole("button", { name: "Restart current version" })
-      .click();
+    await expect(restartConfirm).toBeEnabled();
+    await restartConfirm.click();
     await expect(restartDialog).toBeHidden();
     expect(fixture.posts.at(-1)?.path).toBe(
       "environments/prod/apps/svc-1/restart",
@@ -505,10 +510,15 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
     const deleteDialog = page.getByRole("dialog", {
       name: "Delete application",
     });
+    const deleteConfirm = deleteDialog.getByRole("button", {
+      name: "Confirm deletion",
+    });
     await expect(deleteDialog).toBeVisible();
+    await expect(deleteConfirm).toBeDisabled();
     await deleteDialog
       .getByLabel("I understand these launcher-managed records will be removed")
       .check();
+    await expect(deleteConfirm).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(deleteDialog).toBeHidden();
 
@@ -518,12 +528,12 @@ test("all lazy-mounted application-card dialogs open, cancel via Escape, reopen 
         "I understand these launcher-managed records will be removed",
       ),
     ).not.toBeChecked();
+    await expect(deleteConfirm).toBeDisabled();
     await deleteDialog
       .getByLabel("I understand these launcher-managed records will be removed")
       .check();
-    await deleteDialog
-      .getByRole("button", { name: "Confirm deletion" })
-      .click();
+    await expect(deleteConfirm).toBeEnabled();
+    await deleteConfirm.click();
     await expect(deleteDialog).toBeHidden();
     expect(fixture.posts.at(-1)?.path).toBe(
       "environments/prod/apps/svc-1/delete",
