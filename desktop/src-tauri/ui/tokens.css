@@ -123,6 +123,7 @@
   /* Chart series (WCAG 2.1 AA >= 3.0:1 on #ffffff and #172237) */
   --chart-allowed: light-dark(#087755, #65dfb1);
   --chart-detected: light-dark(#ba6300, #ffd198);
+  --chart-challenged: light-dark(#5b46c6, #b4a7ff);
   --chart-blocked: light-dark(#bc324d, #ffadb9);
 
   /* Sign-in diagram */

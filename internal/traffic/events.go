@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -67,15 +68,16 @@ type minuteBucket struct {
 	envs   map[string]*envBucket
 }
 type history struct {
-	mu       sync.Mutex
-	events   [capacity]historyEntry
-	buckets  [analyticsSlots]minuteBucket
-	counters secOpsCounters
-	onEvent  func(Event)
-	sequence uint64
-	instance string
-	key      *[32]byte
-	day      int64
+	mu        sync.Mutex
+	events    [capacity]historyEntry
+	buckets   [analyticsSlots]minuteBucket
+	counters  secOpsCounters
+	wafBundle *atomic.Pointer[wafBundleState]
+	onEvent   func(Event)
+	sequence  uint64
+	instance  string
+	key       *[32]byte
+	day       int64
 }
 
 func cleanEventPath(raw string) string {
@@ -114,7 +116,24 @@ func (e *Engine) OnSecurityEvent(fn func(Event)) {
 	e.history.mu.Unlock()
 }
 
+func (e *Engine) recordEvent(event Event, ip netip.Addr, now time.Time) {
+	e.history.recordWithBundle(event, ip, now, e.activeWAFBundle())
+}
+
+func (h *history) activeWAFBundle() *wafBundle {
+	if h.wafBundle != nil {
+		if st := h.wafBundle.Load(); st != nil && st.bundle != nil {
+			return st.bundle
+		}
+	}
+	return nil
+}
+
 func (h *history) record(event Event, ip netip.Addr, now time.Time) {
+	h.recordWithBundle(event, ip, now, h.activeWAFBundle())
+}
+
+func (h *history) recordWithBundle(event Event, ip netip.Addr, now time.Time, bundle *wafBundle) {
 	h.mu.Lock()
 	if h.instance == "" {
 		h.instance = rand.Text()
@@ -135,10 +154,10 @@ func (h *history) record(event Event, ip netip.Addr, now time.Time) {
 	h.events[h.sequence%capacity] = historyEntry{event: event, ip: ip, key: key}
 	h.sequence++
 	h.recordBucket(event, now)
-	h.counters.record(event)
+	h.counters.record(event, bundle)
 	cb := h.onEvent
 	h.mu.Unlock()
-	if cb != nil && (event.Action == "blocked" || event.Action == "detected") {
+	if cb != nil && (event.Action == "blocked" || event.Action == "detected" || event.Action == "challenged") {
 		redacted := event
 		redacted.Address = ""
 		if ip.IsValid() && key != nil {
