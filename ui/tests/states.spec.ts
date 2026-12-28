@@ -1661,3 +1661,231 @@ test("Fleet spoke cards show Checking status while overview fetches and Status u
     await fixture.close();
   }
 });
+
+test("Fleet overview initial failure shows section QueryErrorBanner with Retry alongside Status unavailable", async ({
+  page,
+}) => {
+  let overviewFail: string | null = "Initial overview failed.";
+
+  const fixture = await startFixtureServer(async (path, _req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, [
+        {
+          key: "edge-1",
+          name: "Edge One",
+          url: "https://edge-1.example.test:20000",
+          allowHttp: false,
+          hasCredential: true,
+          caPem: "",
+        },
+      ]);
+      return true;
+    }
+    if (path === "fleet/links") {
+      sendJson(res, 200, []);
+      return true;
+    }
+    if (path === "fleet/overview") {
+      if (overviewFail) {
+        sendJson(res, 502, { message: overviewFail });
+        return true;
+      }
+      sendJson(res, 200, [
+        {
+          key: "edge-1",
+          name: "Edge One",
+          url: "https://edge-1.example.test:20000",
+          online: true,
+          status: {
+            version: "0.7.4",
+            health: "ready",
+            applications: 2,
+            running: 2,
+            unhealthy: 0,
+            environments: 1,
+            incidents: 0,
+          },
+        },
+      ]);
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.url}fleet`);
+    const linkedSection = page
+      .locator("section.site")
+      .filter({ has: page.getByRole("heading", { name: "Linked launchers" }) });
+    const overviewBanner = linkedSection.locator(
+      ".error.query-error[role='alert']",
+    );
+    const spokeCard = linkedSection.locator("div.release", {
+      hasText: "Edge One",
+    });
+
+    await expect(spokeCard.locator("span.error")).toHaveText(
+      "Status unavailable",
+    );
+    await expect(overviewBanner).toBeVisible();
+    await expect(overviewBanner).toContainText("Initial overview failed.");
+    await expect(overviewBanner).not.toContainText(
+      "Displayed data may be stale.",
+    );
+
+    overviewFail = null;
+    await overviewBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(overviewBanner).toHaveCount(0);
+    await expect(
+      spokeCard.locator("span.healthy", {
+        hasText:
+          "Online · version 0.7.4 · ready · 2 apps (2 running, 0 unhealthy) · 1 environments · 0 open incidents",
+      }),
+    ).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Fleet overview poll failure shows stale QueryErrorBanner, downgrades spoke cards to warning, and preserves mutation Feedback", async ({
+  page,
+}) => {
+  let overviewFail: string | null = null;
+  let releaseOverviewRetry = () => {};
+  let overviewRetryGate: Promise<void> | null = null;
+
+  const fixture = await startFixtureServer(async (path, req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, [
+        {
+          key: "edge-1",
+          name: "Edge One",
+          url: "https://edge-1.example.test:20000",
+          allowHttp: false,
+          hasCredential: true,
+          caPem: "",
+        },
+      ]);
+      return true;
+    }
+    if (path === "fleet/links") {
+      sendJson(res, 200, []);
+      return true;
+    }
+    if (path === "fleet/overview") {
+      if (overviewRetryGate) {
+        await overviewRetryGate;
+      }
+      if (overviewFail) {
+        sendJson(res, 502, { message: overviewFail });
+        return true;
+      }
+      sendJson(res, 200, [
+        {
+          key: "edge-1",
+          name: "Edge One",
+          url: "https://edge-1.example.test:20000",
+          online: true,
+          status: {
+            version: "0.7.4",
+            health: "ready",
+            applications: 2,
+            running: 2,
+            unhealthy: 0,
+            environments: 1,
+            incidents: 0,
+          },
+        },
+      ]);
+      return true;
+    }
+    if (path === "fleet/spokes/remove" && req.method === "POST") {
+      sendJson(res, 502, { message: "Spoke removal failed." });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.url}fleet`);
+    const linkedSection = page
+      .locator("section.site")
+      .filter({ has: page.getByRole("heading", { name: "Linked launchers" }) });
+    const overviewBanner = linkedSection.locator(
+      ".error.query-error[role='alert']",
+    );
+    const spokeCard = linkedSection.locator("div.release", {
+      hasText: "Edge One",
+    });
+
+    // 1. Initial healthy load.
+    await expect(
+      spokeCard.locator("span.healthy", {
+        hasText:
+          "Online · version 0.7.4 · ready · 2 apps (2 running, 0 unhealthy) · 1 environments · 0 open incidents",
+      }),
+    ).toBeVisible();
+    await expect(overviewBanner).toHaveCount(0);
+
+    // 2. Subsequent poll failure renders stale QueryErrorBanner and downgrades healthy card to warning.
+    overviewFail = "Overview poll timed out.";
+    await linkedSection.getByRole("button", { name: "Refresh status" }).click();
+
+    await expect(overviewBanner).toBeVisible();
+    await expect(overviewBanner).toContainText("Refresh failed");
+    await expect(overviewBanner).toContainText("Overview poll timed out.");
+    await expect(overviewBanner).toContainText("Displayed data may be stale.");
+    await expect(overviewBanner).toContainText("Last updated ");
+
+    await expect(spokeCard.locator("span.healthy")).toHaveCount(0);
+    await expect(
+      spokeCard.locator("span.warning", {
+        hasText:
+          "Stale · Online · version 0.7.4 · ready · 2 apps (2 running, 0 unhealthy) · 1 environments · 0 open incidents",
+      }),
+    ).toBeVisible();
+
+    // 3. Mutation error stays visible in page-level Feedback alongside the overview poll banner.
+    await spokeCard.getByRole("button", { name: /^Remove/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Remove linked launcher" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Remove launcher" }).click();
+
+    const pageFeedback = page.locator(
+      "#main-content p.error[role='alert']:not(dialog p)",
+    );
+    await expect(pageFeedback).toBeVisible();
+    await expect(pageFeedback).toHaveText("Spoke removal failed.");
+    // Both alerts are active at the same time (overview.error does not mask remove.error).
+    await expect(overviewBanner).toBeVisible();
+    await expect(overviewBanner).toContainText("Overview poll timed out.");
+
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+
+    // 4. Retry button disables while in flight and restores healthy spoke card on success.
+    overviewFail = null;
+    overviewRetryGate = new Promise<void>((resolve) => {
+      releaseOverviewRetry = resolve;
+    });
+    const retryButton = overviewBanner.getByRole("button", { name: "Retry" });
+    await retryButton.click();
+    await expect(
+      overviewBanner.getByRole("button", { name: "Retrying…" }),
+    ).toBeDisabled();
+
+    releaseOverviewRetry();
+    overviewRetryGate = null;
+    await expect(overviewBanner).toHaveCount(0);
+    await expect(spokeCard.locator("span.warning")).toHaveCount(0);
+    await expect(
+      spokeCard.locator("span.healthy", {
+        hasText:
+          "Online · version 0.7.4 · ready · 2 apps (2 running, 0 unhealthy) · 1 environments · 0 open incidents",
+      }),
+    ).toBeVisible();
+  } finally {
+    releaseOverviewRetry();
+    await fixture.close();
+  }
+});

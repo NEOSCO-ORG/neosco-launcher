@@ -459,6 +459,50 @@ export {
   type LauncherContextValue,
 } from "./LauncherContext";
 
+export function QueryErrorBanner({
+  error,
+  stale = false,
+  dataUpdatedAt,
+  isFetching = false,
+  refetch,
+  heading = "Refresh failed",
+}: {
+  error: Error | null;
+  stale?: boolean;
+  dataUpdatedAt?: number;
+  isFetching?: boolean;
+  refetch?: () => unknown;
+  heading?: string;
+}) {
+  if (!error) return null;
+  const lastUpdated =
+    stale && dataUpdatedAt && dataUpdatedAt > 0
+      ? ` Last updated ${new Date(dataUpdatedAt).toLocaleTimeString()}.`
+      : "";
+  return (
+    <div className="error query-error" role="alert">
+      {stale ? (
+        <div>
+          <strong>{heading}</strong>
+          <p>{error.message}</p>
+          <p>Displayed data may be stale.{lastUpdated}</p>
+        </div>
+      ) : (
+        <p>{error.message}</p>
+      )}
+      {refetch && (
+        <button
+          type="button"
+          disabled={isFetching}
+          onClick={() => void refetch()}
+        >
+          {isFetching ? "Retrying…" : "Retry"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function QueryState<T>({
   isPending,
   isFetching = false,
@@ -489,32 +533,14 @@ export function QueryState<T>({
       </p>
     );
   }
-  const stale = data !== undefined;
-  const lastUpdated =
-    stale && dataUpdatedAt && dataUpdatedAt > 0
-      ? ` Last updated ${new Date(dataUpdatedAt).toLocaleTimeString()}.`
-      : "";
   const errorBanner = error ? (
-    <div className="error query-error" role="alert">
-      {stale ? (
-        <div>
-          <strong>Refresh failed</strong>
-          <p>{error.message}</p>
-          <p>Displayed data may be stale.{lastUpdated}</p>
-        </div>
-      ) : (
-        <p>{error.message}</p>
-      )}
-      {refetch && (
-        <button
-          type="button"
-          disabled={isFetching}
-          onClick={() => void refetch()}
-        >
-          {isFetching ? "Retrying…" : "Retry"}
-        </button>
-      )}
-    </div>
+    <QueryErrorBanner
+      error={error}
+      stale={data !== undefined}
+      dataUpdatedAt={dataUpdatedAt}
+      isFetching={isFetching}
+      refetch={refetch}
+    />
   ) : null;
   if (data === undefined) {
     return errorBanner;

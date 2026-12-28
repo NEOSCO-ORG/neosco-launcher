@@ -10,6 +10,7 @@ import {
   Feedback,
   JumpTo,
   OperationOutcome,
+  QueryErrorBanner,
   QueryState,
   RowActionButton,
   TargetNodeBadge,
@@ -712,9 +713,7 @@ export function Fleet({ session }: { session: Session }) {
         server-side; credentials never reach browsers and relay actions are
         audited on the spoke with the hub address.
       </p>
-      <Feedback
-        error={overview.error ?? remove.error ?? rotate.error ?? revoke.error}
-      />
+      <Feedback error={remove.error ?? rotate.error ?? revoke.error} />
       <JumpTo
         sections={{
           links: "Linked launchers",
@@ -751,6 +750,15 @@ export function Fleet({ session }: { session: Session }) {
           requires an explicit scoped exception. Custom CA certificates can
           verify private certificate authorities.
         </p>
+        {spokeList.length > 0 && overview.error && (
+          <QueryErrorBanner
+            error={overview.error}
+            stale={overview.data !== undefined}
+            dataUpdatedAt={overview.dataUpdatedAt}
+            isFetching={overview.isFetching}
+            refetch={overview.refetch}
+          />
+        )}
         <QueryState
           isPending={spokes.isPending}
           isFetching={spokes.isFetching}
@@ -769,7 +777,8 @@ export function Fleet({ session }: { session: Session }) {
                   !status && (overview.isPending || overview.isFetching);
                 const overviewError =
                   !status && !overviewLoading && overview.isError;
-                const severity = status
+                const statusStale = Boolean(status) && overview.isError;
+                const baseSeverity = status
                   ? status.online && status.status
                     ? status.status.health === "unavailable"
                       ? "error"
@@ -782,6 +791,19 @@ export function Fleet({ session }: { session: Session }) {
                   : overviewError
                     ? "error"
                     : "";
+                const severity =
+                  statusStale && baseSeverity === "healthy"
+                    ? "warning"
+                    : baseSeverity;
+                const statusSummary = status
+                  ? status.online && status.status
+                    ? `Online · version ${status.status.version} · ${status.status.health} · ${status.status.applications} apps (${status.status.running} running, ${status.status.unhealthy} unhealthy) · ${status.status.environments} environments · ${status.status.incidents} open incidents`
+                    : `Offline · ${status.error ?? "no response"}`
+                  : overviewLoading
+                    ? "Checking status…"
+                    : overviewError
+                      ? "Status unavailable"
+                      : "Status not checked yet";
                 return (
                   <div className="release" key={spoke.key}>
                     <div className="titlebar">
@@ -817,15 +839,7 @@ export function Fleet({ session }: { session: Session }) {
                     </div>
                     <code>{spoke.url}</code>
                     <span className={severity}>
-                      {status
-                        ? status.online && status.status
-                          ? `Online · version ${status.status.version} · ${status.status.health} · ${status.status.applications} apps (${status.status.running} running, ${status.status.unhealthy} unhealthy) · ${status.status.environments} environments · ${status.status.incidents} open incidents`
-                          : `Offline · ${status.error ?? "no response"}`
-                        : overviewLoading
-                          ? "Checking status…"
-                          : overviewError
-                            ? "Status unavailable"
-                            : "Status not checked yet"}
+                      {statusStale ? `Stale · ${statusSummary}` : statusSummary}
                     </span>
                     <small>
                       {spoke.allowHttp
