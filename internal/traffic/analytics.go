@@ -36,13 +36,10 @@ type Analytics struct {
 // custom rule names or client identifiers. Copy the bounded ring under lock
 // and compute counts without holding up admission.
 func (e *Engine) Analytics(u state.Identity, env string, now time.Time) Analytics {
-	h := &e.history
-	h.mu.Lock()
-	entries := make([]Event, min(h.sequence, uint64(capacity)))
-	copy(entries, h.events[:len(entries)])
-	h.mu.Unlock()
+	entries, _, _, _ := e.history.snapshot()
 	result := Analytics{Start: now.Truncate(time.Minute).Add(-14 * time.Minute).Unix(), Apps: map[string]Counts{}, Reasons: map[string]int{}, Matches: map[string]int{}}
-	for _, v := range entries {
+	for _, entry := range entries {
+		v := entry.event
 		role := u.Role(v.Environment)
 		if role == "" || env != "" && v.Environment != env || v.At < result.Start*1000 || v.At > now.UnixMilli() {
 			continue
