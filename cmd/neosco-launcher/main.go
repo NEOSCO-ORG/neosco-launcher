@@ -333,6 +333,13 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err = host.Traffic.ConfigureCountrySources(countrySources, nil); err != nil {
 		return err
 	}
+	botSources, err := traffic.ParseBotSources(os.Getenv("NEOSCO_BOT_DATA_URLS"))
+	if err != nil {
+		return err
+	}
+	if err = host.Traffic.ConfigureBotSources(botSources, nil); err != nil {
+		return err
+	}
 	wafBundleURL, err := traffic.ParseWAFBundleURL(os.Getenv("NEOSCO_WAF_BUNDLE_URL"))
 	if err != nil {
 		return err
@@ -366,6 +373,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(updatesDone); handler.RunUpdates(jobs) }()
 	countriesDone := make(chan struct{})
 	go func() { defer close(countriesDone); host.Traffic.RunCountryRefresh(jobs) }()
+	botsDone := make(chan struct{})
+	go func() { defer close(botsDone); host.Traffic.RunBotRefresh(jobs) }()
 	wafBundleDone := make(chan struct{})
 	go func() { defer close(wafBundleDone); host.Traffic.RunWAFRefresh(jobs) }()
 	startupDone := make(chan struct{})
@@ -380,6 +389,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-telemetryDone
 		<-updatesDone
 		<-countriesDone
+		<-botsDone
 		<-wafBundleDone
 		<-startupDone
 	}()

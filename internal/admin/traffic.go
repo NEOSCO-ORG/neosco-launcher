@@ -35,6 +35,28 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request, v session) {
 	}
 }
 
+func (s *Server) trafficSimulate(w http.ResponseWriter, r *http.Request, v session) {
+	var req traffic.SimulationInput
+	if !decode(w, r, &req) {
+		return
+	}
+	if v.identity.Role(req.Environment) != "admin" {
+		denied(w)
+		return
+	}
+	report, err := s.host.Traffic.Simulate(req)
+	switch err {
+	case nil:
+		respond(w, 200, report)
+	case traffic.ErrPolicy:
+		fail(w, 400, "settings", err.Error())
+	case traffic.ErrSample:
+		fail(w, 400, "sample", err.Error())
+	default:
+		appError(w, err)
+	}
+}
+
 // A short stream fits within the management write timeout. Browsers reconnect
 // using Last-Event-ID. Revalidate the grant before every subsequent batch.
 func (s *Server) trafficEvents(w http.ResponseWriter, r *http.Request, v session) {
@@ -135,6 +157,14 @@ func (s *Server) reloadCountries(w http.ResponseWriter, r *http.Request, v sessi
 	}
 	_ = s.host.Traffic.RefreshCountries(r.Context(), v.user)
 	respond(w, 200, s.host.Traffic.CountryStatus())
+}
+
+func (s *Server) reloadBots(w http.ResponseWriter, r *http.Request, v session) {
+	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	_ = s.host.Traffic.RefreshBots(r.Context(), v.user)
+	respond(w, 200, s.host.Traffic.BotFeedStatus())
 }
 
 func (s *Server) reloadWAFBundle(w http.ResponseWriter, r *http.Request, v session) {

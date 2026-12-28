@@ -51,6 +51,7 @@ struct FakeHost {
     expected: Result<String, String>,
     discovery: Option<Discovery>,
     ready: Option<ReadyInfo>,
+    admin_blocked_result: Result<bool, String>,
     login: Result<LoginLink, ApiFailure>,
     stop_apps_summary: StopSummary,
     stop_apps_error: Option<String>,
@@ -87,6 +88,7 @@ impl FakeHost {
             expected: Ok(expected.into()),
             discovery: None,
             ready: None,
+            admin_blocked_result: Ok(false),
             login: Ok(LoginLink {
                 url: "http://127.0.0.1:20001/neosco-launcher/login?token=one-time".into(),
                 expires: 9999999999,
@@ -179,7 +181,7 @@ impl Host for FakeHost {
         self.ready.clone().ok_or_else(|| "not ready".into())
     }
     fn admin_blocked(&mut self, _: &Discovery) -> Result<bool, String> {
-        Ok(false)
+        self.admin_blocked_result.clone()
     }
     fn create_login_link(&mut self, _discovery: &Discovery) -> Result<LoginLink, ApiFailure> {
         self.login_calls += 1;
@@ -1259,6 +1261,108 @@ fn control_service_reuses_pid_and_checks_launchd_manages_on_confirmation() {
     assert_eq!(host.expected_calls, 1);
     assert_eq!(host.launchd_pid_calls.get(), 2);
     assert_eq!(host.launchd_manages_calls.get(), 2);
+}
+
+#[test]
+fn inspect_engine_non_launchd_preserves_readyz_and_identity_precedence_over_admin_blocked() {
+    let paths = paths();
+
+    // readyz failure takes precedence over admin_blocked true or error
+    for blocked in [Ok(true), Err("session check failed".into())] {
+        let mut host = FakeHost::new("1");
+        host.discovery = Some(discovery("1"));
+        host.ready = None;
+        host.admin_blocked_result = blocked;
+        let err = inspect_engine(&mut host, &paths, "1").unwrap_err();
+        assert_eq!(err, "not ready");
+    }
+
+    // discovery vs readyz version mismatch takes precedence over admin_blocked true or error
+    for blocked in [Ok(true), Err("session check failed".into())] {
+        let mut host = FakeHost::new("1");
+        host.discovery = Some(discovery("1"));
+        host.ready = Some(ReadyInfo {
+            status: "ready".into(),
+            version: "2".into(),
+        });
+        host.admin_blocked_result = blocked;
+        let err = inspect_engine(&mut host, &paths, "1").unwrap_err();
+        assert_eq!(err, "The engine identity changed. Check again.");
+    }
+
+    // admin_blocked Ok(true) marks admin_access_blocked and Failed
+    let mut host = FakeHost::new("1");
+    host.discovery = Some(discovery("1"));
+    host.ready = Some(ReadyInfo {
+        status: "ready".into(),
+        version: "1".into(),
+    });
+    host.admin_blocked_result = Ok(true);
+    let blocked = inspect_engine(&mut host, &paths, "1").unwrap();
+    assert!(blocked.state.admin_access_blocked);
+    assert_eq!(blocked.state.phase, DesktopPhase::Failed);
+    assert!(blocked.state.notice.is_none());
+    assert!(blocked
+        .state
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("admin address list blocks"));
+
+    // admin_blocked Err propagates when readyz and identity check succeed
+    host.admin_blocked_result = Err("Cannot verify console access (HTTP 500).".into());
+    let err = inspect_engine(&mut host, &paths, "1").unwrap_err();
+    assert_eq!(err, "Cannot verify console access (HTTP 500).");
+}
+
+#[test]
+fn inspect_engine_launchd_preserves_unreachable_and_identity_precedence_over_admin_blocked() {
+    let paths = paths();
+
+    // ServiceUnreachable (readyz failure) ignores admin_blocked true or error
+    for blocked in [Ok(true), Err("session check failed".into())] {
+        let mut host = mac_service(BUILD);
+        host.ready = None;
+        host.admin_blocked_result = blocked;
+        let outcome = inspect_engine(&mut host, &paths, BUILD).unwrap();
+        assert_eq!(outcome.state.phase, DesktopPhase::ServiceUnreachable);
+        assert!(!outcome.state.admin_access_blocked);
+        assert!(outcome.discovery.is_none());
+    }
+
+    // discovery vs readyz version mismatch returns identity error before inspecting admin_blocked
+    for blocked in [Ok(true), Err("session check failed".into())] {
+        let mut host = mac_service(BUILD);
+        host.ready = Some(ReadyInfo {
+            status: "ready".into(),
+            version: "9.9.9+other".into(),
+        });
+        host.admin_blocked_result = blocked;
+        let err = inspect_engine(&mut host, &paths, BUILD).unwrap_err();
+        assert_eq!(
+            err,
+            "Service identity changed during the check. Check again."
+        );
+    }
+
+    // admin_blocked Ok(true) marks admin_access_blocked and Failed
+    let mut host = mac_service(BUILD);
+    host.admin_blocked_result = Ok(true);
+    let blocked = inspect_engine(&mut host, &paths, BUILD).unwrap();
+    assert!(blocked.state.admin_access_blocked);
+    assert_eq!(blocked.state.phase, DesktopPhase::Failed);
+    assert!(blocked.state.notice.is_none());
+    assert!(blocked
+        .state
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("admin address list blocks"));
+
+    // admin_blocked Err propagates when launchd service is ready
+    host.admin_blocked_result = Err("Cannot verify console access (HTTP 500).".into());
+    let err = inspect_engine(&mut host, &paths, BUILD).unwrap_err();
+    assert_eq!(err, "Cannot verify console access (HTTP 500).");
 }
 
 struct UpdateFakeHost {

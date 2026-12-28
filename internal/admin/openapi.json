@@ -4605,6 +4605,9 @@
                       "path": {
                         "type": "string"
                       },
+                      "userAgent": {
+                        "type": "string"
+                      },
                       "query": {
                         "type": "string"
                       },
@@ -4718,6 +4721,31 @@
                           "type": "string"
                         }
                       }
+                    },
+                    "botOptions": {
+                      "type": "array",
+                      "description": "Selectable verified-bot crawler classes accepted by the policy validator.",
+                      "items": { "type": "string" }
+                    },
+                    "botMatch": {
+                      "type": "string"
+                    },
+                    "botFeed": {
+                      "type": "object",
+                      "properties": {
+                        "networks": {
+                          "type": "integer"
+                        },
+                        "failed": {
+                          "type": "boolean"
+                        },
+                        "updatedAt": {
+                          "type": "integer"
+                        },
+                        "error": {
+                          "type": "string"
+                        }
+                      }
                     }
                   }
                 }
@@ -4726,6 +4754,232 @@
           }
         },
         "operationId": "trafficPolicy"
+      }
+    },
+    "/traffic/simulate": {
+      "post": {
+        "operationId": "simulateTraffic",
+        "summary": "Simulate a synthetic L7 request against saved or draft traffic policy settings with a full stage trace",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sample"
+                ],
+                "properties": {
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "settings": {
+                    "$ref": "#/components/schemas/TrafficSettings"
+                  },
+                  "traceAll": {
+                    "type": "boolean",
+                    "description": "When true, continue dry-run evaluation of remaining stages after an earlier block or exception."
+                  },
+                  "sample": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "address",
+                      "method",
+                      "path"
+                    ],
+                    "properties": {
+                      "address": {
+                        "type": "string"
+                      },
+                      "forwarded": {
+                        "type": "string"
+                      },
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "query": {
+                        "type": "string"
+                      },
+                      "headers": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "cookies": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "contentType": {
+                        "type": "string"
+                      },
+                      "body": {
+                        "type": "string",
+                        "maxLength": 131072
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Non-mutating simulation summary and ordered stage trace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "type": "object",
+                      "properties": {
+                        "decision": {
+                          "type": "string"
+                        },
+                        "stage": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "score": {
+                          "type": "integer"
+                        },
+                        "threshold": {
+                          "type": "integer"
+                        },
+                        "matches": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "score": {
+                                "type": "integer"
+                              }
+                            }
+                          }
+                        },
+                        "countryMatch": {
+                          "type": "string"
+                        },
+                        "matchedLimit": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "stages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "stage": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "fixed",
+                              "stage"
+                            ]
+                          },
+                          "outcome": {
+                            "type": "string",
+                            "enum": [
+                              "passed",
+                              "blocked",
+                              "detected",
+                              "bypassed",
+                              "skipped"
+                            ]
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "limit": {
+                            "type": "integer"
+                          },
+                          "remaining": {
+                            "type": "integer"
+                          },
+                          "resetSeconds": {
+                            "type": "integer"
+                          },
+                          "score": {
+                            "type": "integer"
+                          },
+                          "threshold": {
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "score": {
+                                  "type": "integer"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/traffic/acknowledgments": {
@@ -6157,6 +6411,72 @@
           }
         },
         "operationId": "reloadCountries"
+      }
+    },
+    "/traffic/bots": {
+      "post": {
+        "summary": "Download and reload verified-bot CIDR feeds as global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Current verified-bot feed status and refresh result. A failed download preserves the previous snapshot and reports the error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "networks": {
+                      "type": "integer"
+                    },
+                    "failed": {
+                      "type": "boolean"
+                    },
+                    "updatedAt": {
+                      "type": "integer"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "reloadBots"
       }
     },
     "/traffic/waf-bundle": {
@@ -7984,6 +8304,52 @@
               "type": "string"
             }
           },
+          "botMode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "detect",
+              "throttle",
+              "challenge",
+              "block"
+            ],
+            "default": "detect"
+          },
+          "botThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "botExclude": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedBots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "botThrottlePerMinute": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "default": 10
+          },
+          "botBanAfter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "default": 0
+          },
+          "botReverseDns": {
+            "type": "boolean",
+            "default": false
+          },
           "banAfter": {
             "type": "integer",
             "minimum": 0,
@@ -8113,7 +8479,7 @@
           "stages": {
             "type": "array",
             "minItems": 6,
-            "maxItems": 6,
+            "maxItems": 7,
             "uniqueItems": true,
             "items": {
               "type": "string",
@@ -8123,6 +8489,7 @@
                 "path",
                 "country",
                 "rate",
+                "bot",
                 "waf"
               ]
             }
@@ -8132,7 +8499,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Global administrators only. Exempts the resolved address from temporary bans and all six stages."
+            "description": "Global administrators only. Exempts the resolved address from temporary bans and all seven stages."
           }
         }
       },

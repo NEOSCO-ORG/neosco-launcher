@@ -1220,6 +1220,7 @@ test("background apps refetch failures preserve environment and focused applicat
     const appsBanner = page.locator("#main-content .query-error[role='alert']");
     await expect(appsBanner).toBeVisible();
     await expect(appsBanner).toContainText("Initial apps load failed.");
+    await expect(appsBanner).not.toContainText("Displayed data may be stale.");
 
     // Recover initial load via Retry.
     appsFail = null;
@@ -1238,7 +1239,10 @@ test("background apps refetch failures preserve environment and focused applicat
       stream.write('id: 2\ndata: {"type":"change"}\n\n');
     }
     await expect(appsBanner).toBeVisible();
+    await expect(appsBanner).toContainText("Refresh failed");
     await expect(appsBanner).toContainText("Focused apps poll failed.");
+    await expect(appsBanner).toContainText("Displayed data may be stale.");
+    await expect(appsBanner).toContainText("Last updated ");
     // Focused app controls, open log viewer, and back navigation stay mounted.
     await expect(page.getByText("ready on :20017")).toBeVisible();
     await expect(
@@ -1263,7 +1267,10 @@ test("background apps refetch failures preserve environment and focused applicat
       stream.write('id: 3\ndata: {"type":"change"}\n\n');
     }
     await expect(appsBanner).toBeVisible();
+    await expect(appsBanner).toContainText("Refresh failed");
     await expect(appsBanner).toContainText("Environment apps poll failed.");
+    await expect(appsBanner).toContainText("Displayed data may be stale.");
+    await expect(appsBanner).toContainText("Last updated ");
     await expect(
       page.getByText("Applications · Stable only · 127.0.0.1:20016"),
     ).toBeVisible();
@@ -1329,6 +1336,223 @@ test("Updates panel shows Update desktop app inside desktop shell and routes to 
     await updateBtn.click();
     await expect.poll(() => hitDesktopUpdate).toBe(true);
   } finally {
+    await fixture.close();
+  }
+});
+
+test("initial environment load failure keeps back navigation, heading, and retryable error", async ({
+  page,
+}) => {
+  let appsFail: string | null = "Initial environment apps load failed.";
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "environments/prod/apps") {
+      if (appsFail) {
+        sendJson(res, 502, { message: appsFail });
+        return true;
+      }
+      sendJson(res, 200, {
+        paused: false,
+        address: "127.0.0.1:20016",
+        route: {
+          port: 20016,
+          environment: "prod",
+          app: "",
+          alias: "",
+          domain: "",
+          default: false,
+        },
+        windows: [],
+        tls: null,
+        apps: [makeApp({})],
+      });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.url}environments/prod`);
+    await expect(
+      page.getByRole("button", { name: "All environments" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Production" }),
+    ).toBeVisible();
+    const appsBanner = page.locator("#main-content .query-error[role='alert']");
+    await expect(appsBanner).toBeVisible();
+    await expect(appsBanner).toContainText(
+      "Initial environment apps load failed.",
+    );
+    await expect(appsBanner).not.toContainText("Displayed data may be stale.");
+
+    appsFail = null;
+    await appsBanner.getByRole("button", { name: "Retry" }).click();
+    await expect(appsBanner).toHaveCount(0);
+    await expect(
+      page.getByText("Applications · Stable only · 127.0.0.1:20016"),
+    ).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Logs LiveUpdateControl pauses polling, supports manual refresh, and avoids live-region pre", async ({
+  page,
+}) => {
+  let logText = "ready on :20017";
+  let logRequests = 0;
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "environments/prod/apps") {
+      sendJson(res, 200, {
+        paused: false,
+        address: "127.0.0.1:20016",
+        route: {
+          port: 20016,
+          environment: "prod",
+          app: "",
+          alias: "",
+          domain: "",
+          default: false,
+        },
+        windows: [],
+        tls: null,
+        apps: [makeApp({})],
+      });
+      return true;
+    }
+    if (path === "environments/prod/apps/api/logs") {
+      logRequests += 1;
+      sendJson(res, 200, { text: logText });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.url}environments/prod`);
+    await page.getByRole("button", { name: "View logs" }).click();
+
+    const logOutput = page.locator("pre.output");
+    await expect(logOutput).toHaveText("ready on :20017");
+    await expect(logOutput).toHaveAttribute("role", "region");
+    await expect(logOutput).not.toHaveAttribute("aria-live");
+
+    const liveControl = page.locator(".live-updates");
+    const pauseButton = liveControl.getByRole("button", {
+      name: "Pause updates",
+    });
+    const refreshButton = liveControl.getByRole("button", { name: "Refresh" });
+    await expect(pauseButton).toHaveAttribute("aria-pressed", "false");
+    await expect(liveControl.locator(".live-status")).toContainText("Live");
+    await expect(liveControl.locator(".live-status")).toContainText("Updated ");
+
+    await pauseButton.click();
+    await expect(pauseButton).toHaveAttribute("aria-pressed", "true");
+    await expect(liveControl.locator(".live-status")).toContainText("Paused");
+
+    const countWhenPaused = logRequests;
+    await page.waitForTimeout(3500);
+    expect(logRequests).toBe(countWhenPaused);
+
+    logText = "ready on :20017\naccepted request /health";
+    await refreshButton.click();
+    await expect(logOutput).toContainText("accepted request /health");
+    expect(logRequests).toBeGreaterThan(countWhenPaused);
+
+    await pauseButton.click();
+    await expect(pauseButton).toHaveAttribute("aria-pressed", "false");
+    await expect(liveControl.locator(".live-status")).toContainText("Live");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Fleet spoke cards show Checking status while overview fetches and Status unavailable on failure", async ({
+  page,
+}) => {
+  let overviewMode: "fail" | "ok" = "fail";
+  let releaseOverview = () => {};
+  let overviewGate = new Promise<void>((r) => {
+    releaseOverview = r;
+  });
+
+  const fixture = await startFixtureServer(async (path, _req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, [
+        {
+          key: "edge-1",
+          name: "Edge One",
+          url: "https://edge-1.example.test:20000",
+          allowHttp: false,
+          hasCredential: true,
+          caPem: "",
+        },
+      ]);
+      return true;
+    }
+    if (path === "fleet/links") {
+      sendJson(res, 200, []);
+      return true;
+    }
+    if (path === "fleet/overview") {
+      await overviewGate;
+      if (overviewMode === "fail") {
+        sendJson(res, 502, { message: "Overview check failed." });
+        return true;
+      }
+      sendJson(res, 200, [
+        {
+          key: "edge-1",
+          name: "Edge One",
+          url: "https://edge-1.example.test:20000",
+          online: true,
+          status: {
+            version: "0.7.4",
+            health: "ready",
+            applications: 2,
+            running: 2,
+            unhealthy: 0,
+            environments: 1,
+            incidents: 0,
+          },
+        },
+      ]);
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.url}fleet`);
+    const spokeCard = page.locator("div.release", { hasText: "Edge One" });
+    await expect(spokeCard).toBeVisible();
+    await expect(spokeCard.getByText("Checking status…")).toBeVisible();
+    await expect(spokeCard.getByText("Status not checked yet")).toHaveCount(0);
+
+    releaseOverview();
+    const unavailable = spokeCard.locator("span.error", {
+      hasText: "Status unavailable",
+    });
+    await expect(unavailable).toBeVisible();
+
+    overviewMode = "ok";
+    overviewGate = new Promise<void>((r) => {
+      releaseOverview = r;
+    });
+    await page.getByRole("button", { name: "Refresh status" }).click();
+    await expect(spokeCard.getByText("Checking status…")).toBeVisible();
+
+    releaseOverview();
+    await expect(
+      spokeCard.locator("span.healthy", {
+        hasText:
+          "Online · version 0.7.4 · ready · 2 apps (2 running, 0 unhealthy) · 1 environments · 0 open incidents",
+      }),
+    ).toBeVisible();
+  } finally {
+    releaseOverview();
     await fixture.close();
   }
 });

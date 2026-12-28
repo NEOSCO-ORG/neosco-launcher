@@ -22,6 +22,48 @@ pub struct SystemHost {
     pub timeouts: crate::lifecycle::Timeouts,
 }
 
+impl SystemHost {
+    fn probe_readyz(&self, discovery: &Discovery) -> Result<ReadyInfo, String> {
+        #[derive(Deserialize)]
+        struct Body {
+            status: String,
+            version: String,
+        }
+        let url = endpoint(discovery, "readyz")?;
+        let response = http::request(&url, "GET", &[], None, self.timeouts.http)?;
+        if response.status != 200 {
+            return Err(format!(
+                "launcher readiness returned status {}",
+                response.status
+            ));
+        }
+        let body: Body = serde_json::from_slice(&response.body)
+            .map_err(|_| "invalid launcher readiness response".to_string())?;
+        if body.status != "ready" || body.version.trim().is_empty() {
+            return Err("launcher is not ready".into());
+        }
+        Ok(ReadyInfo {
+            status: body.status,
+            version: body.version,
+        })
+    }
+
+    fn probe_admin_blocked(&self, discovery: &Discovery) -> Result<bool, String> {
+        let url = endpoint(discovery, "api/v1/session")?;
+        let response = http::request(&url, "GET", &[], None, self.timeouts.http)?;
+        match response.status {
+            200 => Ok(false),
+            403 if serde_json::from_slice::<serde_json::Value>(&response.body)
+                .ok()
+                .is_some_and(|body| body["code"] == "address") =>
+            {
+                Ok(true)
+            }
+            status => Err(format!("Cannot verify console access (HTTP {status}).")),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct SystemProcess {
     child: Child,
@@ -427,43 +469,26 @@ impl Host for SystemHost {
     }
 
     fn readyz(&mut self, discovery: &Discovery) -> Result<ReadyInfo, String> {
-        #[derive(Deserialize)]
-        struct Body {
-            status: String,
-            version: String,
-        }
-        let url = endpoint(discovery, "readyz")?;
-        let response = http::request(&url, "GET", &[], None, self.timeouts.http)?;
-        if response.status != 200 {
-            return Err(format!(
-                "launcher readiness returned status {}",
-                response.status
-            ));
-        }
-        let body: Body = serde_json::from_slice(&response.body)
-            .map_err(|_| "invalid launcher readiness response".to_string())?;
-        if body.status != "ready" || body.version.trim().is_empty() {
-            return Err("launcher is not ready".into());
-        }
-        Ok(ReadyInfo {
-            status: body.status,
-            version: body.version,
-        })
+        self.probe_readyz(discovery)
     }
 
     fn admin_blocked(&mut self, discovery: &Discovery) -> Result<bool, String> {
-        let url = endpoint(discovery, "api/v1/session")?;
-        let response = http::request(&url, "GET", &[], None, self.timeouts.http)?;
-        match response.status {
-            200 => Ok(false),
-            403 if serde_json::from_slice::<serde_json::Value>(&response.body)
-                .ok()
-                .is_some_and(|body| body["code"] == "address") =>
-            {
-                Ok(true)
-            }
-            status => Err(format!("Cannot verify console access (HTTP {status}).")),
-        }
+        self.probe_admin_blocked(discovery)
+    }
+
+    fn inspect_probe(
+        &mut self,
+        discovery: &Discovery,
+    ) -> (Result<ReadyInfo, String>, Result<bool, String>) {
+        let host: &Self = self;
+        thread::scope(|scope| {
+            let ready = scope.spawn(|| host.probe_readyz(discovery));
+            let blocked = host.probe_admin_blocked(discovery);
+            let ready = ready
+                .join()
+                .unwrap_or_else(|_| Err("launcher readiness check panicked".into()));
+            (ready, blocked)
+        })
     }
 
     fn create_login_link(&mut self, discovery: &Discovery) -> Result<LoginLink, ApiFailure> {

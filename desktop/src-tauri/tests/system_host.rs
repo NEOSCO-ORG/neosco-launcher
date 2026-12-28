@@ -153,6 +153,79 @@ fn setup_required_login_failure_is_classified() {
     assert_eq!(failure.status, Some(409));
 }
 
+#[test]
+fn inspect_probe_runs_readyz_and_admin_blocked_in_parallel() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let delay = Duration::from_millis(180);
+    let (sender, receiver) = mpsc::channel();
+
+    let server = thread::spawn(move || {
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let sender = sender.clone();
+            workers.push(thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let n = stream.read(&mut buffer).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buffer[..n]);
+                }
+                let request = String::from_utf8_lossy(&raw).to_string();
+                let _ = sender.send(request.clone());
+                thread::sleep(delay);
+                let response = if request.starts_with("GET /neosco-launcher/readyz ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 37\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ready\",\"version\":\"0.5.0+abc\"}"
+                } else if request.starts_with("GET /neosco-launcher/api/v1/session ") {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\nContent-Type: application/json\r\n\r\n{\"code\":\"address\"}"
+                } else {
+                    panic!("unexpected request: {request}");
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    });
+
+    let mut client = SystemHost {
+        timeouts: Timeouts {
+            startup: Duration::from_millis(100),
+            shutdown: Duration::from_millis(100),
+            poll: Duration::from_millis(5),
+            http: Duration::from_secs(2),
+        },
+    };
+    let started = std::time::Instant::now();
+    let (ready, blocked) = client.inspect_probe(&discovery(address));
+    let elapsed = started.elapsed();
+
+    server.join().unwrap();
+    let ready = ready.unwrap();
+    assert_eq!(ready.status, "ready");
+    assert_eq!(ready.version, "0.5.0+abc");
+    assert!(blocked.unwrap());
+
+    let mut requests = [receiver.recv().unwrap(), receiver.recv().unwrap()];
+    requests.sort();
+    assert!(requests[0].starts_with("GET /neosco-launcher/api/v1/session HTTP/1.1\r\n"));
+    assert!(requests[1].starts_with("GET /neosco-launcher/readyz HTTP/1.1\r\n"));
+
+    // Two sequential 180ms requests would take >= 360ms; parallel execution should complete near one delay.
+    assert!(
+        elapsed < Duration::from_millis(320),
+        "expected parallel inspect_probe to finish in roughly one request delay, took {elapsed:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn expected_version_and_desktop_launch_environment() {

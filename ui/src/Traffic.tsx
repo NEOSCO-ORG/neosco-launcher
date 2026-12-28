@@ -1,11 +1,18 @@
 import {
+  BotChoices,
   Countries,
   MethodChoices,
   MethodOptions,
   PolicyRows,
+  RuleOverridesEditor,
+  WAFExceptionsEditor,
+  botList,
   WAFCategoryChoices,
   SecLangEditor,
   countryList,
+  formatRuleOverrides,
+  formatWAFExceptions,
+  type WAFException,
 } from "./PolicyInputs";
 import { NetworkList } from "./NetworkList";
 import { Analytics } from "./Analytics";
@@ -36,11 +43,51 @@ const fields = {
   ],
   alwaysAllow: [
     "Global address exceptions",
-    "Bypass temporary bans and all six editable stages on every application. Enter only trusted IPs or CIDRs, one per line. Application authentication and maintenance still apply.",
+    "Bypass temporary bans and all seven editable stages on every application. Enter only trusted IPs or CIDRs, one per line. Application authentication and maintenance still apply.",
+  ],
+  botMode: [
+    "Bot mitigation mode",
+    "Detect logs suspicious clients without blocking. Throttle applies the bot per-minute quota (429). Challenge serves a local browser check with a signed cookie and falls back to throttle for non-HTML API requests. Block rejects matches (403).",
+  ],
+  botThreshold: [
+    "Bot score threshold",
+    "Combined L7 heuristic score from 1 to 100. Higher values require stronger automation signals.",
+  ],
+  verifiedBots: [
+    "Verified bot allowlist",
+    "Allowlisted crawler classes matched against locally cached CIDR feeds skip bot penalties.",
+  ],
+  botExclude: [
+    "Bot exclusions",
+    "Exact or prefix application paths exempt from bot scoring, one per line. Other access checks still apply.",
+  ],
+  botThrottlePerMinute: [
+    "Bot throttle limit",
+    "Requests per minute per client address when flagged in throttle mode or non-HTML challenge fallback.",
+  ],
+  botBanAfter: [
+    "Bot automatic ban threshold",
+    "Zero disables bans. Set a count of bot blocks from one address in one minute to issue an app-scoped temporary ban.",
+  ],
+  botReverseDns: [
+    "Verify crawlers with reverse DNS",
+    "Optional cached forward-confirmed reverse DNS fallback when a crawler IP is not in the local CIDR cache. Disabled by default.",
   ],
   waf: [
     "WAF mode",
-    "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
+    "Detect records matches without blocking. Challenge serves a local Proof-of-Work interstitial to browsers. Block rejects scores at or above the threshold.",
+  ],
+  challengeFallback: [
+    "Non-browser challenge fallback",
+    "Action for API or non-idempotent requests when a WAF rule requires a challenge. Detect logs without blocking; Block returns HTTP 403 without auto-banning.",
+  ],
+  challengeTTL: [
+    "Challenge clearance minutes",
+    "From 1 to 1,440 minutes. Signed HttpOnly clearance cookie lifetime after solving a local Proof-of-Work challenge.",
+  ],
+  challengeDifficulty: [
+    "Challenge difficulty (bits)",
+    "Leading zero bits (1 to 24) required for the local SHA-256 Proof-of-Work puzzle.",
   ],
   banAfter: [
     "Automatic ban threshold",
@@ -61,6 +108,10 @@ const fields = {
   bodyOverflow: [
     "WAF body overflow action",
     "Action when a raw or decompressed body exceeds the inspection limit. Detect logs an event without blocking; Block rejects when WAF is in block mode.",
+  ],
+  ruleOverrides: [
+    "Per-rule WAF overrides",
+    "Override enforcement mode for individual curated or custom rules without changing other rules.",
   ],
   wafParanoia: [
     "WAF paranoia level",
@@ -85,6 +136,10 @@ const fields = {
   secLangRules: [
     "SecLang WAF rules",
     "Up to 64 ModSecurity/Coraza directives (SecRule, SecRuleRemoveById, SecRuleUpdateTargetById). File access and engine-mode directives are blocked.",
+  ],
+  wafExceptions: [
+    "Scoped WAF exceptions",
+    "Suppress false positives for specific methods, path matchers, rules, parameters, headers, or source networks.",
   ],
   exclude: [
     "WAF exclusions",
@@ -201,17 +256,34 @@ const groups: { title: string; keys: Key[] }[] = [
     ],
   },
   {
+    title: "Bot mitigation",
+    keys: [
+      "botMode",
+      "botThreshold",
+      "verifiedBots",
+      "botExclude",
+      "botThrottlePerMinute",
+      "botBanAfter",
+      "botReverseDns",
+    ],
+  },
+  {
     title: "Web application firewall (WAF)",
     keys: [
       "waf",
+      "challengeFallback",
+      "challengeTTL",
+      "challengeDifficulty",
       "wafParanoia",
       "threshold",
       "bodyInspectBytes",
       "bodyOverflow",
       "wafCategories",
       "wafDisabledRules",
+      "ruleOverrides",
       "rules",
       "secLangRules",
+      "wafExceptions",
       "exclude",
       "banAfter",
       "banMinutes",
@@ -230,10 +302,15 @@ const groups: { title: string; keys: Key[] }[] = [
   { title: "Rule priority", keys: ["stages"] },
 ];
 const limits: Partial<Record<Key, [number, number]>> = {
+  challengeTTL: [1, 1440],
+  challengeDifficulty: [1, 24],
   banAfter: [0, 10000],
   banMinutes: [1, 1440],
   threshold: [1, 100],
   bodyInspectBytes: [1024, 1048576],
+  botThreshold: [1, 100],
+  botThrottlePerMinute: [1, 1000000],
+  botBanAfter: [0, 10000],
   wafParanoia: [1, 4],
   inFlight: [0, 65536],
   headerBytes: [256, 32768],
@@ -247,11 +324,77 @@ function settingText(key: Key, value: Value) {
     (key === "allowCountries" || key === "denyCountries") &&
     Array.isArray(value)
   )
-    return countryList(value);
+    return countryList(value as string[]);
+  if (key === "verifiedBots" && Array.isArray(value))
+    return botList(value as string[]);
+  if (
+    key === "ruleOverrides" &&
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  )
+    return formatRuleOverrides(value as Record<string, string>);
+  if (key === "wafExceptions" && Array.isArray(value))
+    return formatWAFExceptions(value as WAFException[]);
   return display(value);
 }
-type Value = string | string[] | number | boolean;
+type Value =
+  | string
+  | string[]
+  | number
+  | boolean
+  | Record<string, string>
+  | WAFException[];
 type View = TrafficView;
+type SimulationMatch = {
+  id: string;
+  score: number;
+};
+type SampleResult = {
+  decision: string;
+  stage?: string;
+  source?: string;
+  reason?: string;
+  score?: number;
+  threshold?: number;
+  matches?: SimulationMatch[];
+  countryMatch?: string;
+  matchedLimit?: string;
+};
+type StageTrace = {
+  stage: string;
+  kind: "fixed" | "stage";
+  outcome: "passed" | "blocked" | "detected" | "bypassed" | "skipped";
+  source?: string;
+  reason?: string;
+  detail?: string;
+  limit?: number;
+  remaining?: number;
+  resetSeconds?: number;
+  score?: number;
+  threshold?: number;
+  matches?: SimulationMatch[];
+};
+type SimulationReport = {
+  result: SampleResult;
+  stages: StageTrace[];
+};
+function parseKeyValueLines(
+  raw: string,
+  separator: ":" | "=",
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf(separator);
+    if (idx <= 0) continue;
+    const key = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
@@ -263,7 +406,9 @@ function display(v: Value) {
       ? v
         ? "Enabled"
         : "Disabled"
-      : v.toLocaleString();
+      : typeof v === "object" && v !== null
+        ? formatRuleOverrides(v)
+        : v.toLocaleString();
 }
 
 function Editor({
@@ -300,13 +445,22 @@ function Editor({
     view: View;
   }>();
   const [saved, mark] = useState(false);
+  // Keep sensitive simulation inputs in component memory only; never write them to browser storage.
+  const [simQuery, setSimQuery] = useState("");
+  const [simContentType, setSimContentType] = useState("");
+  const [simHeaders, setSimHeaders] = useState("");
+  const [simCookies, setSimCookies] = useState("");
+  const [simBody, setSimBody] = useState("");
+  const [simTraceAll, setSimTraceAll] = useState(false);
   const [baseRevision, setBaseRevision] = useState(
     restored?.revision ?? current.revision,
   );
   const [resetId, reset] = useState(0);
   const stale = baseRevision !== current.revision;
-  const allowedCountries = draft?.view.effective.allowCountries;
-  const deniedCountries = draft?.view.effective.denyCountries;
+  const allowedCountries = draft?.view.effective.allowCountries as
+    string[] | undefined;
+  const deniedCountries = draft?.view.effective.denyCountries as
+    string[] | undefined;
   const conflicts =
     Array.isArray(allowedCountries) && Array.isArray(deniedCountries)
       ? allowedCountries.filter((code) => deniedCountries.includes(code))
@@ -331,35 +485,47 @@ function Editor({
       if (!enabled[key]) continue;
       const raw = String(form.get(key) ?? "");
       const initial = current.effective[key];
-      settings[key] = Array.isArray(initial)
-        ? raw.split("\n").filter(Boolean)
-        : typeof initial === "boolean"
-          ? form.has(key)
-          : typeof initial === "number"
-            ? raw.trim() !== "" && Number.isFinite(Number(raw))
-              ? Number(raw)
-              : initial
-            : raw;
+      if (key === "ruleOverrides") {
+        try {
+          settings[key] = JSON.parse(raw || "{}") as Record<string, string>;
+        } catch {
+          settings[key] = initial;
+        }
+      } else if (key === "wafExceptions") {
+        try {
+          settings[key] = JSON.parse(raw || "[]") as WAFException[];
+        } catch {
+          settings[key] = initial;
+        }
+      } else {
+        settings[key] = Array.isArray(initial)
+          ? raw.split("\n").filter(Boolean)
+          : typeof initial === "boolean"
+            ? form.has(key)
+            : typeof initial === "number"
+              ? raw.trim() !== "" && Number.isFinite(Number(raw))
+                ? Number(raw)
+                : initial
+              : raw;
+      }
     }
     const sample = Object.fromEntries(
-      [
-        "method",
-        "path",
-        "query",
-        "headers",
-        "cookies",
-        "body",
-        "address",
-        "forwarded",
-      ].map((k) => [k, String(form.get(k) ?? "")]),
+      ["method", "path", "userAgent", "address", "forwarded"].map((k) => [
+        k,
+        String(form.get(k) ?? ""),
+      ]),
     );
     cache.write({ revision: baseRevision, settings, sample });
-    const allow = enabled.allowCountries
-      ? settings.allowCountries
-      : current.inherited.allowCountries;
-    const deny = enabled.denyCountries
-      ? settings.denyCountries
-      : current.inherited.denyCountries;
+    const allow = (
+      enabled.allowCountries
+        ? settings.allowCountries
+        : current.inherited.allowCountries
+    ) as string[] | undefined;
+    const deny = (
+      enabled.denyCountries
+        ? settings.denyCountries
+        : current.inherited.denyCountries
+    ) as string[] | undefined;
     const overlap =
       Array.isArray(allow) && Array.isArray(deny)
         ? allow.filter((code) => deny.includes(code))
@@ -374,6 +540,67 @@ function Editor({
     mark(false);
     stage(undefined);
   }
+  function collectSettings(form: FormData): View["settings"] {
+    const settings: View["settings"] = {};
+    if (!enabled.disabledRules && "disabledRules" in current.settings) {
+      settings.disabledRules = current.settings.disabledRules;
+    }
+    for (const key of Object.keys(fields) as Key[]) {
+      if (!enabled[key]) continue;
+      const raw = String(form.get(key) ?? "").trim();
+      const initial = current.effective[key];
+      if (key === "ruleOverrides") {
+        settings[key] = JSON.parse(raw || "{}") as Record<string, string>;
+      } else if (key === "wafExceptions") {
+        settings[key] = JSON.parse(raw || "[]") as WAFException[];
+      } else {
+        settings[key] = Array.isArray(initial)
+          ? raw
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : typeof initial === "number"
+            ? Number(raw)
+            : typeof initial === "string"
+              ? raw
+              : form.has(key);
+      }
+    }
+    return settings;
+  }
+  const simulate = useMutation({
+    mutationFn: async () => {
+      if (!formRef.current) return null;
+      const form = new FormData(formRef.current);
+      const settings = collectSettings(form);
+      const headers = parseKeyValueLines(simHeaders, ":");
+      const cookies = parseKeyValueLines(simCookies, "=");
+      const sample: Record<string, unknown> = {
+        address: String(form.get("address") ?? "").trim(),
+        method: String(form.get("method") ?? "").trim(),
+        path: String(form.get("path") ?? "").trim(),
+      };
+      const forwarded = String(form.get("forwarded") ?? "").trim();
+      if (forwarded) sample.forwarded = forwarded;
+      const query = simQuery.trim();
+      if (query) sample.query = query;
+      const contentType = simContentType.trim();
+      if (contentType) sample.contentType = contentType;
+      if (headers) sample.headers = headers;
+      if (cookies) sample.cookies = cookies;
+      if (simBody) sample.body = simBody;
+      return api<SimulationReport>(
+        "traffic/simulate",
+        {
+          ...scope,
+          settings,
+          sample,
+          traceAll: simTraceAll,
+        },
+        session.csrf,
+      );
+    },
+  });
   function reloadPolicy() {
     cache.clear();
     restore(undefined);
@@ -390,9 +617,17 @@ function Editor({
     );
     reset(resetId + 1);
     edit.reset();
+    simulate.reset();
   }
   const reload = useMutation({
     mutationFn: () => api("traffic/countries", {}, session.csrf),
+    onSuccess: async () => {
+      stage(undefined);
+      await queries.invalidateQueries({ queryKey: ["traffic"] });
+    },
+  });
+  const reloadBots = useMutation({
+    mutationFn: () => api("traffic/bots", {}, session.csrf),
     onSuccess: async () => {
       stage(undefined);
       await queries.invalidateQueries({ queryKey: ["traffic"] });
@@ -430,58 +665,28 @@ function Editor({
         return;
       }
       if (!form) return;
-      const settings: View["settings"] = {};
-      if (!enabled.disabledRules && "disabledRules" in current.settings) {
-        settings.disabledRules = current.settings.disabledRules;
-      }
-      for (const key of Object.keys(fields) as Key[]) {
-        if (!enabled[key]) continue;
-        const raw = String(form.get(key) ?? "").trim();
-        const initial = current.effective[key];
-        settings[key] = Array.isArray(initial)
-          ? raw
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : typeof initial === "number"
-            ? Number(raw)
-            : typeof initial === "string"
-              ? raw
-              : form.has(key);
-      }
+      const settings = collectSettings(form);
       const sampleForm = Object.fromEntries(
-        [
-          "method",
-          "path",
-          "query",
-          "headers",
-          "cookies",
-          "body",
-          "address",
-          "forwarded",
-        ].map((key) => [key, String(form.get(key) ?? "")]),
+        ["method", "path", "userAgent", "address", "forwarded"].map((key) => [
+          key,
+          String(form.get(key) ?? "").trim(),
+        ]),
       );
-      const parsedHeaders: Record<string, string> = {};
-      for (const line of sampleForm.headers.split("\n")) {
-        const idx = line.indexOf(":");
-        if (idx <= 0) continue;
-        const name = line.slice(0, idx).trim();
-        const val = line.slice(idx + 1).trim();
-        if (name) parsedHeaders[name] = val;
-      }
+      const parsedHeaders = parseKeyValueLines(simHeaders, ":");
+      const parsedCookies = parseKeyValueLines(simCookies, "=");
       const samplePayload = {
-        address: sampleForm.address.trim(),
-        forwarded: sampleForm.forwarded.trim(),
-        method: sampleForm.method.trim(),
-        path: sampleForm.path.trim(),
-        ...(sampleForm.query.trim() ? { query: sampleForm.query.trim() } : {}),
-        ...(Object.keys(parsedHeaders).length > 0
-          ? { headers: parsedHeaders }
+        address: sampleForm.address,
+        forwarded: sampleForm.forwarded,
+        method: sampleForm.method,
+        path: sampleForm.path,
+        ...(sampleForm.userAgent ? { userAgent: sampleForm.userAgent } : {}),
+        ...(simQuery.trim() ? { query: simQuery.trim() } : {}),
+        ...(simContentType.trim()
+          ? { contentType: simContentType.trim() }
           : {}),
-        ...(sampleForm.cookies.trim()
-          ? { cookies: sampleForm.cookies.trim() }
-          : {}),
-        ...(sampleForm.body ? { body: sampleForm.body } : {}),
+        ...(parsedHeaders ? { headers: parsedHeaders } : {}),
+        ...(parsedCookies ? { cookies: parsedCookies } : {}),
+        ...(simBody ? { body: simBody } : {}),
       };
       const view = await api<View>(
         "traffic",
@@ -505,7 +710,11 @@ function Editor({
         className="site"
         ref={formRef}
         onChange={(e) => {
-          if (e.target.id !== "ack-country-block") changed();
+          if (
+            e.target.id !== "ack-country-block" &&
+            !e.target.closest("[data-simulate-only]")
+          )
+            changed();
         }}
         onSubmit={(e) => {
           e.preventDefault();
@@ -586,6 +795,50 @@ function Editor({
             </div>
           )}
           <Feedback error={reload.error} />
+        </div>
+        <div className="release">
+          <strong>Verified-bot feeds</strong>
+          <span>
+            {current.botFeed?.networks
+              ? current.botFeed.networks.toLocaleString() +
+                (current.botFeed.networks === 1
+                  ? " network loaded."
+                  : " networks loaded.") +
+                (current.botFeed.updatedAt
+                  ? " Updated " +
+                    new Date(
+                      current.botFeed.updatedAt * 1000,
+                    ).toLocaleString() +
+                    "."
+                  : "")
+              : "No networks loaded. Verified crawlers match once CIDR feeds are cached."}
+          </span>
+          {current.botFeed?.failed && (
+            <p role="alert">
+              {current.botFeed.error || "Could not update verified-bot feeds."}{" "}
+              {current.botFeed.networks
+                ? "The previous cached CIDR list remains active."
+                : "Bot feed matching will resume after the next successful download."}
+            </p>
+          )}
+          <small>
+            Published search and monitoring crawler CIDR ranges download into a
+            local cache and refresh daily; no client data leaves the launcher.
+          </small>
+          {session.global && (
+            <div>
+              <button
+                type="button"
+                disabled={reloadBots.isPending || edit.isPending}
+                onClick={() => reloadBots.mutate()}
+              >
+                {reloadBots.isPending
+                  ? "Refreshing verified-bot feeds…"
+                  : "Refresh verified-bot feeds"}
+              </button>
+            </div>
+          )}
+          <Feedback error={reloadBots.error} />
         </div>
         {current.wafBundle && (
           <div className="release">
@@ -697,7 +950,10 @@ function Editor({
                       {enabled[key] && (
                         <>
                           {key === "stages" && Array.isArray(value) ? (
-                            <StageOrder initial={value} onChange={changed} />
+                            <StageOrder
+                              initial={value as string[]}
+                              onChange={changed}
+                            />
                           ) : (key === "allowCountries" ||
                               key === "denyCountries") &&
                             Array.isArray(value) &&
@@ -705,22 +961,53 @@ function Editor({
                             <Countries
                               title={title}
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
                               options={current.countryOptions}
+                              changed={changed}
+                            />
+                          ) : key === "verifiedBots" &&
+                            Array.isArray(value) &&
+                            current.botOptions ? (
+                            <BotChoices
+                              title={title}
+                              name={key}
+                              initial={value as string[]}
+                              options={current.botOptions}
                               changed={changed}
                             />
                           ) : key === "methods" && Array.isArray(value) ? (
                             <MethodChoices
                               title={title}
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
+                              changed={changed}
+                            />
+                          ) : key === "ruleOverrides" &&
+                            value &&
+                            typeof value === "object" &&
+                            !Array.isArray(value) ? (
+                            <RuleOverridesEditor
+                              name={key}
+                              initial={value as Record<string, string>}
+                              customRules={
+                                Array.isArray(current.effective.rules)
+                                  ? (current.effective.rules as string[])
+                                  : []
+                              }
+                              changed={changed}
+                            />
+                          ) : key === "wafExceptions" &&
+                            Array.isArray(value) ? (
+                            <WAFExceptionsEditor
+                              name={key}
+                              initial={value as WAFException[]}
                               changed={changed}
                             />
                           ) : key === "wafCategories" &&
                             Array.isArray(value) ? (
                             <WAFCategoryChoices
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
                               options={current.wafCategories ?? []}
                               changed={changed}
                             />
@@ -741,7 +1028,7 @@ function Editor({
                             <SecLangEditor
                               name={key}
                               title={title}
-                              initial={value}
+                              initial={value as string[]}
                               changed={changed}
                             />
                           ) : (key === "paths" ||
@@ -751,7 +1038,7 @@ function Editor({
                             Array.isArray(value) ? (
                             <PolicyRows
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
                               changed={changed}
                             />
                           ) : Array.isArray(value) &&
@@ -766,14 +1053,14 @@ function Editor({
                               name={key}
                               aria-label={title + " override"}
                               rows={3}
-                              defaultValue={value.join("\n")}
+                              defaultValue={(value as string[]).join("\n")}
                             />
                           ) : Array.isArray(value) ? (
                             <textarea
                               name={key}
                               aria-label={title + " override"}
                               rows={2}
-                              defaultValue={value.join("\n")}
+                              defaultValue={(value as string[]).join("\n")}
                             />
                           ) : key === "bodyOverflow" ? (
                             <select
@@ -785,15 +1072,39 @@ function Editor({
                               <option value="block">Block</option>
                               <option value="allow">Allow</option>
                             </select>
+                          ) : key === "challengeFallback" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect (log only)</option>
+                              <option value="block">
+                                Block (HTTP 403, no ban)
+                              </option>
+                            </select>
                           ) : typeof current.effective[key] === "string" ? (
                             <select
                               name={key}
                               aria-label={title + " override"}
                               defaultValue={String(value)}
                             >
-                              <option value="detect">Detect</option>
-                              <option value="block">Block</option>
-                              <option value="off">Off</option>
+                              {key === "botMode" ? (
+                                <>
+                                  <option value="detect">Detect</option>
+                                  <option value="throttle">Throttle</option>
+                                  <option value="challenge">Challenge</option>
+                                  <option value="block">Block</option>
+                                  <option value="off">Off</option>
+                                </>
+                              ) : (
+                                <>
+                                  <option value="detect">Detect</option>
+                                  <option value="challenge">Challenge</option>
+                                  <option value="block">Block</option>
+                                  <option value="off">Off</option>
+                                </>
+                              )}
                             </select>
                           ) : typeof current.effective[key] === "boolean" ? (
                             <label className="toggle">
@@ -828,8 +1139,9 @@ function Editor({
           Try a request
         </h2>
         <p>
-          Check admission at this scope without contacting an app or consuming
-          rate limits. Child overrides can change the result.
+          Simulate an L7 request against the current draft rules without
+          contacting an app, mutating rate limits, or issuing bans. Headers,
+          cookies, and request bodies are never saved to browser storage.
         </p>
         <fieldset
           key={"sample-" + resetId}
@@ -872,47 +1184,169 @@ function Editor({
               required
             />
           </label>
+        </fieldset>
+        <fieldset
+          data-simulate-only="true"
+          className="policy-fields"
+          disabled={simulate.isPending || edit.isPending || stale}
+        >
           <label>
-            Query string
+            User-Agent
             <input
-              name="query"
-              defaultValue={restored?.sample.query}
-              placeholder="Optional, e.g. q=test"
+              name="userAgent"
+              defaultValue={restored?.sample.userAgent ?? ""}
+              placeholder="Optional (e.g. curl/8.5.0)"
             />
           </label>
           <label>
-            Cookies
+            Query string
             <input
-              name="cookies"
-              defaultValue={restored?.sample.cookies}
-              placeholder="Optional, e.g. session=abc"
+              value={simQuery}
+              onChange={(e) => setSimQuery(e.target.value)}
+              placeholder="Optional, e.g. q=search&page=1"
+            />
+          </label>
+          <label>
+            Content-Type
+            <input
+              value={simContentType}
+              onChange={(e) => setSimContentType(e.target.value)}
+              placeholder="Optional, e.g. application/json"
             />
           </label>
           <label>
             Request headers
             <textarea
-              name="headers"
               rows={2}
-              defaultValue={restored?.sample.headers}
-              placeholder={
-                "Optional, one Name: Value per line\nContent-Type: application/json"
-              }
+              value={simHeaders}
+              onChange={(e) => setSimHeaders(e.target.value)}
+              placeholder="Optional, one Name: value per line"
             />
           </label>
           <label>
-            Request body
+            Cookies
             <textarea
-              name="body"
-              rows={3}
-              defaultValue={restored?.sample.body}
-              placeholder="Optional request body (up to 128 KB inspected)"
+              rows={2}
+              value={simCookies}
+              onChange={(e) => setSimCookies(e.target.value)}
+              placeholder="Optional, one name=value per line"
             />
           </label>
+          <label className="sim-body-field">
+            Request body
+            <textarea
+              rows={3}
+              value={simBody}
+              onChange={(e) => setSimBody(e.target.value)}
+              placeholder="Optional, up to 128 KiB"
+            />
+          </label>
+          <label className="toggle sim-body-field">
+            <input
+              type="checkbox"
+              checked={simTraceAll}
+              onChange={(e) => setSimTraceAll(e.target.checked)}
+            />
+            Continue tracing remaining stages after a block
+          </label>
         </fieldset>
-        <button type="submit" disabled={edit.isPending || stale}>
-          Preview rules
-        </button>
+        <div className="actions">
+          <button
+            type="button"
+            disabled={simulate.isPending || edit.isPending || stale}
+            onClick={() => simulate.mutate()}
+          >
+            {simulate.isPending ? "Simulating…" : "Simulate request"}
+          </button>
+          <button type="submit" disabled={edit.isPending || stale}>
+            Preview rules
+          </button>
+        </div>
+        <Feedback error={simulate.error} />
         <Feedback error={edit.error} />
+        {simulate.data && !stale && (
+          <section
+            className="release sim-report"
+            aria-label="Simulation result"
+          >
+            <strong role="status">
+              Simulation decision · {simulate.data.result.decision}
+            </strong>
+            <div className="sim-meta">
+              {simulate.data.result.stage && (
+                <span>Stage · {simulate.data.result.stage}</span>
+              )}
+              {simulate.data.result.source && (
+                <span>Source · {simulate.data.result.source}</span>
+              )}
+              {simulate.data.result.reason &&
+                simulate.data.result.reason !==
+                  simulate.data.result.decision && (
+                  <span>Reason · {simulate.data.result.reason}</span>
+                )}
+              {simulate.data.result.countryMatch && (
+                <span>{simulate.data.result.countryMatch}</span>
+              )}
+              {simulate.data.result.matchedLimit && (
+                <span>Path limit · {simulate.data.result.matchedLimit}</span>
+              )}
+              {!!simulate.data.result.threshold &&
+                !!simulate.data.result.score && (
+                  <span>
+                    WAF score · {simulate.data.result.score} /{" "}
+                    {simulate.data.result.threshold}
+                  </span>
+                )}
+            </div>
+            {simulate.data.result.matches &&
+              simulate.data.result.matches.length > 0 && (
+                <div className="sim-matches">
+                  <strong>Matched WAF rules</strong>
+                  <ul>
+                    {simulate.data.result.matches.map((m) => (
+                      <li key={m.id}>
+                        <code>{m.id}</code> (+{m.score})
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            <strong>Stage trace</strong>
+            <ol className="sim-trace">
+              {simulate.data.stages.map((item, idx) => (
+                <li key={item.stage + "-" + idx}>
+                  <span className="sim-stage-name">{item.stage}</span>
+                  <span className={`sim-outcome sim-outcome-${item.outcome}`}>
+                    {item.outcome}
+                  </span>
+                  {item.source && (
+                    <span className="sim-source">source: {item.source}</span>
+                  )}
+                  {item.reason && <span>{item.reason}</span>}
+                  {item.detail && (
+                    <span className="sim-detail">{item.detail}</span>
+                  )}
+                  {item.limit ? (
+                    <span className="sim-detail">
+                      Quota {item.remaining} / {item.limit}
+                      {item.resetSeconds
+                        ? ` · resets in ${item.resetSeconds}s`
+                        : ""}
+                    </span>
+                  ) : null}
+                  {item.matches && item.matches.length > 0 && (
+                    <span className="sim-detail">
+                      Rules:{" "}
+                      {item.matches
+                        .map((m) => `${m.id} (+${m.score})`)
+                        .join(", ")}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
         <StatusRegion as="p">{saved ? "Policy saved" : null}</StatusRegion>
         {draft && !stale && (
           <section className="release">
@@ -933,6 +1367,7 @@ function Editor({
               </span>
             )}
             {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
+            {draft.view.botMatch && <span>{draft.view.botMatch}</span>}
             {draft.view.matchedLimit && (
               <span>Path limit · {draft.view.matchedLimit}</span>
             )}
