@@ -29,20 +29,30 @@ All built-in checks must work locally without OS firewall or kernel changes.
 |---|---|
 | Admission | IP and CIDR rules, optional password or launcher-account protection, method filters, path prefix, glob and regular expression matching. |
 | Resource limits | Connection and in-flight bounds, slow request timeouts, header, body and URL size limits, malformed input and traversal rejection. |
-| Rate limits | Global, environment, application, route-prefix and authentication limits with standard response headers. |
+| Rate limits | Global, environment, application, route-prefix (`pathLimits`), and authentication limits with standard response headers, plus token-bucket `rateRules` supporting configurable `rate`, `burst`, `windowSeconds`, `pathPrefix`, HTTP `methods`, key selectors (`keyBy`: IP, IP+method, header, or cookie), and `off`, `detect`, `challenge`, or `block` actions. |
 | Browser policy | Security headers and per-application CORS. |
 | Country rules | Optional country blocks downloaded automatically from IPDeny.com into a local cache, refreshed daily and manually. Report missing or failed data and skip only the unavailable country check. |
 | Bot mitigation | Local L7 heuristic scoring across `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding`, `Sec-Fetch-*`, `Sec-Ch-Ua`, and HTTP protocol coherence. Evaluates in the configurable `bot` stage (defaulting before `waf`, with legacy six-stage policies automatically upgraded). Starts in `detect` mode by default and supports `off`, `detect`, `throttle` (HTTP 429 per-IP quota), `challenge` (local JS proof-of-work interstitial with HMAC-signed short-lived clearance cookie for HTML routes; non-HTML API fallback to throttle), and `block` (HTTP 403 with opt-in app-scoped strikes when `botBanAfter > 0`). Records only signal IDs and scores, never raw headers or cookies. |
 | Verified-bot feeds | Published search and monitoring crawler CIDR ranges downloaded into a local cache (`verified-bots.csv`), refreshed daily and manually with size caps and graceful fallback retaining the previous cache on outage. Optional cached forward-confirmed reverse DNS (`botReverseDns`) is disabled by default. |
-| Response | Unified blocklist, configurable escalating temporary bans, expiry and audited manual unban. Behavioral bans are opt-in and app-scoped by default to limit impact on shared addresses. |
+| Response | Unified blocklist, configurable escalating temporary bans (`banAfter`, `banMinutes`, `banExempt`), expiry, manual bans, bulk unban, scope/rule flush, and audited manual unban. Behavioral bans are opt-in and app-scoped by default to limit impact on shared addresses. |
 
 ## Advanced WAF and optional connectors
 
-Provide curated and custom rules, anomaly scoring, exclusions and off, detect
-and block modes. Start in detect mode. A detection can report what would have
-happened, but cannot reject a request or cause a ban. Independently configured
-access restrictions remain active. Explain rule contributions and thresholds
-without storing sensitive request content.
+Provide curated OWASP rule bundles (`wafCategories`) with configurable paranoia
+levels 1 to 4 (`wafParanoia`), custom regex rules (`rules`), allowlisted
+ModSecurity/Coraza SecLang directives (`secLangRules`: `SecRule`,
+`SecRuleRemoveById`, `SecRuleUpdateTargetById`), anomaly scoring (`threshold`),
+per-rule mode overrides (`ruleOverrides`), rule disabling (`wafDisabledRules`
+and `disabledRules`), structured exclusions (`wafExceptions` scoped by paths,
+methods, rule IDs, parameters, headers, and source CIDRs alongside legacy
+`exclude`), and `off`, `detect`, `challenge`, and `block` modes. Start in
+`detect` mode. A detection can report what would have happened, but cannot
+reject a request or cause a ban. In `challenge` mode, browser requests receive a
+local JS proof-of-work interstitial with configurable `challengeTTL` and
+`challengeDifficulty`, while non-HTML/API requests use `challengeFallback`
+(`detect` or `block`). Independently configured access restrictions remain
+active. Explain rule contributions and thresholds without storing sensitive
+request content.
 
 Bound inspection to 128 KB by default for text, JSON and form data. Skip binary
 data, multipart payloads and WebSocket frames. Preserve upstream request bodies

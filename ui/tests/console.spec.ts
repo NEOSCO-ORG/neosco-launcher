@@ -1409,7 +1409,7 @@ test("embedded console runs offline, protects setup and persists the environment
       const verifyChartContrast = async (
         theme: "dark" | "light",
         expectedBg: string,
-        expectedFills: [string, string, string],
+        expectedFills: [string, string, string, string],
       ) => {
         await page.getByLabel("Theme", { exact: true }).selectOption(theme);
         await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
@@ -1466,11 +1466,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await verifyChartContrast("dark", "rgb(23, 34, 55)", [
         "rgb(101, 223, 177)",
         "rgb(255, 209, 152)",
+        "rgb(180, 167, 255)",
         "rgb(255, 173, 185)",
       ]);
       await verifyChartContrast("light", "rgb(255, 255, 255)", [
         "rgb(8, 119, 85)",
         "rgb(186, 99, 0)",
+        "rgb(91, 70, 198)",
         "rgb(188, 50, 77)",
       ]);
       await page.getByLabel("Theme", { exact: true }).selectOption("system");
@@ -1830,6 +1832,35 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.unroute(fleetApply);
       await page.unroute(fleetCheck);
       await page.getByLabel("Active launcher").selectOption("remote-lab");
+      // Hub-scoped Fleet stays reachable even when the selected remote launcher is offline.
+      await expect(
+        page.getByRole("heading", { name: "Fleet and linked launchers" }),
+      ).toBeVisible();
+      await expect(page.locator(".hub-only-banner")).toContainText(
+        "Local hub scope",
+      );
+      await expect(page.locator(".hub-only-banner")).toContainText(
+        "Remote lab",
+      );
+      // Fleet dialogs explicitly mark that they target the local hub.
+      await page.getByRole("button", { name: "New link credential" }).click();
+      const fleetLinkDialog = page.getByRole("dialog", {
+        name: "New link credential",
+      });
+      await expect(fleetLinkDialog).toContainText("Target: Local hub");
+      await fleetLinkDialog.getByRole("button", { name: "Close" }).click();
+      // Command palette shows the active remote target badge and labels Fleet as Local hub.
+      await page.keyboard.press("Control+k");
+      const remotePalette = page.getByRole("dialog", {
+        name: "Search workspace",
+      });
+      await expect(remotePalette).toContainText("Target: Remote lab");
+      await expect(
+        remotePalette.getByRole("option", { name: /Fleet/ }),
+      ).toContainText("Local hub");
+      await remotePalette.getByRole("button", { name: "Close" }).click();
+      // Switching to a launcher-scoped tab surfaces the remote unavailable state.
+      await page.getByRole("button", { name: "Environments" }).click();
       await expect(
         page.getByRole("heading", { name: "Remote lab unavailable" }),
       ).toBeVisible();
@@ -1859,8 +1890,8 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText("Request failed. Check the remote launcher."),
       ).toBeVisible();
-      // Mock a healthy remote overview + host service to verify remote Installation,
-      // destructive dialog target badge, Fleet hub-only disclaimer, and command palette.
+      // Mock a healthy remote overview + host service to verify recovery,
+      // remote Environments/Installation, and destructive dialog target badges.
       await page.unroute(proxiedOverview);
       await page.route(proxiedOverview, (route) =>
         route.fulfill({
@@ -1901,34 +1932,7 @@ test("embedded console runs offline, protects setup and persists the environment
         }),
       );
       await page.getByRole("button", { name: "Retry connection" }).click();
-      await expect(
-        page.getByRole("heading", { name: "Fleet and linked launchers" }),
-      ).toBeVisible();
-      await expect(page.locator(".hub-only-banner")).toContainText(
-        "Local hub scope",
-      );
-      await expect(page.locator(".hub-only-banner")).toContainText(
-        "Remote lab",
-      );
-      // Fleet dialogs explicitly mark that they target the local hub.
-      await page.getByRole("button", { name: "New link credential" }).click();
-      const fleetLinkDialog = page.getByRole("dialog", {
-        name: "New link credential",
-      });
-      await expect(fleetLinkDialog).toContainText("Target: Local hub");
-      await fleetLinkDialog.getByRole("button", { name: "Close" }).click();
-      // Command palette shows the active remote target badge and labels Fleet as Local hub.
-      await page.keyboard.press("Control+k");
-      const remotePalette = page.getByRole("dialog", {
-        name: "Search workspace",
-      });
-      await expect(remotePalette).toContainText("Target: Remote lab");
-      await expect(
-        remotePalette.getByRole("option", { name: /Fleet/ }),
-      ).toContainText("Local hub");
-      await remotePalette.getByRole("button", { name: "Close" }).click();
       // Remote Environments DeleteEnvironment dialog shows Target: Remote lab.
-      await page.getByRole("button", { name: "Environments" }).click();
       await page.getByRole("button", { name: "Delete environment" }).click();
       const remoteDeleteEnv = page.getByRole("dialog", {
         name: "Delete environment",
@@ -2862,6 +2866,7 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
         const placeholderColor = resolveColor("var(--text-placeholder)");
         const chartAllowed = resolveColor("var(--chart-allowed)");
         const chartDetected = resolveColor("var(--chart-detected)");
+        const chartChallenged = resolveColor("var(--chart-challenged)");
         const chartBlocked = resolveColor("var(--chart-blocked)");
         const visual = document.querySelector(".visual");
         const dotImage = visual
@@ -2874,6 +2879,7 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
           chartContrast: {
             allowed: contrast(chartAllowed, cardBg),
             detected: contrast(chartDetected, cardBg),
+            challenged: contrast(chartChallenged, cardBg),
             blocked: contrast(chartBlocked, cardBg),
           },
         };
@@ -2890,6 +2896,7 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
     for (const metrics of [light, dark]) {
       expect(metrics.chartContrast.allowed).toBeGreaterThanOrEqual(3.0);
       expect(metrics.chartContrast.detected).toBeGreaterThanOrEqual(3.0);
+      expect(metrics.chartContrast.challenged).toBeGreaterThanOrEqual(3.0);
       expect(metrics.chartContrast.blocked).toBeGreaterThanOrEqual(3.0);
     }
 

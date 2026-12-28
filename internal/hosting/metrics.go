@@ -3,15 +3,45 @@ package hosting
 import (
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
-type counters struct {
-	mu   sync.Mutex
-	apps map[string]*totals
+type routeCounters struct {
+	requests      atomic.Uint64
+	clientErrors  atomic.Uint64
+	serverErrors  atomic.Uint64
+	inFlight      atomic.Int64
+	durationNanos atomic.Uint64
 }
+
+func (r *routeCounters) snapshot() totals {
+	return totals{
+		Requests:     r.requests.Load(),
+		ClientErrors: r.clientErrors.Load(),
+		ServerErrors: r.serverErrors.Load(),
+		InFlight:     int(r.inFlight.Load()),
+		Seconds:      float64(r.durationNanos.Load()) / float64(time.Second),
+	}
+}
+
+type counters struct {
+	mu   sync.RWMutex
+	apps map[string]*routeCounters
+}
+
+func (c *counters) snapshot(key string) totals {
+	c.mu.RLock()
+	entry := c.apps[key]
+	c.mu.RUnlock()
+	if entry == nil {
+		return totals{}
+	}
+	return entry.snapshot()
+}
+
 type totals struct {
 	Requests     uint64  `json:"requests"`
 	ClientErrors uint64  `json:"clientErrors"`
@@ -52,29 +82,34 @@ func (w *measuredWriter) Write(b []byte) (int, error) {
 func (c *counters) begin(w http.ResponseWriter, key string) (*measuredWriter, func()) {
 	start := time.Now()
 	mw := &measuredWriter{ResponseWriter: w}
-	c.mu.Lock()
-	if c.apps == nil {
-		c.apps = map[string]*totals{}
-	}
+	c.mu.RLock()
 	entry := c.apps[key]
+	c.mu.RUnlock()
 	if entry == nil {
-		entry = &totals{}
-		c.apps[key] = entry
-	}
-	entry.InFlight++
-	c.mu.Unlock()
-	return mw, func() {
-		elapsed := time.Since(start).Seconds()
 		c.mu.Lock()
-		defer c.mu.Unlock()
-		entry.InFlight--
-		entry.Requests++
-		entry.Seconds += elapsed
+		if c.apps == nil {
+			c.apps = map[string]*routeCounters{}
+		}
+		entry = c.apps[key]
+		if entry == nil {
+			entry = &routeCounters{}
+			c.apps[key] = entry
+		}
+		c.mu.Unlock()
+	}
+	entry.inFlight.Add(1)
+	return mw, func() {
+		elapsed := time.Since(start)
+		entry.inFlight.Add(-1)
+		entry.requests.Add(1)
+		if elapsed > 0 {
+			entry.durationNanos.Add(uint64(elapsed))
+		}
 		switch mw.status / 100 {
 		case 4:
-			entry.ClientErrors++
+			entry.clientErrors.Add(1)
 		case 5:
-			entry.ServerErrors++
+			entry.serverErrors.Add(1)
 		}
 	}
 }
@@ -95,11 +130,7 @@ func (h *Host) Metrics(u state.Identity) ([]ApplicationMetrics, error) {
 			running := h.liveness.alive(a.Process)
 			row.ProcessAlive = &running
 		}
-		h.metrics.mu.Lock()
-		if entry := h.metrics.apps[a.Prefix()]; entry != nil {
-			row.totals = *entry
-		}
-		h.metrics.mu.Unlock()
+		row.totals = h.metrics.snapshot(a.Prefix())
 		result = append(result, row)
 	}
 	return result, nil

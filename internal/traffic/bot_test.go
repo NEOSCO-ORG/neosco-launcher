@@ -8,13 +8,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
@@ -510,4 +513,448 @@ func TestVerifiedBotFeedsFallbackAndOptInRDNS(t *testing.T) {
 	if allowedRequest(e, wSpoof, spoofReq, "lab", "site", "") || wSpoof.Code != 403 {
 		t.Fatalf("spoofed PTR without matching forward IP must be blocked, got %d", wSpoof.Code)
 	}
+}
+
+type controlledBotResolver struct {
+	addrCalls atomic.Int32
+	ipCalls   atomic.Int32
+	onLookup  func(ctx context.Context, addr string)
+	ptrs      map[string][]string
+	ips       map[string][]net.IPAddr
+}
+
+func (m *controlledBotResolver) LookupAddr(ctx context.Context, addr string) ([]string, error) {
+	m.addrCalls.Add(1)
+	if m.onLookup != nil {
+		m.onLookup(ctx, addr)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if names, ok := m.ptrs[addr]; ok {
+		return names, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func (m *controlledBotResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	m.ipCalls.Add(1)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if ips, ok := m.ips[host]; ok {
+		return ips, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func newRDNSTestEngine(t *testing.T, policyJSON string) *Engine {
+	t.Helper()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err = db.CreateEnvironment("owner", "lab", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ConfigureApp("owner", "lab", "site", state.Config{Kind: "static"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SavePolicy("owner", "*", policyJSON); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestVerifyBotRDNSConcurrentCoalescing(t *testing.T) {
+	e := newRDNSTestEngine(t, `{"botMode":"block","verifiedBots":["duckduckbot"],"botReverseDns":true}`)
+
+	const concurrency = 32
+	resolver := &controlledBotResolver{
+		ptrs: map[string][]string{
+			"192.0.2.200": {"bot.duckduckgo.com."},
+		},
+		ips: map[string][]net.IPAddr{
+			"bot.duckduckgo.com": {{IP: net.ParseIP("192.0.2.200")}},
+		},
+		onLookup: func(_ context.Context, _ string) {
+			time.Sleep(40 * time.Millisecond)
+		},
+	}
+	e.botRDNS.resolver = resolver
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var allowed atomic.Int32
+	wg.Add(concurrency)
+	for range concurrency {
+		go func() {
+			defer wg.Done()
+			<-start
+			req := scraperRequest("GET", "/", "192.0.2.200")
+			req.Header.Set("User-Agent", "curl/8.5.0 DuckDuckBot/1.1")
+			w := httptest.NewRecorder()
+			if allowedRequest(e, w, req, "lab", "site", "") && w.Code == http.StatusOK {
+				allowed.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := allowed.Load(); got != concurrency {
+		t.Fatalf("expected all %d concurrent requests to succeed, got %d", concurrency, got)
+	}
+	if calls := resolver.addrCalls.Load(); calls != 1 {
+		t.Fatalf("expected exactly 1 LookupAddr call for coalesced burst, got %d", calls)
+	}
+
+	// Verify cancelling one waiter does not abort the shared detached lookup for other waiters.
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	cancelResolver := &controlledBotResolver{
+		ptrs: map[string][]string{
+			"192.0.2.202": {"bot2.duckduckgo.com."},
+		},
+		ips: map[string][]net.IPAddr{
+			"bot2.duckduckgo.com": {{IP: net.ParseIP("192.0.2.202")}},
+		},
+		onLookup: func(ctx context.Context, _ string) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+	}
+	e.botRDNS.resolver = cancelResolver
+
+	ip2 := netip.MustParseAddr("192.0.2.202")
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	res1 := make(chan string, 1)
+	res2 := make(chan string, 1)
+	go func() {
+		res1 <- e.verifyBotRDNS(ctx1, []string{"duckduckbot"}, ip2, "DuckDuckBot/1.1")
+	}()
+	<-started
+	go func() {
+		res2 <- e.verifyBotRDNS(context.Background(), []string{"duckduckbot"}, ip2, "DuckDuckBot/1.1")
+	}()
+	// Give the second waiter a moment to attach to the in-flight singleflight call.
+	time.Sleep(15 * time.Millisecond)
+	cancel1()
+
+	select {
+	case got1 := <-res1:
+		if got1 != "" {
+			t.Fatalf("expected cancelled waiter to return unverified, got %q", got1)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("cancelled waiter did not stop early")
+	}
+
+	close(release)
+	select {
+	case got2 := <-res2:
+		if got2 != "duckduckbot" {
+			t.Fatalf("expected remaining waiter to receive verified result, got %q", got2)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("remaining waiter did not receive result after release")
+	}
+	if calls := cancelResolver.addrCalls.Load(); calls != 1 {
+		t.Fatalf("expected 1 LookupAddr call across waiters, got %d", calls)
+	}
+}
+
+func TestVerifyBotRDNSConcurrencyCap(t *testing.T) {
+	// Configure an InFlight cap larger than maxBotRDNSConcurrent so the 32 slow lookups
+	// saturate the FCrDNS semaphore while leaving room to verify excess IPs do not stall
+	// or exhaust app InFlight capacity.
+	e := newRDNSTestEngine(t, `{"botMode":"block","verifiedBots":["duckduckbot"],"botReverseDns":true,"inFlight":36}`)
+
+	started := make(chan struct{}, maxBotRDNSConcurrent+8)
+	release := make(chan struct{})
+	ptrs := map[string][]string{
+		"198.51.100.200": {"retry.duckduckgo.com."},
+	}
+	ips := map[string][]net.IPAddr{
+		"retry.duckduckgo.com": {{IP: net.ParseIP("198.51.100.200")}},
+	}
+	resolver := &controlledBotResolver{
+		ptrs: ptrs,
+		ips:  ips,
+		onLookup: func(ctx context.Context, addr string) {
+			if addr == "198.51.100.200" {
+				return
+			}
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+	}
+	e.botRDNS.resolver = resolver
+
+	// Saturate all 32 global FCrDNS semaphore slots with distinct slow IPs.
+	var wg sync.WaitGroup
+	wg.Add(maxBotRDNSConcurrent)
+	for i := range maxBotRDNSConcurrent {
+		ip := "198.51.100." + strconv.Itoa(i+1)
+		go func() {
+			defer wg.Done()
+			req := scraperRequest("GET", "/", ip)
+			req.Header.Set("User-Agent", "curl/8.5.0 DuckDuckBot/1.1")
+			w := httptest.NewRecorder()
+			_ = allowedRequest(e, w, req, "lab", "site", "")
+		}()
+	}
+	for range maxBotRDNSConcurrent {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			close(release)
+			t.Fatal("timed out waiting for FCrDNS semaphore saturation")
+		}
+	}
+
+	// Send 10 additional distinct uncached IPs while the semaphore is saturated.
+	// They must fail fast (unverified -> HTTP 403) without blocking or triggering HTTP 503.
+	start := time.Now()
+	for i := range 10 {
+		ip := "198.51.100." + strconv.Itoa(200+i)
+		req := scraperRequest("GET", "/", ip)
+		req.Header.Set("User-Agent", "curl/8.5.0 DuckDuckBot/1.1")
+		w := httptest.NewRecorder()
+		if allowedRequest(e, w, req, "lab", "site", "") || w.Code != http.StatusForbidden {
+			close(release)
+			t.Fatalf("expected fast-fail 403 for excess IP %s, got code=%d", ip, w.Code)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		close(release)
+		t.Fatalf("excess uncached IPs should fail fast without blocking, took %v", elapsed)
+	}
+	if calls := resolver.addrCalls.Load(); calls != maxBotRDNSConcurrent {
+		close(release)
+		t.Fatalf("expected exactly %d LookupAddr calls under saturation, got %d", maxBotRDNSConcurrent, calls)
+	}
+
+	// Legitimate traffic still fits in the remaining InFlight slots because excess IPs did not pile up.
+	wBrowser := httptest.NewRecorder()
+	if !allowedRequest(e, wBrowser, browserRequest("GET", "/"), "lab", "site", "") || wBrowser.Code != http.StatusOK {
+		close(release)
+		t.Fatalf("expected browser request to succeed while FCrDNS semaphore is saturated, got %d", wBrowser.Code)
+	}
+
+	close(release)
+	wg.Wait()
+
+	// A fast-failed IP must not have been negatively cached, so it verifies once capacity frees up.
+	retryReq := scraperRequest("GET", "/", "198.51.100.200")
+	retryReq.Header.Set("User-Agent", "curl/8.5.0 DuckDuckBot/1.1")
+	wRetry := httptest.NewRecorder()
+	if !allowedRequest(e, wRetry, retryReq, "lab", "site", "") || wRetry.Code != http.StatusOK {
+		t.Fatalf("expected previously fast-failed crawler IP to verify after semaphore drains, got %d", wRetry.Code)
+	}
+}
+
+func TestVerifyBotRDNSCacheIsolation(t *testing.T) {
+	posIP := netip.MustParseAddr("192.0.2.200")
+	var posCalls atomic.Int32
+	resolver := &controlledBotResolver{
+		ptrs: map[string][]string{
+			"192.0.2.200": {"bot.duckduckgo.com."},
+		},
+		ips: map[string][]net.IPAddr{
+			"bot.duckduckgo.com": {{IP: net.ParseIP("192.0.2.200")}},
+		},
+		onLookup: func(_ context.Context, addr string) {
+			if addr == "192.0.2.200" {
+				posCalls.Add(1)
+			}
+		},
+	}
+	e := &Engine{}
+	e.botRDNS.resolver = resolver
+	allowed := []string{"duckduckbot"}
+	ua := "DuckDuckBot/1.1"
+
+	if got := e.verifyBotRDNS(context.Background(), allowed, posIP, ua); got != "duckduckbot" {
+		t.Fatalf("expected initial positive verification, got %q", got)
+	}
+	if calls := posCalls.Load(); calls != 1 {
+		t.Fatalf("expected 1 initial LookupAddr for positive IP, got %d", calls)
+	}
+
+	// Flood more than 4,096 distinct negative IPs into the cache.
+	for i := range maxBotRDNSCache + 500 {
+		negIP := netip.AddrFrom4([4]byte{198, byte(18 + (i>>16)&0x7f), byte((i >> 8) & 0xff), byte(i & 0xff)})
+		if got := e.verifyBotRDNS(context.Background(), allowed, negIP, ua); got != "" {
+			t.Fatalf("expected negative result for %s, got %q", negIP, got)
+		}
+	}
+
+	// Positive crawler IP must remain cached with zero extra LookupAddr calls.
+	if got := e.verifyBotRDNS(context.Background(), allowed, posIP, ua); got != "duckduckbot" {
+		t.Fatalf("expected positive IP to remain verified after negative flood, got %q", got)
+	}
+	if calls := posCalls.Load(); calls != 1 {
+		t.Fatalf("expected zero extra LookupAddr calls for cached positive IP, got total %d", calls)
+	}
+
+	e.botRDNS.mu.Lock()
+	negLen := len(e.botRDNS.negative.items)
+	posLen := len(e.botRDNS.positive.items)
+	e.botRDNS.mu.Unlock()
+	if negLen != maxBotRDNSNegativeCache {
+		t.Fatalf("expected negative LRU segment to stay bounded at %d, got %d", maxBotRDNSNegativeCache, negLen)
+	}
+	if posLen != 1 {
+		t.Fatalf("expected positive LRU segment to retain 1 entry, got %d", posLen)
+	}
+}
+
+func TestVerifyBotRDNSPTRCheckCap(t *testing.T) {
+	ip := netip.MustParseAddr("192.0.2.210")
+	resolver := &controlledBotResolver{
+		ptrs: map[string][]string{
+			"192.0.2.210": {
+				"unrelated-1.example.test.",
+				"unrelated-2.example.test.",
+				"m1.duckduckgo.com.",
+				"m2.duckduckgo.com.",
+				"m3.duckduckgo.com.",
+				"m4.duckduckgo.com.",
+				"m5.duckduckgo.com.", // 5th matching PTR should not be forward-checked
+				"m6.duckduckgo.com.",
+			},
+		},
+		ips: map[string][]net.IPAddr{
+			"m1.duckduckgo.com": {{IP: net.ParseIP("198.51.100.1")}},
+			"m2.duckduckgo.com": {{IP: net.ParseIP("198.51.100.2")}},
+			"m3.duckduckgo.com": {{IP: net.ParseIP("198.51.100.3")}},
+			"m4.duckduckgo.com": {{IP: net.ParseIP("198.51.100.4")}},
+			"m5.duckduckgo.com": {{IP: net.ParseIP("192.0.2.210")}},
+		},
+	}
+	e := &Engine{}
+	e.botRDNS.resolver = resolver
+
+	if got := e.verifyBotRDNS(context.Background(), []string{"duckduckbot"}, ip, "DuckDuckBot/1.1"); got != "" {
+		t.Fatalf("expected lookup to stop at PTR check cap, got %q", got)
+	}
+	if calls := resolver.ipCalls.Load(); calls != maxBotRDNSPTRChecks {
+		t.Fatalf("expected exactly %d LookupIPAddr calls, got %d", maxBotRDNSPTRChecks, calls)
+	}
+}
+
+type benchBotResolver struct {
+	delay     time.Duration
+	addrCalls atomic.Int64
+	posIP     string
+	posCalls  atomic.Int64
+	ptrs      map[string][]string
+	ips       map[string][]net.IPAddr
+}
+
+func (m *benchBotResolver) LookupAddr(ctx context.Context, addr string) ([]string, error) {
+	m.addrCalls.Add(1)
+	if addr == m.posIP {
+		m.posCalls.Add(1)
+	}
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if names, ok := m.ptrs[addr]; ok {
+		return names, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func (m *benchBotResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if ips, ok := m.ips[host]; ok {
+		return ips, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func BenchmarkVerifyBotRDNSConcurrent(b *testing.B) {
+	const concurrency = 32
+	ip := netip.MustParseAddr("192.0.2.200")
+	allowed := []string{"googlebot"}
+	ua := "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+	resolver := &benchBotResolver{
+		delay: 2 * time.Millisecond,
+		ptrs:  map[string][]string{"192.0.2.200": {"crawl-192-0-2-200.googlebot.com."}},
+		ips:   map[string][]net.IPAddr{"crawl-192-0-2-200.googlebot.com": {{IP: net.ParseIP("192.0.2.200")}}},
+	}
+
+	b.ResetTimer()
+	for range b.N {
+		e := &Engine{}
+		e.botRDNS.resolver = resolver
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(concurrency)
+		for range concurrency {
+			go func() {
+				defer wg.Done()
+				<-start
+				if got := e.verifyBotRDNS(context.Background(), allowed, ip, ua); got != "googlebot" {
+					b.Errorf("expected googlebot, got %q", got)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(resolver.addrCalls.Load())/float64(b.N), "lookups/op")
+}
+
+func BenchmarkVerifyBotRDNSCacheOverflow(b *testing.B) {
+	posIP := netip.MustParseAddr("192.0.2.200")
+	allowed := []string{"googlebot"}
+	ua := "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+	resolver := &benchBotResolver{
+		posIP: "192.0.2.200",
+		ptrs:  map[string][]string{"192.0.2.200": {"crawl-192-0-2-200.googlebot.com."}},
+		ips:   map[string][]net.IPAddr{"crawl-192-0-2-200.googlebot.com": {{IP: net.ParseIP("192.0.2.200")}}},
+	}
+	e := &Engine{}
+	e.botRDNS.resolver = resolver
+
+	// Seed the verified positive crawler entry before overflow pressure.
+	if got := e.verifyBotRDNS(context.Background(), allowed, posIP, ua); got != "googlebot" {
+		b.Fatalf("expected initial positive match, got %q", got)
+	}
+	resolver.posCalls.Store(0)
+	resolver.addrCalls.Store(0)
+
+	b.ResetTimer()
+	for i := range b.N {
+		// Distinct negative IPs in 198.18.0.0/15 (RFC 2544 benchmark space) and beyond.
+		negIP := netip.AddrFrom4([4]byte{198, byte(18 + (i>>16)&0x7f), byte((i >> 8) & 0xff), byte(i & 0xff)})
+		_ = e.verifyBotRDNS(context.Background(), allowed, negIP, ua)
+		if got := e.verifyBotRDNS(context.Background(), allowed, posIP, ua); got != "googlebot" {
+			b.Fatalf("expected positive entry to verify, got %q", got)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(resolver.posCalls.Load()), "pos_re_lookups")
+	b.ReportMetric(float64(resolver.addrCalls.Load())/float64(b.N), "lookups/op")
 }

@@ -22,13 +22,29 @@ func rootKey(c state.Config) rootCacheKey {
 	}
 }
 
+const (
+	cachedRootEvictedBit int64 = 1 << 62
+	cachedRootRefMask    int64 = cachedRootEvictedBit - 1
+)
+
 type cachedRoot struct {
-	key     rootCacheKey
-	root    *os.Root
-	refs    int
-	evicted bool
-	closed  bool
-	done    chan struct{}
+	key    rootCacheKey
+	root   *os.Root
+	state  atomic.Int64
+	closed bool
+	done   chan struct{}
+}
+
+func (e *cachedRoot) tryAcquire() bool {
+	for {
+		cur := e.state.Load()
+		if cur&cachedRootEvictedBit != 0 {
+			return false
+		}
+		if e.state.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
 }
 
 type rootLease struct {
@@ -63,6 +79,7 @@ func (l *rootLease) Release() {
 }
 
 type staticRootCache struct {
+	snapshot atomic.Pointer[map[rootCacheKey]*cachedRoot]
 	mu       sync.Mutex
 	cond     *sync.Cond
 	entries  map[rootCacheKey]*cachedRoot
@@ -70,6 +87,37 @@ type staticRootCache struct {
 	opening  map[rootCacheKey]int
 	removing map[rootCacheKey]int
 	closed   bool
+}
+
+func (c *staticRootCache) publishSnapshotLocked() {
+	if len(c.entries) == 0 {
+		c.snapshot.Store(nil)
+		return
+	}
+	snap := make(map[rootCacheKey]*cachedRoot, len(c.entries))
+	for k, v := range c.entries {
+		snap[k] = v
+	}
+	c.snapshot.Store(&snap)
+}
+
+func (c *staticRootCache) evictEntryLocked(entry *cachedRoot) *os.Root {
+	old := entry.state.Or(cachedRootEvictedBit)
+	if old&cachedRootRefMask == 0 {
+		if !entry.closed {
+			entry.closed = true
+			return entry.root
+		}
+		return nil
+	}
+	if entry.done == nil {
+		entry.done = make(chan struct{})
+	}
+	if c.draining == nil {
+		c.draining = make(map[rootCacheKey][]*cachedRoot)
+	}
+	c.draining[entry.key] = append(c.draining[entry.key], entry)
+	return nil
 }
 
 func (c *staticRootCache) ensureCondLocked() {
@@ -114,6 +162,12 @@ func (c *staticRootCache) removeDrainingLocked(entry *cachedRoot) {
 func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error) {
 	k := rootKey(cfg)
 
+	if snap := c.snapshot.Load(); snap != nil {
+		if entry, ok := (*snap)[k]; ok && entry.tryAcquire() {
+			return &rootLease{cache: c, entry: entry}, nil
+		}
+	}
+
 	c.mu.Lock()
 	if c.removing[k] > 0 {
 		c.mu.Unlock()
@@ -121,7 +175,7 @@ func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error)
 	}
 	if !c.closed {
 		if entry, ok := c.entries[k]; ok {
-			entry.refs++
+			entry.state.Add(1)
 			c.mu.Unlock()
 			return &rootLease{cache: c, entry: entry}, nil
 		}
@@ -155,7 +209,7 @@ func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error)
 		return &rootLease{root: root}, nil
 	}
 	if existing, ok := c.entries[k]; ok {
-		existing.refs++
+		existing.state.Add(1)
 		c.mu.Unlock()
 		_ = root.Close()
 		c.mu.Lock()
@@ -166,8 +220,10 @@ func (c *staticRootCache) acquire(h *Host, cfg state.Config) (*rootLease, error)
 	if c.entries == nil {
 		c.entries = make(map[rootCacheKey]*cachedRoot)
 	}
-	entry := &cachedRoot{key: k, root: root, refs: 1}
+	entry := &cachedRoot{key: k, root: root}
+	entry.state.Store(1)
 	c.entries[k] = entry
+	c.publishSnapshotLocked()
 	c.decOpeningLocked(k)
 	c.mu.Unlock()
 	return &rootLease{cache: c, entry: entry}, nil
@@ -183,7 +239,7 @@ func (c *staticRootCache) acquireForScan(h *Host, cfg state.Config) (*rootLease,
 	}
 	if !c.closed {
 		if entry, ok := c.entries[k]; ok {
-			entry.refs++
+			entry.state.Add(1)
 			c.mu.Unlock()
 			return &rootLease{cache: c, entry: entry}, nil
 		}
@@ -212,12 +268,11 @@ func (c *staticRootCache) acquireForScan(h *Host, cfg state.Config) (*rootLease,
 		return nil, fs.ErrNotExist
 	}
 	entry := &cachedRoot{
-		key:     k,
-		root:    root,
-		refs:    1,
-		evicted: true,
-		done:    make(chan struct{}),
+		key:  k,
+		root: root,
+		done: make(chan struct{}),
 	}
+	entry.state.Store(cachedRootEvictedBit | 1)
 	if c.draining == nil {
 		c.draining = make(map[rootCacheKey][]*cachedRoot)
 	}
@@ -228,25 +283,27 @@ func (c *staticRootCache) acquireForScan(h *Host, cfg state.Config) (*rootLease,
 }
 
 func (c *staticRootCache) release(entry *cachedRoot) {
-	var toClose *os.Root
-	var done chan struct{}
+	if entry.state.Add(-1) != cachedRootEvictedBit {
+		return
+	}
 
 	c.mu.Lock()
-	entry.refs--
-	if entry.refs == 0 && entry.evicted && !entry.closed {
-		entry.closed = true
-		toClose = entry.root
-		done = entry.done
+	if entry.closed {
+		c.mu.Unlock()
+		return
 	}
+	entry.closed = true
+	toClose := entry.root
 	c.mu.Unlock()
 
-	if toClose != nil {
-		_ = toClose.Close()
-		c.mu.Lock()
-		c.removeDrainingLocked(entry)
-		c.signalLocked()
-		c.mu.Unlock()
-	}
+	_ = toClose.Close()
+
+	c.mu.Lock()
+	done := entry.done
+	c.removeDrainingLocked(entry)
+	c.signalLocked()
+	c.mu.Unlock()
+
 	if done != nil {
 		close(done)
 	}
@@ -259,19 +316,8 @@ func (c *staticRootCache) evict(k rootCacheKey, wait bool) {
 	c.mu.Lock()
 	if entry, ok := c.entries[k]; ok {
 		delete(c.entries, k)
-		entry.evicted = true
-		if entry.refs == 0 && !entry.closed {
-			entry.closed = true
-			toClose = entry.root
-		} else if entry.refs > 0 {
-			if entry.done == nil {
-				entry.done = make(chan struct{})
-			}
-			if c.draining == nil {
-				c.draining = make(map[rootCacheKey][]*cachedRoot)
-			}
-			c.draining[k] = append(c.draining[k], entry)
-		}
+		c.publishSnapshotLocked()
+		toClose = c.evictEntryLocked(entry)
 	}
 	if wait {
 		for _, entry := range c.draining[k] {
@@ -301,19 +347,8 @@ func (c *staticRootCache) beginRemove(k rootCacheKey) func() {
 	c.removing[k]++
 	if entry, ok := c.entries[k]; ok {
 		delete(c.entries, k)
-		entry.evicted = true
-		if entry.refs == 0 && !entry.closed {
-			entry.closed = true
-			toClose = entry.root
-		} else if entry.refs > 0 {
-			if entry.done == nil {
-				entry.done = make(chan struct{})
-			}
-			if c.draining == nil {
-				c.draining = make(map[rootCacheKey][]*cachedRoot)
-			}
-			c.draining[k] = append(c.draining[k], entry)
-		}
+		c.publishSnapshotLocked()
+		toClose = c.evictEntryLocked(entry)
 	}
 	c.mu.Unlock()
 
@@ -349,20 +384,11 @@ func (c *staticRootCache) closeAll() {
 	c.closed = true
 	for k, entry := range c.entries {
 		delete(c.entries, k)
-		entry.evicted = true
-		if entry.refs == 0 && !entry.closed {
-			entry.closed = true
-			toClose = append(toClose, entry.root)
-		} else if entry.refs > 0 {
-			if entry.done == nil {
-				entry.done = make(chan struct{})
-			}
-			if c.draining == nil {
-				c.draining = make(map[rootCacheKey][]*cachedRoot)
-			}
-			c.draining[k] = append(c.draining[k], entry)
+		if r := c.evictEntryLocked(entry); r != nil {
+			toClose = append(toClose, r)
 		}
 	}
+	c.publishSnapshotLocked()
 	c.mu.Unlock()
 
 	for _, r := range toClose {

@@ -180,6 +180,14 @@ func (m metricsSnapshot) points() []telemetry.Point {
 			Labels:  []telemetry.Label{{Key: "rule_id", Value: r.RuleID}},
 		})
 	}
+	for _, bs := range m.secops.BotSignals {
+		points = append(points, telemetry.Point{
+			Name:    "neosco_secops_bot_signal_matches_total",
+			Value:   float64(bs.Count),
+			Counter: true,
+			Labels:  []telemetry.Label{{Key: "signal_id", Value: bs.SignalID}},
+		})
+	}
 	for _, rl := range m.secops.RateLimits {
 		points = append(points, telemetry.Point{
 			Name:        "neosco_secops_rate_limit_rejections_total",

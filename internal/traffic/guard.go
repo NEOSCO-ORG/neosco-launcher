@@ -84,7 +84,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		if event.Country == "" && ip.IsValid() {
 			event.Country = e.countryForIP(ip)
 		}
-		e.history.record(event, ip, time.Now())
+		e.recordEvent(event, ip, time.Now())
 	}()
 	reject := func(code int, reason string) *Admission {
 		event.Reason = reason
@@ -101,7 +101,17 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		w.Header().Set("Retry-After", "1")
 		return reject(503, "in-flight limit")
 	}
-	admission := &Admission{engine: e, key: key, env: env, app: app, ip: ip, policy: p}
+	admission := &Admission{
+		engine: e,
+		key:    key,
+		env:    env,
+		app:    app,
+		ip:     ip,
+		method: event.Method,
+		path:   event.Path,
+		host:   event.Host,
+		policy: p,
+	}
 	keep := false
 	defer func() {
 		if !keep {
@@ -165,6 +175,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			return nil
 		}
 		if result == "bot challenge" {
+			event.Action = "challenged"
 			event.Reason = result
 			event.Status = http.StatusTooManyRequests
 			e.writeBotChallenge(w, r, p, env, app, ip, time.Now())
@@ -172,6 +183,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		}
 		if result == "rate challenge" {
 			now := time.Now()
+			event.Action = "challenged"
 			event.Reason = result
 			event.Status = http.StatusTooManyRequests
 			e.challenge.writeRateInterstitial(w, r, key, ip, now)
@@ -235,7 +247,7 @@ func (e *Engine) preVerifyChallenge(
 		reject(http.StatusForbidden, reason)
 		return false
 	}
-	outcome := e.rates.evaluateRate(w, r, p, ip, verb, now, key, "/"+rest, true)
+	outcome := e.rates.evaluateHardRate(w, r, p, ip, verb, now, key, "/"+rest)
 	if outcome.action == "block" {
 		event.Stage, event.Source = "rate", p.source(outcome.field)
 		reject(http.StatusTooManyRequests, "rate limit")

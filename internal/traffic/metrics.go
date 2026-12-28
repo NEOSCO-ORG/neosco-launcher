@@ -23,6 +23,7 @@ type scopeKey struct {
 type secOpsCounters struct {
 	decisions   map[decisionKey]uint64
 	ruleMatches map[string]uint64
+	botSignals  map[string]uint64
 	customRules map[string]struct{}
 	rateLimits  map[scopeKey]uint64
 }
@@ -40,6 +41,11 @@ type RuleMatchMetric struct {
 	Count  uint64
 }
 
+type BotSignalMetric struct {
+	SignalID string
+	Count    uint64
+}
+
 type RateLimitMetric struct {
 	Environment string
 	App         string
@@ -55,16 +61,40 @@ type ActiveBansMetric struct {
 type SecOpsMetrics struct {
 	Decisions   []DecisionMetric
 	RuleMatches []RuleMatchMetric
+	BotSignals  []BotSignalMetric
 	RateLimits  []RateLimitMetric
 	ActiveBans  []ActiveBansMetric
 }
 
-func isBuiltinRuleID(id string) bool {
+func isBotSignalID(id string) bool {
+	switch id {
+	case "bot-missing-ua",
+		"bot-headless-ua",
+		"bot-automation-ua",
+		"bot-short-ua",
+		"bot-headless-ch-ua",
+		"bot-missing-accept",
+		"bot-missing-accept-language",
+		"bot-missing-accept-encoding",
+		"bot-missing-sec-fetch",
+		"bot-missing-sec-ch-ua",
+		"bot-protocol-mismatch",
+		"bot-h2-connection-header",
+		"bot-accept-mismatch":
+		return true
+	}
+	return false
+}
+
+func isBuiltinRuleID(bundle *wafBundle, id string) bool {
 	switch id {
 	case "unsupported-encoding", "body-truncated", "decompressed-overflow", "missing-content-type", "malformed-content-type":
 		return true
 	}
-	return isCuratedRuleID(nil, id)
+	if isCuratedRuleID(bundle, id) {
+		return true
+	}
+	return bundle != nil && isCuratedRuleID(nil, id)
 }
 
 func normalizeStageLabel(action, stage string) string {
@@ -77,10 +107,11 @@ func normalizeStageLabel(action, stage string) string {
 	return "none"
 }
 
-func (c *secOpsCounters) record(event Event) {
+func (c *secOpsCounters) record(event Event, bundle *wafBundle) {
 	if c.decisions == nil {
 		c.decisions = map[decisionKey]uint64{}
 		c.ruleMatches = map[string]uint64{}
+		c.botSignals = map[string]uint64{}
 		c.customRules = map[string]struct{}{}
 		c.rateLimits = map[scopeKey]uint64{}
 	}
@@ -96,7 +127,11 @@ func (c *secOpsCounters) record(event Event) {
 	}
 	for _, m := range event.Matches {
 		label := m.ID
-		if !isBuiltinRuleID(label) {
+		if isBotSignalID(label) {
+			c.botSignals[label]++
+			continue
+		}
+		if !isBuiltinRuleID(bundle, label) {
 			if _, ok := c.customRules[label]; !ok {
 				if len(c.customRules) < maxCustomRuleMetricLabels {
 					c.customRules[label] = struct{}{}
@@ -125,6 +160,12 @@ func (e *Engine) SecOpsMetrics(now time.Time) SecOpsMetrics {
 		out.RuleMatches = append(out.RuleMatches, RuleMatchMetric{
 			RuleID: id,
 			Count:  v,
+		})
+	}
+	for id, v := range e.history.counters.botSignals {
+		out.BotSignals = append(out.BotSignals, BotSignalMetric{
+			SignalID: id,
+			Count:    v,
 		})
 	}
 	for k, v := range e.history.counters.rateLimits {
@@ -163,6 +204,9 @@ func (e *Engine) SecOpsMetrics(now time.Time) SecOpsMetrics {
 	})
 	slices.SortFunc(out.RuleMatches, func(a, b RuleMatchMetric) int {
 		return cmp.Compare(a.RuleID, b.RuleID)
+	})
+	slices.SortFunc(out.BotSignals, func(a, b BotSignalMetric) int {
+		return cmp.Compare(a.SignalID, b.SignalID)
 	})
 	slices.SortFunc(out.RateLimits, func(a, b RateLimitMetric) int {
 		return cmp.Or(cmp.Compare(a.Environment, b.Environment), cmp.Compare(a.App, b.App))
