@@ -198,3 +198,98 @@ func TestSecOpsMetricsAndOTLPExport(t *testing.T) {
 		t.Fatal("expected telemetry.Status.Dropped > 0 on security log queue overflow")
 	}
 }
+
+func TestSecOpsBotSignalAndRateChallengeMetrics(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "index.html"), []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	if err = h.Configure("owner", "lab", "site", state.Config{Kind: "static", Path: dir}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Change("owner", "lab", "site", "start"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.SavePolicy("owner", "*", `{"trusted":["127.0.0.1"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.SavePolicy("owner", "lab/site", `{
+		"botMode":"challenge",
+		"rateRules":[{"id":"rl-chal","pathPrefix":"/","rate":1,"burst":1,"windowSeconds":60,"keyBy":"ip","action":"challenge"}]
+	}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Traffic.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	token := rand.Text() + rand.Text()
+	request(t, s, "metrics", fmt.Sprintf(`{"action":"enable","token":%q}`, token), owner, csrf, 204)
+
+	// 1. Trigger bot challenge with headless UA (matches bot-headless-ua).
+	botReq := httptest.NewRequest("GET", "http://example.test/lab/site/", nil)
+	botReq.RemoteAddr = "127.0.0.1:50000"
+	botReq.Header.Set("X-Forwarded-For", "192.0.2.30")
+	botReq.Header.Set("User-Agent", "HeadlessChrome/120.0.0.0")
+	botReq.Header.Set("Accept", "text/html")
+	botW := httptest.NewRecorder()
+	h.ServeHTTP(botW, botReq)
+	if botW.Code != 429 {
+		t.Fatalf("expected 429 bot challenge, got %d", botW.Code)
+	}
+
+	// 2. Trigger rate challenge with normal browser headers (burst=1).
+	for i := range 2 {
+		r := httptest.NewRequest("GET", "http://example.test/lab/site/", nil)
+		r.RemoteAddr = "127.0.0.1:50001"
+		r.Header.Set("X-Forwarded-For", "192.0.2.31")
+		r.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+		r.Header.Set("Accept", "text/html,application/xhtml+xml")
+		r.Header.Set("Accept-Language", "en-US,en;q=0.9")
+		r.Header.Set("Accept-Encoding", "gzip, deflate, br")
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		r.Header.Set("Sec-Fetch-Site", "none")
+		r.Header.Set("Sec-Ch-Ua", `"Chromium";v="124"`)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if i == 0 && w.Code != 200 {
+			t.Fatalf("expected 200 on first browser request, got %d", w.Code)
+		}
+		if i == 1 && w.Code != 429 {
+			t.Fatalf("expected 429 rate challenge on second browser request, got %d", w.Code)
+		}
+	}
+
+	r := httptest.NewRequest("GET", "http://"+host+Base+"metrics", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("scrape failed: %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`neosco_secops_decisions_total{environment="lab",application="site",action="challenged",stage="bot"} 1`,
+		`neosco_secops_decisions_total{environment="lab",application="site",action="challenged",stage="rate"} 1`,
+		`neosco_secops_bot_signal_matches_total{signal_id="bot-headless-ua"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing metric %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `neosco_secops_rate_limit_rejections_total`) {
+		t.Fatalf("rate challenge must not increment neosco_secops_rate_limit_rejections_total:\n%s", body)
+	}
+	if strings.Contains(body, `neosco_secops_waf_rule_matches_total{rule_id="bot-`) {
+		t.Fatalf("bot signals must not appear in neosco_secops_waf_rule_matches_total:\n%s", body)
+	}
+}

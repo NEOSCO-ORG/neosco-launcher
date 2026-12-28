@@ -130,7 +130,7 @@ test("skip-to-main link works on sign-in and authenticated workspace views", asy
     await expect(page.getByRole("heading", { name: "SecOps" })).toBeVisible();
     await expectSkipLinkFlow(page);
 
-    // 4. Authenticated workspace: compact mobile viewport
+    // 4. Authenticated workspace: compact narrow viewport
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
     await expect(page.getByRole("heading", { name: "SecOps" })).toBeVisible();

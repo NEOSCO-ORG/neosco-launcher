@@ -615,9 +615,7 @@ test("recovery dialog toggle meets minimum pointer target size on fine and coars
     [false, 28],
     [true, 44],
   ] as const) {
-    const context = await browser.newContext(
-      coarse ? { hasTouch: true, isMobile: true } : {},
-    );
+    const context = await browser.newContext(coarse ? { hasTouch: true } : {});
     try {
       const page = await context.newPage();
       await desktop(page, mock);
