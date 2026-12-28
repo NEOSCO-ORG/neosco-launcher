@@ -29,6 +29,13 @@ type Incident struct {
 	Muted        int64  `json:"muted"`
 }
 
+type IncidentSummary struct {
+	Open     int
+	Critical bool
+}
+
+const openIncidentSummaryQuery = "SELECT COUNT(*), COALESCE(MAX(critical), 0) FROM incidents WHERE resolved=0"
+
 func (s *Store) AlertTargets() ([]AlertTarget, error) {
 	rows, err := s.readDB.Query("SELECT name,kind,COALESCE(environment,''),critical,status,updated FROM alert_targets ORDER BY name")
 	if err != nil {
@@ -183,6 +190,16 @@ func (s *Store) Remind(now time.Time) error {
 	}
 	return tx.Commit()
 }
+func (s *Store) OpenIncidentSummary() (IncidentSummary, error) {
+	var summary IncidentSummary
+	var critical int
+	if err := s.readDB.QueryRow(openIncidentSummaryQuery).Scan(&summary.Open, &critical); err != nil {
+		return IncidentSummary{}, err
+	}
+	summary.Critical = critical != 0
+	return summary, nil
+}
+
 func (s *Store) Incidents(u Identity) ([]Incident, error) {
 	rows, err := s.readDB.Query(`SELECT id,environment,app,reason,critical,opened,resolved,acknowledged,muted FROM incidents
  WHERE ? OR environment IN (SELECT environment FROM roles WHERE username=? AND role IN ('admin','operator'))

@@ -576,3 +576,163 @@ func TestReportAndRemindTransitionSemantics(t *testing.T) {
 		t.Fatalf("expected single [recovered] from concurrent resolve race, got %v", got)
 	}
 }
+
+func seedIncidents(tb testing.TB, s *Store, resolvedCount, openCount int, oldestOpenCritical bool) {
+	tb.Helper()
+	now := time.Now().Truncate(time.Second).Unix()
+	tx, err := s.db.Begin()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	stmt, err := tx.Prepare("INSERT INTO incidents(environment,app,reason,critical,opened,resolved,reminder) VALUES(?,?,?,?,?,?,?)")
+	if err != nil {
+		tx.Rollback()
+		tb.Fatal(err)
+	}
+	for i := 0; i < resolvedCount; i++ {
+		critical := 0
+		if i%2 == 0 {
+			critical = 1
+		}
+		if _, err := stmt.Exec("prod", fmt.Sprintf("resolved-%d", i), "Application health check failed", critical, now-1000, now-500, now); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			tb.Fatal(err)
+		}
+	}
+	for i := 0; i < openCount; i++ {
+		critical := 0
+		if oldestOpenCritical && i == 0 {
+			critical = 1
+		}
+		if _, err := stmt.Exec("prod", fmt.Sprintf("open-%04d", i), "Application health check failed", critical, now+int64(i), 0, now+3600); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			tb.Fatal(err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		tb.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func TestOpenIncidentSummary(t *testing.T) {
+	t.Run("zero open with resolved critical history", func(t *testing.T) {
+		s := openAlertTestStore(t)
+		seedIncidents(t, s, 10, 0, false)
+		got, err := s.OpenIncidentSummary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Open != 0 || got.Critical {
+			t.Fatalf("expected {Open:0 Critical:false}, got %+v", got)
+		}
+	})
+
+	t.Run("one open non-critical and critical", func(t *testing.T) {
+		s := openAlertTestStore(t)
+		now := time.Now().Truncate(time.Second)
+		if err := s.Report(Incident{Environment: "prod", App: "web", Reason: "WAF detection burst", Critical: false}, true, now); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.OpenIncidentSummary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Open != 1 || got.Critical {
+			t.Fatalf("expected {Open:1 Critical:false}, got %+v", got)
+		}
+		if err := s.Report(Incident{Environment: "prod", App: "api", Reason: "Application health check failed", Critical: true}, true, now); err != nil {
+			t.Fatal(err)
+		}
+		got, err = s.OpenIncidentSummary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Open != 2 || !got.Critical {
+			t.Fatalf("expected {Open:2 Critical:true}, got %+v", got)
+		}
+	})
+
+	t.Run("more than 200 open with only oldest critical", func(t *testing.T) {
+		s := openAlertTestStore(t)
+		seedIncidents(t, s, 50, 205, true)
+		got, err := s.OpenIncidentSummary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Open != 205 || !got.Critical {
+			t.Fatalf("expected {Open:205 Critical:true}, got %+v", got)
+		}
+	})
+
+	t.Run("uses readDB while write tx is held", func(t *testing.T) {
+		s := openAlertTestStore(t)
+		seedIncidents(t, s, 20, 3, true)
+
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("INSERT INTO audit(actor,action,target) VALUES('owner','test','lock')"); err != nil {
+			t.Fatal(err)
+		}
+
+		type result struct {
+			summary IncidentSummary
+			err     error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			summary, err := s.OpenIncidentSummary()
+			ch <- result{summary: summary, err: err}
+		}()
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				t.Fatalf("OpenIncidentSummary failed while write tx held: %v", res.err)
+			}
+			if res.summary.Open != 3 || !res.summary.Critical {
+				t.Fatalf("unexpected summary while write tx held: %+v", res.summary)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("OpenIncidentSummary blocked on active write transaction on s.db")
+		}
+	})
+}
+
+func TestOpenIncidentSummaryQueryPlan(t *testing.T) {
+	s := openAlertTestStore(t)
+	plan := explainPlan(t, s.readDB, openIncidentSummaryQuery)
+	if !strings.Contains(plan, "USING INDEX active_incident") {
+		t.Fatalf("expected query plan to use active_incident index, got:\n%s", plan)
+	}
+	if strings.Contains(plan, "USE TEMP B-TREE FOR ORDER BY") {
+		t.Fatalf("unexpected temporary B-tree sort in query plan:\n%s", plan)
+	}
+}
+
+func BenchmarkOpenIncidentSummary(b *testing.B) {
+	for _, resolved := range []int{1000, 10000, 100000} {
+		b.Run(fmt.Sprintf("resolved=%d", resolved), func(b *testing.B) {
+			s := openAlertTestStore(b)
+			seedIncidents(b, s, resolved, 2, true)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				summary, err := s.OpenIncidentSummary()
+				if err != nil {
+					b.Fatal(err)
+				}
+				if summary.Open != 2 || !summary.Critical {
+					b.Fatalf("unexpected summary: %+v", summary)
+				}
+			}
+		})
+	}
+}
