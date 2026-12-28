@@ -26,18 +26,19 @@ const (
 )
 
 type Store struct {
-	ports       PortPlan
-	vault       vault
-	db          *sql.DB
-	readDB      *sql.DB
-	allowlist   atomic.Pointer[allowlistSnapshot]
-	allowlistMu sync.Mutex
-	pruneMu     sync.Mutex
-	onArchive   func()
-	lock        *flock.Flock
-	closeMu     sync.Mutex
-	closed      bool
-	onClose     []func()
+	ports        PortPlan
+	vault        vault
+	db           *sql.DB
+	readDB       *sql.DB
+	allowlist    atomic.Pointer[allowlistSnapshot]
+	allowlistMu  sync.Mutex
+	pruneMu      sync.Mutex
+	onArchive    func()
+	onExportRead func()
+	lock         *flock.Flock
+	closeMu      sync.Mutex
+	closed       bool
+	onClose      []func()
 }
 
 func Open(dir, seedPort string) (*Store, error) {
