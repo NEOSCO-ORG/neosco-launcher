@@ -1,0 +1,296 @@
+{
+  "schema": 1,
+  "version": "2026.12.0",
+  "publishedAt": "2026-12-26T00:00:00Z",
+  "categories": [
+    {
+      "id": "sqli",
+      "name": "SQL Injection",
+      "description": "Detects SQL syntax injection, union extraction, tautologies, time-based blind probes, and destructive statements."
+    },
+    {
+      "id": "xss",
+      "name": "Cross-Site Scripting (XSS)",
+      "description": "Detects script tags, active script URIs, HTML event handlers, and dangerous DOM sinks."
+    },
+    {
+      "id": "lfi",
+      "name": "Path Traversal & Local File Inclusion",
+      "description": "Detects directory traversal sequences, sensitive system file probes, and PHP/stream wrapper abuse."
+    },
+    {
+      "id": "rce",
+      "name": "Command & Code Injection",
+      "description": "Detects OS command separators, shell subexpressions, Shellshock headers, and code execution payloads."
+    },
+    {
+      "id": "ssrf",
+      "name": "Server-Side Request Forgery (SSRF)",
+      "description": "Detects cloud metadata endpoints and internal loopback/link-local URL targets."
+    },
+    {
+      "id": "protocol",
+      "name": "XXE, SSTI & Protocol Attacks",
+      "description": "Detects XML external entity declarations, server-side template injection, and CRLF header injection."
+    },
+    {
+      "id": "java",
+      "name": "Java & Expression Injection",
+      "description": "Detects JNDI/Log4Shell lookups, OGNL, and Spring expression language injection payloads."
+    }
+  ],
+  "rules": [
+    {
+      "id": "script-element",
+      "category": "xss",
+      "description": "HTML script element opening tag",
+      "pattern": "(?i)<\\s*script(?:[\\s>/]|$)",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "active-uri",
+      "category": "xss",
+      "description": "Active javascript or vbscript URI scheme",
+      "pattern": "(?i)\\b(?:java|vb)script\\s*:",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "xss-event-handler",
+      "category": "xss",
+      "description": "HTML tag with inline JavaScript event handler",
+      "pattern": "(?i)<\\s*[a-z][a-z0-9]*(?:\\s|/)+[^>]*\\bon(?:error|load|click|mouseover|focus|blur|submit|change|input|keydown|keyup|toggle|animationstart)\\s*=",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "xss-dangerous-tag",
+      "category": "xss",
+      "description": "Dangerous embedded HTML tags (iframe, object, embed, svg, math, base)",
+      "pattern": "(?i)<\\s*(?:iframe|object|embed|applet|base|meta)\\b[^>]*>",
+      "targets": ["path", "query", "body", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "xss-dom-sink",
+      "category": "xss",
+      "description": "JavaScript DOM execution or cookie exfiltration call",
+      "pattern": "(?i)(?:document\\.(?:cookie|domain|write)|window\\.location|\\b(?:alert|confirm|prompt|eval)\\s*\\()",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 2,
+      "score": 3
+    },
+    {
+      "id": "sql-union",
+      "category": "sqli",
+      "description": "SQL UNION SELECT clause",
+      "pattern": "(?i)\\bunion\\s+(?:all\\s+|distinct\\s+)?select\\b",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "sqli-tautology",
+      "category": "sqli",
+      "description": "SQL boolean tautology injection",
+      "pattern": "(?i)(?:['\"\\)]\\s*(?:or|and)\\s+['\"]?[a-z0-9_]+['\"]?\\s*=\\s*['\"]?[a-z0-9_]+['\"]?|\\bor\\s+1\\s*=\\s*1\\b|\\bor\\s+'1'\\s*=\\s*'1')",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "sqli-time-blind",
+      "category": "sqli",
+      "description": "SQL time-based blind injection functions",
+      "pattern": "(?i)(?:\\b(?:sleep|benchmark|pg_sleep)\\s*\\(\\s*[0-9]+|\\bwaitfor\\s+delay\\s+['\"])",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "sqli-stacked-ddl",
+      "category": "sqli",
+      "description": "Stacked SQL DDL/DML statement injection",
+      "pattern": "(?i);\\s*(?:drop|alter|truncate|create|exec|execute|shutdown)\\s+(?:table|database|schema|user|procedure|xp_)",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "sqli-schema-probe",
+      "category": "sqli",
+      "description": "SQL metadata schema or error-based extraction probe",
+      "pattern": "(?i)(?:\\binformation_schema\\.(?:tables|columns|schemata)\\b|\\b(?:extractvalue|updatexml|load_file|into\\s+outfile|into\\s+dumpfile)\\s*\\()",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "sqli-comment-probe",
+      "category": "sqli",
+      "description": "SQL quote followed by comment terminator",
+      "pattern": "(?i)['\"][^'\"]{0,40}(?:--|#|/\\*)",
+      "targets": ["query", "body", "cookies"],
+      "paranoia": 2,
+      "score": 3
+    },
+    {
+      "id": "sqli-strict-keywords",
+      "category": "sqli",
+      "description": "Strict SQL keyword pair detection (high paranoia)",
+      "pattern": "(?i)\\bselect\\b[^;]{1,80}\\bfrom\\b",
+      "targets": ["query", "body", "cookies"],
+      "paranoia": 3,
+      "score": 3
+    },
+    {
+      "id": "parent-directory",
+      "category": "lfi",
+      "description": "Parent directory traversal sequence",
+      "pattern": "(?:^|[/\\\\])\\.\\.[/\\\\]",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "lfi-sensitive-files",
+      "category": "lfi",
+      "description": "Access to sensitive OS or runtime files",
+      "pattern": "(?i)(?:/etc/(?:passwd|shadow|hosts|group|issue)|/proc/self/(?:environ|cmdline|fd)|\\bwin\\.ini\\b|boot\\.ini\\b|\\\\windows\\\\system32)",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "lfi-stream-wrapper",
+      "category": "lfi",
+      "description": "PHP or dangerous stream wrapper URI",
+      "pattern": "(?i)\\b(?:php|phar|expect|zip|data|glob)://",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "rce-shell-command",
+      "category": "rce",
+      "description": "OS command chaining with common Unix/Windows binaries",
+      "pattern": "(?i)(?:[;|&`]|\\$\\()\\s*(?:/(?:usr/)?bin/)?(?:sh|bash|dash|zsh|cat|id|whoami|uname|curl|wget|nc|netcat|python[23]?|perl|ruby|powershell|cmd(?:\\.exe)?)\\b",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "rce-command-subst",
+      "category": "rce",
+      "description": "Shell command substitution expression",
+      "pattern": "(?:\\$\\([^)]{1,120}\\)|`[^`]{1,120}`)",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "rce-shellshock",
+      "category": "rce",
+      "description": "Bash Shellshock function definition header payload",
+      "pattern": "\\(\\)\\s*\\{\\s*:;\\s*\\};",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "rce-code-eval",
+      "category": "rce",
+      "description": "Server-side code execution functions",
+      "pattern": "(?i)\\b(?:system|passthru|shell_exec|popen|proc_open|pcntl_exec|Runtime\\.getRuntime|ProcessBuilder)\\s*\\(",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 2,
+      "score": 5
+    },
+    {
+      "id": "ssrf-cloud-metadata",
+      "category": "ssrf",
+      "description": "Cloud instance metadata service IP or hostname",
+      "pattern": "(?i)(?:https?://)?(?:169\\.254\\.169\\.254|metadata\\.google\\.internal|100\\.100\\.100\\.200|fd00:ec2::254)(?:[:/]|$)",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "ssrf-internal-scheme",
+      "category": "ssrf",
+      "description": "Non-HTTP internal protocol schemes (gopher, dict, file, ldap)",
+      "pattern": "(?i)\\b(?:gopher|dict|file|tftp)://",
+      "targets": ["query", "body", "headers", "cookies"],
+      "paranoia": 2,
+      "score": 5
+    },
+    {
+      "id": "protocol-xxe-entity",
+      "category": "protocol",
+      "description": "XML External Entity (XXE) DOCTYPE or ENTITY declaration",
+      "pattern": "(?i)<!(?:doctype\\s+[^\\[]*\\[|entity\\s+[^>]*(?:system|public)\\s+['\"])",
+      "targets": ["query", "body", "headers"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "protocol-ssti",
+      "category": "protocol",
+      "description": "Server-Side Template Injection expression",
+      "pattern": "(?:\\{\\{\\s*(?:[0-9]+\\s*[*+/\\-]\\s*[0-9]+|[^}]{0,60}(?:__class__|__mro__|__subclasses__|__globals__|__builtins__|lipsum|cycler|joiner|namespace))|\\$\\{\\s*[0-9]+\\s*[*+/\\-]\\s*[0-9]+\\s*\\})",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "protocol-crlf-injection",
+      "category": "protocol",
+      "description": "CRLF header injection sequence",
+      "pattern": "(?i)(?:\\r\\n|\\n)\\s*(?:set-cookie|location|content-type|x-forwarded-for)\\s*:",
+      "targets": ["path", "query", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "protocol-null-byte",
+      "category": "protocol",
+      "description": "Null byte injection in request input",
+      "pattern": "\\x00",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 3,
+      "score": 5
+    },
+    {
+      "id": "java-jndi-lookup",
+      "category": "java",
+      "description": "JNDI/Log4Shell lookup expression",
+      "pattern": "(?i)\\$\\{(?:jndi|\\$\\{[^}]*\\}[^}]*):(?:ldap|ldaps|rmi|dns|iiop|nis|nds|corba|http)",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "java-ognl-spel",
+      "category": "java",
+      "description": "OGNL or Spring Expression Language injection",
+      "pattern": "(?i)(?:%\\{[^}]*(?:#_memberAccess|@java\\.lang\\.|ognl\\.OgnlContext)|T\\(java\\.lang\\.(?:Runtime|ProcessBuilder|System)\\))",
+      "targets": ["path", "query", "body", "headers", "cookies"],
+      "paranoia": 1,
+      "score": 5
+    },
+    {
+      "id": "strict-shell-metachars",
+      "category": "rce",
+      "description": "Strict shell metacharacter presence (maximum paranoia)",
+      "pattern": "(?:&&|\\|\\||;;|\\$\\{[^}]+\\})",
+      "targets": ["query", "body", "cookies"],
+      "paranoia": 4,
+      "score": 3
+    }
+  ]
+}

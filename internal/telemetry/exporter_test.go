@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
+	common "go.opentelemetry.io/proto/otlp/common/v1"
 	logs "go.opentelemetry.io/proto/otlp/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/metrics/v1"
 	trace "go.opentelemetry.io/proto/otlp/trace/v1"
@@ -73,7 +74,10 @@ func TestCollector(t *testing.T) {
 	}))
 	defer server.Close()
 	points := func() []Point {
-		return []Point{{"requests", "lab", "site", 42, true}, {"active", "lab", "site", 1, false}}
+		return []Point{
+			{Name: "requests", Environment: "lab", App: "site", Value: 42, Counter: true},
+			{Name: "active", Environment: "lab", App: "site", Value: 1, Counter: false},
+		}
 	}
 	var e Exporter
 	e.Load(db)
@@ -405,5 +409,147 @@ func TestSavedCollectorProbe(t *testing.T) {
 	}
 	if e.Status().State != "pending" || len(e.queue) != 1 {
 		t.Fatal("test consumed production events")
+	}
+}
+
+func TestSecurityLogsAndQueueOverflow(t *testing.T) {
+	var gotMetrics *metrics.MetricsData
+	var gotLogs *logs.LogsData
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("192.0.2.99")) || bytes.Contains(body, []byte("secret-query-val")) {
+			t.Error("sensitive data leaked in OTLP payload")
+		}
+		switch r.URL.Path {
+		case "/v1/metrics":
+			var data metrics.MetricsData
+			if err := proto.Unmarshal(body, &data); err != nil {
+				t.Error(err)
+				return
+			}
+			gotMetrics = &data
+		case "/v1/logs":
+			var data logs.LogsData
+			if err := proto.Unmarshal(body, &data); err != nil {
+				t.Error(err)
+				return
+			}
+			gotLogs = &data
+		}
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+
+	var e Exporter
+	e.apply(&Settings{Endpoint: server.URL, Level: "error"})
+	e.RecordSecurity(SecurityEvent{
+		At:          time.Now(),
+		Environment: "lab",
+		App:         "site",
+		Action:      "blocked",
+		Stage:       "waf",
+		Reason:      "WAF block",
+		ClientHash:  "a1b2c3d4e5f60708",
+		Method:      "POST",
+		Path:        "/api/items?token=secret-query-val#frag",
+		Host:        "example.test",
+		Status:      403,
+		Country:     "CA",
+		Score:       5,
+		Threshold:   5,
+		Matches:     []SecurityMatch{{ID: "sql-union", Score: 5, Target: "query"}},
+	})
+	e.RecordSecurity(SecurityEvent{
+		At:          time.Now(),
+		Environment: "lab",
+		App:         "site",
+		Action:      "detected",
+		Stage:       "waf",
+		Reason:      "WAF match",
+		ClientHash:  "a1b2c3d4e5f60708",
+		Method:      "GET",
+		Path:        "/search",
+		Host:        "example.test",
+		Status:      200,
+		Country:     "CA",
+		Score:       5,
+		Threshold:   5,
+		Matches:     []SecurityMatch{{ID: "script-element", Score: 5, Target: "path"}},
+	})
+	// Allowed events must not be queued as security logs.
+	e.RecordSecurity(SecurityEvent{Environment: "lab", App: "site", Action: "allowed"})
+
+	e.flush(t.Context(), server.Client().Transport, func() []Point {
+		return []Point{
+			{
+				Name:        "neosco_secops_decisions_total",
+				Environment: "lab",
+				App:         "site",
+				Value:       2,
+				Counter:     true,
+				Labels:      []Label{{Key: "action", Value: "blocked"}, {Key: "stage", Value: "waf"}},
+			},
+			{
+				Name:    "neosco_secops_waf_rule_matches_total",
+				Value:   1,
+				Counter: true,
+				Labels:  []Label{{Key: "rule_id", Value: "sql-union"}},
+			},
+		}
+	})
+	if e.Status().State != "accepted" {
+		t.Fatalf("expected accepted flush, got %+v", e.Status())
+	}
+	if gotMetrics == nil || len(gotMetrics.ResourceMetrics) != 1 || len(gotMetrics.ResourceMetrics[0].ScopeMetrics[0].Metrics) != 2 {
+		t.Fatalf("unexpected OTLP metrics: %+v", gotMetrics)
+	}
+	if gotLogs == nil || len(gotLogs.ResourceLogs) != 1 {
+		t.Fatalf("expected OTLP logs, got %+v", gotLogs)
+	}
+	records := gotLogs.ResourceLogs[0].ScopeLogs[0].LogRecords
+	if len(records) != 2 {
+		t.Fatalf("expected 2 security log records (blocked + detected), got %d", len(records))
+	}
+	attrMap := map[string]string{}
+	var hasMatches, hasRuleIDs bool
+	for _, kv := range records[0].Attributes {
+		switch v := kv.Value.Value.(type) {
+		case *common.AnyValue_StringValue:
+			attrMap[kv.Key] = v.StringValue
+		case *common.AnyValue_ArrayValue:
+			if kv.Key == "security.matches" && len(v.ArrayValue.Values) == 1 && v.ArrayValue.Values[0].GetStringValue() == "sql-union:query" {
+				hasMatches = true
+			}
+			if kv.Key == "security.rule_ids" && len(v.ArrayValue.Values) == 1 && v.ArrayValue.Values[0].GetStringValue() == "sql-union" {
+				hasRuleIDs = true
+			}
+		}
+	}
+	for k, want := range map[string]string{
+		"environment":          "lab",
+		"application":          "site",
+		"security.action":      "blocked",
+		"security.stage":       "waf",
+		"security.reason":      "WAF block",
+		"security.client_hash": "a1b2c3d4e5f60708",
+		"http.request.method":  "POST",
+		"url.path":             "/api/items",
+		"server.address":       "example.test",
+		"geo.country":          "CA",
+	} {
+		if attrMap[k] != want {
+			t.Fatalf("attribute %s = %q, want %q", k, attrMap[k], want)
+		}
+	}
+	if !hasMatches || !hasRuleIDs {
+		t.Fatalf("missing security.matches or security.rule_ids in %+v", records[0].Attributes)
+	}
+
+	// Queue overflow test: enqueue 1,100 events without flushing.
+	for range securityQueueLimit + 76 {
+		e.RecordSecurity(SecurityEvent{Environment: "lab", App: "site", Action: "blocked", Reason: "WAF block"})
+	}
+	if e.Status().Dropped != 76 || len(e.secQueue) != securityQueueLimit {
+		t.Fatalf("expected 76 dropped and queue len %d, got dropped=%d len=%d", securityQueueLimit, e.Status().Dropped, len(e.secQueue))
 	}
 }

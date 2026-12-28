@@ -29,6 +29,13 @@ type Incident struct {
 	Muted        int64  `json:"muted"`
 }
 
+type IncidentSummary struct {
+	Open     int
+	Critical bool
+}
+
+const openIncidentSummaryQuery = "SELECT COUNT(*), COALESCE(MAX(critical), 0) FROM incidents WHERE resolved=0"
+
 func (s *Store) AlertTargets() ([]AlertTarget, error) {
 	rows, err := s.readDB.Query("SELECT name,kind,COALESCE(environment,''),critical,status,updated FROM alert_targets ORDER BY name")
 	if err != nil {
@@ -104,6 +111,59 @@ func enqueue(tx *sql.Tx, id int64, event string) error {
 	return err
 }
 
+type IncidentReport struct {
+	Incident Incident
+	Failed   bool
+}
+
+type incidentKey struct {
+	environment string
+	app         string
+	reason      string
+}
+
+func keyForIncident(i Incident) incidentKey {
+	return incidentKey{environment: i.Environment, app: i.App, reason: i.Reason}
+}
+
+func applyIncidentReport(tx *sql.Tx, i Incident, failed bool, now time.Time) (bool, error) {
+	var id int64
+	err := tx.QueryRow("SELECT id FROM incidents WHERE environment=? AND app=? AND reason=? AND resolved=0", i.Environment, i.App, i.Reason).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		if !failed {
+			return false, nil
+		}
+		res, err := tx.Exec("INSERT INTO incidents(environment,app,reason,critical,opened,reminder) VALUES(?,?,?,?,?,?)", i.Environment, i.App, i.Reason, i.Critical, now.Unix(), now.Add(time.Hour).Unix())
+		if err != nil {
+			return false, err
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return false, err
+		}
+		if err = enqueue(tx, id, "opened"); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if failed {
+		return false, nil
+	}
+	if _, err = tx.Exec("UPDATE incidents SET resolved=? WHERE id=?", now.Unix(), id); err != nil {
+		return false, err
+	}
+	if _, err = tx.Exec("DELETE FROM deliveries WHERE incident=? AND event='reminder'", id); err != nil {
+		return false, err
+	}
+	if err = enqueue(tx, id, "recovered"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Report coalesces repeated signals into a single open incident. The queue
 // and incident transition commit together. No network call runs on this path.
 func (s *Store) Report(i Incident, failed bool, now time.Time) error {
@@ -119,37 +179,93 @@ func (s *Store) Report(i Incident, failed bool, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow("SELECT id FROM incidents WHERE environment=? AND app=? AND reason=? AND resolved=0", i.Environment, i.App, i.Reason).Scan(&i.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		if !failed {
-			return nil
-		}
-		res, err := tx.Exec("INSERT INTO incidents(environment,app,reason,critical,opened,reminder) VALUES(?,?,?,?,?,?)", i.Environment, i.App, i.Reason, i.Critical, now.Unix(), now.Add(time.Hour).Unix())
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if err = enqueue(tx, id, "opened"); err != nil {
-			return err
-		}
-	} else if err != nil {
+	changed, err := applyIncidentReport(tx, i, failed, now)
+	if err != nil || !changed {
 		return err
-	} else {
-		if failed {
-			return nil
-		}
-		if _, err = tx.Exec("UPDATE incidents SET resolved=? WHERE id=?", now.Unix(), i.ID); err != nil {
+	}
+	return tx.Commit()
+}
+
+// ReportBatch evaluates a slice of incident checks against a single covering-index
+// snapshot of open incidents on s.readDB. When no entry changes state it returns
+// without opening a write transaction; otherwise all transitions commit together.
+func (s *Store) ReportBatch(reports []IncidentReport, now time.Time) error {
+	if len(reports) == 0 {
+		return nil
+	}
+	rows, err := s.readDB.Query("SELECT environment,app,reason FROM incidents WHERE resolved=0")
+	if err != nil {
+		return err
+	}
+	open := make(map[incidentKey]struct{})
+	for rows.Next() {
+		var k incidentKey
+		if err = rows.Scan(&k.environment, &k.app, &k.reason); err != nil {
+			rows.Close()
 			return err
 		}
-		if _, err = tx.Exec("DELETE FROM deliveries WHERE incident=? AND event='reminder'", i.ID); err != nil {
+		open[k] = struct{}{}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+
+	hasDiff := false
+	for _, r := range reports {
+		_, exists := open[keyForIncident(r.Incident)]
+		if exists != r.Failed {
+			hasDiff = true
+			break
+		}
+	}
+	if !hasDiff {
+		return nil
+	}
+
+	// Collapse duplicate keys within the batch (last entry wins) before filtering.
+	index := make(map[incidentKey]int, len(reports))
+	dedup := make([]IncidentReport, 0, len(reports))
+	for _, r := range reports {
+		k := keyForIncident(r.Incident)
+		if idx, seen := index[k]; seen {
+			dedup[idx] = r
+			continue
+		}
+		index[k] = len(dedup)
+		dedup = append(dedup, r)
+	}
+	changes := make([]IncidentReport, 0, len(dedup))
+	for _, r := range dedup {
+		_, exists := open[keyForIncident(r.Incident)]
+		if exists != r.Failed {
+			changes = append(changes, r)
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	anyChanged := false
+	for _, r := range changes {
+		changed, err := applyIncidentReport(tx, r.Incident, r.Failed, now)
+		if err != nil {
 			return err
 		}
-		if err = enqueue(tx, i.ID, "recovered"); err != nil {
-			return err
+		if changed {
+			anyChanged = true
 		}
+	}
+	if !anyChanged {
+		return nil
 	}
 	return tx.Commit()
 }
@@ -183,6 +299,16 @@ func (s *Store) Remind(now time.Time) error {
 	}
 	return tx.Commit()
 }
+func (s *Store) OpenIncidentSummary() (IncidentSummary, error) {
+	var summary IncidentSummary
+	var critical int
+	if err := s.readDB.QueryRow(openIncidentSummaryQuery).Scan(&summary.Open, &critical); err != nil {
+		return IncidentSummary{}, err
+	}
+	summary.Critical = critical != 0
+	return summary, nil
+}
+
 func (s *Store) Incidents(u Identity) ([]Incident, error) {
 	rows, err := s.readDB.Query(`SELECT id,environment,app,reason,critical,opened,resolved,acknowledged,muted FROM incidents
  WHERE ? OR environment IN (SELECT environment FROM roles WHERE username=? AND role IN ('admin','operator'))

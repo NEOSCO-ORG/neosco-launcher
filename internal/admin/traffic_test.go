@@ -33,6 +33,11 @@ func TestPolicyAuthorization(t *testing.T) {
 	if json.Unmarshal(bots.Body.Bytes(), &botStatus) != nil || botStatus.Failed || botStatus.Networks != 0 {
 		t.Fatal("bot feed refresh response", bots.Body.String())
 	}
+	wafRes := request(t, s, "traffic/waf-bundle", "{}", owner, csrf, 200)
+	var wafStatus traffic.WAFBundleStatus
+	if json.Unmarshal(wafRes.Body.Bytes(), &wafStatus) != nil || wafStatus.Failed || wafStatus.Source != "embedded" || wafStatus.Rules == 0 {
+		t.Fatal("waf bundle refresh response", wafRes.Body.String())
+	}
 	var view traffic.View
 	inspect := `{"action":"inspect"}`
 	body := request(t, s, "traffic", inspect, owner, csrf, 200)
@@ -48,6 +53,7 @@ func TestPolicyAuthorization(t *testing.T) {
 		request(t, s, "traffic/analytics?environment=lab", "", user, token, 200)
 		request(t, s, "traffic/countries", "{}", user, token, 403)
 		request(t, s, "traffic/bots", "{}", user, token, 403)
+		request(t, s, "traffic/waf-bundle", "{}", user, token, 403)
 		request(t, s, "traffic", inspect, user, token, 403)
 		request(t, s, "traffic", `{"action":"inspect","environment":"other"}`, user, token, 403)
 		want := 403
@@ -104,4 +110,46 @@ func TestPageSizeAfterDecoding(t *testing.T) {
 	send(strings.Repeat("é", 4096), 200)
 	send(strings.Repeat("é", 4096)+"x", 400)
 	request(t, s, "traffic", strings.Repeat(" ", 8192)+`{"action":"inspect"}`, owner, csrf, 400)
+}
+
+func TestTrafficAcknowledgmentsAPI(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+
+	opPass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"op","password":%q,"create":true,"roles":{"lab":"operator"}}`, opPass), owner, csrf, 204)
+	opCookie, opCSRF := signIn(t, s, "op", opPass, "")
+
+	viewPass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"viewer","password":%q,"create":true,"roles":{"lab":"viewer"}}`, viewPass), owner, csrf, 204)
+	viewCookie, viewCSRF := signIn(t, s, "viewer", viewPass, "")
+
+	// Viewer is denied GET and POST acknowledgments
+	request(t, s, "traffic/acknowledgments", "", viewCookie, viewCSRF, 403)
+	request(t, s, "traffic/acknowledgments", `{"environment":"lab","app":"site","rule":"active-uri","path":"/editor"}`, viewCookie, viewCSRF, 403)
+
+	// Operator can acknowledge in lab, cannot acknowledge in other env, and cannot edit WAF policy
+	request(t, s, "traffic", `{"action":"inspect","environment":"lab"}`, opCookie, opCSRF, 403)
+	request(t, s, "traffic/acknowledgments", `{"environment":"other","app":"site","rule":"active-uri","path":"/editor"}`, opCookie, opCSRF, 403)
+	request(t, s, "traffic/acknowledgments", `{"environment":"lab","app":"site","rule":"active-uri","path":"/editor?q=1"}`, opCookie, opCSRF, 400)
+
+	res := request(t, s, "traffic/acknowledgments", `{"environment":"lab","app":"site","rule":"active-uri","path":"/editor/preview"}`, opCookie, opCSRF, 200)
+	if !strings.Contains(res.Body.String(), `"actor":"op"`) {
+		t.Fatalf("expected actor op, got %s", res.Body.String())
+	}
+
+	// Admin and operator both see it via GET
+	listRes := request(t, s, "traffic/acknowledgments", "", owner, csrf, 200)
+	if !strings.Contains(listRes.Body.String(), `"rule":"active-uri"`) {
+		t.Fatalf("expected ack in list, got %s", listRes.Body.String())
+	}
+
+	// Operator can clear acknowledgment
+	request(t, s, "traffic/acknowledgments", `{"action":"clear","environment":"lab","app":"site","rule":"active-uri","path":"/editor/preview"}`, opCookie, opCSRF, 204)
 }

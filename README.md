@@ -172,8 +172,12 @@ privileges`, so macOS shows its normal administrator authorization dialog. On
 Linux, run the displayed command with `sudo` in a terminal. The macOS
 LaunchDaemon runs the engine as the owner of the data directory so a desktop
 user's existing data and `runtime.json` remain accessible.
-Desktop updates are explicit only: the shell has no background self-update and
-does not overwrite package-managed engine binaries. Run the desktop tests with:
+Desktop updates are explicit only: on Windows and macOS, you can check for and
+apply signed desktop updates from **Installation → Launcher updates**, **Desktop
+Status and Service**, or directly from the service-stopped screen after
+reviewing the version and SHA-256 checksum. The shell verifies updates with the
+bundled engine's Ed25519 key, has no background self-update, and never
+overwrites package-managed engine binaries. Run the desktop tests with:
 
 ```sh
 cargo test --manifest-path desktop/src-tauri/Cargo.toml

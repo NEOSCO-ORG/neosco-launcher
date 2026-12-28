@@ -14,6 +14,8 @@ var ErrPortBlock = errors.New("port block is already assigned or invalid")
 // records scoped to it in one transaction. Callers are responsible for
 // stopping managed processes and removing managed files.
 func (s *Store) DeleteEnvironment(actor, env string) error {
+	s.identitiesMu.Lock()
+	defer s.identitiesMu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -62,7 +64,10 @@ func (s *Store) DeleteEnvironment(actor, env string) error {
 	if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES(?,'environment.delete',?)", actor, env); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.refreshIdentitiesLocked()
 }
 
 // MoveEnvironment changes the reserved port block only while no application

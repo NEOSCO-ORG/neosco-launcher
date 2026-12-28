@@ -220,7 +220,7 @@ func TestBotEnforcementModesThrottleChallengeBlockAndBans(t *testing.T) {
 	solution := ""
 	for n := range 1_000_000 {
 		cand := strconv.Itoa(n)
-		if hasLeadingZeroBits(sha256.Sum256([]byte(token+":"+cand)), botChallengeDifficulty) {
+		if botHasLeadingZeroBits(sha256.Sum256([]byte(token+":"+cand)), botChallengeDifficulty) {
 			solution = cand
 			break
 		}

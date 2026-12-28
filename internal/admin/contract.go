@@ -12,6 +12,7 @@ var contract []byte
 func deferredMutation(pattern string) bool {
 	switch pattern {
 	case "POST " + api + "traffic",
+		"POST " + api + "traffic/acknowledgments",
 		"POST " + api + "error-pages",
 		"POST " + api + "login-link",
 		"POST " + api + "logout",
@@ -105,7 +106,8 @@ func eventScopes(pattern string) []string {
 	case "traffic/bans":
 		return []string{"bans", "analytics", "audit"}
 	case "traffic/countries",
-		"traffic/bots":
+		"traffic/bots",
+		"traffic/waf-bundle":
 		return []string{"traffic", "audit"}
 	case "fleet/spokes/configure",
 		"fleet/spokes/remove":

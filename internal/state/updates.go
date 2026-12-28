@@ -3,6 +3,8 @@ package state
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -15,6 +17,30 @@ func (s *Store) UpdateConfig() (UpdateConfig, error) {
 	var c UpdateConfig
 	err := s.readDB.QueryRow("SELECT update_url,update_interval_hours FROM settings WHERE id=1").Scan(&c.URL, &c.IntervalHours)
 	return c, err
+}
+
+// ReadUpdateURL reads the saved update metadata URL in read-only mode without
+// acquiring engine.lock, so desktop update checks work both online and offline.
+func ReadUpdateURL(dataDir string) string {
+	path := filepath.Join(dataDir, "state.db")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	dsn, err := readOnlyDSN(path)
+	if err != nil {
+		return ""
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var raw string
+	if err := db.QueryRow("SELECT update_url FROM settings WHERE id=1").Scan(&raw); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(raw)
 }
 
 func (s *Store) SetUpdateSettings(actor, rawURL string, interval int) error {

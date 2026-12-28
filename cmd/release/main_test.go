@@ -28,6 +28,15 @@ func TestSignArtifacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Missing desktop installers must fail signing.
+	if run() == nil {
+		t.Fatal("signed without desktop installers")
+	}
+	for _, name := range []string{"neosco-launcher-1.0.0-windows-amd64-setup.exe", "neosco-launcher-1.0.0-macos-universal.dmg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err = run(); err != nil {
 		t.Fatal(err)
 	}
@@ -36,12 +45,24 @@ func TestSignArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := update.ParseEnvelope(data, key)
-	if err != nil || len(m.Artifacts) != 5 {
+	if err != nil || len(m.Artifacts) != 7 {
 		t.Fatal(m, err)
 	}
 	for _, a := range m.Artifacts {
 		if err := update.VerifyFile(filepath.Join(dir, a.Path), a.Size, a.SHA256); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		goos, goarch, want string
+	}{
+		{"windows", "amd64", "neosco-launcher-1.0.0-windows-amd64-setup.exe"},
+		{"darwin", "amd64", "neosco-launcher-1.0.0-macos-universal.dmg"},
+		{"darwin", "arm64", "neosco-launcher-1.0.0-macos-universal.dmg"},
+	} {
+		a, err := update.SelectDesktopArtifact(m, tc.goos, tc.goarch)
+		if err != nil || a.Path != tc.want {
+			t.Fatalf("SelectDesktopArtifact(%s, %s) = %v, %v", tc.goos, tc.goarch, a, err)
 		}
 	}
 	key, _, err = ed25519.GenerateKey(rand.Reader)

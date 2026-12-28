@@ -80,6 +80,32 @@ func New(db *state.Store, addr string) (*Host, error) {
 	}
 	h.Traffic = policy
 	h.Telemetry.Load(db)
+	h.Traffic.OnSecurityEvent(func(ev traffic.Event) {
+		var matches []telemetry.SecurityMatch
+		if len(ev.Matches) > 0 {
+			matches = make([]telemetry.SecurityMatch, len(ev.Matches))
+			for i, m := range ev.Matches {
+				matches[i] = telemetry.SecurityMatch{ID: m.ID, Score: m.Score, Target: m.Target}
+			}
+		}
+		h.Telemetry.RecordSecurity(telemetry.SecurityEvent{
+			At:          time.UnixMilli(ev.At),
+			Environment: ev.Environment,
+			App:         ev.App,
+			Action:      ev.Action,
+			Stage:       ev.Stage,
+			Reason:      ev.Reason,
+			ClientHash:  ev.Client,
+			Method:      ev.Method,
+			Path:        ev.Path,
+			Host:        ev.Host,
+			Status:      ev.Status,
+			Country:     ev.Country,
+			Score:       ev.Score,
+			Threshold:   ev.Threshold,
+			Matches:     matches,
+		})
+	})
 	environments, err := db.Environments()
 	if err != nil {
 		return nil, err
@@ -610,8 +636,10 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		w.WriteHeader(http.StatusPermanentRedirect)
 		return
 	}
+	var measured *measuredWriter
 	if prefix != "" {
-		measured, finish := h.metrics.begin(w, prefix)
+		var finish func()
+		measured, finish = h.metrics.begin(w, prefix)
 		defer finish()
 		span := h.Telemetry.Start("http.request", a.Environment, a.Key, r.Header)
 		if span != nil {
@@ -634,6 +662,18 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	defer admission.Close()
+	observeUpstream := false
+	if measured != nil {
+		defer func() {
+			if observeUpstream {
+				status := measured.status
+				if status == 0 {
+					status = http.StatusOK
+				}
+				admission.ObserveStatus(status)
+			}
+		}()
+	}
 	if paused || a.Stopping || a.Maintenance || scheduled && !admission.BypassesWindow(r) {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, true)
 		return
@@ -655,6 +695,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		return
 	}
 	if a.Active.Kind == "process" {
+		observeUpstream = true
 		h.proxy(w, r, a, route.prefix, route.rest, admission.ModifyResponse)
 		return
 	}
@@ -663,13 +704,47 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
-	h.static(w, r, a, route.prefix, route.rest)
+	observeUpstream = true
+	h.static(w, r, a, fixed, route.prefix, route.rest)
 }
 
 var versionedAsset = regexp.MustCompile(`(?i)[.-][a-z0-9_-]{8,64}\.(js|css|woff2|png|svg|webp)$`)
 
-func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, prefix, name string) {
-	lease, err := h.acquireSiteRoot(*a.Active)
+func (h *Host) static(w http.ResponseWriter, r *http.Request, a state.Application, fixed, prefix, name string) {
+	var lease *rootLease
+	var err error
+	for range 5 {
+		lease, err = h.acquireSiteRoot(*a.Active)
+		if err == nil {
+			break
+		}
+		h.routesMu.RLock()
+		cur, ok := h.routes[a.Prefix()]
+		paused := h.paused[a.Environment]
+		var endpoint string
+		validEndpoint := true
+		if ok && cur.Active != nil && cur.Active.APIApp != "" {
+			endpoint, validEndpoint = h.linkedEndpoint(cur, r, fixed)
+		}
+		h.routesMu.RUnlock()
+		if !ok || cur.Active == nil || cur.Active.Kind != "static" || cur.Active.Path == a.Active.Path {
+			break
+		}
+		if paused || cur.Stopping || cur.Maintenance {
+			h.Traffic.Pages.Write(w, r, cur.Environment, cur.Key, 503, true)
+			return
+		}
+		if cur.Active.APIApp != "" {
+			if !validEndpoint {
+				h.Traffic.Pages.Write(w, r, cur.Environment, cur.Key, 503, false)
+				return
+			}
+			copyCfg := *cur.Active
+			copyCfg.API = endpoint
+			cur.Active = &copyCfg
+		}
+		a = cur
+	}
 	if err != nil {
 		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
 		return

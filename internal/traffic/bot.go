@@ -311,14 +311,14 @@ type botChallengeState struct {
 }
 
 func (e *Engine) challengeSecret() []byte {
-	e.challenge.mu.Lock()
-	defer e.challenge.mu.Unlock()
-	if !e.challenge.ready {
-		_, _ = rand.Read(e.challenge.secret[:])
-		e.challenge.ready = true
+	e.botChallenge.mu.Lock()
+	defer e.botChallenge.mu.Unlock()
+	if !e.botChallenge.ready {
+		_, _ = rand.Read(e.botChallenge.secret[:])
+		e.botChallenge.ready = true
 	}
 	out := make([]byte, 32)
-	copy(out, e.challenge.secret[:])
+	copy(out, e.botChallenge.secret[:])
 	return out
 }
 
@@ -346,10 +346,10 @@ func (e *Engine) verifyChallengeSolution(env, app string, ip netip.Addr, token, 
 	if subtle.ConstantTimeCompare([]byte(parts[2]), []byte(expected)) != 1 {
 		return false
 	}
-	return hasLeadingZeroBits(sha256.Sum256([]byte(token+":"+solution)), botChallengeDifficulty)
+	return botHasLeadingZeroBits(sha256.Sum256([]byte(token+":"+solution)), botChallengeDifficulty)
 }
 
-func hasLeadingZeroBits(sum [32]byte, bits int) bool {
+func botHasLeadingZeroBits(sum [32]byte, bits int) bool {
 	full := bits / 8
 	rem := bits % 8
 	for i := range full {

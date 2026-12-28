@@ -107,13 +107,15 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return serviceCommand(ctx, args, out)
 	case "stop-all":
 		return stopAllCommand(args, out)
+	case "desktop-update":
+		return desktopUpdateCommand(ctx, args, out)
 	}
 	switch command {
 	case "--version", "version":
 		fmt.Fprintln(out, "neosco-launcher", identity())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|reset-admin-allowlist|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
+		fmt.Fprintln(out, "Usage: neosco-launcher [serve|setup-code|login-url|rotate-key|reset-override --scope SCOPE --field FIELD|reset-admin-allowlist|recover --username NAME|backup [--raw] --file FILE|restore --file FILE|stop-all|desktop-update check|download|service install|uninstall|status|start|stop|restart|run] [--data-dir DIRECTORY] | version")
 		return nil
 	case "serve", "setup-code", "login-url", "rotate-key", "reset-override", "reset-admin-allowlist", "recover", "backup", "restore":
 	default:
@@ -338,6 +340,17 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	if err = host.Traffic.ConfigureBotSources(botSources, nil); err != nil {
 		return err
 	}
+	wafBundleURL, err := traffic.ParseWAFBundleURL(os.Getenv("NEOSCO_WAF_BUNDLE_URL"))
+	if err != nil {
+		return err
+	}
+	wafPublicKeys, err := traffic.ParseWAFPublicKeys(os.Getenv("NEOSCO_WAF_PUBLIC_KEYS"))
+	if err != nil {
+		return err
+	}
+	if err = host.Traffic.ConfigureWAFBundle(wafBundleURL, wafPublicKeys, nil); err != nil {
+		return err
+	}
 	stopPublic := startPublic(runCtx, dir, host)
 	defer stopPublic()
 	rt.PublicAddress = host.Address
@@ -362,6 +375,8 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 	go func() { defer close(countriesDone); host.Traffic.RunCountryRefresh(jobs) }()
 	botsDone := make(chan struct{})
 	go func() { defer close(botsDone); host.Traffic.RunBotRefresh(jobs) }()
+	wafBundleDone := make(chan struct{})
+	go func() { defer close(wafBundleDone); host.Traffic.RunWAFRefresh(jobs) }()
 	startupDone := make(chan struct{})
 	go func() { defer close(startupDone); host.ReconcileStartup(jobs) }()
 	go func() { defer close(jobsDone); handler.RunSchedules(jobs) }()
@@ -375,6 +390,7 @@ func serve(ctx context.Context, dir, path string, out io.Writer) error {
 		<-updatesDone
 		<-countriesDone
 		<-botsDone
+		<-wafBundleDone
 		<-startupDone
 	}()
 	if err = rt.publish(path); err != nil {

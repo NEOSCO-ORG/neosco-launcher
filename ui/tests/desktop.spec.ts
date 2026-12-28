@@ -998,3 +998,129 @@ test("installing the desktop host service requires confirmation via reviewServic
     calls.filter((c) => c.command === "desktop_install_service"),
   ).toHaveLength(1);
 });
+
+test("service-stopped screen checks and applies signed desktop updates via reviewed dialog", async ({
+  page,
+}) => {
+  const sha = "a".repeat(64);
+  let releaseApply: (() => void) | null = null;
+  const calls = await desktop(page, (command) => {
+    if (command === "desktop_prepare") {
+      return {
+        ...stopped,
+        notice: "The Mac service is stopped.",
+        desktopVersion: "0.7.6",
+        desktopUpdateSupported: true,
+      };
+    }
+    if (command === "desktop_check_update") {
+      return {
+        supported: true,
+        keyConfigured: true,
+        current: "0.7.6",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        version: "0.7.7",
+        commit: "b".repeat(40),
+        notes: "Desktop updater fixes",
+        available: true,
+        installerAvailable: true,
+        sha256: sha,
+        size: 1024,
+        checkedAt: 100,
+      };
+    }
+    if (command === "desktop_apply_update") {
+      return new Promise((resolve) => {
+        releaseApply = () => resolve({ version: "0.7.7", exiting: true });
+      });
+    }
+    return stopped;
+  });
+
+  await page.goto("https://desktop.test/index.html");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Mac service stopped" }),
+  ).toBeVisible();
+  const checkBtn = page.getByRole("button", { name: "Check for updates" });
+  await expect(checkBtn).toBeVisible();
+  await checkBtn.click();
+
+  const updateBtn = page.getByRole("button", { name: "Update to 0.7.7" });
+  await expect(updateBtn).toBeVisible();
+  await expect(page.getByText("Desktop updater fixes")).toBeVisible();
+
+  await updateBtn.click();
+  const dialog = page.getByRole("dialog", { name: "Update desktop to 0.7.7?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(sha);
+  await expect(dialog).toContainText("Mac service remains stopped");
+  const cancelBtn = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancelBtn).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(updateBtn).toBeFocused();
+  expect(
+    calls.filter((c) => c.command === "desktop_apply_update"),
+  ).toHaveLength(0);
+
+  await updateBtn.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Install update" }).click();
+  await expect(dialog.getByText(/Downloading and verifying/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  expect(calls.filter((c) => c.command === "desktop_apply_update")).toEqual([
+    {
+      command: "desktop_apply_update",
+      args: { version: "0.7.7", sha256: sha },
+    },
+  ]);
+  releaseApply!();
+  await expect(
+    dialog.getByText(/Installing verified update and relaunching/),
+  ).toBeVisible();
+});
+
+test("status checkUpdate=1 runs check automatically and shows fallback release link when installer metadata is missing", async ({
+  page,
+}) => {
+  await desktop(page, (command) => {
+    if (command === "desktop_state") {
+      return {
+        ...ready,
+        desktopVersion: "0.7.6",
+        desktopUpdateSupported: true,
+        desktopUpdateNote:
+          "Desktop updates are explicit and verified with Ed25519 signatures and SHA-256 checksums.",
+      };
+    }
+    if (command === "desktop_check_update") {
+      return {
+        supported: true,
+        keyConfigured: true,
+        current: "0.7.6",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        version: "0.7.7",
+        available: true,
+        installerAvailable: false,
+        releaseUrl:
+          "https://github.com/NEOSCO-ORG/neosco-launcher/releases/tag/v0.7.7",
+        checkedAt: 100,
+      };
+    }
+    return ready;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status&checkUpdate=1");
+  await expect(page.getByText("Version 0.7.7 available")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /Download installer for 0\.7\.7/ }),
+  ).toHaveAttribute(
+    "href",
+    "https://github.com/NEOSCO-ORG/neosco-launcher/releases/tag/v0.7.7",
+  );
+  await expect(page.getByRole("button", { name: /^Update to / })).toHaveCount(
+    0,
+  );
+});

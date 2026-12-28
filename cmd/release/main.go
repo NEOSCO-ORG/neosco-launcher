@@ -32,14 +32,17 @@ func sign(dir, version, commit, public, encoded string) error {
 		return update.ErrKey
 	}
 	m := update.Manifest{Schema: 1, Version: version, Commit: commit, PublishedAt: time.Now().UTC().Format(time.RFC3339)}
-	for _, target := range []struct{ os, arch string }{
-		{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"},
-	} {
-		name := "neosco-launcher-" + target.os + "-" + target.arch
-		if target.os == "windows" {
-			name += ".exe"
-		}
-		file, err := os.Open(filepath.Join(dir, name))
+	entries := []struct{ os, arch, name string }{
+		{"linux", "amd64", "neosco-launcher-linux-amd64"},
+		{"linux", "arm64", "neosco-launcher-linux-arm64"},
+		{"darwin", "amd64", "neosco-launcher-darwin-amd64"},
+		{"darwin", "arm64", "neosco-launcher-darwin-arm64"},
+		{"windows", "amd64", "neosco-launcher-windows-amd64.exe"},
+		{"windowsdesktop", "amd64", "neosco-launcher-" + version + "-windows-amd64-setup.exe"},
+		{"darwindesktop", "universal", "neosco-launcher-" + version + "-macos-universal.dmg"},
+	}
+	for _, entry := range entries {
+		file, err := os.Open(filepath.Join(dir, entry.name))
 		if err != nil {
 			return err
 		}
@@ -48,7 +51,7 @@ func sign(dir, version, commit, public, encoded string) error {
 		if err = errors.Join(err, file.Close()); err != nil {
 			return err
 		}
-		m.Artifacts = append(m.Artifacts, update.Artifact{OS: target.os, Arch: target.arch, Path: name, Size: size, SHA256: hex.EncodeToString(h.Sum(nil))})
+		m.Artifacts = append(m.Artifacts, update.Artifact{OS: entry.os, Arch: entry.arch, Path: entry.name, Size: size, SHA256: hex.EncodeToString(h.Sum(nil))})
 	}
 	data, err := update.SignEnvelope(m, private)
 	if err != nil {
