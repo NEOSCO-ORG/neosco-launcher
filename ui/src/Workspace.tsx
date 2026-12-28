@@ -37,6 +37,7 @@ import {
   refreshSession,
   setRemoteLauncher,
   switchLauncher,
+  type Environment,
   type Session,
   type Overview,
 } from "./api";
@@ -446,6 +447,8 @@ function RouteCommitSentinel({
   return null;
 }
 
+const EMPTY_ENVIRONMENTS: Environment[] = [];
+
 export function Workspace({ session }: { session: Session }) {
   const route = useLauncherRoute();
   const launcherKey = route.launcher;
@@ -469,12 +472,15 @@ export function Workspace({ session }: { session: Session }) {
   const launcherLabel = isRemote
     ? (linked?.name ?? launcherKey)
     : "Local launcher";
-  const launcherContext = {
-    isRemote,
-    key: launcherKey,
-    label: launcherLabel,
-    unresolved,
-  };
+  const launcherContext = useMemo(
+    () => ({
+      isRemote,
+      key: launcherKey,
+      label: launcherLabel,
+      unresolved,
+    }),
+    [isRemote, launcherKey, launcherLabel, unresolved],
+  );
   const changeLauncher = (key: string) => {
     navigateRoute({
       launcher: key,
@@ -484,30 +490,49 @@ export function Workspace({ session }: { session: Session }) {
       scopeApp: "",
     });
   };
-  const menus = [
-    { name: "Environments", icon: Layers3 },
-    ...(session.global
-      ? [
-          { name: "Users", icon: Users },
-          { name: "Shared secrets", icon: KeyRound },
-          { name: "Audit log", icon: History },
-          { name: "Public status", icon: Globe },
-          { name: "Fleet", icon: Network },
-        ]
-      : []),
-    ...(session.global ||
-    Object.values(session.roles).some((r) => r === "admin" || r === "operator")
-      ? [{ name: "Alerts", icon: Bell }]
-      : []),
-    ...(session.global || Object.keys(session.roles).length > 0
-      ? [
-          { name: "SecOps", icon: ShieldCheck },
-          { name: "Metrics", icon: Activity },
-        ]
-      : []),
-    { name: "Security", icon: KeyRound },
-    { name: "Installation", icon: Server },
-  ];
+  const menus = useMemo(
+    () => [
+      { name: "Environments", icon: Layers3 },
+      ...(session.global
+        ? [
+            { name: "Users", icon: Users },
+            { name: "Shared secrets", icon: KeyRound },
+            { name: "Audit log", icon: History },
+            { name: "Public status", icon: Globe },
+            { name: "Fleet", icon: Network },
+          ]
+        : []),
+      ...(session.global ||
+      Object.values(session.roles).some(
+        (r) => r === "admin" || r === "operator",
+      )
+        ? [{ name: "Alerts", icon: Bell }]
+        : []),
+      ...(session.global || Object.keys(session.roles).length > 0
+        ? [
+            { name: "SecOps", icon: ShieldCheck },
+            { name: "Metrics", icon: Activity },
+          ]
+        : []),
+      { name: "Security", icon: KeyRound },
+      { name: "Installation", icon: Server },
+    ],
+    [session.global, session.roles],
+  );
+  const toolSections = useMemo(() => menus.map((m) => m.name), [menus]);
+  const navigateFromTools = useCallback(
+    (section: string, key: string, application: string, view = "", sub = "") =>
+      navigateRoute({
+        section,
+        environment: section === "Environments" ? key : "",
+        application,
+        view,
+        sub,
+        scopeEnv: "",
+        scopeApp: "",
+      }),
+    [],
+  );
   const groupsOfLinks = [
     ["Workspace", ["Environments", "Shared secrets", "Fleet", "Public status"]],
     ["Monitoring", ["Metrics", "Alerts", "SecOps", "Audit log"]],
@@ -572,6 +597,10 @@ export function Workspace({ session }: { session: Session }) {
       cancelled = true;
     };
   }, [launcherKey, syncedLauncher]);
+  const toolEnvironments = useMemo(
+    () => data?.environments ?? EMPTY_ENVIRONMENTS,
+    [data?.environments],
+  );
   const current = data?.environments.find((e) => e.key === selected);
   const availableBlocks = useMemo(() => {
     const environments = data?.environments;
@@ -833,20 +862,10 @@ export function Workspace({ session }: { session: Session }) {
             <Breadcrumbs items={breadcrumbItems} />
             <div className="launcher-controls">
               <WorkspaceTools
-                sections={menus.map((m) => m.name)}
-                environments={data?.environments ?? []}
+                sections={toolSections}
+                environments={toolEnvironments}
                 session={session}
-                navigate={(section, key, application, view = "", sub = "") =>
-                  navigateRoute({
-                    section,
-                    environment: section === "Environments" ? key : "",
-                    application,
-                    view,
-                    sub,
-                    scopeEnv: "",
-                    scopeApp: "",
-                  })
-                }
+                navigate={navigateFromTools}
               />
               {session.global &&
                 ((spokes.data?.length ?? 0) > 0 || isRemote) && (
