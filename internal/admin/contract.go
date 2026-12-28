@@ -13,6 +13,7 @@ func deferredMutation(pattern string) bool {
 	switch pattern {
 	case "POST " + api + "traffic",
 		"POST " + api + "traffic/simulate",
+		"POST " + api + "traffic/rollback",
 		"POST " + api + "traffic/acknowledgments",
 		"POST " + api + "error-pages",
 		"POST " + api + "login-link",
