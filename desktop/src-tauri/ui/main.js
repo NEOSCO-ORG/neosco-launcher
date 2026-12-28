@@ -247,21 +247,117 @@ const serviceLabels = {
 let servicePending = false;
 let installPending = false;
 let quitPending = false;
-let updateCheckPending = false;
-let updateApplyPending = false;
-let latestDesktopUpdate = null;
 
-function updateEffectCopy(state) {
+const DESKTOP_RELEASES_URL =
+  "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest";
+
+const desktopUpdateState = {
+  status: "idle",
+  supported: true,
+  update: null,
+  error: "",
+  message: "",
+  checked: false,
+  appliedVersion: "",
+};
+
+function isDesktopUpdateApplying() {
+  return desktopUpdateState.status === "applying";
+}
+
+function isDesktopUpdateChecking() {
+  return desktopUpdateState.status === "checking";
+}
+
+function isDesktopUpdateBusy() {
+  return (
+    desktopUpdateState.status === "checking" ||
+    desktopUpdateState.status === "confirming" ||
+    desktopUpdateState.status === "applying"
+  );
+}
+
+function resolveUpdateImpact(state) {
+  if (state?.desktopUpdateImpact && typeof state.desktopUpdateImpact === "object") {
+    const impact = state.desktopUpdateImpact;
+    return {
+      willExitDesktop: Boolean(impact.willExitDesktop ?? true),
+      restartsService: Boolean(impact.restartsService),
+      disconnectsSessions: Boolean(impact.disconnectsSessions),
+      requiresAdminPrompt: Boolean(impact.requiresAdminPrompt),
+      summary: String(impact.summary || ""),
+      warnings: Array.isArray(impact.warnings) ? impact.warnings.map(String) : [],
+      acknowledgmentLabel: String(
+        impact.acknowledgmentLabel ||
+          "I understand the desktop app will exit to install this update",
+      ),
+    };
+  }
   if (state?.phase === "service-stopped") {
-    return "The verified app bundle will be replaced while the Mac service remains stopped. Running applications stay untouched. macOS may ask for administrator permission.";
+    return {
+      willExitDesktop: true,
+      restartsService: false,
+      disconnectsSessions: false,
+      requiresAdminPrompt: true,
+      summary:
+        "The verified app bundle will be replaced while the Mac service remains stopped. Running applications stay untouched. The desktop app will exit and relaunch.",
+      warnings: [
+        "The desktop app will exit during installation and relaunch afterward.",
+        "The Mac host service will remain stopped until you start it.",
+        "macOS may ask for administrator permission.",
+      ],
+      acknowledgmentLabel:
+        "I understand the desktop app will exit to install this update",
+    };
   }
   if (state?.serviceMode && state?.serviceManager === "launchd") {
-    return "The Mac service will briefly restart with the new build while running applications stay online. macOS will ask for administrator permission.";
+    return {
+      willExitDesktop: true,
+      restartsService: true,
+      disconnectsSessions: true,
+      requiresAdminPrompt: true,
+      summary:
+        "The Mac service will briefly restart with the new build while running applications stay online. The desktop app will exit and active console sessions will disconnect.",
+      warnings: [
+        "The Mac host service will briefly restart with the new build.",
+        "The desktop app will exit and active console sessions will disconnect until it relaunches.",
+        "Running applications stay online. macOS will ask for administrator permission.",
+      ],
+      acknowledgmentLabel:
+        "I understand the host service will restart and the desktop app will exit",
+    };
   }
   if (state?.serviceMode && state?.serviceManager === "windows") {
-    return "The Windows service will briefly stop and restart with the new build while running applications stay online. Windows will ask for administrator permission.";
+    return {
+      willExitDesktop: true,
+      restartsService: true,
+      disconnectsSessions: true,
+      requiresAdminPrompt: true,
+      summary:
+        "The Windows service will briefly stop and restart with the new build while running applications stay online. The desktop app will exit and active console sessions will disconnect.",
+      warnings: [
+        "The Windows host service will briefly stop and restart with the new build.",
+        "The desktop app will exit and active console sessions will disconnect until it relaunches.",
+        "Running applications stay online. Windows will ask for administrator permission.",
+      ],
+      acknowledgmentLabel:
+        "I understand the host service will restart and the desktop app will exit",
+    };
   }
-  return "The desktop app will verify and run the signed installer, restart any desktop-owned user engine without stopping applications, and relaunch.";
+  return {
+    willExitDesktop: true,
+    restartsService: false,
+    disconnectsSessions: true,
+    requiresAdminPrompt: false,
+    summary:
+      "The desktop app will verify and run the signed installer, restart any desktop-owned user engine without stopping applications, exit the desktop app, and relaunch.",
+    warnings: [
+      "The desktop app will exit and active console sessions will disconnect until it relaunches.",
+      "Any desktop-owned user engine will restart while running applications stay online.",
+    ],
+    acknowledgmentLabel:
+      "I understand the desktop app will exit and restart to install this update",
+  };
 }
 
 function safeReleaseHref(raw) {
@@ -280,114 +376,451 @@ function safeReleaseHref(raw) {
   return "";
 }
 
-function updatePanelMarkup(update, state) {
-  if (!update) return "";
-  if (update.available && update.installerAvailable && update.supported) {
-    const commit = update.commit ? ` · ${escapeHtml(String(update.commit).slice(0, 12))}` : "";
-    const notes = update.notes ? `<p class="note">${escapeHtml(update.notes)}</p>` : "";
-    return `<div class="update-box">
-      <div class="stat">
-        <strong>Version ${escapeHtml(update.version)} available</strong>
-        <span>${escapeHtml(update.current || state?.desktopVersion || "")} → ${escapeHtml(update.version)}${commit}</span>
-        ${notes}
-      </div>
-      <div class="actions">
-        <button type="button" class="primary" data-update-apply ${state?.busy || updateApplyPending ? "disabled" : ""}>Update to ${escapeHtml(update.version)}</button>
-      </div>
-    </div>`;
+function applyDesktopUpdateCheckResult(update) {
+  desktopUpdateState.checked = true;
+  if (!update) {
+    desktopUpdateState.status = desktopUpdateState.supported ? "idle" : "unsupported";
+    desktopUpdateState.update = null;
+    desktopUpdateState.error = "";
+    desktopUpdateState.message = "";
+    return;
   }
-  if (update.available) {
-    const href = safeReleaseHref(update.releaseUrl);
-    const reason = !update.supported
-      ? "One-click desktop updates are available on Windows and macOS."
-      : "This release does not include signed desktop installer metadata for one-click install.";
-    return `<div class="update-box">
-      <div class="stat">
-        <strong>Version ${escapeHtml(update.version)} available</strong>
-        <p class="note">${escapeHtml(reason)}</p>
-        ${href ? `<p class="note"><a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">Download installer for ${escapeHtml(update.version)} ↗</a></p>` : ""}
-      </div>
-    </div>`;
+  if (update.supported === false) {
+    desktopUpdateState.supported = false;
+    desktopUpdateState.status = "unsupported";
+    desktopUpdateState.update = update.available ? update : null;
+    desktopUpdateState.error = "";
+    desktopUpdateState.message = "";
+    return;
   }
   if (update.error) {
-    return `<div class="banner warn" role="status">${escapeHtml(update.error)}</div>`;
+    desktopUpdateState.status = "error";
+    desktopUpdateState.update = null;
+    desktopUpdateState.error = String(update.error);
+    desktopUpdateState.message = "";
+    return;
   }
-  const current = update.version || update.current || state?.desktopVersion || "";
-  return `<p class="note">Desktop app is up to date${current ? ` (${escapeHtml(current)})` : ""}.</p>`;
+  if (update.available) {
+    desktopUpdateState.status = "available";
+    desktopUpdateState.update = update;
+    desktopUpdateState.error = "";
+    desktopUpdateState.message = "";
+    return;
+  }
+  desktopUpdateState.status = "idle";
+  desktopUpdateState.update = update;
+  desktopUpdateState.error = "";
+  desktopUpdateState.message = "";
 }
 
-function reviewDesktopUpdate(update, state, triggerButton) {
+function applyDesktopUpdateCheckError(message) {
+  desktopUpdateState.checked = true;
+  desktopUpdateState.status = "error";
+  desktopUpdateState.update = null;
+  desktopUpdateState.error = String(message || "Could not check for desktop updates.");
+  desktopUpdateState.message = "";
+}
+
+function syncDesktopUpdateFromState(state) {
+  if (!state || typeof state !== "object") return;
+  if (state.desktopUpdateSupported === false) {
+    desktopUpdateState.supported = false;
+    if (!isDesktopUpdateBusy()) {
+      desktopUpdateState.status = "unsupported";
+      desktopUpdateState.update = state.desktopUpdate?.available ? state.desktopUpdate : null;
+      desktopUpdateState.error = "";
+      desktopUpdateState.message = "";
+    }
+    return;
+  }
+  if (state.desktopUpdateSupported === true) {
+    desktopUpdateState.supported = true;
+    if (desktopUpdateState.status === "unsupported") {
+      desktopUpdateState.status = "idle";
+    }
+  }
+  if (
+    !desktopUpdateState.checked &&
+    desktopUpdateState.status === "idle" &&
+    state.desktopUpdate
+  ) {
+    applyDesktopUpdateCheckResult(state.desktopUpdate);
+  }
+}
+
+function mountUpdatePanel(container, getContext) {
+  if (!container) return null;
+  if (container._updateRefs?.panel?.isConnected) {
+    container._updateContext = getContext;
+    return container._updateRefs;
+  }
+  container.innerHTML = `<div class="update-box" data-update-panel data-update-status="idle" hidden>
+    <div class="stat" data-update-card hidden>
+      <strong data-update-title></strong>
+      <span data-update-summary hidden></span>
+      <p class="note" data-update-reason hidden></p>
+      <p class="note" data-update-notes hidden></p>
+      <p class="note" data-update-link-wrap hidden>
+        <a data-update-link target="_blank" rel="noreferrer"></a>
+      </p>
+    </div>
+    <div class="actions" data-update-actions hidden>
+      <button type="button" class="primary" data-update-apply></button>
+    </div>
+    <div class="banner" data-update-banner hidden></div>
+    <p class="note" data-update-note hidden></p>
+  </div>`;
+  const q = (selector) => container.querySelector(selector);
+  const refs = {
+    panel: q("[data-update-panel]"),
+    card: q("[data-update-card]"),
+    title: q("[data-update-title]"),
+    summary: q("[data-update-summary]"),
+    reason: q("[data-update-reason]"),
+    notes: q("[data-update-notes]"),
+    linkWrap: q("[data-update-link-wrap]"),
+    link: q("[data-update-link]"),
+    actions: q("[data-update-actions]"),
+    applyBtn: q("[data-update-apply]"),
+    banner: q("[data-update-banner]"),
+    note: q("[data-update-note]"),
+  };
+  container._updateContext = getContext;
+  container._updateRefs = refs;
+  refs.applyBtn.addEventListener("click", () => {
+    const ctx = container._updateContext?.() || {};
+    reviewDesktopUpdate(
+      desktopUpdateState.update,
+      ctx.state,
+      refs.applyBtn,
+      ctx.onStateChange,
+    );
+  });
+  return refs;
+}
+
+function patchUpdatePanel(container, state, checkButton) {
+  if (!container) return;
+  const refs = container._updateRefs;
+  if (!refs?.panel?.isConnected) return;
+
+  const status = desktopUpdateState.status;
+  const update = desktopUpdateState.update;
+  refs.panel.dataset.updateStatus = status;
+
+  if (checkButton) {
+    if (!desktopUpdateState.supported) {
+      setVisible(checkButton, false, statusRefs?.recheck);
+    } else {
+      setVisible(checkButton, true);
+      if (status === "checking") {
+        checkButton.disabled = true;
+        setText(checkButton, "Checking…");
+      } else {
+        checkButton.disabled = Boolean(state?.busy || status === "applying");
+        setText(checkButton, "Check for updates");
+      }
+    }
+  }
+
+  const fallbackEl =
+    checkButton && !checkButton.hidden && !checkButton.disabled
+      ? checkButton
+      : statusRefs?.recheck;
+
+  if (status === "unsupported") {
+    setVisible(refs.panel, true);
+    setVisible(refs.card, true);
+    setText(
+      refs.title,
+      update?.available && update?.version
+        ? `Version ${update.version} available`
+        : "Manual desktop updates",
+    );
+    setVisible(refs.summary, false);
+    setText(
+      refs.reason,
+      "One-click desktop updates are available on Windows and macOS. Install updates manually from GitHub Releases.",
+    );
+    setVisible(refs.reason, true);
+    setVisible(refs.notes, Boolean(update?.notes));
+    setText(refs.notes, update?.notes || "");
+    const href = safeReleaseHref(update?.releaseUrl) || DESKTOP_RELEASES_URL;
+    if (refs.link.getAttribute("href") !== href) {
+      refs.link.setAttribute("href", href);
+    }
+    setText(
+      refs.link,
+      update?.available && update?.version
+        ? `Download installer for ${update.version} ↗`
+        : "Open GitHub Releases ↗",
+    );
+    setVisible(refs.linkWrap, true);
+    setVisible(refs.actions, false, fallbackEl);
+    setVisible(refs.banner, false);
+    setVisible(refs.note, false);
+    return;
+  }
+
+  if (status === "error") {
+    setVisible(refs.panel, true);
+    setVisible(refs.card, false, fallbackEl);
+    setVisible(refs.actions, false, fallbackEl);
+    setVisible(refs.note, false);
+    if (refs.banner.className !== "banner error") {
+      refs.banner.className = "banner error";
+    }
+    if (refs.banner.getAttribute("role") !== "alert") {
+      refs.banner.setAttribute("role", "alert");
+    }
+    setText(refs.banner, desktopUpdateState.error);
+    setVisible(refs.banner, Boolean(desktopUpdateState.error));
+    return;
+  }
+
+  if (status === "applied_no_exit") {
+    setVisible(refs.panel, true);
+    setVisible(refs.card, false, fallbackEl);
+    setVisible(refs.actions, false, fallbackEl);
+    setVisible(refs.note, false);
+    if (refs.banner.className !== "banner info") {
+      refs.banner.className = "banner info";
+    }
+    if (refs.banner.getAttribute("role") !== "status") {
+      refs.banner.setAttribute("role", "status");
+    }
+    setText(
+      refs.banner,
+      desktopUpdateState.message ||
+        "Verified update applied. Close and reopen the desktop app to finish switching to the new version.",
+    );
+    setVisible(refs.banner, true);
+    return;
+  }
+
+  if (
+    (status === "available" || status === "confirming" || status === "applying") &&
+    update?.available
+  ) {
+    setVisible(refs.panel, true);
+    setVisible(refs.card, true);
+    setText(refs.title, `Version ${update.version} available`);
+    const canOneClick = Boolean(update.installerAvailable && update.supported);
+    if (canOneClick) {
+      const commit = update.commit ? ` · ${String(update.commit).slice(0, 12)}` : "";
+      setText(
+        refs.summary,
+        `${update.current || state?.desktopVersion || ""} → ${update.version}${commit}`,
+      );
+      setVisible(refs.summary, true);
+      setVisible(refs.reason, false);
+      setVisible(refs.notes, Boolean(update.notes));
+      setText(refs.notes, update.notes || "");
+      setVisible(refs.linkWrap, false, fallbackEl);
+      setText(refs.applyBtn, `Update to ${update.version}`);
+      refs.applyBtn.disabled = Boolean(state?.busy || status === "applying");
+      setVisible(refs.actions, true);
+    } else {
+      setVisible(refs.summary, false);
+      setText(
+        refs.reason,
+        "This release does not include signed desktop installer metadata for one-click install.",
+      );
+      setVisible(refs.reason, true);
+      setVisible(refs.notes, Boolean(update.notes));
+      setText(refs.notes, update.notes || "");
+      const href = safeReleaseHref(update.releaseUrl);
+      if (href) {
+        if (refs.link.getAttribute("href") !== href) {
+          refs.link.setAttribute("href", href);
+        }
+        setText(refs.link, `Download installer for ${update.version} ↗`);
+        setVisible(refs.linkWrap, true);
+      } else {
+        setVisible(refs.linkWrap, false, fallbackEl);
+      }
+      setVisible(refs.actions, false, fallbackEl);
+    }
+    setVisible(refs.banner, false);
+    setVisible(refs.note, false);
+    return;
+  }
+
+  if (status === "checking") {
+    return;
+  }
+
+  if (desktopUpdateState.checked && update) {
+    const current = update.version || update.current || state?.desktopVersion || "";
+    setVisible(refs.panel, true);
+    setVisible(refs.card, false, fallbackEl);
+    setVisible(refs.actions, false, fallbackEl);
+    setVisible(refs.banner, false);
+    setText(
+      refs.note,
+      `Desktop app is up to date${current ? ` (${current})` : ""}.`,
+    );
+    setVisible(refs.note, true);
+    return;
+  }
+
+  setVisible(refs.panel, false, fallbackEl);
+}
+
+function reviewDesktopUpdate(update, state, triggerButton, onStateChange) {
   if (!update || !update.version || !update.sha256) return;
+  if (isDesktopUpdateApplying()) return;
   if (document.querySelector("dialog[open]")) return;
+  desktopUpdateState.status = "confirming";
+  desktopUpdateState.error = "";
+  onStateChange?.();
+
+  const impact = resolveUpdateImpact(state);
   const dialog = document.createElement("dialog");
   dialog.setAttribute("aria-labelledby", "update-review-title");
   dialog.setAttribute("aria-describedby", "update-review-effect");
   const commit = update.commit ? ` · ${escapeHtml(String(update.commit).slice(0, 12))}` : "";
   const notes = update.notes ? `<p>${escapeHtml(update.notes)}</p>` : "";
+  const warnings = impact.warnings.length
+    ? `<ul class="plain" id="update-review-warnings">${impact.warnings
+        .map((warning) => `<li>${escapeHtml(warning)}</li>`)
+        .join("")}</ul>`
+    : "";
   dialog.innerHTML = `<form method="dialog" id="update-review-form">
     <h2 id="update-review-title">Update desktop to ${escapeHtml(update.version)}?</h2>
     <div class="service-build">${escapeHtml(update.current || state?.desktopVersion || "")} → ${escapeHtml(update.version)}${commit}</div>
-    <p id="update-review-effect">${escapeHtml(updateEffectCopy(state))}</p>
+    <p id="update-review-effect">${escapeHtml(impact.summary)}</p>
+    ${warnings}
     <div class="stat"><strong>Verified installer SHA-256</strong><span><code>${escapeHtml(update.sha256)}</code></span></div>
     ${notes}
-    <div id="update-review-feedback" role="alert" aria-live="assertive"></div>
+    <label class="toggle update-ack">
+      <input type="checkbox" id="update-review-ack" />
+      <span>${escapeHtml(impact.acknowledgmentLabel)}</span>
+    </label>
+    <div id="update-review-feedback" role="status" aria-live="polite" aria-atomic="true"></div>
     <div class="actions">
       <button type="button" id="update-review-cancel" autofocus>Cancel</button>
-      <button type="button" class="primary" id="update-review-confirm">Install update</button>
+      <button type="button" class="danger" id="update-review-confirm" disabled>Install update</button>
     </div>
   </form>`;
   document.body.append(dialog);
   const cancelBtn = dialog.querySelector("#update-review-cancel");
   const confirmBtn = dialog.querySelector("#update-review-confirm");
+  const ackInput = dialog.querySelector("#update-review-ack");
   const feedback = dialog.querySelector("#update-review-feedback");
+
+  const setReviewFeedback = (kind, message) => {
+    const text = String(message || "");
+    if (!text) {
+      feedback.setAttribute("role", "status");
+      feedback.setAttribute("aria-live", "polite");
+      feedback.textContent = "";
+      return;
+    }
+    if (kind === "error") {
+      feedback.setAttribute("role", "alert");
+      feedback.setAttribute("aria-live", "assertive");
+      feedback.innerHTML = `<div class="banner error">${escapeHtml(text)}</div>`;
+      return;
+    }
+    if (kind === "info") {
+      feedback.setAttribute("role", "status");
+      feedback.setAttribute("aria-live", "polite");
+      feedback.innerHTML = `<div class="banner info">${escapeHtml(text)}</div>`;
+      return;
+    }
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("aria-live", "polite");
+    feedback.innerHTML = `<p class="note">${escapeHtml(text)}</p>`;
+  };
+
+  ackInput.addEventListener("change", () => {
+    if (!isDesktopUpdateApplying()) {
+      confirmBtn.disabled = !ackInput.checked;
+    }
+  });
+
   const close = () => {
-    if (updateApplyPending) return;
+    if (isDesktopUpdateApplying()) return;
     dialog.close();
   };
   dialog.addEventListener("cancel", (event) => {
-    if (updateApplyPending) {
+    if (isDesktopUpdateApplying()) {
       event.preventDefault();
     }
   });
   dialog.addEventListener("close", () => {
     dialog.remove();
-    if (triggerButton && triggerButton.isConnected) {
+    if (desktopUpdateState.status === "confirming") {
+      desktopUpdateState.status = desktopUpdateState.update?.available
+        ? "available"
+        : desktopUpdateState.supported
+          ? "idle"
+          : "unsupported";
+      onStateChange?.();
+    } else if (
+      desktopUpdateState.status === "error" &&
+      desktopUpdateState.update?.available
+    ) {
+      desktopUpdateState.status = "available";
+      desktopUpdateState.error = "";
+      onStateChange?.();
+    }
+    if (triggerButton && triggerButton.isConnected && !triggerButton.hidden) {
       triggerButton.focus();
+    } else {
+      focusFallback(statusRefs?.checkUpdatesStatus || statusRefs?.recheck);
     }
   }, { once: true });
   cancelBtn.addEventListener("click", close);
   confirmBtn.addEventListener("click", async () => {
-    if (updateApplyPending) return;
-    updateApplyPending = true;
+    if (isDesktopUpdateApplying() || !ackInput.checked) return;
+    desktopUpdateState.status = "applying";
+    desktopUpdateState.error = "";
+    onStateChange?.();
     cancelBtn.disabled = true;
     confirmBtn.disabled = true;
+    ackInput.disabled = true;
     confirmBtn.textContent = "Downloading & verifying…";
-    feedback.innerHTML = `<p class="note" role="status">Downloading and verifying the signed installer…</p>`;
+    setReviewFeedback("status", "Downloading and verifying the signed installer…");
     try {
-      await invoke("desktop_apply_update", {
+      const outcome = await invoke("desktop_apply_update", {
         version: update.version,
         sha256: update.sha256,
       });
-      feedback.innerHTML = `<p class="note" role="status">Installing verified update and relaunching…</p>`;
+      if (outcome && outcome.exiting === false) {
+        desktopUpdateState.status = "applied_no_exit";
+        desktopUpdateState.appliedVersion = outcome.version || update.version;
+        desktopUpdateState.message =
+          outcome.message ||
+          "Verified update applied. Close and reopen the desktop app to finish switching to the new version.";
+        desktopUpdateState.error = "";
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = "Close";
+        confirmBtn.hidden = true;
+        setReviewFeedback("info", desktopUpdateState.message);
+        onStateChange?.();
+        cancelBtn.focus();
+        return;
+      }
+      setReviewFeedback(
+        "status",
+        outcome?.message || "Installing verified update and relaunching…",
+      );
     } catch (error) {
-      updateApplyPending = false;
+      desktopUpdateState.status = "error";
+      desktopUpdateState.error = errorText(error);
       cancelBtn.disabled = false;
-      confirmBtn.disabled = false;
+      ackInput.disabled = false;
+      confirmBtn.disabled = !ackInput.checked;
       confirmBtn.textContent = "Install update";
-      feedback.innerHTML = actionErrorPanel(errorText(error));
+      setReviewFeedback("error", desktopUpdateState.error);
+      onStateChange?.();
       cancelBtn.focus();
     }
   });
   dialog.showModal();
   cancelBtn.focus();
-}
-
-function bindUpdateApply(container, update, state) {
-  const applyButton = container?.querySelector("[data-update-apply]");
-  if (!applyButton || !update) return;
-  applyButton.addEventListener("click", () => {
-    reviewDesktopUpdate(update, state, applyButton);
-  });
 }
 
 async function runDesktopUpdateCheck({
@@ -397,33 +830,50 @@ async function runDesktopUpdateCheck({
   state,
   autoReview = false,
 }) {
-  if (updateCheckPending || updateApplyPending) return null;
-  updateCheckPending = true;
-  if (button) {
-    button.disabled = true;
-    button.textContent = "Checking…";
+  if (isDesktopUpdateBusy()) return null;
+  if (!desktopUpdateState.supported) {
+    desktopUpdateState.status = "unsupported";
+    patchUpdatePanel(container, state, button);
+    return null;
   }
-  if (feedback) feedback.innerHTML = "";
+  const wasFocused = Boolean(button && document.activeElement === button);
+  desktopUpdateState.status = "checking";
+  desktopUpdateState.error = "";
+  desktopUpdateState.message = "";
+  if (feedback) feedback.textContent = "";
+  patchUpdatePanel(container, state, button);
   try {
     const update = await invoke("desktop_check_update");
-    latestDesktopUpdate = update;
-    if (container) {
-      container.innerHTML = updatePanelMarkup(update, state);
-      bindUpdateApply(container, update, state);
-    }
-    if (autoReview && update?.available && update.installerAvailable && update.supported) {
-      const trigger = container?.querySelector("[data-update-apply]") || button;
-      reviewDesktopUpdate(update, state, trigger);
+    applyDesktopUpdateCheckResult(update);
+    patchUpdatePanel(container, state, button);
+    if (
+      autoReview &&
+      desktopUpdateState.status === "available" &&
+      update?.available &&
+      update.installerAvailable &&
+      update.supported
+    ) {
+      const trigger = container?._updateRefs?.applyBtn || button;
+      reviewDesktopUpdate(update, state, trigger, () =>
+        patchUpdatePanel(container, state, button),
+      );
     }
     return update;
   } catch (error) {
-    if (feedback) feedback.innerHTML = actionErrorPanel(errorText(error));
+    applyDesktopUpdateCheckError(errorText(error));
+    patchUpdatePanel(container, state, button);
     return null;
   } finally {
-    updateCheckPending = false;
-    if (button) {
-      button.disabled = false;
-      button.textContent = "Check for updates";
+    if (
+      wasFocused &&
+      button &&
+      button.isConnected &&
+      !button.hidden &&
+      !button.disabled &&
+      document.activeElement === document.body &&
+      !document.querySelector("dialog[open]")
+    ) {
+      button.focus();
     }
   }
 }
@@ -746,7 +1196,7 @@ function renderMainNotice(state) {
       <div class="stat"><strong>Engine URL</strong><span>${escapeHtml(state.engineUrl || "Unavailable")}</span></div>
     </div>
     ${serviceControls(state)}
-    <div id="notice-update">${updatePanelMarkup(latestDesktopUpdate || state.desktopUpdate, state)}</div>
+    <div id="notice-update"></div>
     <div class="actions">
       ${state.adminAccessBlocked ? '<button type="button" class="primary" id="reset-admin-access">Restore loopback admin access</button>' : ""}
       <button type="button" class="${state.adminAccessBlocked || state.serviceActions?.length ? "" : "primary"}" id="retry">Check again</button>
@@ -762,7 +1212,12 @@ function renderMainNotice(state) {
   const feedback = document.querySelector("#notice-feedback");
   const noticeUpdate = document.querySelector("#notice-update");
   const checkUpdatesMain = document.querySelector("#check-updates-main");
-  bindUpdateApply(noticeUpdate, latestDesktopUpdate || state.desktopUpdate, state);
+  syncDesktopUpdateFromState(state);
+  mountUpdatePanel(noticeUpdate, () => ({
+    state,
+    onStateChange: () => patchUpdatePanel(noticeUpdate, state, checkUpdatesMain),
+  }));
+  patchUpdatePanel(noticeUpdate, state, checkUpdatesMain);
   checkUpdatesMain?.addEventListener("click", () => {
     void runDesktopUpdateCheck({
       button: checkUpdatesMain,
@@ -1074,6 +1529,15 @@ function mountStatusView() {
   };
 
   const feedback = statusRefs.statusFeedback;
+  mountUpdatePanel(statusRefs.statusUpdate, () => ({
+    state: lastState,
+    onStateChange: () =>
+      patchUpdatePanel(
+        statusRefs.statusUpdate,
+        lastState,
+        statusRefs.checkUpdatesStatus,
+      ),
+  }));
   statusRefs.checkUpdatesStatus?.addEventListener("click", () => {
     void runDesktopUpdateCheck({
       button: statusRefs.checkUpdatesStatus,
@@ -1332,21 +1796,12 @@ function patchStatusView(state) {
   }
 
   statusRefs.updateNote.textContent = engine.desktopUpdateNote || "";
-  const activeUpdate = latestDesktopUpdate || state.desktopUpdate || null;
-  const nextUpdateKey = activeUpdate
-    ? `${JSON.stringify(activeUpdate)}:${Boolean(state.busy)}:${Boolean(updateApplyPending)}`
-    : "";
-  if (
-    statusRefs.statusUpdate &&
-    nextUpdateKey !== (statusRefs.statusUpdate.dataset.key || "")
-  ) {
-    statusRefs.statusUpdate.dataset.key = nextUpdateKey;
-    statusRefs.statusUpdate.innerHTML = updatePanelMarkup(activeUpdate, state);
-    bindUpdateApply(statusRefs.statusUpdate, activeUpdate, state);
-  }
-  if (statusRefs.checkUpdatesStatus && !updateCheckPending) {
-    statusRefs.checkUpdatesStatus.disabled = Boolean(state.busy || updateApplyPending);
-  }
+  syncDesktopUpdateFromState(state);
+  patchUpdatePanel(
+    statusRefs.statusUpdate,
+    state,
+    statusRefs.checkUpdatesStatus,
+  );
 }
 
 function renderStatus(state, prevState = null) {
@@ -1362,7 +1817,7 @@ function renderStatus(state, prevState = null) {
 function applyStatusState(state) {
   if (!state || typeof state !== "object") return false;
   syncThemeFromState(state);
-  if (servicePending || recoveryPending || installPending || updateApplyPending) return true;
+  if (servicePending || recoveryPending || installPending || isDesktopUpdateApplying()) return true;
   if (lastRefreshHadError && statusRefs?.statusFeedback) {
     statusRefs.statusFeedback.innerHTML = "";
     lastRefreshHadError = false;
@@ -1385,8 +1840,8 @@ async function refreshStatus(refreshService = false) {
     servicePending ||
     recoveryPending ||
     installPending ||
-    updateCheckPending ||
-    updateApplyPending ||
+    isDesktopUpdateChecking() ||
+    isDesktopUpdateApplying() ||
     statusRefreshing
   ) {
     return;

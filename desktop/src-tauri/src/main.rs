@@ -10,7 +10,8 @@ use neosco_launcher_desktop::lifecycle::{
     inspect_engine, inspect_service, install_service_with_recovery, open_in_browser,
     prepare_engine, preview_admin_recovery, quit_engine, recover_admin_access,
     AdminRecoveryPreview, AdminRecoveryResult, DesktopPhase, DesktopUpdateCheck,
-    DesktopUpdateOutcome, EnginePaths, EngineProcess, Host, Prepared, QuitChoice, ServiceAction,
+    DesktopUpdateImpact, DesktopUpdateOutcome, EnginePaths, EngineProcess, Host, Prepared,
+    QuitChoice, ServiceAction,
 };
 use neosco_launcher_desktop::system_host::{
     default_data_dir, ensure_paths, preferred_public_port, write_desktop_log, SystemHost,
@@ -115,6 +116,7 @@ struct DesktopView {
     theme: String,
     desktop_update: Option<DesktopUpdateCheck>,
     desktop_update_supported: bool,
+    desktop_update_impact: DesktopUpdateImpact,
 }
 
 fn normalize_theme(value: &str) -> &'static str {
@@ -154,10 +156,106 @@ fn theme_init_script(theme: &str) -> String {
     format!("window.__NEOSCO_THEME__ = {encoded};")
 }
 
-fn main_init_script(theme: &str) -> String {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopUpdateHandoffPayload<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a str>,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+fn format_desktop_update_handoff_result_script(
+    request_id: Option<&str>,
+    result: &Result<(), String>,
+) -> Option<String> {
+    let payload = DesktopUpdateHandoffPayload {
+        id: request_id,
+        ok: result.is_ok(),
+        error: result.as_ref().err().map(String::as_str),
+    };
+    let encoded = serde_json::to_string(&payload).ok()?;
+    Some(format!(
+        "window.dispatchEvent(new CustomEvent('neosco-desktop-update-handoff-result', {{ detail: {encoded} }}));"
+    ))
+}
+
+fn main_init_script(
+    theme: &str,
+    desktop_update_supported: bool,
+    service_manager: Option<&str>,
+) -> String {
+    let supported_json = if desktop_update_supported {
+        "true"
+    } else {
+        "false"
+    };
+    let service_manager_json =
+        serde_json::to_string(&service_manager).unwrap_or_else(|_| "null".into());
     format!(
-        "{}\nwindow.__NEOSCO_DESKTOP__ = true;\nwindow.__NEOSCO_DESKTOP_SYNC_THEME__ = function(theme) {{\n  if (theme !== 'light' && theme !== 'dark' && theme !== 'system') return;\n  var sync = function() {{ location.assign('/neosco-launcher/desktop/theme?value=' + encodeURIComponent(theme)); }};\n  if (document.readyState === 'loading') {{ document.addEventListener('DOMContentLoaded', sync, {{ once: true }}); }} else {{ sync(); }}\n}};",
-        theme_init_script(theme)
+        "{theme_script}\n\
+window.__NEOSCO_DESKTOP__ = true;\n\
+(function() {{\n\
+  var pending = new Map();\n\
+  var seq = 0;\n\
+  function settle(id, result) {{\n\
+    var entry = id && pending.get(id);\n\
+    if (entry) {{\n\
+      pending.delete(id);\n\
+      clearTimeout(entry.timer);\n\
+      entry.resolve(result);\n\
+      return;\n\
+    }}\n\
+    if (!id && pending.size > 0) {{\n\
+      var firstKey = pending.keys().next().value;\n\
+      var first = pending.get(firstKey);\n\
+      pending.delete(firstKey);\n\
+      clearTimeout(first.timer);\n\
+      first.resolve(result);\n\
+    }}\n\
+  }}\n\
+  window.addEventListener('neosco-desktop-update-handoff-result', function(event) {{\n\
+    var detail = event && event.detail;\n\
+    if (!detail || typeof detail !== 'object') return;\n\
+    settle(detail.id || '', {{\n\
+      ok: Boolean(detail.ok),\n\
+      error: detail.error ? String(detail.error) : undefined,\n\
+    }});\n\
+  }});\n\
+  window.__NEOSCO_DESKTOP_BRIDGE__ = {{\n\
+    desktopUpdateSupported: {supported_json},\n\
+    serviceManager: {service_manager_json},\n\
+    openDesktopUpdater: function() {{\n\
+      if (!this.desktopUpdateSupported) {{\n\
+        return Promise.resolve({{\n\
+          ok: false,\n\
+          error: 'One-click desktop updates are only available on Windows and macOS.',\n\
+        }});\n\
+      }}\n\
+      var id = 'u' + (++seq);\n\
+      return new Promise(function(resolve) {{\n\
+        var timer = setTimeout(function() {{\n\
+          if (pending.has(id)) {{\n\
+            pending.delete(id);\n\
+            resolve({{\n\
+              ok: false,\n\
+              error: 'Desktop updater did not respond. Open Desktop Status and Service from the app menu to check for updates.',\n\
+            }});\n\
+          }}\n\
+        }}, 5000);\n\
+        pending.set(id, {{ resolve: resolve, timer: timer }});\n\
+        location.assign('/neosco-launcher/desktop/update?id=' + encodeURIComponent(id));\n\
+      }});\n\
+    }},\n\
+  }};\n\
+}})();\n\
+window.__NEOSCO_DESKTOP_SYNC_THEME__ = function(theme) {{\n\
+  if (theme !== 'light' && theme !== 'dark' && theme !== 'system') return;\n\
+  var sync = function() {{ location.assign('/neosco-launcher/desktop/theme?value=' + encodeURIComponent(theme)); }};\n\
+  if (document.readyState === 'loading') {{ document.addEventListener('DOMContentLoaded', sync, {{ once: true }}); }} else {{ sync(); }}\n\
+}};",
+        theme_script = theme_init_script(theme),
     )
 }
 
@@ -301,6 +399,26 @@ impl Controller {
         Some(url.origin().ascii_serialization())
     }
 
+    fn desktop_update_supported(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.host.desktop_update_supported())
+            .unwrap_or_else(|_| SystemHost::default().desktop_update_supported())
+    }
+
+    fn service_manager(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| {
+                inner
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.service_manager.clone())
+            })
+            .filter(|value| !value.is_empty())
+    }
+
     fn build_view(&self, inner: &Inner, include_sensitive: bool) -> DesktopView {
         let engine = match &inner.state {
             Some(state) if include_sensitive => state.clone(),
@@ -317,6 +435,7 @@ impl Controller {
             && !engine.service_mode
             && engine.service_supported
             && !inner.busy;
+        let desktop_update_impact = DesktopUpdateImpact::for_state(&engine);
         DesktopView {
             engine,
             tray_available: self.tray_available(),
@@ -332,6 +451,7 @@ impl Controller {
             theme: inner.theme.clone(),
             desktop_update: inner.last_update_check.clone(),
             desktop_update_supported: inner.host.desktop_update_supported(),
+            desktop_update_impact,
         }
     }
 
@@ -340,8 +460,10 @@ impl Controller {
             Ok(inner) => self.build_view(&inner, false),
             Err(_) => {
                 let paths = fallback_paths();
+                let engine = failed_state(&paths, "Desktop state lock is unavailable.".into());
+                let desktop_update_impact = DesktopUpdateImpact::for_state(&engine);
                 DesktopView {
-                    engine: failed_state(&paths, "Desktop state lock is unavailable.".into()),
+                    engine,
                     tray_available: self.tray_available(),
                     downloads_dir: None,
                     last_download: None,
@@ -352,6 +474,7 @@ impl Controller {
                     theme: "system".into(),
                     desktop_update: None,
                     desktop_update_supported: SystemHost::default().desktop_update_supported(),
+                    desktop_update_impact,
                 }
             }
         }
@@ -787,10 +910,24 @@ impl Controller {
             };
             (paths, SystemHost::default())
         };
-        let check = check_desktop_update(&mut host, &paths)?;
+        let check = match check_desktop_update(&mut host, &paths) {
+            Ok(check) => check,
+            Err(err) => {
+                if let Ok(mut inner) = self.inner.lock() {
+                    inner.paths.get_or_insert(paths.clone());
+                    inner.last_update_check = None;
+                }
+                write_desktop_log(&paths, &format!("desktop update check failed: {err}"));
+                return Err(err);
+            }
+        };
         if let Ok(mut inner) = self.inner.lock() {
             inner.paths.get_or_insert(paths.clone());
-            inner.last_update_check = Some(check.clone());
+            inner.last_update_check = if check.error.is_some() {
+                None
+            } else {
+                Some(check.clone())
+            };
             if check.error.is_none() {
                 inner.action_error = None;
             }
@@ -1189,6 +1326,50 @@ fn sync_theme<R: Runtime>(app: &AppHandle<R>, controller: &Shared, value: &str) 
     }
 }
 
+fn deliver_desktop_update_handoff_result<R: Runtime>(
+    app: &AppHandle<R>,
+    expected_origin: &str,
+    request_id: Option<&str>,
+    result: &Result<(), String>,
+) {
+    let Some(script) = format_desktop_update_handoff_result_script(request_id, result) else {
+        return;
+    };
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(url) = main.url() else { return };
+    if url.origin().ascii_serialization() != expected_origin {
+        return;
+    }
+    let _ = main.eval(script);
+}
+
+fn handle_desktop_update_navigation<F>(
+    url: &Url,
+    engine_origin: Option<&str>,
+    desktop_update_supported: bool,
+    open_updater: F,
+) -> Option<(String, Option<String>, Result<(), String>)>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let origin = url.origin().ascii_serialization();
+    if engine_origin != Some(origin.as_str()) {
+        return None;
+    }
+    let request_id = url
+        .query_pairs()
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| v.into_owned());
+    let result = if !desktop_update_supported {
+        Err("One-click desktop updates are only available on Windows and macOS.".into())
+    } else {
+        open_updater()
+    };
+    Some((origin, request_id, result))
+}
+
 fn apply_window_handlers<R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'_, R, M>,
     controller: Shared,
@@ -1220,11 +1401,23 @@ fn apply_window_handlers<R: Runtime, M: Manager<R>>(
             }
             if url.path() == "/neosco-launcher/desktop/update" {
                 if let Some(app) = &main_app {
-                    let origin = url.origin().ascii_serialization();
-                    if nav_controller.engine_origin().as_deref() == Some(&origin) {
-                        if let Err(err) = show_status_window_with_options(app, true) {
-                            nav_controller.desktop_log(&err);
+                    let engine_origin = nav_controller.engine_origin();
+                    let supported = nav_controller.desktop_update_supported();
+                    if let Some((origin, request_id, result)) = handle_desktop_update_navigation(
+                        url,
+                        engine_origin.as_deref(),
+                        supported,
+                        || show_status_window_with_options(app, true),
+                    ) {
+                        if let Err(err) = &result {
+                            nav_controller.desktop_log(err);
                         }
+                        deliver_desktop_update_handoff_result(
+                            app,
+                            &origin,
+                            request_id.as_deref(),
+                            &result,
+                        );
                     }
                 }
                 return false;
@@ -1542,13 +1735,18 @@ async fn desktop_apply_update(
     sha256: String,
 ) -> Result<DesktopUpdateOutcome, String> {
     let shared: Shared = Arc::clone(controller.inner());
-    let outcome =
+    let mut outcome =
         tauri::async_runtime::spawn_blocking(move || shared.apply_update(version, sha256))
             .await
             .map_err(|err| format!("Update failed: {err}"))??;
     if outcome.exiting {
         controller.mark_exit_allowed();
         app.exit(0);
+    } else if outcome.message.is_none() {
+        outcome.message = Some(
+            "Verified update applied. Close and reopen the desktop app to finish switching to the new version."
+                .into(),
+        );
     }
     Ok(outcome)
 }
@@ -1724,9 +1922,15 @@ fn main() {
             let app_handle = app.handle().clone();
             let main_controller = setup_controller.clone();
             let main_theme = main_controller.theme();
+            let main_update_supported = main_controller.desktop_update_supported();
+            let main_service_manager = main_controller.service_manager();
             let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .initialization_script(main_init_script(&main_theme))
+                    .initialization_script(main_init_script(
+                        &main_theme,
+                        main_update_supported,
+                        main_service_manager.as_deref(),
+                    ))
                     .title("Neosco Launcher")
                     .inner_size(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1)
                     .min_inner_size(720.0, 520.0)
@@ -1916,5 +2120,102 @@ mod tests {
         assert_eq!(load_persisted_theme(Some(&paths)), "system");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn main_init_script_exposes_structured_bridge_and_legacy_flag() {
+        let supported = main_init_script("dark", true, Some("launchd"));
+        assert!(supported.contains("window.__NEOSCO_DESKTOP__ = true;"));
+        assert!(supported.contains("window.__NEOSCO_DESKTOP_BRIDGE__ = {"));
+        assert!(supported.contains("desktopUpdateSupported: true"));
+        assert!(supported.contains("serviceManager: \"launchd\""));
+        assert!(supported.contains("openDesktopUpdater: function()"));
+        assert!(supported.contains("neosco-desktop-update-handoff-result"));
+
+        let linux = main_init_script("system", false, None);
+        assert!(linux.contains("window.__NEOSCO_DESKTOP__ = true;"));
+        assert!(linux.contains("desktopUpdateSupported: false"));
+        assert!(linux.contains("serviceManager: null"));
+    }
+
+    #[test]
+    fn desktop_update_navigation_validates_origin_and_reports_handoff_failures() {
+        let engine_origin = "http://127.0.0.1:20000";
+        let foreign_url = Url::parse("https://evil.example/neosco-launcher/desktop/update?id=u1")
+            .expect("valid url");
+        let mut called = false;
+        let foreign =
+            handle_desktop_update_navigation(&foreign_url, Some(engine_origin), true, || {
+                called = true;
+                Ok(())
+            });
+        assert!(foreign.is_none());
+        assert!(!called);
+
+        let local_url = Url::parse("http://127.0.0.1:20000/neosco-launcher/desktop/update?id=u2")
+            .expect("valid url");
+        let unsupported =
+            handle_desktop_update_navigation(&local_url, Some(engine_origin), false, || {
+                called = true;
+                Ok(())
+            })
+            .expect("local origin accepted");
+        assert!(!called);
+        assert_eq!(unsupported.1.as_deref(), Some("u2"));
+        assert!(unsupported.2.is_err());
+
+        let failed =
+            handle_desktop_update_navigation(&local_url, Some(engine_origin), true, || {
+                Err("Could not open the desktop status window: display unavailable".into())
+            })
+            .expect("local origin accepted");
+        assert_eq!(failed.0, engine_origin);
+        assert_eq!(failed.1.as_deref(), Some("u2"));
+        let err_script =
+            format_desktop_update_handoff_result_script(failed.1.as_deref(), &failed.2)
+                .expect("script formatted");
+        assert!(err_script.contains("\"id\":\"u2\""));
+        assert!(err_script.contains("\"ok\":false"));
+        assert!(err_script.contains("Could not open the desktop status window"));
+
+        let ok = handle_desktop_update_navigation(&local_url, Some(engine_origin), true, || Ok(()))
+            .expect("local origin accepted");
+        let ok_script = format_desktop_update_handoff_result_script(ok.1.as_deref(), &ok.2)
+            .expect("script formatted");
+        assert!(ok_script.contains("\"id\":\"u2\""));
+        assert!(ok_script.contains("\"ok\":true"));
+    }
+
+    #[test]
+    fn desktop_update_impact_reports_exit_and_service_restart_metadata() {
+        let paths = fallback_paths();
+        let mut mac_service = failed_state(&paths, String::new());
+        mac_service.phase = DesktopPhase::Ready;
+        mac_service.service_mode = true;
+        mac_service.service_manager = Some("launchd".into());
+        let impact = DesktopUpdateImpact::for_state(&mac_service);
+        assert!(impact.will_exit_desktop);
+        assert!(impact.restarts_service);
+        assert!(impact.disconnects_sessions);
+        assert!(impact.requires_admin_prompt);
+        assert!(impact.summary.contains("desktop app will exit"));
+        assert!(impact
+            .acknowledgment_label
+            .contains("host service will restart"));
+
+        let mut stopped = mac_service.clone();
+        stopped.phase = DesktopPhase::ServiceStopped;
+        let stopped_impact = DesktopUpdateImpact::for_state(&stopped);
+        assert!(stopped_impact.will_exit_desktop);
+        assert!(!stopped_impact.restarts_service);
+        assert!(stopped_impact.summary.contains("remains stopped"));
+        assert!(stopped_impact.summary.contains("desktop app will exit"));
+
+        let mut user_mode = failed_state(&paths, String::new());
+        user_mode.phase = DesktopPhase::Ready;
+        let user_impact = DesktopUpdateImpact::for_state(&user_mode);
+        assert!(user_impact.will_exit_desktop);
+        assert!(!user_impact.restarts_service);
+        assert!(user_impact.disconnects_sessions);
     }
 }

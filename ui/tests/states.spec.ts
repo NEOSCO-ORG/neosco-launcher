@@ -1340,6 +1340,111 @@ test("Updates panel shows Update desktop app inside desktop shell and routes to 
   }
 });
 
+test("Updates panel uses capability bridge to hide one-click button on Linux and report handoff failures on supported desktops", async ({
+  page,
+}) => {
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "updates") {
+      sendJson(res, 200, {
+        current: "0.7.5",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        intervalHours: 24,
+        keyConfigured: true,
+        desktopManaged: true,
+        packageManaged: false,
+        serviceManager: "launchd",
+        check: {
+          current: "0.7.5",
+          version: "0.7.6",
+          commit: "c".repeat(40),
+          sha256: "d".repeat(64),
+          available: true,
+          checkedAt: 1700000000,
+          nextCheck: 1700086400,
+        },
+      });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    // Linux desktop: desktopUpdateSupported === false hides Update desktop app and keeps manual service-stop guidance
+    await page.addInitScript(() => {
+      (
+        window as unknown as {
+          __NEOSCO_DESKTOP__?: boolean;
+          __NEOSCO_DESKTOP_BRIDGE__?: unknown;
+        }
+      ).__NEOSCO_DESKTOP__ = true;
+      (
+        window as unknown as {
+          __NEOSCO_DESKTOP_BRIDGE__?: unknown;
+        }
+      ).__NEOSCO_DESKTOP_BRIDGE__ = {
+        desktopUpdateSupported: false,
+        serviceManager: "systemd",
+        openDesktopUpdater: async () => ({
+          ok: false,
+          error: "Unsupported platform",
+        }),
+      };
+    });
+    await page.goto(`${fixture.url}installation`);
+    await expect(
+      page.getByRole("button", { name: "Update desktop app" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByText(
+        /One-click desktop updates are only available on Windows and macOS/,
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Stop the host service before replacing the app/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: /Get desktop installer for 0\.7\.6/ }),
+    ).toBeVisible();
+
+    // Supported desktop (macOS/Windows): shows Update desktop app, omits contradictory manual service-stop hint, and surfaces handoff error
+    await page.addInitScript(() => {
+      (
+        window as unknown as {
+          __NEOSCO_DESKTOP_BRIDGE__?: unknown;
+        }
+      ).__NEOSCO_DESKTOP_BRIDGE__ = {
+        desktopUpdateSupported: true,
+        serviceManager: "launchd",
+        openDesktopUpdater: async () => ({
+          ok: false,
+          error:
+            "Could not open the desktop status window: display unavailable",
+        }),
+      };
+    });
+    await page.goto(`${fixture.url}installation`);
+    const updateBtn = page.getByRole("button", { name: "Update desktop app" });
+    await expect(updateBtn).toBeVisible();
+    await expect(
+      page.getByText(/Stop the host service before replacing the app/),
+    ).toHaveCount(0);
+    await expect(
+      page.getByText(
+        /coordinates restarting the host service and exits the desktop app/,
+      ),
+    ).toBeVisible();
+
+    await updateBtn.click();
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "Could not open the desktop status window" }),
+    ).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("initial environment load failure keeps back navigation, heading, and retryable error", async ({
   page,
 }) => {

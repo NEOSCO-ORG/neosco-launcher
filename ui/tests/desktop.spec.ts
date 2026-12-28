@@ -1171,7 +1171,12 @@ test("service-stopped screen checks and applies signed desktop updates via revie
 
   await updateBtn.click();
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "Install update" }).click();
+  const confirmBtn = dialog.getByRole("button", { name: "Install update" });
+  await expect(confirmBtn).toBeDisabled();
+  await expect(confirmBtn).toHaveClass(/danger/);
+  await dialog.getByLabel(/I understand the desktop app will exit/).check();
+  await expect(confirmBtn).toBeEnabled();
+  await confirmBtn.click();
   await expect(dialog.getByText(/Downloading and verifying/)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
@@ -1228,4 +1233,286 @@ test("status checkUpdate=1 runs check automatically and shows fallback release l
   await expect(page.getByRole("button", { name: /^Update to / })).toHaveCount(
     0,
   );
+});
+
+test("desktop update state machine clears stale candidates on check error, handles non-exiting apply, and enters unsupported on Linux", async ({
+  page,
+}) => {
+  const sha = "c".repeat(64);
+  let checkBehavior: "available" | "error" | "ipc-error" = "available";
+  let applyBehavior: "error" | "no-exit" = "error";
+  let supported = true;
+
+  await desktop(page, (command) => {
+    if (command === "desktop_state") {
+      return {
+        ...ready,
+        desktopVersion: "0.7.6",
+        desktopUpdateSupported: supported,
+      };
+    }
+    if (command === "desktop_check_update") {
+      if (checkBehavior === "ipc-error") {
+        throw new Error("Network timeout checking releases");
+      }
+      if (checkBehavior === "error") {
+        return {
+          supported: true,
+          keyConfigured: true,
+          current: "0.7.6",
+          url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+          available: false,
+          installerAvailable: false,
+          checkedAt: 101,
+          error: "Signature verification failed",
+        };
+      }
+      return {
+        supported: true,
+        keyConfigured: true,
+        current: "0.7.6",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        version: "0.7.8",
+        notes: "Security fixes",
+        available: true,
+        installerAvailable: true,
+        sha256: sha,
+        checkedAt: 100,
+      };
+    }
+    if (command === "desktop_apply_update") {
+      if (applyBehavior === "error") {
+        throw new Error("Administrator authorization was cancelled.");
+      }
+      return {
+        version: "0.7.8",
+        exiting: false,
+        message: "Verified update staged. Restart the desktop app to finish.",
+      };
+    }
+    return ready;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const panel = page.locator("#status-update [data-update-panel]");
+  await expect(panel).toHaveAttribute("data-update-status", "idle");
+
+  // idle -> checking -> available
+  const checkBtn = page.getByRole("button", { name: "Check for updates" });
+  await checkBtn.focus();
+  await checkBtn.click();
+  await expect(panel).toHaveAttribute("data-update-status", "available");
+  await expect(checkBtn).toBeFocused();
+  const updateBtn = page.getByRole("button", { name: "Update to 0.7.8" });
+  await expect(updateBtn).toBeVisible();
+
+  // available -> checking -> error clears stale Update to button
+  checkBehavior = "ipc-error";
+  await checkBtn.click();
+  await expect(panel).toHaveAttribute("data-update-status", "error");
+  await expect(updateBtn).toBeHidden();
+  await expect(page.locator("#status-update [role='alert']")).toContainText(
+    "Network timeout checking releases",
+  );
+
+  // error -> available -> confirming -> applying -> error -> retry -> applied_no_exit
+  checkBehavior = "available";
+  await checkBtn.click();
+  await expect(panel).toHaveAttribute("data-update-status", "available");
+  await updateBtn.click();
+  await expect(panel).toHaveAttribute("data-update-status", "confirming");
+
+  const dialog = page.getByRole("dialog", { name: "Update desktop to 0.7.8?" });
+  await expect(dialog).toBeVisible();
+  const confirmBtn = dialog.getByRole("button", { name: "Install update" });
+  await expect(confirmBtn).toBeDisabled();
+  await dialog
+    .getByLabel(/host service will restart and the desktop app will exit/)
+    .check();
+  await expect(confirmBtn).toBeEnabled();
+
+  // Apply fails -> unlocks controls and avoids nested live roles
+  await confirmBtn.click();
+  await expect(dialog.locator("#update-review-feedback")).toContainText(
+    "Administrator authorization was cancelled.",
+  );
+  await expect(
+    dialog.locator(
+      '#update-review-feedback [role="alert"], #update-review-feedback [role="status"]',
+    ),
+  ).toHaveCount(0);
+  await expect(confirmBtn).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
+
+  // Retry apply with exiting: false -> transitions cleanly to applied_no_exit and unlocks Close
+  applyBehavior = "no-exit";
+  await confirmBtn.click();
+  await expect(panel).toHaveAttribute("data-update-status", "applied_no_exit");
+  await expect(dialog.locator("#update-review-feedback")).toContainText(
+    "Verified update staged. Restart the desktop app to finish.",
+  );
+  const closeBtn = dialog.getByRole("button", { name: "Close" });
+  await expect(closeBtn).toBeEnabled();
+  await expect(closeBtn).toBeFocused();
+  await closeBtn.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(checkBtn).toBeEnabled();
+
+  // Linux unsupported platform hides one-click buttons and shows manual guidance
+  supported = false;
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await expect(panel).toHaveAttribute("data-update-status", "unsupported");
+  await expect(
+    page.getByRole("button", { name: "Check for updates" }),
+  ).toBeHidden();
+  await expect(page.getByRole("button", { name: /^Update to / })).toBeHidden();
+  await expect(
+    page.getByRole("link", { name: /Open GitHub Releases/ }),
+  ).toBeVisible();
+});
+
+test("continuous status polling preserves keyboard focus inside #status-update", async ({
+  page,
+}) => {
+  const sha = "d".repeat(64);
+  let pollCount = 0;
+
+  await desktop(page, (command) => {
+    if (command === "desktop_state") {
+      pollCount += 1;
+      return {
+        ...ready,
+        desktopVersion: "0.7.6",
+        desktopUpdateSupported: true,
+        logTail: `poll line ${pollCount}`,
+      };
+    }
+    if (command === "desktop_check_update") {
+      return {
+        supported: true,
+        keyConfigured: true,
+        current: "0.7.6",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        version: "0.7.9",
+        available: true,
+        installerAvailable: true,
+        sha256: sha,
+        checkedAt: 200,
+      };
+    }
+    return ready;
+  });
+
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  const updateBtn = page.getByRole("button", { name: "Update to 0.7.9" });
+  await expect(updateBtn).toBeVisible();
+  await updateBtn.focus();
+
+  await page.evaluate(() => {
+    (
+      window as unknown as { __updateFocusNode?: Element | null }
+    ).__updateFocusNode = document.activeElement;
+  });
+
+  // Trigger multiple status polls that mutate state and invoke patchStatusView
+  const beforePolls = pollCount;
+  for (let i = 0; i < 3; i += 1) {
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => pollCount).toBeGreaterThan(beforePolls + i);
+  }
+
+  const focusCheck = await page.evaluate(() => {
+    const win = window as unknown as { __updateFocusNode?: Element | null };
+    const statusUpdate = document.querySelector("#status-update");
+    return {
+      sameNode: document.activeElement === win.__updateFocusNode,
+      insideStatusUpdate: Boolean(
+        statusUpdate && statusUpdate.contains(document.activeElement),
+      ),
+      text: document.activeElement?.textContent?.trim() ?? "",
+    };
+  });
+  expect(focusCheck).toEqual({
+    sameNode: true,
+    insideStatusUpdate: true,
+    text: "Update to 0.7.9",
+  });
+});
+
+test("update confirmation dialog scrolls in 560x530 windows without horizontal overflow and renders dark-mode links", async ({
+  page,
+}) => {
+  const sha = "e".repeat(64);
+  const longNotes = Array.from(
+    { length: 12 },
+    (_, i) =>
+      `Release note item ${i + 1}: verifies compact dialog vertical scrolling without horizontal overflow.`,
+  ).join(" ");
+
+  let supported = true;
+
+  await desktop(page, (command) => {
+    if (command === "desktop_state") {
+      return {
+        ...ready,
+        theme: "dark",
+        desktopVersion: "0.7.6",
+        desktopUpdateSupported: supported,
+      };
+    }
+    if (command === "desktop_check_update") {
+      return {
+        supported: true,
+        keyConfigured: true,
+        current: "0.7.6",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        version: "0.8.0",
+        notes: longNotes,
+        available: true,
+        installerAvailable: true,
+        sha256: sha,
+        checkedAt: 300,
+      };
+    }
+    return ready;
+  });
+
+  await page.setViewportSize({ width: 560, height: 530 });
+  await page.goto("https://desktop.test/index.html?mode=status");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await page.getByRole("button", { name: "Update to 0.8.0" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Update desktop to 0.8.0?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Mac host service will briefly restart");
+  await expect(dialog).toContainText(
+    "desktop app will exit and active console sessions will disconnect",
+  );
+
+  const metrics = await dialog.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      overflowY: style.overflowY,
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+      clientWidth: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+    };
+  });
+  expect(metrics.overflowY).toBe("auto");
+  expect(metrics.clientHeight).toBeLessThanOrEqual(530);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  // Verify dark-mode link color on release link
+  supported = false;
+  await page.goto("https://desktop.test/index.html?mode=status");
+  const releaseLink = page.getByRole("link", { name: /Open GitHub Releases/ });
+  await expect(releaseLink).toBeVisible();
+  await expect(releaseLink).toHaveCSS("color", "rgb(155, 186, 255)");
 });

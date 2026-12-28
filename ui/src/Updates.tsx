@@ -37,6 +37,51 @@ type View = {
   check?: Check;
   status?: Status;
 };
+type DesktopBridgeResult = {
+  ok: boolean;
+  error?: string;
+};
+type DesktopBridge = {
+  desktopUpdateSupported: boolean;
+  serviceManager?: string | null;
+  openDesktopUpdater?: () => Promise<DesktopBridgeResult>;
+};
+type DesktopWindow = Window & {
+  __NEOSCO_DESKTOP__?: boolean;
+  __NEOSCO_DESKTOP_BRIDGE__?: DesktopBridge;
+};
+
+function readDesktopCapabilities() {
+  if (typeof window === "undefined") {
+    return {
+      inDesktop: false,
+      desktopUpdateSupported: false,
+      serviceManager: null as string | null,
+      bridge: undefined as DesktopBridge | undefined,
+    };
+  }
+  const win = window as DesktopWindow;
+  const bridge = win.__NEOSCO_DESKTOP_BRIDGE__;
+  const legacyDesktop = Boolean(win.__NEOSCO_DESKTOP__);
+  if (bridge && typeof bridge === "object") {
+    return {
+      inDesktop: true,
+      desktopUpdateSupported: Boolean(bridge.desktopUpdateSupported),
+      serviceManager:
+        typeof bridge.serviceManager === "string" && bridge.serviceManager
+          ? bridge.serviceManager
+          : null,
+      bridge,
+    };
+  }
+  return {
+    inDesktop: legacyDesktop,
+    desktopUpdateSupported: legacyDesktop,
+    serviceManager: null as string | null,
+    bridge: undefined as DesktopBridge | undefined,
+  };
+}
+
 const releases = "https://github.com/NEOSCO-ORG/neosco-launcher/releases";
 const statusLabels: Record<Status["state"], string> = {
   restarting: "Restarting",
@@ -51,6 +96,10 @@ export function Updates({ session }: { session: Session }) {
     sha256: string;
     notes?: string;
   } | null>(null);
+  const [desktopHandoffPending, setDesktopHandoffPending] = useState(false);
+  const [desktopHandoffError, setDesktopHandoffError] = useState<Error | null>(
+    null,
+  );
   const key = ["updates", session.username];
   const updates = useQuery({
     queryKey: key,
@@ -101,12 +150,50 @@ export function Updates({ session }: { session: Session }) {
     !data.check.error &&
     data.check.available;
   const github = data?.url === releases + "/latest/download/update.json";
-  const inDesktop =
-    typeof window !== "undefined" &&
-    Boolean(
-      (window as Window & { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__,
-    );
+  const desktop = readDesktopCapabilities();
+  const canOneClickDesktopUpdate = Boolean(
+    data?.desktopManaged &&
+    desktop.inDesktop &&
+    !launcher.isRemote &&
+    desktop.desktopUpdateSupported,
+  );
+  const effectiveServiceManager =
+    data?.serviceManager || desktop.serviceManager || "";
   const portable = !data?.desktopManaged && !data?.packageManaged;
+  async function handleDesktopUpdateHandoff() {
+    if (desktopHandoffPending) return;
+    setDesktopHandoffError(null);
+    if (!desktop.desktopUpdateSupported) {
+      setDesktopHandoffError(
+        new Error(
+          "One-click desktop updates are only available on Windows and macOS.",
+        ),
+      );
+      return;
+    }
+    if (typeof desktop.bridge?.openDesktopUpdater === "function") {
+      setDesktopHandoffPending(true);
+      try {
+        const result = await desktop.bridge.openDesktopUpdater();
+        if (!result?.ok) {
+          setDesktopHandoffError(
+            new Error(
+              result?.error ||
+                "Could not open the desktop updater. Open Desktop Status and Service from the app menu to check for updates.",
+            ),
+          );
+        }
+      } catch (err) {
+        setDesktopHandoffError(
+          err instanceof Error ? err : new Error(String(err)),
+        );
+      } finally {
+        setDesktopHandoffPending(false);
+      }
+      return;
+    }
+    location.assign("/neosco-launcher/desktop/update");
+  }
   const candidate =
     available && data?.check?.version && data.check.sha256
       ? {
@@ -177,14 +264,27 @@ export function Updates({ session }: { session: Session }) {
                 </p>
               </div>
             )}
-            {data.desktopManaged && (
-              <p className="hint">
-                This engine is part of the desktop app. Install the complete
-                desktop package to update both together.
-                {data.serviceManager &&
-                  " Stop the host service before replacing the app and start it again before reopening."}
-              </p>
-            )}
+            {data.desktopManaged &&
+              (canOneClickDesktopUpdate ? (
+                <p className="hint">
+                  This engine is part of the desktop app. Use Update desktop app
+                  when a release is available to verify and install the complete
+                  desktop package
+                  {effectiveServiceManager
+                    ? "; the desktop updater coordinates restarting the host service and exits the desktop app during installation."
+                    : "; the desktop app exits and relaunches during installation."}
+                </p>
+              ) : (
+                <p className="hint">
+                  {desktop.inDesktop &&
+                  !launcher.isRemote &&
+                  !desktop.desktopUpdateSupported
+                    ? "This engine is part of the desktop app. One-click desktop updates are only available on Windows and macOS; install the complete desktop package manually from GitHub Releases."
+                    : "This engine is part of the desktop app. Install the complete desktop package to update both together."}
+                  {effectiveServiceManager &&
+                    " Stop the host service before replacing the app and start it again before reopening."}
+                </p>
+              ))}
             {data.packageManaged && (
               <p className="hint">
                 Update through the package manager that installed this launcher.
@@ -290,20 +390,19 @@ export function Updates({ session }: { session: Session }) {
                       {data.check.notes && <p>{data.check.notes}</p>}
                     </>
                   )}
-                  {candidate &&
-                    data.desktopManaged &&
-                    inDesktop &&
-                    !launcher.isRemote && (
-                      <button
-                        type="button"
-                        className="primary"
-                        onClick={() =>
-                          location.assign("/neosco-launcher/desktop/update")
-                        }
-                      >
-                        Update desktop app
-                      </button>
-                    )}
+                  {candidate && canOneClickDesktopUpdate && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={desktopHandoffPending}
+                      onClick={() => void handleDesktopUpdateHandoff()}
+                    >
+                      {desktopHandoffPending
+                        ? "Opening desktop updater…"
+                        : "Update desktop app"}
+                    </button>
+                  )}
+                  <Feedback error={desktopHandoffError} />
                   {candidate && data.desktopManaged && github && (
                     <a
                       href={

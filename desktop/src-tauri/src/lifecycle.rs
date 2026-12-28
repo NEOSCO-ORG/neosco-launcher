@@ -300,9 +300,85 @@ pub enum DesktopUpdateMode {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateImpact {
+    pub will_exit_desktop: bool,
+    pub restarts_service: bool,
+    pub disconnects_sessions: bool,
+    pub requires_admin_prompt: bool,
+    pub summary: String,
+    pub warnings: Vec<String>,
+    pub acknowledgment_label: String,
+}
+
+impl DesktopUpdateImpact {
+    pub fn for_state(state: &Prepared) -> Self {
+        if state.phase == DesktopPhase::ServiceStopped {
+            return Self {
+                will_exit_desktop: true,
+                restarts_service: false,
+                disconnects_sessions: false,
+                requires_admin_prompt: true,
+                summary: "The verified app bundle will be replaced while the Mac service remains stopped. Running applications stay untouched. The desktop app will exit and relaunch.".into(),
+                warnings: vec![
+                    "The desktop app will exit during installation and relaunch afterward.".into(),
+                    "The Mac host service will remain stopped until you start it.".into(),
+                    "macOS may ask for administrator permission.".into(),
+                ],
+                acknowledgment_label: "I understand the desktop app will exit to install this update".into(),
+            };
+        }
+        if state.service_mode && state.service_manager.as_deref() == Some("launchd") {
+            return Self {
+                will_exit_desktop: true,
+                restarts_service: true,
+                disconnects_sessions: true,
+                requires_admin_prompt: true,
+                summary: "The Mac service will briefly restart with the new build while running applications stay online. The desktop app will exit and active console sessions will disconnect.".into(),
+                warnings: vec![
+                    "The Mac host service will briefly restart with the new build.".into(),
+                    "The desktop app will exit and active console sessions will disconnect until it relaunches.".into(),
+                    "Running applications stay online. macOS will ask for administrator permission.".into(),
+                ],
+                acknowledgment_label: "I understand the host service will restart and the desktop app will exit".into(),
+            };
+        }
+        if state.service_mode && state.service_manager.as_deref() == Some("windows") {
+            return Self {
+                will_exit_desktop: true,
+                restarts_service: true,
+                disconnects_sessions: true,
+                requires_admin_prompt: true,
+                summary: "The Windows service will briefly stop and restart with the new build while running applications stay online. The desktop app will exit and active console sessions will disconnect.".into(),
+                warnings: vec![
+                    "The Windows host service will briefly stop and restart with the new build.".into(),
+                    "The desktop app will exit and active console sessions will disconnect until it relaunches.".into(),
+                    "Running applications stay online. Windows will ask for administrator permission.".into(),
+                ],
+                acknowledgment_label: "I understand the host service will restart and the desktop app will exit".into(),
+            };
+        }
+        Self {
+            will_exit_desktop: true,
+            restarts_service: false,
+            disconnects_sessions: true,
+            requires_admin_prompt: false,
+            summary: "The desktop app will verify and run the signed installer, restart any desktop-owned user engine without stopping applications, exit the desktop app, and relaunch.".into(),
+            warnings: vec![
+                "The desktop app will exit and active console sessions will disconnect until it relaunches.".into(),
+                "Any desktop-owned user engine will restart while running applications stay online.".into(),
+            ],
+            acknowledgment_label: "I understand the desktop app will exit and restart to install this update".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateOutcome {
     pub version: String,
     pub exiting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 pub trait Host {
@@ -1236,6 +1312,7 @@ pub fn apply_desktop_update(
         return Ok(DesktopUpdateOutcome {
             version,
             exiting: true,
+            message: Some("Installing verified update and relaunching…".into()),
         });
     }
     if mode == DesktopUpdateMode::WindowsServiceRunning {
@@ -1243,6 +1320,7 @@ pub fn apply_desktop_update(
         return Ok(DesktopUpdateOutcome {
             version,
             exiting: true,
+            message: Some("Installing verified update and relaunching…".into()),
         });
     }
     // macOS (or DMG) path: replace the .app first so cancelling administrator
@@ -1258,6 +1336,7 @@ pub fn apply_desktop_update(
     Ok(DesktopUpdateOutcome {
         version,
         exiting: true,
+        message: Some("Installing verified update and relaunching…".into()),
     })
 }
 
