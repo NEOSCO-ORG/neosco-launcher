@@ -1689,6 +1689,10 @@ export function Applications({
   view: string;
   viewChange: (view: string) => void;
 }) {
+  const canBrowse = session.global || session.roles[env.key] === "admin";
+  const canInspect = canBrowse || session.roles[env.key] === "operator";
+  const isAppsView =
+    !(view === "databases" && canInspect) && !(view === "sources" && canBrowse);
   const appsQuery = useQuery({
     queryKey: ["apps", env.key, session.username],
     queryFn: () =>
@@ -1707,11 +1711,10 @@ export function Applications({
           reloadFailed: boolean;
         } | null;
       }>(endpoint(env)),
-    refetchInterval: 10000,
+    enabled: isAppsView,
+    refetchInterval: isAppsView ? 10000 : false,
   });
   const { data, error, refetch, isFetching, isPending } = appsQuery;
-  const canBrowse = session.global || session.roles[env.key] === "admin";
-  const canInspect = canBrowse || session.roles[env.key] === "operator";
   if (view === "databases" && canInspect)
     return (
       <Databases env={env} session={session} back={() => viewChange("")} />
