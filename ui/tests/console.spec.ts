@@ -2862,6 +2862,7 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
         const placeholderColor = resolveColor("var(--text-placeholder)");
         const chartAllowed = resolveColor("var(--chart-allowed)");
         const chartDetected = resolveColor("var(--chart-detected)");
+        const chartChallenged = resolveColor("var(--chart-challenged)");
         const chartBlocked = resolveColor("var(--chart-blocked)");
         const visual = document.querySelector(".visual");
         const dotImage = visual
@@ -2874,6 +2875,7 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
           chartContrast: {
             allowed: contrast(chartAllowed, cardBg),
             detected: contrast(chartDetected, cardBg),
+            challenged: contrast(chartChallenged, cardBg),
             blocked: contrast(chartBlocked, cardBg),
           },
         };
@@ -2890,6 +2892,7 @@ test("console theme syncs to desktop and meets WCAG contrast in light and dark m
     for (const metrics of [light, dark]) {
       expect(metrics.chartContrast.allowed).toBeGreaterThanOrEqual(3.0);
       expect(metrics.chartContrast.detected).toBeGreaterThanOrEqual(3.0);
+      expect(metrics.chartContrast.challenged).toBeGreaterThanOrEqual(3.0);
       expect(metrics.chartContrast.blocked).toBeGreaterThanOrEqual(3.0);
     }
 
