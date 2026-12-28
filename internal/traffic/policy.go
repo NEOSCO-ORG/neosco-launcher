@@ -44,6 +44,8 @@ type Settings struct {
 	ChallengeDifficulty  int               `json:"challengeDifficulty"`
 	ChallengeFallback    string            `json:"challengeFallback"`
 	Threshold            int               `json:"threshold"`
+	BodyInspectBytes     int               `json:"bodyInspectBytes"`
+	BodyOverflow         string            `json:"bodyOverflow"`
 	WAFParanoia          int               `json:"wafParanoia"`
 	WAFCategories        []string          `json:"wafCategories"`
 	WAFDisabledRules     []string          `json:"wafDisabledRules"`
@@ -211,6 +213,8 @@ var ErrRevision = errors.New("policy changed, inspect it again")
 var ErrPolicy = errors.New("check the address ranges, country codes, methods, path rules and limits")
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
+const defaultBodyBytes int64 = 10 << 20
+
 func defaults() Settings {
 	return Settings{
 		Stages:               slices.Clone(stages),
@@ -230,6 +234,8 @@ func defaults() Settings {
 		ChallengeDifficulty:  16,
 		ChallengeFallback:    "detect",
 		Threshold:            5,
+		BodyInspectBytes:     defaultBodyInspectBytes,
+		BodyOverflow:         "detect",
 		WAFParanoia:          1,
 		WAFCategories:        defaultWAFCategories(),
 		WAFDisabledRules:     []string{},
@@ -252,6 +258,7 @@ func defaults() Settings {
 		Methods:              []string{},
 		Paths:                []string{},
 		URLBytes:             8192,
+		BodyBytes:            defaultBodyBytes,
 	}
 }
 func New(db *state.Store) (*Engine, error) {
@@ -457,7 +464,7 @@ func weaker(old, next Settings) bool {
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}
-	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
+	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || next.BodyInspectBytes < old.BodyInspectBytes || bodyOverflowRank(next.BodyOverflow) < bodyOverflowRank(old.BodyOverflow) || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
 	}
 	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS {

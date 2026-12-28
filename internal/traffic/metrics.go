@@ -60,7 +60,8 @@ type SecOpsMetrics struct {
 }
 
 func isBuiltinRuleID(id string) bool {
-	if id == "unsupported-encoding" {
+	switch id {
+	case "unsupported-encoding", "body-truncated", "decompressed-overflow", "missing-content-type", "malformed-content-type":
 		return true
 	}
 	return isCuratedRuleID(nil, id)
