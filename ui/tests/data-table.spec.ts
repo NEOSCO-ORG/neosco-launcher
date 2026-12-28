@@ -162,10 +162,10 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
     await sqlRegion.focus();
     await expect(sqlRegion).toBeFocused();
 
-    // 1. Databases view (desktop & mobile)
+    // 1. Databases view (desktop & narrow)
     for (const [label, viewport] of [
       ["desktop", { width: 1280, height: 800 }],
-      ["mobile", { width: 390, height: 844 }],
+      ["narrow", { width: 390, height: 844 }],
     ] as const) {
       await page.setViewportSize(viewport);
       const tables = await expectAccessibleDataTables(page, [
@@ -181,7 +181,7 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
       }
     }
 
-    // 2. Analytics view (desktop & mobile)
+    // 2. Analytics view (desktop & narrow)
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("button", { name: "SecOps", exact: true }).click();
     await page.getByRole("link", { name: "Analytics", exact: true }).click();
@@ -195,7 +195,7 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
 
     for (const [label, viewport] of [
       ["desktop", { width: 1280, height: 800 }],
-      ["mobile", { width: 390, height: 844 }],
+      ["narrow", { width: 390, height: 844 }],
     ] as const) {
       await page.setViewportSize(viewport);
       const tables = await expectAccessibleDataTables(page, [
@@ -215,7 +215,7 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
       }
     }
 
-    // 3. Metrics view (desktop & mobile)
+    // 3. Metrics view (desktop & narrow)
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("button", { name: "Metrics", exact: true }).click();
     const metricsTable = page.getByRole("table", {
@@ -228,7 +228,7 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
 
     for (const [label, viewport] of [
       ["desktop", { width: 1280, height: 800 }],
-      ["mobile", { width: 390, height: 844 }],
+      ["narrow", { width: 390, height: 844 }],
     ] as const) {
       await page.setViewportSize(viewport);
       const tables = await expectAccessibleDataTables(page, [

@@ -19,11 +19,20 @@ import (
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
 )
 
+// Keep signed fixtures ordered relative to the shipped rules as the baseline advances.
+func testBundleVersion(revision string) string {
+	return embeddedWAFBundle().version + "." + revision
+}
+
+func testBundleTime(offset time.Duration) string {
+	return embeddedWAFBundle().publishedAtTime.Add(offset).Format(time.RFC3339)
+}
+
 func testWAFBundle(version, ruleID, pattern string) WAFBundle {
 	return WAFBundle{
 		Schema:      1,
 		Version:     version,
-		PublishedAt: embeddedWAFBundle().publishedAtTime.Add(12 * time.Hour).Format(time.RFC3339),
+		PublishedAt: testBundleTime(time.Hour),
 		Categories: []WAFCategory{
 			{ID: "sqli", Name: "SQL Injection"},
 			{ID: "xss", Name: "Cross-Site Scripting"},
@@ -121,7 +130,7 @@ func TestWAFBundleSignedRefreshCacheAndInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := SignWAFBundle(testWAFBundle("2026.12.99", "zero-day-probe", `(?i)zero-day-exploit-marker`), priv)
+	signed, err := SignWAFBundle(testWAFBundle(testBundleVersion("99"), "zero-day-probe", `(?i)zero-day-exploit-marker`), priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +160,7 @@ func TestWAFBundleSignedRefreshCacheAndInvalidation(t *testing.T) {
 	}
 
 	status := e.WAFStatus()
-	if status.Source != "cached" || status.Version != "2026.12.99" || status.Rules != 1 || status.UpdatedAt == 0 || status.Failed {
+	if status.Source != "cached" || status.Version != testBundleVersion("99") || status.Rules != 1 || status.UpdatedAt == 0 || status.Failed {
 		t.Fatalf("unexpected cached status after refresh: %+v", status)
 	}
 
@@ -170,7 +179,7 @@ func TestWAFBundleSignedRefreshCacheAndInvalidation(t *testing.T) {
 	if err := e2.ConfigureWAFBundle("", []ed25519.PublicKey{pub}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if st2 := e2.WAFStatus(); st2.Source != "cached" || st2.Version != "2026.12.99" || st2.Failed {
+	if st2 := e2.WAFStatus(); st2.Source != "cached" || st2.Version != testBundleVersion("99") || st2.Failed {
 		t.Fatalf("expected cached bundle to survive restart, got %+v", st2)
 	}
 }
@@ -191,11 +200,11 @@ func TestWAFBundleRejectsInvalidAndPreservesActive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	validSigned, err := SignWAFBundle(testWAFBundle("2026.12.10", "good-rule", `good-marker`), priv)
+	validSigned, err := SignWAFBundle(testWAFBundle(testBundleVersion("10"), "good-rule", `good-marker`), priv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrongKeySigned, err := SignWAFBundle(testWAFBundle("2026.12.11", "other-rule", `other-marker`), otherPriv)
+	wrongKeySigned, err := SignWAFBundle(testWAFBundle(testBundleVersion("11"), "other-rule", `other-marker`), otherPriv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +224,8 @@ func TestWAFBundleRejectsInvalidAndPreservesActive(t *testing.T) {
 		})
 		return out
 	}
-	badRegexPayload, _ := json.Marshal(testWAFBundle("2026.12.12", "bad-re", `[unclosed`))
-	emptyMatchPayload, _ := json.Marshal(testWAFBundle("2026.12.13", "empty-re", `(?:abc)?`))
+	badRegexPayload, _ := json.Marshal(testWAFBundle(testBundleVersion("12"), "bad-re", `[unclosed`))
+	emptyMatchPayload, _ := json.Marshal(testWAFBundle(testBundleVersion("13"), "empty-re", `(?:abc)?`))
 
 	var responseBody atomic.Value
 	responseBody.Store(validSigned)
@@ -267,7 +276,7 @@ func TestWAFBundleRejectsInvalidAndPreservesActive(t *testing.T) {
 			if !st.Failed || st.Error == "" {
 				t.Fatalf("expected failed status with error message, got %+v", st)
 			}
-			if st.Version != "2026.12.10" || st.Source != "cached" {
+			if st.Version != testBundleVersion("10") || st.Source != "cached" {
 				t.Fatalf("active bundle was replaced on failure: %+v", st)
 			}
 		})
@@ -298,7 +307,7 @@ func TestRunWAFRefreshDownloadsAutomatically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := SignWAFBundle(testWAFBundle("2026.12.50", "auto-rule", `auto-marker`), priv)
+	signed, err := SignWAFBundle(testWAFBundle(testBundleVersion("50"), "auto-rule", `auto-marker`), priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,12 +341,12 @@ func TestRunWAFRefreshDownloadsAutomatically(t *testing.T) {
 		t.Fatal("background WAF refresh did not download")
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for e.WAFStatus().Version != "2026.12.50" && time.Now().Before(deadline) {
+	for e.WAFStatus().Version != testBundleVersion("50") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 	<-exited
-	if st := e.WAFStatus(); st.Version != "2026.12.50" || st.Source != "cached" {
+	if st := e.WAFStatus(); st.Version != testBundleVersion("50") || st.Source != "cached" {
 		t.Fatalf("unexpected status after background refresh: %+v", st)
 	}
 }
@@ -372,11 +381,10 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	}
 
 	// Compatible newer bundle keeps "script-element" and does not collide with "custom-probe".
-	baseTime := embeddedWAFBundle().publishedAtTime
 	compatBundle := WAFBundle{
 		Schema:      1,
-		Version:     "2026.12.10",
-		PublishedAt: baseTime.Add(24 * time.Hour).Format(time.RFC3339),
+		Version:     testBundleVersion("10"),
+		PublishedAt: testBundleTime(time.Hour),
 		Categories: []WAFCategory{
 			{ID: "xss", Name: "Cross-Site Scripting"},
 		},
@@ -399,8 +407,8 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	// Incompatible bundle 1: removes "script-element" referenced in "*" DisabledRules.
 	removedRuleBundle := WAFBundle{
 		Schema:      1,
-		Version:     "2026.12.11",
-		PublishedAt: baseTime.Add(25 * time.Hour).Format(time.RFC3339),
+		Version:     testBundleVersion("11"),
+		PublishedAt: testBundleTime(2 * time.Hour),
 		Categories:  []WAFCategory{{ID: "xss", Name: "Cross-Site Scripting"}},
 		Rules: []WAFRule{
 			{
@@ -421,8 +429,8 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	// Incompatible bundle 2: keeps "script-element" but collides with custom rule ID "custom-probe" in "lab/api".
 	collidingBundle := WAFBundle{
 		Schema:      1,
-		Version:     "2026.12.12",
-		PublishedAt: baseTime.Add(26 * time.Hour).Format(time.RFC3339),
+		Version:     testBundleVersion("12"),
+		PublishedAt: testBundleTime(3 * time.Hour),
 		Categories:  []WAFCategory{{ID: "xss", Name: "Cross-Site Scripting"}},
 		Rules: []WAFRule{
 			{
@@ -499,8 +507,8 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 		t.Fatalf("expected ErrWAFBundleIncompatible for removed rule, got %v", err)
 	}
 	st := e.WAFStatus()
-	if !st.Failed || st.Version != "2026.12.10" || !strings.Contains(st.Error, "*") {
-		t.Fatalf("expected failed status keeping 2026.12.10 and mentioning affected scope '*', got %+v", st)
+	if !st.Failed || st.Version != testBundleVersion("10") || !strings.Contains(st.Error, "*") {
+		t.Fatalf("expected failed status keeping the compatible bundle and mentioning affected scope '*', got %+v", st)
 	}
 	afterBytes, err := os.ReadFile(cachePath)
 	if err != nil || string(afterBytes) != string(origCacheBytes) {
@@ -515,8 +523,8 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 		t.Fatalf("expected ErrWAFBundleIncompatible for colliding custom rule, got %v", err)
 	}
 	st = e.WAFStatus()
-	if !st.Failed || st.Version != "2026.12.10" || !strings.Contains(st.Error, "lab/api") {
-		t.Fatalf("expected failed status keeping 2026.12.10 and mentioning 'lab/api', got %+v", st)
+	if !st.Failed || st.Version != testBundleVersion("10") || !strings.Contains(st.Error, "lab/api") {
+		t.Fatalf("expected failed status keeping the compatible bundle and mentioning 'lab/api', got %+v", st)
 	}
 	afterBytes, err = os.ReadFile(cachePath)
 	if err != nil || string(afterBytes) != string(origCacheBytes) {
@@ -535,7 +543,7 @@ func TestWAFBundlePrevalidationRejectsIncompatiblePolicies(t *testing.T) {
 	if !errors.Is(err, ErrWAFBundleIncompatible) {
 		t.Fatalf("expected offline reload to reject incompatible cache, got %v", err)
 	}
-	if st := e.WAFStatus(); st.Version != "2026.12.10" || !st.Failed || !strings.Contains(st.Error, "lab/api") {
+	if st := e.WAFStatus(); st.Version != testBundleVersion("10") || !st.Failed || !strings.Contains(st.Error, "lab/api") {
 		t.Fatalf("unexpected status after rejected offline reload: %+v", st)
 	}
 	assertLiveTrafficOK(t, "lab", "api")
@@ -564,14 +572,12 @@ func TestWAFBundleAntiRollback(t *testing.T) {
 		return raw
 	}
 
-	// Derive timestamps relative to the embedded baseline so anti-rollback checks stay aligned across baseline updates.
-	baseTime := embeddedWAFBundle().publishedAtTime
-	olderThanEmbeddedTime := makeSigned("2026.12.5", baseTime.Add(-time.Second).Format(time.RFC3339), "old-time")
-	olderThanEmbeddedVer := makeSigned("2026.11.99", baseTime.Add(24*time.Hour).Format(time.RFC3339), "old-ver")
-	missingPublishedAt := makeSigned("2026.12.5", "", "missing-ts")
-	v10 := makeSigned("2026.12.10", baseTime.Add(36*time.Hour).Format(time.RFC3339), "v10-rule")
-	v9LowerNumeric := makeSigned("2026.12.9", baseTime.Add(48*time.Hour).Format(time.RFC3339), "v9-rule")
-	v11EarlierTime := makeSigned("2026.12.11", baseTime.Add(36*time.Hour-time.Second).Format(time.RFC3339), "v11-old-ts")
+	olderThanEmbeddedTime := makeSigned(testBundleVersion("5"), testBundleTime(-time.Second), "old-time")
+	olderThanEmbeddedVer := makeSigned("0.0.0", testBundleTime(time.Hour), "old-ver")
+	missingPublishedAt := makeSigned(testBundleVersion("5"), "", "missing-ts")
+	v10 := makeSigned(testBundleVersion("10"), testBundleTime(12*time.Hour), "v10-rule")
+	v9LowerNumeric := makeSigned(testBundleVersion("9"), testBundleTime(24*time.Hour), "v9-rule")
+	v11EarlierTime := makeSigned(testBundleVersion("11"), testBundleTime(12*time.Hour-time.Second), "v11-old-ts")
 
 	var responseBody atomic.Value
 	responseBody.Store(olderThanEmbeddedTime)
@@ -614,7 +620,7 @@ func TestWAFBundleAntiRollback(t *testing.T) {
 	if err := e.RefreshWAFBundle(context.Background(), "owner"); err != nil {
 		t.Fatalf("expected v10 refresh to succeed, got %v", err)
 	}
-	if st := e.WAFStatus(); st.Version != "2026.12.10" || st.Source != "cached" || st.Failed {
+	if st := e.WAFStatus(); st.Version != testBundleVersion("10") || st.Source != "cached" || st.Failed {
 		t.Fatalf("unexpected v10 status: %+v", st)
 	}
 
@@ -623,7 +629,7 @@ func TestWAFBundleAntiRollback(t *testing.T) {
 		t.Fatalf("expected identical bundle refresh to succeed, got %v", err)
 	}
 
-	// Reject bundles older than active v10 (both numeric version 2026.12.9 < 2026.12.10 and earlier timestamp).
+	// Reject bundles older than active v10 (both numeric version 9 < 10 and earlier timestamp).
 	for _, tc := range []struct {
 		name string
 		raw  []byte
@@ -636,7 +642,7 @@ func TestWAFBundleAntiRollback(t *testing.T) {
 			if err := e.RefreshWAFBundle(context.Background(), "owner"); !errors.Is(err, ErrWAFBundleRollback) {
 				t.Fatalf("expected ErrWAFBundleRollback, got %v", err)
 			}
-			if st := e.WAFStatus(); st.Version != "2026.12.10" || st.Source != "cached" || !st.Failed {
+			if st := e.WAFStatus(); st.Version != testBundleVersion("10") || st.Source != "cached" || !st.Failed {
 				t.Fatalf("expected active v10 preserved, got %+v", st)
 			}
 		})
@@ -653,7 +659,7 @@ func TestWAFBundleAntiRollback(t *testing.T) {
 	if err := e.RefreshWAFBundle(context.Background(), "owner"); !errors.Is(err, ErrWAFBundleRollback) {
 		t.Fatalf("expected loadWAFBundle via offline RefreshWAFBundle to reject rollback, got %v", err)
 	}
-	if st := e.WAFStatus(); st.Version != "2026.12.10" || !st.Failed {
+	if st := e.WAFStatus(); st.Version != testBundleVersion("10") || !st.Failed {
 		t.Fatalf("expected active v10 preserved on disk rollback, got %+v", st)
 	}
 
@@ -692,8 +698,8 @@ func TestWAFBundleCuratedRulesAndNewRemoteCategories(t *testing.T) {
 
 	bundle := WAFBundle{
 		Schema:      1,
-		Version:     "2026.12.20",
-		PublishedAt: embeddedWAFBundle().publishedAtTime.Add(30 * time.Hour).Format(time.RFC3339),
+		Version:     testBundleVersion("20"),
+		PublishedAt: testBundleTime(6 * time.Hour),
 		Categories: []WAFCategory{
 			{ID: "xss", Name: "Cross-Site Scripting"},
 			{ID: "graphql", Name: "GraphQL Abuse"},
@@ -786,7 +792,7 @@ func TestWAFBundleDeleteCacheInvalidatesPolicyCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := SignWAFBundle(testWAFBundle("2026.12.30", "cached-only-rule", `cached-only-marker`), priv)
+	signed, err := SignWAFBundle(testWAFBundle(testBundleVersion("30"), "cached-only-rule", `cached-only-marker`), priv)
 	if err != nil {
 		t.Fatal(err)
 	}
