@@ -2,7 +2,12 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, queries, type Session } from "./api";
 import { useLauncherContext } from "./LauncherContext";
-import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
+import {
+  ConfirmDialog,
+  Feedback,
+  OperationOutcome,
+  QueryState,
+} from "./shared";
 
 type Info = {
   mode: "user" | "service";
@@ -59,6 +64,7 @@ export function HostService({ session }: { session: Session }) {
         isFetching={service.isFetching}
         error={service.error}
         data={service.data}
+        dataUpdatedAt={service.dataUpdatedAt}
         refetch={service.refetch}
         loadingLabel="Loading host service…"
       >
@@ -113,12 +119,25 @@ export function HostService({ session }: { session: Session }) {
               >
                 Stop all applications
               </button>
-              <StatusRegion as="small">
-                {stop.data
-                  ? `Stopped ${stop.data.stopped} application${stop.data.stopped === 1 ? "" : "s"}${stop.data.failed ? ` · ${stop.data.failed} failed` : ""}`
-                  : null}
-              </StatusRegion>
             </div>
+            {stop.data && (
+              <OperationOutcome
+                failed={stop.data.failed > 0}
+                title={`Stopped ${stop.data.stopped} application${stop.data.stopped === 1 ? "" : "s"}${stop.data.failed ? ` · ${stop.data.failed} failed` : ""}`}
+                items={
+                  stop.data.failed > 0
+                    ? stop.data.results
+                        .filter((row) => row.status !== "stopped")
+                        .map((row) => ({
+                          key: `${row.environment}/${row.app}`,
+                          label: `${row.environment}/${row.app}`,
+                          detail: row.status,
+                          failed: true,
+                        }))
+                    : undefined
+                }
+              />
+            )}
             <ConfirmDialog
               open={confirmOpen}
               ariaLabel="Stop all applications"

@@ -308,6 +308,7 @@ function Browser({
         isFetching={catalog.isFetching}
         error={catalog.error}
         data={catalog.data}
+        dataUpdatedAt={catalog.dataUpdatedAt}
         refetch={catalog.refetch}
         loadingLabel="Checking repositories…"
         empty={<p>No readable release catalogs found.</p>}
@@ -337,6 +338,7 @@ function Browser({
                 isFetching={release.isFetching}
                 error={release.error}
                 data={release.data}
+                dataUpdatedAt={release.dataUpdatedAt}
                 refetch={release.refetch}
                 loadingLabel="Checking releases…"
               >
@@ -457,6 +459,7 @@ export function Sources({
         isFetching={list.isFetching}
         error={list.error}
         data={list.data}
+        dataUpdatedAt={list.dataUpdatedAt}
         refetch={list.refetch}
         loadingLabel="Loading release sources…"
         empty={

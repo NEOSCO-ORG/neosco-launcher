@@ -2,7 +2,13 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type Session } from "./api";
 import { useLauncherContext } from "./LauncherContext";
-import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
+import {
+  ConfirmDialog,
+  Feedback,
+  OperationOutcome,
+  QueryState,
+  StatusRegion,
+} from "./shared";
 
 type Check = {
   current: string;
@@ -159,6 +165,7 @@ export function Updates({ session }: { session: Session }) {
         isFetching={updates.isFetching}
         error={updates.error}
         data={updates.data}
+        dataUpdatedAt={updates.dataUpdatedAt}
         refetch={updates.refetch}
         loadingLabel="Loading launcher updates…"
       >
@@ -335,24 +342,28 @@ export function Updates({ session }: { session: Session }) {
                 </div>
               )}
             {data.status && (
-              <div className="release">
-                <strong>
-                  Update status · {statusLabels[data.status.state]}
-                </strong>
-                {data.status.message && <span>{data.status.message}</span>}
-                <span>
-                  Current {data.status.currentVersion}
-                  {data.status.targetVersion
-                    ? " · Target " + data.status.targetVersion
-                    : ""}
-                  {data.status.previousVersion
-                    ? " · Previous " + data.status.previousVersion
-                    : ""}
-                </span>
-                <small>
-                  {new Date(data.status.updatedAt * 1000).toLocaleString()}
-                </small>
-              </div>
+              <OperationOutcome
+                failed={
+                  data.status.state === "failed" ||
+                  data.status.state === "rolled-back"
+                }
+                title={`Update status · ${statusLabels[data.status.state]}`}
+                summary={
+                  <>
+                    {data.status.message && <span>{data.status.message}</span>}
+                    <span>
+                      Current {data.status.currentVersion}
+                      {data.status.targetVersion
+                        ? " · Target " + data.status.targetVersion
+                        : ""}
+                      {data.status.previousVersion
+                        ? " · Previous " + data.status.previousVersion
+                        : ""}
+                    </span>
+                  </>
+                }
+                footer={new Date(data.status.updatedAt * 1000).toLocaleString()}
+              />
             )}
             <ConfirmDialog
               open={Boolean(selected)}

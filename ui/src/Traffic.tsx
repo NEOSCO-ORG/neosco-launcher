@@ -1715,6 +1715,7 @@ function PolicyHistory({
         isFetching={historyQuery.isFetching}
         error={historyQuery.error}
         data={historyQuery.data}
+        dataUpdatedAt={historyQuery.dataUpdatedAt}
         refetch={historyQuery.refetch}
         loadingLabel="Loading revision history…"
       >
@@ -1959,6 +1960,7 @@ export function Traffic({ session, environments }: Props) {
             isFetching={activeQuery.isFetching}
             error={activeQuery.error}
             data={activeQuery.data}
+            dataUpdatedAt={activeQuery.dataUpdatedAt}
             refetch={activeQuery.refetch}
             loadingLabel={
               tab === "pages"

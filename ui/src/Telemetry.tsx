@@ -97,6 +97,7 @@ export function Telemetry({ session }: { session: Session }) {
         isFetching={telemetry.isFetching}
         error={telemetry.error}
         data={telemetry.data}
+        dataUpdatedAt={telemetry.dataUpdatedAt}
         refetch={telemetry.refetch}
         loadingLabel="Loading OpenTelemetry settings…"
       >

@@ -213,6 +213,7 @@ function AdminAccess({ session }: { session: Session }) {
         isFetching={view.isFetching}
         error={view.error}
         data={view.data}
+        dataUpdatedAt={view.dataUpdatedAt}
         refetch={view.refetch}
         loadingLabel="Loading admin allowlist…"
       >

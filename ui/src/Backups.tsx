@@ -221,6 +221,7 @@ export function Backups({ session, path, target, admin, network }: Props) {
         isFetching={backups.isFetching}
         error={backups.error}
         data={backups.data}
+        dataUpdatedAt={backups.dataUpdatedAt}
         refetch={backups.refetch}
         loadingLabel="Loading backups…"
         empty={<p>No backups yet.</p>}
@@ -277,6 +278,7 @@ function Schedule({ session, path }: Pick<Props, "session" | "path">) {
         isFetching={schedule.isFetching}
         error={schedule.error}
         data={schedule.data}
+        dataUpdatedAt={schedule.dataUpdatedAt}
         refetch={schedule.refetch}
         loadingLabel="Loading backup schedule…"
       >
