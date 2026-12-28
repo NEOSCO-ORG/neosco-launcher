@@ -107,6 +107,7 @@ func eventScopes(pattern string) []string {
 	case "traffic/bans":
 		return []string{"bans", "analytics", "audit"}
 	case "traffic/countries",
+		"traffic/bots",
 		"traffic/waf-bundle":
 		return []string{"traffic", "audit"}
 	case "fleet/spokes/configure",

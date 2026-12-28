@@ -1,10 +1,12 @@
 import {
+  BotChoices,
   Countries,
   MethodChoices,
   MethodOptions,
   PolicyRows,
   RuleOverridesEditor,
   WAFExceptionsEditor,
+  botList,
   WAFCategoryChoices,
   SecLangEditor,
   countryList,
@@ -41,7 +43,35 @@ const fields = {
   ],
   alwaysAllow: [
     "Global address exceptions",
-    "Bypass temporary bans and all six editable stages on every application. Enter only trusted IPs or CIDRs, one per line. Application authentication and maintenance still apply.",
+    "Bypass temporary bans and all seven editable stages on every application. Enter only trusted IPs or CIDRs, one per line. Application authentication and maintenance still apply.",
+  ],
+  botMode: [
+    "Bot mitigation mode",
+    "Detect logs suspicious clients without blocking. Throttle applies the bot per-minute quota (429). Challenge serves a local browser check with a signed cookie and falls back to throttle for non-HTML API requests. Block rejects matches (403).",
+  ],
+  botThreshold: [
+    "Bot score threshold",
+    "Combined L7 heuristic score from 1 to 100. Higher values require stronger automation signals.",
+  ],
+  verifiedBots: [
+    "Verified bot allowlist",
+    "Allowlisted crawler classes matched against locally cached CIDR feeds skip bot penalties.",
+  ],
+  botExclude: [
+    "Bot exclusions",
+    "Exact or prefix application paths exempt from bot scoring, one per line. Other access checks still apply.",
+  ],
+  botThrottlePerMinute: [
+    "Bot throttle limit",
+    "Requests per minute per client address when flagged in throttle mode or non-HTML challenge fallback.",
+  ],
+  botBanAfter: [
+    "Bot automatic ban threshold",
+    "Zero disables bans. Set a count of bot blocks from one address in one minute to issue an app-scoped temporary ban.",
+  ],
+  botReverseDns: [
+    "Verify crawlers with reverse DNS",
+    "Optional cached forward-confirmed reverse DNS fallback when a crawler IP is not in the local CIDR cache. Disabled by default.",
   ],
   waf: [
     "WAF mode",
@@ -218,6 +248,18 @@ const groups: { title: string; keys: Key[] }[] = [
     ],
   },
   {
+    title: "Bot mitigation",
+    keys: [
+      "botMode",
+      "botThreshold",
+      "verifiedBots",
+      "botExclude",
+      "botThrottlePerMinute",
+      "botBanAfter",
+      "botReverseDns",
+    ],
+  },
+  {
     title: "Web application firewall (WAF)",
     keys: [
       "waf",
@@ -255,6 +297,9 @@ const limits: Partial<Record<Key, [number, number]>> = {
   banAfter: [0, 10000],
   banMinutes: [1, 1440],
   threshold: [1, 100],
+  botThreshold: [1, 100],
+  botThrottlePerMinute: [1, 1000000],
+  botBanAfter: [0, 10000],
   wafParanoia: [1, 4],
   inFlight: [0, 65536],
   headerBytes: [256, 32768],
@@ -269,6 +314,8 @@ function settingText(key: Key, value: Value) {
     Array.isArray(value)
   )
     return countryList(value as string[]);
+  if (key === "verifiedBots" && Array.isArray(value))
+    return botList(value as string[]);
   if (
     key === "ruleOverrides" &&
     value &&
@@ -452,7 +499,7 @@ function Editor({
       }
     }
     const sample = Object.fromEntries(
-      ["method", "path", "address", "forwarded"].map((k) => [
+      ["method", "path", "userAgent", "address", "forwarded"].map((k) => [
         k,
         String(form.get(k) ?? ""),
       ]),
@@ -568,6 +615,13 @@ function Editor({
       await queries.invalidateQueries({ queryKey: ["traffic"] });
     },
   });
+  const reloadBots = useMutation({
+    mutationFn: () => api("traffic/bots", {}, session.csrf),
+    onSuccess: async () => {
+      stage(undefined);
+      await queries.invalidateQueries({ queryKey: ["traffic"] });
+    },
+  });
   const reloadWAF = useMutation({
     mutationFn: () => api("traffic/waf-bundle", {}, session.csrf),
     onSuccess: async () => {
@@ -602,7 +656,7 @@ function Editor({
       if (!form) return;
       const settings = collectSettings(form);
       const sampleForm = Object.fromEntries(
-        ["method", "path", "address", "forwarded"].map((key) => [
+        ["method", "path", "userAgent", "address", "forwarded"].map((key) => [
           key,
           String(form.get(key) ?? "").trim(),
         ]),
@@ -614,6 +668,7 @@ function Editor({
         forwarded: sampleForm.forwarded,
         method: sampleForm.method,
         path: sampleForm.path,
+        ...(sampleForm.userAgent ? { userAgent: sampleForm.userAgent } : {}),
         ...(simQuery.trim() ? { query: simQuery.trim() } : {}),
         ...(simContentType.trim()
           ? { contentType: simContentType.trim() }
@@ -729,6 +784,50 @@ function Editor({
             </div>
           )}
           <Feedback error={reload.error} />
+        </div>
+        <div className="release">
+          <strong>Verified-bot feeds</strong>
+          <span>
+            {current.botFeed?.networks
+              ? current.botFeed.networks.toLocaleString() +
+                (current.botFeed.networks === 1
+                  ? " network loaded."
+                  : " networks loaded.") +
+                (current.botFeed.updatedAt
+                  ? " Updated " +
+                    new Date(
+                      current.botFeed.updatedAt * 1000,
+                    ).toLocaleString() +
+                    "."
+                  : "")
+              : "No networks loaded. Verified crawlers match once CIDR feeds are cached."}
+          </span>
+          {current.botFeed?.failed && (
+            <p role="alert">
+              {current.botFeed.error || "Could not update verified-bot feeds."}{" "}
+              {current.botFeed.networks
+                ? "The previous cached CIDR list remains active."
+                : "Bot feed matching will resume after the next successful download."}
+            </p>
+          )}
+          <small>
+            Published search and monitoring crawler CIDR ranges download into a
+            local cache and refresh daily; no client data leaves the launcher.
+          </small>
+          {session.global && (
+            <div>
+              <button
+                type="button"
+                disabled={reloadBots.isPending || edit.isPending}
+                onClick={() => reloadBots.mutate()}
+              >
+                {reloadBots.isPending
+                  ? "Refreshing verified-bot feeds…"
+                  : "Refresh verified-bot feeds"}
+              </button>
+            </div>
+          )}
+          <Feedback error={reloadBots.error} />
         </div>
         {current.wafBundle && (
           <div className="release">
@@ -855,6 +954,16 @@ function Editor({
                               options={current.countryOptions}
                               changed={changed}
                             />
+                          ) : key === "verifiedBots" &&
+                            Array.isArray(value) &&
+                            current.botOptions ? (
+                            <BotChoices
+                              title={title}
+                              name={key}
+                              initial={value as string[]}
+                              options={current.botOptions}
+                              changed={changed}
+                            />
                           ) : key === "methods" && Array.isArray(value) ? (
                             <MethodChoices
                               title={title}
@@ -959,10 +1068,22 @@ function Editor({
                               aria-label={title + " override"}
                               defaultValue={String(value)}
                             >
-                              <option value="detect">Detect</option>
-                              <option value="challenge">Challenge</option>
-                              <option value="block">Block</option>
-                              <option value="off">Off</option>
+                              {key === "botMode" ? (
+                                <>
+                                  <option value="detect">Detect</option>
+                                  <option value="throttle">Throttle</option>
+                                  <option value="challenge">Challenge</option>
+                                  <option value="block">Block</option>
+                                  <option value="off">Off</option>
+                                </>
+                              ) : (
+                                <>
+                                  <option value="detect">Detect</option>
+                                  <option value="challenge">Challenge</option>
+                                  <option value="block">Block</option>
+                                  <option value="off">Off</option>
+                                </>
+                              )}
                             </select>
                           ) : typeof current.effective[key] === "boolean" ? (
                             <label className="toggle">
@@ -1048,6 +1169,14 @@ function Editor({
           className="policy-fields"
           disabled={simulate.isPending || edit.isPending || stale}
         >
+          <label>
+            User-Agent
+            <input
+              name="userAgent"
+              defaultValue={restored?.sample.userAgent ?? ""}
+              placeholder="Optional (e.g. curl/8.5.0)"
+            />
+          </label>
           <label>
             Query string
             <input
@@ -1217,6 +1346,7 @@ function Editor({
               </span>
             )}
             {draft.view.countryMatch && <span>{draft.view.countryMatch}</span>}
+            {draft.view.botMatch && <span>{draft.view.botMatch}</span>}
             {draft.view.matchedLimit && (
               <span>Path limit · {draft.view.matchedLimit}</span>
             )}

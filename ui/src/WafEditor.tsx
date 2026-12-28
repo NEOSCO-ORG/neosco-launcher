@@ -87,6 +87,14 @@ export type TrafficView = {
   };
   wafCategories?: { id: string; name: string; description: string }[];
   countryMatch?: string;
+  botOptions?: string[];
+  botFeed?: {
+    networks: number;
+    failed: boolean;
+    updatedAt?: number;
+    error?: string;
+  };
+  botMatch?: string;
   routes: Route[];
 };
 

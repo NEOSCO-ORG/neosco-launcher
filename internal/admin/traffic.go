@@ -159,6 +159,14 @@ func (s *Server) reloadCountries(w http.ResponseWriter, r *http.Request, v sessi
 	respond(w, 200, s.host.Traffic.CountryStatus())
 }
 
+func (s *Server) reloadBots(w http.ResponseWriter, r *http.Request, v session) {
+	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	_ = s.host.Traffic.RefreshBots(r.Context(), v.user)
+	respond(w, 200, s.host.Traffic.BotFeedStatus())
+}
+
 func (s *Server) reloadWAFBundle(w http.ResponseWriter, r *http.Request, v session) {
 	if !decode(w, r, &struct{}{}) {
 		return

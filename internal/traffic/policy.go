@@ -23,45 +23,52 @@ import (
 )
 
 type Settings struct {
-	Stages              []string          `json:"stages"`
-	AlwaysAllow         []string          `json:"alwaysAllow"`
-	AllowedPaths        []string          `json:"allowedPaths"`
-	AllowCountries      []string          `json:"allowCountries"`
-	DenyCountries       []string          `json:"denyCountries"`
-	PathLimits          []string          `json:"pathLimits"`
-	RateRules           []RateRule        `json:"rateRules"`
-	Bypass              []string          `json:"maintenanceBypass"`
-	InFlight            int               `json:"inFlight"`
-	HeaderBytes         int               `json:"headerBytes"`
-	ReadSeconds         int               `json:"readSeconds"`
-	BrowserHeaders      bool              `json:"browserHeaders"`
-	ManageCORS          bool              `json:"manageCors"`
-	Origins             []string          `json:"origins"`
-	BanAfter            int               `json:"banAfter"`
-	BanMinutes          int               `json:"banMinutes"`
-	WAF                 string            `json:"waf"`
-	ChallengeTTL        int               `json:"challengeTTL"`
-	ChallengeDifficulty int               `json:"challengeDifficulty"`
-	ChallengeFallback   string            `json:"challengeFallback"`
-	Threshold           int               `json:"threshold"`
-	WAFParanoia         int               `json:"wafParanoia"`
-	WAFCategories       []string          `json:"wafCategories"`
-	WAFDisabledRules    []string          `json:"wafDisabledRules"`
-	DisabledRules       []string          `json:"disabledRules"`
-	Rules               []string          `json:"rules"`
-	RuleOverrides       map[string]string `json:"ruleOverrides"`
-	SecLangRules        []string          `json:"secLangRules"`
-	Exclude             []string          `json:"exclude"`
-	WAFExceptions       []WAFException    `json:"wafExceptions"`
-	Trusted             []string          `json:"trusted"`
-	RequireProxy        bool              `json:"requireProxy"`
-	Allow               []string          `json:"allow"`
-	Deny                []string          `json:"deny"`
-	Methods             []string          `json:"methods"`
-	Paths               []string          `json:"paths"`
-	URLBytes            int               `json:"urlBytes"`
-	BodyBytes           int64             `json:"bodyBytes"`
-	PerMinute           int               `json:"perMinute"`
+	Stages               []string          `json:"stages"`
+	AlwaysAllow          []string          `json:"alwaysAllow"`
+	AllowedPaths         []string          `json:"allowedPaths"`
+	AllowCountries       []string          `json:"allowCountries"`
+	DenyCountries        []string          `json:"denyCountries"`
+	PathLimits           []string          `json:"pathLimits"`
+	RateRules            []RateRule        `json:"rateRules"`
+	Bypass               []string          `json:"maintenanceBypass"`
+	InFlight             int               `json:"inFlight"`
+	HeaderBytes          int               `json:"headerBytes"`
+	ReadSeconds          int               `json:"readSeconds"`
+	BrowserHeaders       bool              `json:"browserHeaders"`
+	ManageCORS           bool              `json:"manageCors"`
+	Origins              []string          `json:"origins"`
+	BanAfter             int               `json:"banAfter"`
+	BanMinutes           int               `json:"banMinutes"`
+	WAF                  string            `json:"waf"`
+	ChallengeTTL         int               `json:"challengeTTL"`
+	ChallengeDifficulty  int               `json:"challengeDifficulty"`
+	ChallengeFallback    string            `json:"challengeFallback"`
+	Threshold            int               `json:"threshold"`
+	WAFParanoia          int               `json:"wafParanoia"`
+	WAFCategories        []string          `json:"wafCategories"`
+	WAFDisabledRules     []string          `json:"wafDisabledRules"`
+	DisabledRules        []string          `json:"disabledRules"`
+	Rules                []string          `json:"rules"`
+	RuleOverrides        map[string]string `json:"ruleOverrides"`
+	SecLangRules         []string          `json:"secLangRules"`
+	Exclude              []string          `json:"exclude"`
+	WAFExceptions        []WAFException    `json:"wafExceptions"`
+	BotMode              string            `json:"botMode"`
+	BotThreshold         int               `json:"botThreshold"`
+	BotExclude           []string          `json:"botExclude"`
+	VerifiedBots         []string          `json:"verifiedBots"`
+	BotThrottlePerMinute int               `json:"botThrottlePerMinute"`
+	BotBanAfter          int               `json:"botBanAfter"`
+	BotReverseDNS        bool              `json:"botReverseDns"`
+	Trusted              []string          `json:"trusted"`
+	RequireProxy         bool              `json:"requireProxy"`
+	Allow                []string          `json:"allow"`
+	Deny                 []string          `json:"deny"`
+	Methods              []string          `json:"methods"`
+	Paths                []string          `json:"paths"`
+	URLBytes             int               `json:"urlBytes"`
+	BodyBytes            int64             `json:"bodyBytes"`
+	PerMinute            int               `json:"perMinute"`
 }
 type Patch map[string]json.RawMessage
 type Input struct {
@@ -77,6 +84,7 @@ type Sample struct {
 	Forwarded   string            `json:"forwarded,omitempty"`
 	Method      string            `json:"method"`
 	Path        string            `json:"path"`
+	UserAgent   string            `json:"userAgent,omitempty"`
 	Query       string            `json:"query,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Cookies     SampleCookies     `json:"cookies,omitempty"`
@@ -129,6 +137,9 @@ type View struct {
 	WAFBundle      WAFBundleStatus `json:"wafBundle"`
 	WAFCategories  []WAFCategory   `json:"wafCategories"`
 	CountryMatch   string          `json:"countryMatch,omitempty"`
+	BotOptions     []string        `json:"botOptions"`
+	BotFeed        BotFeedStatus   `json:"botFeed"`
+	BotMatch       string          `json:"botMatch,omitempty"`
 	MatchedLimit   string          `json:"matchedLimit,omitempty"`
 	CuratedRules   []CuratedRule   `json:"curatedRules"`
 	SampleMatches  []Match         `json:"sampleMatches,omitempty"`
@@ -153,6 +164,13 @@ type Engine struct {
 	sourceMu         sync.RWMutex
 	countrySources   []string
 	countryTransport http.RoundTripper
+	bots             botsStore
+	botRefresh       sync.Mutex
+	botSourceMu      sync.RWMutex
+	botSources       []BotSource
+	botTransport     http.RoundTripper
+	botRDNS          botRDNSCache
+	botChallenge     botChallengeState
 	wafSourceURL     string
 	wafPublicKeys    []ed25519.PublicKey
 	wafTransport     http.RoundTripper
@@ -194,7 +212,47 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", ChallengeTTL: 15, ChallengeDifficulty: 16, ChallengeFallback: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, RuleOverrides: map[string]string{}, SecLangRules: []string{}, Exclude: []string{}, WAFExceptions: []WAFException{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{
+		Stages:               slices.Clone(stages),
+		AlwaysAllow:          []string{},
+		AllowedPaths:         []string{},
+		AllowCountries:       []string{},
+		DenyCountries:        []string{},
+		PathLimits:           []string{},
+		RateRules:            []RateRule{},
+		Bypass:               []string{},
+		HeaderBytes:          32768,
+		ReadSeconds:          120,
+		Origins:              []string{},
+		BanMinutes:           5,
+		WAF:                  "detect",
+		ChallengeTTL:         15,
+		ChallengeDifficulty:  16,
+		ChallengeFallback:    "detect",
+		Threshold:            5,
+		WAFParanoia:          1,
+		WAFCategories:        defaultWAFCategories(),
+		WAFDisabledRules:     []string{},
+		DisabledRules:        []string{},
+		Rules:                []string{},
+		RuleOverrides:        map[string]string{},
+		SecLangRules:         []string{},
+		Exclude:              []string{},
+		WAFExceptions:        []WAFException{},
+		BotMode:              "detect",
+		BotThreshold:         50,
+		BotExclude:           []string{},
+		VerifiedBots:         []string{"googlebot", "bingbot"},
+		BotThrottlePerMinute: 10,
+		BotBanAfter:          0,
+		BotReverseDNS:        false,
+		Trusted:              []string{},
+		Allow:                []string{},
+		Deny:                 []string{},
+		Methods:              []string{},
+		Paths:                []string{},
+		URLBytes:             8192,
+	}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -215,6 +273,7 @@ func New(db *state.Store) (*Engine, error) {
 		return nil, err
 	}
 	e.loadCountries()
+	e.loadBots()
 	e.loadWAFBundle()
 	return e, e.loadBans(time.Now())
 }
@@ -261,6 +320,9 @@ func compileWithBundle(s Settings, b *wafBundle) (*policy, error) {
 		return nil, err
 	}
 	if err := p.compileWAF(b); err != nil {
+		return nil, err
+	}
+	if err := p.compileBot(); err != nil {
 		return nil, err
 	}
 	if s.BanAfter < 0 || s.BanAfter > 10000 || s.BanMinutes < 1 || s.BanMinutes > 1440 || s.URLBytes < 128 || s.URLBytes > 32768 || s.BodyBytes < 0 || s.BodyBytes > 1<<40 || s.PerMinute < 0 || s.PerMinute > 1000000 || s.RequireProxy && len(s.Trusted) == 0 {
@@ -332,6 +394,7 @@ func mergeWithBundle(parent Settings, key, raw string, b *wafBundle) (Settings, 
 	if decoder.Decode(&next) != nil || decoder.Decode(new(any)) != io.EOF {
 		return parent, nil, ErrPolicy
 	}
+	next.Stages = normalizeStages(next.Stages)
 	if _, err := compileWithBundle(next, b); err != nil {
 		return parent, nil, err
 	}
@@ -396,6 +459,16 @@ func weaker(old, next Settings) bool {
 	}
 	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
+	}
+	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS {
+		return true
+	}
+	for _, entry := range []struct{ a, b []string }{{next.BotExclude, old.BotExclude}, {next.VerifiedBots, old.VerifiedBots}} {
+		for _, v := range entry.a {
+			if !slices.Contains(entry.b, v) {
+				return true
+			}
+		}
 	}
 	for _, cat := range old.WAFCategories {
 		if !slices.Contains(next.WAFCategories, cat) {
@@ -566,6 +639,8 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	v.Routes = affected
 	v.Country = e.CountryStatus()
 	v.CountryOptions = countryOptions()
+	v.BotFeed = e.BotFeedStatus()
+	v.BotOptions = botOptions()
 	v.WAFBundle = e.WAFStatus()
 	v.WAFCategories = e.WAFCategories()
 	if sample := input.Sample; sample != nil {
@@ -584,17 +659,22 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		v.Decision = decision
 		if decision == "allowed" {
 			ev := Event{Environment: input.Environment, App: input.App}
-			eval := evaluation{ip: ip, method: sample.Method, path: samplePath, query: sampleQuery, body: sample.Body, event: &ev, sample: sample}
+			eval := evaluation{ip: ip, method: sample.Method, path: samplePath, query: sampleQuery, body: sample.Body, userAgent: sample.UserAgent, event: &ev, sample: sample}
 			v.Decision = e.evaluate(p, &eval)
 			v.CountryMatch = eval.country
+			v.BotMatch = eval.botMatch
 			v.SampleMatches = ev.Matches
 			v.SampleScore = ev.Score
 			v.Matches = ev.Matches
 			v.Score = ev.Score
 			if v.Decision == "WAF challenge" {
 				v.Decision = "challenged"
-			} else if v.Decision == "allowed" && ev.Score >= p.Threshold {
-				v.Decision = "allowed with WAF detection"
+			} else if v.Decision == "allowed" && ev.Threshold > 0 && ev.Score >= ev.Threshold {
+				if ev.Stage == "bot" {
+					v.Decision = "allowed with bot detection"
+				} else {
+					v.Decision = "allowed with WAF detection"
+				}
 			}
 			if ev.Stage == "exception" {
 				v.Decision = ev.Reason

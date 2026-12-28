@@ -43,6 +43,7 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"traffic", s.protect(s.traffic))
 	s.handleAPI("POST "+api+"traffic/simulate", s.protect(s.trafficSimulate))
 	s.handleAPI("POST "+api+"traffic/countries", s.global(s.reloadCountries))
+	s.handleAPI("POST "+api+"traffic/bots", s.global(s.reloadBots))
 	s.handleAPI("POST "+api+"traffic/waf-bundle", s.global(s.reloadWAFBundle))
 	s.handleAPI("POST "+api+"error-pages", s.protect(s.errorPages))
 	s.handleAPI("GET "+api+"environments/{key}/export", s.global(s.export))

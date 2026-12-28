@@ -1,14 +1,37 @@
 package traffic
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
-var stages = []string{"address", "method", "path", "country", "rate", "waf"}
+var stages = []string{"address", "method", "path", "country", "rate", "bot", "waf"}
+var legacyStages = []string{"address", "method", "path", "country", "rate", "waf"}
+
+func normalizeStages(order []string) []string {
+	if len(order) != len(legacyStages) {
+		return order
+	}
+	for _, stage := range legacyStages {
+		if !slices.Contains(order, stage) {
+			return order
+		}
+	}
+	out := make([]string, 0, len(stages))
+	for _, stage := range order {
+		if stage == "waf" {
+			out = append(out, "bot")
+		}
+		out = append(out, stage)
+	}
+	return out
+}
 
 func validOrder(order []string) bool {
 	if len(order) != len(stages) {
@@ -27,9 +50,11 @@ func validOrder(order []string) bool {
 type evaluation struct {
 	ip           netip.Addr
 	method, path string
+	userAgent    string
 	query, body  string
 	event        *Event
 	country      string
+	botMatch     string
 	req          *http.Request
 	sample       *Sample
 	writer       http.ResponseWriter
@@ -161,6 +186,14 @@ func (p *policy) challengeDisposition(method string, req *http.Request) string {
 	return "detect"
 }
 
+func formatMatches(matches []Match) string {
+	parts := make([]string, len(matches))
+	for i, m := range matches {
+		parts[i] = fmt.Sprintf("%s (+%d)", m.ID, m.Score)
+	}
+	return strings.Join(parts, ", ")
+}
+
 func (e *Engine) evaluate(p *policy, v *evaluation) string {
 	event := v.event
 	ip := v.ip
@@ -215,6 +248,56 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				case "detect":
 					v.detected = true
 					event.Stage, event.Source, event.Reason = stage, p.source(outcome.field), "rate limit detect"
+				}
+			}
+		case "bot":
+			if p.BotMode == "off" || p.botExcluded(v.path) {
+				continue
+			}
+			ua := v.userAgent
+			ctx := context.Background()
+			if v.req != nil {
+				ua = v.req.Header.Get("User-Agent")
+				ctx = v.req.Context()
+			}
+			if verified := e.matchVerifiedBot(ctx, p, ip, ua); verified != "" {
+				v.botMatch = "Verified bot · " + verified
+				continue
+			}
+			if p.BotMode == "challenge" && v.req != nil && e.hasValidBotClearance(v.req, event.Environment, event.App, ip, time.Now()) {
+				continue
+			}
+			matches, score := scoreBot(v.req, v.userAgent)
+			if score >= p.BotThreshold {
+				event.Matches = matches
+				event.Score = score
+				event.Threshold = p.BotThreshold
+				event.Stage, event.Source, event.Reason = stage, p.source("botMode"), "bot match"
+				v.botMatch = fmt.Sprintf("Bot score %d of %d · %s", score, p.BotThreshold, formatMatches(matches))
+				switch p.BotMode {
+				case "throttle":
+					if v.req != nil {
+						if e.rates.chargeBot(v.writer, p, ip, time.Now(), scope(event.Environment, event.App)) {
+							field, reason = "botThrottlePerMinute", "bot rate limit"
+						}
+					} else {
+						field, reason = "botThrottlePerMinute", "bot throttle"
+					}
+				case "challenge":
+					if isHTMLRequest(v.req) {
+						field, reason = "botMode", "bot challenge"
+					} else if v.req != nil {
+						if e.rates.chargeBot(v.writer, p, ip, time.Now(), scope(event.Environment, event.App)) {
+							field, reason = "botThrottlePerMinute", "bot rate limit"
+						}
+					}
+				case "block":
+					field, reason = "botMode", "bot block"
+					if v.req != nil {
+						if outcome := e.strikeBot(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
+							reason = outcome
+						}
+					}
 				}
 			}
 		case "waf":
