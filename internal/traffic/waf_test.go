@@ -528,3 +528,97 @@ func TestWAFParanoiaCategoriesDisabledAndCustomLimit(t *testing.T) {
 		t.Fatal("expected weaker warning when app disables a curated rule ID")
 	}
 }
+
+func TestRuleScopedExclusionsAndCuratedRules(t *testing.T) {
+	p, view := resolve(map[string]string{
+		"*": `{"waf":"block","threshold":3,"exclude":["active-uri:/editor/preview","/legacy-skip"]}`,
+	}, "", "")
+	if view.Invalid {
+		t.Fatal("expected valid policy")
+	}
+	if len(view.CuratedRules) != 4 {
+		t.Fatalf("expected 4 curated rules, got %d", len(view.CuratedRules))
+	}
+	// active-uri is suppressed on /editor/preview
+	matches, score := p.inspect("/editor/preview", "url=javascript:alert(1)", "")
+	if len(matches) != 0 || score != 0 {
+		t.Fatalf("expected active-uri excluded on /editor/preview, got %v (score %d)", matches, score)
+	}
+	// sql-union and script-element remain active on /editor/preview
+	matches, score = p.inspect("/editor/preview", "q=UNION+SELECT+1", "<script>x</script>")
+	if score != 10 || len(matches) != 2 {
+		t.Fatalf("expected sql-union and script-element on /editor/preview, got %v (score %d)", matches, score)
+	}
+	// active-uri still triggers on other paths
+	matches, score = p.inspect("/other", "url=javascript:alert(1)", "")
+	if len(matches) != 1 || matches[0].ID != "active-uri" || score != 3 {
+		t.Fatalf("expected active-uri on /other, got %v (score %d)", matches, score)
+	}
+	// legacy whole-path exclude still suppresses all rules on /legacy-skip
+	matches, score = p.inspect("/legacy-skip", "q=UNION+SELECT+1", "<script>x</script>")
+	if len(matches) != 0 || score != 0 {
+		t.Fatalf("expected legacy whole-path exclude to bypass all rules, got %v", matches)
+	}
+
+	// Disabled curated rules
+	p2, view2 := resolve(map[string]string{
+		"*": `{"waf":"block","threshold":3,"disabledRules":["active-uri"]}`,
+	}, "", "")
+	if view2.Invalid {
+		t.Fatal("expected valid disabledRules policy")
+	}
+	if view2.Warning == "" {
+		t.Fatal("expected weakening warning when disabling curated rule")
+	}
+	matches, score = p2.inspect("/any", "url=javascript:alert(1)", "")
+	if len(matches) != 0 || score != 0 {
+		t.Fatalf("expected disabled curated rule not to match, got %v", matches)
+	}
+	matches, score = p2.inspect("/any", "", "<script>x</script>")
+	if len(matches) != 1 || matches[0].ID != "script-element" || score != 5 {
+		t.Fatalf("expected other curated rules to stay active, got %v", matches)
+	}
+	if !weaker(defaults(), Settings{WAF: "detect", Threshold: 5, Stages: defaults().Stages, Exclude: []string{"active-uri:/editor/preview"}}) {
+		t.Fatal("expected rule-scoped exclusion to be flagged as weaker")
+	}
+	if !weaker(defaults(), Settings{WAF: "detect", Threshold: 5, Stages: defaults().Stages, DisabledRules: []string{"active-uri"}}) {
+		t.Fatal("expected disabled curated rule to be flagged as weaker")
+	}
+
+	// ValidateTransfer with legacy exclude, rule-scoped exclude, disabledRules, and invalid exclude
+	e := &Engine{layers: map[string]string{"*": `{}`}, cache: map[string]*policy{}}
+	validPortable := state.Portable{
+		Key: "lab",
+		Overrides: []state.ScopedSettings{
+			{App: "app1", Policy: json.RawMessage(`{"exclude":["/legacy","active-uri:/editor/preview"],"disabledRules":["parent-directory"]}`)},
+		},
+	}
+	if err := e.ValidateTransfer(validPortable); err != nil {
+		t.Fatalf("ValidateTransfer rejected valid policy: %v", err)
+	}
+	invalidPortable := state.Portable{
+		Key: "lab",
+		Overrides: []state.ScopedSettings{
+			{App: "app1", Policy: json.RawMessage(`{"exclude":["active-uri:/bad?q=1"]}`)},
+		},
+	}
+	if err := e.ValidateTransfer(invalidPortable); err != ErrPolicy {
+		t.Fatalf("ValidateTransfer accepted invalid exclusion: %v", err)
+	}
+
+	// Event records query-stripped path and never leaks query string
+	e2 := &Engine{layers: map[string]string{"*": `{"waf":"detect","threshold":3}`}, cache: map[string]*policy{}}
+	r := httptest.NewRequest("GET", "/editor/preview?secret=top-secret&x=javascript:1", nil)
+	w := httptest.NewRecorder()
+	if !allowedRequest(e2, w, r, "lab", "site", "editor/preview") {
+		t.Fatal("expected detect mode to allow")
+	}
+	evView := e2.Events(state.Identity{Roles: map[string]string{"lab": "operator"}}, "")
+	if len(evView.Events) != 1 || evView.Events[0].Path != "/editor/preview" {
+		t.Fatalf("expected query-stripped path /editor/preview, got %+v", evView.Events)
+	}
+	viewerView := e2.Events(state.Identity{Roles: map[string]string{"lab": "viewer"}}, "")
+	if len(viewerView.Events) != 0 || viewerView.Counts["detected"] != 1 {
+		t.Fatalf("viewer should only receive aggregate counts, got %+v", viewerView)
+	}
+}

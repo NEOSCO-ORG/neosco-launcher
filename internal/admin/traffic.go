@@ -152,3 +152,56 @@ func (s *Server) analytics(w http.ResponseWriter, r *http.Request, v session) {
 	}
 	respond(w, 200, s.host.Traffic.Analytics(v.identity, env, time.Now()))
 }
+
+func (s *Server) trafficAcknowledgments(w http.ResponseWriter, r *http.Request, v session) {
+	if r.Method == http.MethodGet {
+		canInspect := v.identity.Global
+		for _, role := range v.identity.Roles {
+			if role == "operator" || role == "admin" {
+				canInspect = true
+			}
+		}
+		if !canInspect {
+			denied(w)
+			return
+		}
+		respond(w, 200, s.host.Traffic.Acknowledgments(v.identity))
+		return
+	}
+	var req traffic.AckInput
+	if !decode(w, r, &req) {
+		return
+	}
+	role := v.identity.Role(req.Environment)
+	if role != "operator" && role != "admin" {
+		denied(w)
+		return
+	}
+	if req.Action == "clear" {
+		err := s.host.Traffic.Unacknowledge(v.user, req)
+		switch err {
+		case nil:
+			s.publishChange([]string{"traffic", "audit"}, req.Environment)
+			w.WriteHeader(204)
+		case traffic.ErrAck:
+			fail(w, 400, "acknowledgment", err.Error())
+		default:
+			appError(w, err)
+		}
+		return
+	}
+	if req.Action != "" && req.Action != "acknowledge" {
+		fail(w, 400, "action", traffic.ErrAck.Error())
+		return
+	}
+	ack, err := s.host.Traffic.Acknowledge(v.user, req, time.Now())
+	switch err {
+	case nil:
+		s.publishChange([]string{"traffic", "audit"}, req.Environment)
+		respond(w, 200, ack)
+	case traffic.ErrAck:
+		fail(w, 400, "acknowledgment", err.Error())
+	default:
+		appError(w, err)
+	}
+}

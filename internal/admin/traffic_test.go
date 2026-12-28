@@ -105,3 +105,45 @@ func TestPageSizeAfterDecoding(t *testing.T) {
 	send(strings.Repeat("é", 4096)+"x", 400)
 	request(t, s, "traffic", strings.Repeat(" ", 8192)+`{"action":"inspect"}`, owner, csrf, 400)
 }
+
+func TestTrafficAcknowledgmentsAPI(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	request(t, s, "environments", `{"key":"lab","name":"Lab"}`, owner, csrf, 201)
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+
+	opPass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"op","password":%q,"create":true,"roles":{"lab":"operator"}}`, opPass), owner, csrf, 204)
+	opCookie, opCSRF := signIn(t, s, "op", opPass, "")
+
+	viewPass := rand.Text()
+	request(t, s, "users", fmt.Sprintf(`{"username":"viewer","password":%q,"create":true,"roles":{"lab":"viewer"}}`, viewPass), owner, csrf, 204)
+	viewCookie, viewCSRF := signIn(t, s, "viewer", viewPass, "")
+
+	// Viewer is denied GET and POST acknowledgments
+	request(t, s, "traffic/acknowledgments", "", viewCookie, viewCSRF, 403)
+	request(t, s, "traffic/acknowledgments", `{"environment":"lab","app":"site","rule":"active-uri","path":"/editor"}`, viewCookie, viewCSRF, 403)
+
+	// Operator can acknowledge in lab, cannot acknowledge in other env, and cannot edit WAF policy
+	request(t, s, "traffic", `{"action":"inspect","environment":"lab"}`, opCookie, opCSRF, 403)
+	request(t, s, "traffic/acknowledgments", `{"environment":"other","app":"site","rule":"active-uri","path":"/editor"}`, opCookie, opCSRF, 403)
+	request(t, s, "traffic/acknowledgments", `{"environment":"lab","app":"site","rule":"active-uri","path":"/editor?q=1"}`, opCookie, opCSRF, 400)
+
+	res := request(t, s, "traffic/acknowledgments", `{"environment":"lab","app":"site","rule":"active-uri","path":"/editor/preview"}`, opCookie, opCSRF, 200)
+	if !strings.Contains(res.Body.String(), `"actor":"op"`) {
+		t.Fatalf("expected actor op, got %s", res.Body.String())
+	}
+
+	// Admin and operator both see it via GET
+	listRes := request(t, s, "traffic/acknowledgments", "", owner, csrf, 200)
+	if !strings.Contains(listRes.Body.String(), `"rule":"active-uri"`) {
+		t.Fatalf("expected ack in list, got %s", listRes.Body.String())
+	}
+
+	// Operator can clear acknowledgment
+	request(t, s, "traffic/acknowledgments", `{"action":"clear","environment":"lab","app":"site","rule":"active-uri","path":"/editor/preview"}`, opCookie, opCSRF, 204)
+}

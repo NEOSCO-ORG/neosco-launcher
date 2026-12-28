@@ -57,20 +57,59 @@ func parseTargetMask(targets []string) (targetMask, bool) {
 }
 
 type rule struct {
-	id       string
-	category string
-	paranoia int
-	score    int
-	targets  targetMask
-	pattern  *regexp.Regexp
+	id          string
+	category    string
+	description string
+	paranoia    int
+	score       int
+	targets     targetMask
+	pattern     *regexp.Regexp
 }
 type Match struct {
 	ID     string `json:"id"`
 	Score  int    `json:"score"`
 	Target string `json:"target,omitempty"`
 }
+type CuratedRule struct {
+	ID          string `json:"id"`
+	Score       int    `json:"score"`
+	Description string `json:"description"`
+	Pattern     string `json:"pattern"`
+}
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+func curatedRuleMetadata(b *wafBundle) []CuratedRule {
+	if b == nil {
+		b = embeddedWAFBundle()
+	}
+	out := make([]CuratedRule, len(b.rules))
+	for i, r := range b.rules {
+		out[i] = CuratedRule{
+			ID:          r.id,
+			Score:       r.score,
+			Description: r.description,
+			Pattern:     r.pattern.String(),
+		}
+	}
+	return out
+}
+
+func isCuratedRuleID(b *wafBundle, id string) bool {
+	if b == nil {
+		b = embeddedWAFBundle()
+	}
+	for _, r := range b.rules {
+		if r.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func validExcludePath(path string) bool {
+	return strings.HasPrefix(path, "/") && !strings.ContainsAny(path, "?#\\")
+}
 
 func (p *policy) compileWAF(b *wafBundle) error {
 	if b == nil {
@@ -79,10 +118,21 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	if !slices.Contains([]string{"off", "detect", "block"}, p.WAF) || p.Threshold < 1 || p.Threshold > 100 || p.WAFParanoia < 1 || p.WAFParanoia > 4 || len(p.Rules) > maxCustomWAFRules || len(p.WAFCategories) > maxWAFBundleCategories || len(p.WAFDisabledRules) > maxDisabledWAFRules {
 		return ErrPolicy
 	}
-	for _, v := range p.Exclude {
-		if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, "?#\\") {
+	disabled := map[string]struct{}{}
+	for _, id := range p.DisabledRules {
+		if !isCuratedRuleID(b, id) {
 			return ErrPolicy
 		}
+		if _, dup := disabled[id]; dup {
+			return ErrPolicy
+		}
+		disabled[id] = struct{}{}
+	}
+	for _, id := range p.WAFDisabledRules {
+		if !idPattern.MatchString(id) {
+			return ErrPolicy
+		}
+		disabled[id] = struct{}{}
 	}
 	enabledCategories := make(map[string]bool, len(p.WAFCategories))
 	for _, cat := range p.WAFCategories {
@@ -91,16 +141,37 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		}
 		enabledCategories[cat] = true
 	}
-	disabledRules := make(map[string]bool, len(p.WAFDisabledRules))
-	for _, id := range p.WAFDisabledRules {
-		if !idPattern.MatchString(id) {
+	p.pathExcludes = nil
+	p.ruleExcludes = nil
+	for _, v := range p.Exclude {
+		if strings.HasPrefix(v, "/") {
+			if !validExcludePath(v) {
+				return ErrPolicy
+			}
+			if p.pathExcludes == nil {
+				p.pathExcludes = map[string]struct{}{}
+			}
+			p.pathExcludes[v] = struct{}{}
+			continue
+		}
+		ruleID, path, ok := strings.Cut(v, ":")
+		if !ok || !idPattern.MatchString(ruleID) || !validExcludePath(path) {
 			return ErrPolicy
 		}
-		disabledRules[id] = true
+		if p.ruleExcludes == nil {
+			p.ruleExcludes = map[string]map[string]struct{}{}
+		}
+		if p.ruleExcludes[path] == nil {
+			p.ruleExcludes[path] = map[string]struct{}{}
+		}
+		p.ruleExcludes[path][ruleID] = struct{}{}
 	}
 	p.rules = make([]rule, 0, len(b.rules)+len(p.Rules))
 	for _, r := range b.rules {
-		if r.paranoia > p.WAFParanoia || !enabledCategories[r.category] || disabledRules[r.id] {
+		if r.paranoia > p.WAFParanoia || !enabledCategories[r.category] {
+			continue
+		}
+		if _, off := disabled[r.id]; off {
 			continue
 		}
 		p.rules = append(p.rules, r)
@@ -118,6 +189,9 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		if err != nil || re.MatchString("") {
 			return ErrPolicy
 		}
+		if isCuratedRuleID(b, parts[0]) {
+			return ErrPolicy
+		}
 		for _, r := range p.rules {
 			if r.id == parts[0] {
 				return ErrPolicy
@@ -133,6 +207,26 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		})
 	}
 	return nil
+}
+
+func (p *policy) isPathExcluded(path string) bool {
+	if len(p.pathExcludes) == 0 {
+		return false
+	}
+	_, ok := p.pathExcludes[path]
+	return ok
+}
+
+func (p *policy) isRuleExcluded(ruleID, path string) bool {
+	if len(p.ruleExcludes) == 0 {
+		return false
+	}
+	rules := p.ruleExcludes[path]
+	if len(rules) == 0 {
+		return false
+	}
+	_, ok := rules[ruleID]
+	return ok
 }
 
 // Replay the consumed prefix, any read failure and the untouched remainder.
@@ -453,7 +547,7 @@ func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 }
 
 func (p *policy) inspectRequest(path, query, body string, headers http.Header, extraBodies ...string) ([]Match, int) {
-	if p.WAF == "off" || slices.Contains(p.Exclude, path) {
+	if p.WAF == "off" || p.isPathExcluded(path) {
 		return nil, 0
 	}
 	headerValues, cookieText := extractHeaderTargets(headers)
@@ -479,6 +573,9 @@ func (p *policy) inspectRequest(path, query, body string, headers http.Header, e
 	var matches []Match
 	score := 0
 	for _, r := range p.rules {
+		if p.isRuleExcluded(r.id, path) {
+			continue
+		}
 		matchedTarget := ""
 		for i := range candidates {
 			t := &candidates[i]

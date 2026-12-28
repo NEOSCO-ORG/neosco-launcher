@@ -36,6 +36,8 @@ func (s *Server) WithHost(host *hosting.Host) {
 	s.handleAPI("POST "+api+"environments/{key}/maintenance", s.protect(s.maintenanceWindow))
 	s.handleAPI("GET "+api+"traffic/bans", s.protect(s.trafficBans))
 	s.handleAPI("POST "+api+"traffic/bans", s.protect(s.trafficBans))
+	s.handleAPI("GET "+api+"traffic/acknowledgments", s.protect(s.trafficAcknowledgments))
+	s.handleAPI("POST "+api+"traffic/acknowledgments", s.protect(s.trafficAcknowledgments))
 	s.handleAPI("GET "+api+"traffic/events", s.protect(s.trafficEvents))
 	s.handleAPI("GET "+api+"traffic/analytics", s.protect(s.analytics))
 	s.handleAPI("POST "+api+"traffic", s.protect(s.traffic))

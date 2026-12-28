@@ -294,12 +294,13 @@ func compileWAFBundleJSON(payload []byte) (*wafBundle, error) {
 		}
 		ruleSeen[r.ID] = true
 		compiled = append(compiled, rule{
-			id:       r.ID,
-			category: r.Category,
-			paranoia: r.Paranoia,
-			score:    r.Score,
-			targets:  mask,
-			pattern:  re,
+			id:          r.ID,
+			category:    r.Category,
+			description: r.Description,
+			paranoia:    r.Paranoia,
+			score:       r.Score,
+			targets:     mask,
+			pattern:     re,
 		})
 	}
 	return &wafBundle{

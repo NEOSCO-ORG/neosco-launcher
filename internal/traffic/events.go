@@ -22,24 +22,25 @@ const (
 )
 
 type Event struct {
-	Stage       string  `json:"stage,omitempty"`
-	Source      string  `json:"source,omitempty"`
-	ID          uint64  `json:"id"`
-	At          int64   `json:"at"`
-	Environment string  `json:"environment"`
-	App         string  `json:"app"`
-	Action      string  `json:"action"`
-	Reason      string  `json:"reason"`
-	Method      string  `json:"method,omitempty"`
-	Path        string  `json:"path,omitempty"`
-	Host        string  `json:"host,omitempty"`
-	Status      int     `json:"status,omitempty"`
-	Country     string  `json:"country,omitempty"`
-	Address     string  `json:"address,omitempty"`
-	Client      string  `json:"client,omitempty"`
-	Matches     []Match `json:"matches,omitempty"`
-	Score       int     `json:"score,omitempty"`
-	Threshold   int     `json:"threshold,omitempty"`
+	Stage        string                `json:"stage,omitempty"`
+	Source       string                `json:"source,omitempty"`
+	ID           uint64                `json:"id"`
+	At           int64                 `json:"at"`
+	Environment  string                `json:"environment"`
+	App          string                `json:"app"`
+	Action       string                `json:"action"`
+	Reason       string                `json:"reason"`
+	Method       string                `json:"method,omitempty"`
+	Path         string                `json:"path,omitempty"`
+	Host         string                `json:"host,omitempty"`
+	Status       int                   `json:"status,omitempty"`
+	Country      string                `json:"country,omitempty"`
+	Address      string                `json:"address,omitempty"`
+	Client       string                `json:"client,omitempty"`
+	Matches      []Match               `json:"matches,omitempty"`
+	Score        int                   `json:"score,omitempty"`
+	Threshold    int                   `json:"threshold,omitempty"`
+	Acknowledged *state.Acknowledgment `json:"acknowledged,omitempty"`
 }
 type Window struct {
 	Cursor string         `json:"cursor"`
@@ -282,6 +283,7 @@ func (e *Engine) Events(u state.Identity, cursor string) Window {
 				item.Client = string(token[:])
 			}
 		}
+		item.Acknowledged = e.lookupEventAck(item)
 		w.Events = append(w.Events, item)
 	}
 	return w

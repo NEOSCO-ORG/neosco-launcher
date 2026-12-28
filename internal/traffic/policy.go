@@ -43,6 +43,7 @@ type Settings struct {
 	WAFParanoia      int        `json:"wafParanoia"`
 	WAFCategories    []string   `json:"wafCategories"`
 	WAFDisabledRules []string   `json:"wafDisabledRules"`
+	DisabledRules    []string   `json:"disabledRules"`
 	Rules            []string   `json:"rules"`
 	Exclude          []string   `json:"exclude"`
 	Trusted          []string   `json:"trusted"`
@@ -69,6 +70,8 @@ type Sample struct {
 	Forwarded string `json:"forwarded"`
 	Method    string `json:"method"`
 	Path      string `json:"path"`
+	Query     string `json:"query,omitempty"`
+	Body      string `json:"body,omitempty"`
 }
 type View struct {
 	CountryOptions []string        `json:"countryOptions"`
@@ -77,6 +80,9 @@ type View struct {
 	WAFCategories  []WAFCategory   `json:"wafCategories"`
 	CountryMatch   string          `json:"countryMatch,omitempty"`
 	MatchedLimit   string          `json:"matchedLimit,omitempty"`
+	CuratedRules   []CuratedRule   `json:"curatedRules"`
+	SampleMatches  []Match         `json:"sampleMatches,omitempty"`
+	SampleScore    int             `json:"sampleScore,omitempty"`
 	Settings       Patch           `json:"settings"`
 	Inherited      Settings        `json:"inherited"`
 	Effective      Settings        `json:"effective"`
@@ -101,6 +107,7 @@ type Engine struct {
 	Pages            Pages
 	concurrent       concurrency
 	bans             bans
+	acks             acknowledgments
 	history          history
 	edit             sync.Mutex
 	mu               sync.RWMutex
@@ -111,11 +118,13 @@ type Engine struct {
 	challenge        challengeManager
 }
 type policy struct {
-	origins   map[string]string
-	exempt    []netip.Prefix
-	limits    []pathLimit
-	rateRules []compiledRateRule
-	rules     []rule
+	origins      map[string]string
+	exempt       []netip.Prefix
+	limits       []pathLimit
+	rateRules    []compiledRateRule
+	rules        []rule
+	pathExcludes map[string]struct{}
+	ruleExcludes map[string]map[string]struct{}
 	Settings
 	Invalid                      bool
 	trusted, allow, deny, bypass []netip.Prefix
@@ -129,15 +138,24 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{db: db, layers: layers, cache: map[string]*policy{}, bans: bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}}}
+	e := &Engine{
+		db:     db,
+		layers: layers,
+		cache:  map[string]*policy{},
+		bans:   bans{entries: map[banKey]state.Ban{}, attempts: map[banKey]strikes{}},
+		acks:   acknowledgments{entries: map[ackKey]state.Acknowledgment{}},
+	}
 	if err = e.Pages.load(db); err != nil {
+		return nil, err
+	}
+	if err = e.loadAcknowledgments(); err != nil {
 		return nil, err
 	}
 	e.loadCountries()
@@ -275,7 +293,7 @@ func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) 
 	if app != "" {
 		keys = append(keys, scope(env, app))
 	}
-	v := View{Effective: defaults()}
+	v := View{Effective: defaults(), CuratedRules: curatedRuleMetadata(nil)}
 	rateScope := "*"
 	origins := map[string]string{}
 	hash := sha256.New()
@@ -333,6 +351,11 @@ func weaker(old, next Settings) bool {
 			return true
 		}
 	}
+	for _, id := range next.DisabledRules {
+		if !slices.Contains(old.DisabledRules, id) {
+			return true
+		}
+	}
 	if old.RequireProxy && !next.RequireProxy || next.URLBytes > old.URLBytes || old.BodyBytes > 0 && (next.BodyBytes == 0 || next.BodyBytes > old.BodyBytes) || old.PerMinute > 0 && (next.PerMinute == 0 || next.PerMinute > old.PerMinute) {
 		return true
 	}
@@ -387,6 +410,9 @@ func (e *Engine) Reload() error {
 	e.cache = map[string]*policy{}
 	e.mu.Unlock()
 	if err = e.Pages.load(e.db); err != nil {
+		return err
+	}
+	if err = e.loadAcknowledgments(); err != nil {
 		return err
 	}
 	loaded, err := e.fetchBans(time.Now())
@@ -492,9 +518,11 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 		v.Decision = decision
 		if decision == "allowed" {
 			ev := Event{Environment: input.Environment, App: input.App}
-			eval := evaluation{ip: ip, method: sample.Method, path: sample.Path, event: &ev}
+			eval := evaluation{ip: ip, method: sample.Method, path: sample.Path, query: sample.Query, body: sample.Body, event: &ev}
 			v.Decision = e.evaluate(p, &eval)
 			v.CountryMatch = eval.country
+			v.SampleMatches = ev.Matches
+			v.SampleScore = ev.Score
 			if v.Decision == "allowed" && ev.Score >= p.Threshold {
 				v.Decision = "allowed with WAF detection"
 			}

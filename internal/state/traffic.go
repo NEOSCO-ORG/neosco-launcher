@@ -77,3 +77,52 @@ func (s *Store) ExpireBans(since int64) error {
 	_, err := s.db.Exec("DELETE FROM temporary_bans WHERE expires<=?", since)
 	return err
 }
+
+type Acknowledgment struct {
+	Environment    string `json:"environment"`
+	App            string `json:"app"`
+	Rule           string `json:"rule"`
+	Path           string `json:"path"`
+	Actor          string `json:"actor"`
+	AcknowledgedAt int64  `json:"acknowledgedAt"`
+	Note           string `json:"note,omitempty"`
+}
+
+func (s *Store) Acknowledgments() ([]Acknowledgment, error) {
+	rows, err := s.readDB.Query("SELECT environment,app,rule,path,actor,acknowledged_at,note FROM traffic_acknowledgments ORDER BY acknowledged_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []Acknowledgment{}
+	for rows.Next() {
+		var a Acknowledgment
+		if err = rows.Scan(&a.Environment, &a.App, &a.Rule, &a.Path, &a.Actor, &a.AcknowledgedAt, &a.Note); err != nil {
+			return nil, err
+		}
+		list = append(list, a)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) SaveAcknowledgment(a Acknowledgment) error {
+	return s.change(a.Actor, "traffic.acknowledge", a.Environment+"/"+a.App+"/"+a.Rule, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO traffic_acknowledgments(environment,app,rule,path,actor,acknowledged_at,note) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(environment,app,rule,path) DO UPDATE SET actor=excluded.actor,acknowledged_at=excluded.acknowledged_at,note=excluded.note`,
+			a.Environment, a.App, a.Rule, a.Path, a.Actor, a.AcknowledgedAt, a.Note)
+		return err
+	})
+}
+
+func (s *Store) DeleteAcknowledgment(actor, env, app, rule, path string) error {
+	return s.change(actor, "traffic.unacknowledge", env+"/"+app+"/"+rule, func(tx *sql.Tx) error {
+		res, err := tx.Exec("DELETE FROM traffic_acknowledgments WHERE environment=? AND app=? AND rule=? AND path=?", env, app, rule, path)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrMissing
+		}
+		return nil
+	})
+}
