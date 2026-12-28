@@ -127,7 +127,7 @@ func TestBanMigrationAndAttributionRoundTrip(t *testing.T) {
  FOREIGN KEY(environment,app) REFERENCES applications(environment,key)
 ) STRICT`,
 		"CREATE INDEX ban_expiry ON temporary_bans(expires)",
-		"PRAGMA user_version=48",
+		"PRAGMA user_version=49",
 	} {
 		if _, err = rawDB.Exec(stmt); err != nil {
 			t.Fatal(stmt, err)

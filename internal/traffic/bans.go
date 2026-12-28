@@ -226,7 +226,16 @@ func (e *Engine) checkBan(p *policy, env, app string, ip netip.Addr, now time.Ti
 	if entry.Source == "manual" {
 		return left, false
 	}
-	if contains(p.banExempt, ip) || p.BanAfter == 0 {
+	if contains(p.banExempt, ip) {
+		return 0, false
+	}
+	if strings.HasPrefix(entry.RuleID, "bot:") {
+		if p.BotMode == "block" && p.BotBanAfter > 0 {
+			return left, false
+		}
+		return 0, false
+	}
+	if p.BanAfter == 0 {
 		return 0, false
 	}
 	if strings.HasPrefix(entry.RuleID, "rate:") {
@@ -280,16 +289,16 @@ func (e *Engine) recordStrike(env, app string, ip netip.Addr, p *policy, now tim
 	if p.BanAfter == 0 || !ip.IsValid() || e.db == nil || contains(p.banExempt, ip) {
 		return ""
 	}
-	return e.strikeWithLimit(env, app, ip, p.BanAfter, p.BanMinutes, now)
+	return e.strikeWithLimit(env, app, ip, p.BanAfter, p.BanMinutes, now, attr)
 }
 
 // strikeBot increments app-scoped strikes only when bot block mode is active
 // and the administrator explicitly enabled botBanAfter > 0.
 func (e *Engine) strikeBot(env, app string, ip netip.Addr, p *policy, now time.Time) string {
-	if p.BotMode != "block" || p.BotBanAfter == 0 || !ip.IsValid() {
+	if p.BotMode != "block" || p.BotBanAfter == 0 || !ip.IsValid() || contains(p.banExempt, ip) {
 		return ""
 	}
-	return e.strikeWithLimit(env, app, ip, p.BotBanAfter, p.BanMinutes, now)
+	return e.strikeWithLimit(env, app, ip, p.BotBanAfter, p.BanMinutes, now, banAttribution{ruleID: "bot:block", reason: "bot block"})
 }
 
 func (e *Engine) strikeWithLimit(env, app string, ip netip.Addr, banAfter, banMinutes int, now time.Time, attrs ...banAttribution) string {
