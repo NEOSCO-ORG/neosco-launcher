@@ -252,6 +252,30 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
         }
         return json({});
       }
+      if (apiPath === "fleet/updates/check") {
+        return json([
+          {
+            key: "edge-eu",
+            name: "Edge EU",
+            result: {
+              current: "0.7.4",
+              version: "0.8.0",
+              sha256: "a".repeat(64),
+              available: true,
+              checkedAt: now,
+            },
+          },
+        ]);
+      }
+      if (apiPath === "fleet/updates/apply") {
+        return json({
+          complete: true,
+          updated: 1,
+          failed: 0,
+          paused: 0,
+          results: [{ key: "edge-eu", name: "Edge EU", status: "updated" }],
+        });
+      }
       return json({});
     }
 
@@ -451,6 +475,49 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
     }
     if (apiPath === "incidents") {
       return json([]);
+    }
+    if (apiPath === "runtimes") {
+      return json([]);
+    }
+    if (apiPath === "logging") {
+      return json({
+        level: "info",
+        path: "/var/lib/neosco-launcher/logs/launcher.log",
+        maxSizeMiB: 10,
+        retain: 5,
+      });
+    }
+    if (apiPath === "service") {
+      return json({
+        mode: "user",
+        manager: "systemd",
+        serviceName: "neosco-launcher",
+        executable: "/usr/local/bin/neosco-launcher",
+        dataDir: "/var/lib/neosco-launcher",
+        desktopManaged: false,
+        startup: { restore: 1, always: 0, manual: 0 },
+        installCommand: "neosco-launcher service install",
+        applicationCount: 1,
+      });
+    }
+    if (apiPath === "updates") {
+      return json({
+        current: "0.7.4",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        intervalHours: 24,
+        keyConfigured: true,
+        desktopManaged: false,
+        packageManaged: false,
+        serviceManager: "systemd",
+        check: {
+          current: "0.7.4",
+          version: "0.8.0",
+          sha256: "a".repeat(64),
+          notes: "Security and stability fixes.",
+          available: true,
+          checkedAt: now,
+        },
+      });
     }
     if (apiPath === "telegram") {
       return json({
@@ -778,6 +845,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
             function Harness() {
               const [open, setOpen] = useState(false);
               const [confirmed, setConfirmed] = useState(0);
+              const [formKey, setFormKey] = useState("v1");
               return (
                 <main>
                   <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
@@ -785,7 +853,15 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
                   <ConfirmDialog
                     open={open}
                     title="Delete shared secret?"
-                    impact={<p>All process grants for this secret will be revoked.</p>}
+                    impact={
+                      <>
+                        <p>All process grants for this secret will be revoked.</p>
+                        <button type="button" onClick={() => setFormKey((k) => k + "-next")}>
+                          Change formKey
+                        </button>
+                      </>
+                    }
+                    formKey={formKey}
                     confirmLabel="Confirm deletion"
                     checkboxLabel="I understand this revokes all grants"
                     isPending={false}
@@ -847,6 +923,13 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
     await expect(openBtn).toBeFocused();
 
     await openBtn.click();
+    await expect(checkbox).not.toBeChecked();
+    await expect(confirmBtn).toBeDisabled();
+
+    // Changing formKey while open resets checkbox state without unmounting
+    await checkbox.check();
+    await expect(confirmBtn).toBeEnabled();
+    await dialog.getByRole("button", { name: "Change formKey" }).click();
     await expect(checkbox).not.toBeChecked();
     await expect(confirmBtn).toBeDisabled();
 
@@ -1361,4 +1444,120 @@ test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA 
   await revokeDialog.getByRole("button", { name: "Cancel" }).click();
   await expect(revokeDialog).toBeHidden();
   await expect(revokeTrigger).toBeFocused();
+});
+
+test("Updates and Fleet bulk update dialogs gate confirm on checkboxLabel and render valid DOM", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+
+  // 1. Updates: Apply launcher update renders zero nested <p> elements and gates submit
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+  await page.getByRole("button", { name: "Installation", exact: true }).click();
+  const applyTrigger = page.getByRole("button", {
+    name: "Apply update",
+    exact: true,
+  });
+  await applyTrigger.click();
+  const updateDialog = page.getByRole("dialog", {
+    name: "Apply launcher update",
+  });
+  const updateConfirm = updateDialog.getByRole("button", {
+    name: "Confirm update",
+  });
+  const updateCheckbox = updateDialog.getByRole("checkbox", {
+    name: "I understand that the launcher will restart to install this update",
+  });
+  await expect(updateDialog).toBeVisible();
+  await expect(updateDialog.locator("p p")).toHaveCount(0);
+  await expect(updateCheckbox).not.toBeChecked();
+  await expect(updateConfirm).toBeDisabled();
+  await updateCheckbox.check();
+  await expect(updateConfirm).toBeEnabled();
+  await updateDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(updateDialog).toBeHidden();
+
+  await applyTrigger.click();
+  await expect(updateCheckbox).not.toBeChecked();
+  await expect(updateConfirm).toBeDisabled();
+  await updateCheckbox.check();
+  await updateConfirm.click();
+  await expect(updateDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "updates/apply",
+    body: { version: "0.8.0", sha256: "a".repeat(64), confirm: true },
+  });
+
+  // 2. Fleet: Bulk launcher update gates confirm on checkboxLabel and resets on close
+  await page.goto(`${baseOrigin}/neosco-launcher/fleet`);
+  await page.getByLabel("Edge EU (edge-eu)").check();
+  await page.getByRole("button", { name: "Check update metadata" }).click();
+  await page.getByLabel("Target version").selectOption("0.8.0");
+  const reviewBtn = page.getByRole("button", { name: "Review bulk update" });
+  await expect(reviewBtn).toBeEnabled();
+  await reviewBtn.click();
+
+  const bulkDialog = page.getByRole("dialog", {
+    name: "Bulk launcher update",
+  });
+  const bulkConfirm = bulkDialog.getByRole("button", {
+    name: "Confirm bulk update",
+  });
+  const bulkCheckbox = bulkDialog.getByRole("checkbox", {
+    name: "I confirm the explicit bulk launcher update",
+  });
+  await expect(bulkDialog).toBeVisible();
+  await expect(bulkCheckbox).not.toBeChecked();
+  await expect(bulkConfirm).toBeDisabled();
+  await bulkCheckbox.check();
+  await expect(bulkConfirm).toBeEnabled();
+  await bulkDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(bulkDialog).toBeHidden();
+
+  await reviewBtn.click();
+  await expect(bulkCheckbox).not.toBeChecked();
+  await expect(bulkConfirm).toBeDisabled();
+  await bulkCheckbox.check();
+  await bulkConfirm.click();
+  await expect(bulkDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "fleet/updates/apply",
+    body: {
+      keys: ["edge-eu"],
+      version: "0.8.0",
+      sha256ByKey: { "edge-eu": "a".repeat(64) },
+      confirm: true,
+    },
+  });
+});
+
+test("Applications Pause Traffic dialog closes on 10-second polling eligibility loss and stays closed when eligibility returns", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  const pauseTrigger = page.getByRole("button", {
+    name: "Pause public traffic now for api",
+    exact: true,
+  });
+  await expect(pauseTrigger).toBeVisible();
+  await pauseTrigger.click();
+
+  const pauseDialog = page.getByRole("dialog", {
+    name: "Pause public traffic",
+  });
+  await expect(pauseDialog).toBeVisible();
+
+  // Simulate background 10-second poll observing the app stopped (ineligible to pause)
+  state.running = false;
+  await page.clock.runFor(10_500);
+  await expect(pauseDialog).toBeHidden();
+
+  // Simulate another 10-second poll observing the app running again (eligible to pause)
+  state.running = true;
+  await page.clock.runFor(10_500);
+  await expect(pauseTrigger).toBeVisible();
+  await expect(pauseDialog).toBeHidden();
 });

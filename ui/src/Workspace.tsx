@@ -312,12 +312,13 @@ function DeleteEnvironment({
         title={`Delete ${env.name}`}
         isPending={remove.isPending}
         error={remove.error}
+        checkboxLabel="I understand the environment and its launcher-managed records will be removed"
         confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
         confirmAriaLabel="Confirm deletion"
         danger
         onClose={() => setOpen(false)}
-        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
+        onConfirm={() => remove.mutate(true)}
       >
         <p>
           This stops running processes and removes this environment's
@@ -331,10 +332,6 @@ function DeleteEnvironment({
           records are retained. The port block and public aliases are released.
           This action cannot be undone.
         </p>
-        <label className="toggle">
-          <input type="checkbox" name="confirm" required />I understand the
-          environment and its launcher-managed records will be removed
-        </label>
       </ConfirmDialog>
     </>
   );

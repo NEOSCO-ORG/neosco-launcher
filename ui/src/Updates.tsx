@@ -327,7 +327,7 @@ export function Updates({ session }: { session: Session }) {
               open={Boolean(selected)}
               ariaLabel="Apply launcher update"
               title={selected ? `Apply ${selected.version}` : "Apply update"}
-              message={
+              impact={
                 selected ? (
                   <>
                     <p>
@@ -343,6 +343,11 @@ export function Updates({ session }: { session: Session }) {
                   </>
                 ) : undefined
               }
+              checkboxLabel={
+                selected
+                  ? "I understand that the launcher will restart to install this update"
+                  : undefined
+              }
               isPending={apply.isPending}
               error={apply.error}
               confirmLabel="Confirm update"
@@ -355,22 +360,15 @@ export function Updates({ session }: { session: Session }) {
               onClose={() => {
                 if (!apply.isPending) setSelected(null);
               }}
-              onSubmit={(form) => {
+              onConfirm={() => {
                 if (!selected) return;
                 apply.mutate({
                   version: selected.version,
                   sha256: selected.sha256,
-                  confirm: new FormData(form).has("confirm"),
+                  confirm: true,
                 });
               }}
-            >
-              {selected && (
-                <label className="toggle">
-                  <input type="checkbox" name="confirm" required />I understand
-                  that the launcher will restart to install this update
-                </label>
-              )}
-            </ConfirmDialog>
+            />
           </>
         )}
       </QueryState>

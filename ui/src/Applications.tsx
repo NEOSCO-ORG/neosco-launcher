@@ -920,12 +920,13 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
         title={`Delete ${app.key} from ${env.name}`}
         isPending={remove.isPending}
         error={remove.error}
+        checkboxLabel="I understand these launcher-managed records will be removed"
         confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
         confirmAriaLabel="Confirm deletion"
         danger
         onClose={() => setOpen(false)}
-        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
+        onConfirm={() => remove.mutate(true)}
       >
         <p>
           This stops any running process and removes this application's
@@ -938,10 +939,6 @@ function DeleteApplication({ env, app, session }: Props & { app: App }) {
           directories, database files, backups, audit records and external
           database data are retained. This action cannot be undone.
         </p>
-        <label className="toggle">
-          <input type="checkbox" name="confirm" required />I understand these
-          launcher-managed records will be removed
-        </label>
       </ConfirmDialog>
     </>
   );
@@ -1178,14 +1175,15 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
         open={open}
         ariaLabel="Restart process"
         title={`Restart ${app.key}`}
+        checkboxLabel={
+          app.parallel ? undefined : "I accept the service interruption"
+        }
         confirmLabel="Restart current version"
         danger
         isPending={restart.isPending}
         error={restart.error}
         onClose={() => setOpen(false)}
-        onSubmit={(form) => {
-          restart.mutate(new FormData(form).has("downtime"));
-        }}
+        onConfirm={() => restart.mutate(!app.parallel)}
       >
         <p>
           Use the current settings and{" "}
@@ -1200,16 +1198,10 @@ function RestartProcess({ session, env, app }: Props & { app: App }) {
             failed replacement leaves the current instance in place.
           </p>
         ) : (
-          <>
-            <p>
-              The current process stops first. If startup fails, the application
-              stays stopped under maintenance.
-            </p>
-            <label className="toggle">
-              <input name="downtime" type="checkbox" required />I accept the
-              service interruption
-            </label>
-          </>
+          <p>
+            The current process stops first. If startup fails, the application
+            stays stopped under maintenance.
+          </p>
         )}
       </ConfirmDialog>
     </>
@@ -1307,6 +1299,12 @@ function Item({
   const canControl =
     session.global ||
     ["operator", "admin"].includes(session.roles[env.key] ?? "");
+  const canPause = canControl && app.running && !app.maintenance && !paused;
+  useEffect(() => {
+    if (confirmPause && !canPause) {
+      setConfirmPause(false);
+    }
+  }, [confirmPause, canPause]);
   return (
     <article className="site">
       <div className="titlebar">
@@ -1534,13 +1532,7 @@ function Item({
           ))}
       </div>
       <ConfirmDialog
-        open={
-          confirmPause &&
-          canControl &&
-          app.running &&
-          !app.maintenance &&
-          !paused
-        }
+        open={confirmPause && canPause}
         ariaLabel="Pause public traffic"
         title={`Pause traffic to ${env.name} / ${app.key}?`}
         impact={

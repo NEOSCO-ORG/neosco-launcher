@@ -275,6 +275,7 @@ function DeleteDatabase({
             ? "This removes the database profile, stored credential, backup schedule, backup history, launcher-managed backup files and the SQLite database file under the launcher data directory. Audit records are retained. This action cannot be undone."
             : "This removes the database profile, stored password, backup schedule, backup history and launcher-managed backup files. The external database server and its data are retained. Audit records are retained. This action cannot be undone."
         }
+        checkboxLabel="I understand the profile, history and launcher-managed files will be removed"
         isPending={remove.isPending}
         error={remove.error}
         confirmLabel="Confirm deletion"
@@ -282,13 +283,8 @@ function DeleteDatabase({
         confirmAriaLabel="Confirm deletion"
         danger
         onClose={() => setOpen(false)}
-        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
-      >
-        <label className="toggle">
-          <input type="checkbox" name="confirm" required />I understand the
-          profile, history and launcher-managed files will be removed
-        </label>
-      </ConfirmDialog>
+        onConfirm={() => remove.mutate(true)}
+      />
     </>
   );
 }
