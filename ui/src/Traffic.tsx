@@ -502,7 +502,7 @@ function Editor({
       botTriageDraft.clear();
     }
     const baseSettings: View["settings"] = {
-      ...savedDraft?.settings,
+      ...(savedDraft ? savedDraft.settings : current.settings),
     };
     const baseSample: Record<string, string> = {
       ...savedDraft?.sample,
@@ -550,13 +550,13 @@ function Editor({
           !["trusted", "requireProxy", "alwaysAllow"].includes(key),
       ),
   );
-  const [enabled, set] = useState<Partial<Record<Key, boolean>>>(() => {
-    const keys = new Set<string>([
-      ...Object.keys(current.settings),
-      ...Object.keys(initialState.restored?.settings ?? {}),
-    ]);
-    return Object.fromEntries([...keys].map((key) => [key, true]));
-  });
+  const [enabled, set] = useState<Partial<Record<Key, boolean>>>(() =>
+    Object.fromEntries(
+      Object.keys(initialState.restored?.settings ?? current.settings).map(
+        (key) => [key, true],
+      ),
+    ),
+  );
   const [draft, stage] = useState<{
     settings: View["settings"];
     sample: Record<string, string>;

@@ -149,8 +149,11 @@ export function WafEditor({
     if (triage) {
       triageDraft.clear();
     }
+    const currentWafSettings = Object.fromEntries(
+      Object.entries(current.settings).filter(([k]) => wafKeySet.has(k)),
+    ) as Partial<Record<WafKey, PolicyValue>>;
     const baseSettings: Partial<Record<WafKey, PolicyValue>> = {
-      ...savedDraft?.settings,
+      ...(savedDraft ? savedDraft.settings : currentWafSettings),
     };
     const baseSample: Record<string, string> = {
       ...savedDraft?.sample,
@@ -202,11 +205,10 @@ export function WafEditor({
   const formRef = useRef<HTMLFormElement>(null);
   const [enabled, setEnabled] = useState<Partial<Record<WafKey, boolean>>>(
     () => {
-      const keys = new Set<string>([
-        ...Object.keys(current.settings).filter((k) => wafKeySet.has(k)),
-        ...Object.keys(initialState.restored?.settings ?? {}),
-      ]);
-      return Object.fromEntries([...keys].map((k) => [k, true]));
+      const keys = initialState.restored
+        ? Object.keys(initialState.restored.settings)
+        : Object.keys(current.settings).filter((k) => wafKeySet.has(k));
+      return Object.fromEntries(keys.map((k) => [k, true]));
     },
   );
   const [draft, stage] = useState<{
