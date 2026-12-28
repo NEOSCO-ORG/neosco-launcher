@@ -411,8 +411,8 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				appScope := scope(event.Environment, event.App)
 				cleared := false
 				if p.hasChallengeRule() {
-					clientHash := e.rates.clientKeyHash(appScope, ip, now)
-					cleared = e.challenge.hasValidClearance(v.req, appScope, clientHash, now)
+					clientHashes := e.rates.clientKeyHashes(appScope, ip, now)
+					cleared = e.challenge.hasValidClearance(v.req, appScope, clientHashes, now)
 				}
 				if v.dryRun {
 					peek := e.rates.peek(v.req, p, ip, v.method, now, appScope, v.path, cleared)

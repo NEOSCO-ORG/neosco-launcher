@@ -4627,6 +4627,19 @@
                         }
                       },
                       "cookies": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          }
+                        ]
+                      },
+                      "contentType": {
                         "type": "string"
                       },
                       "body": {
@@ -4863,10 +4876,17 @@
                         }
                       },
                       "cookies": {
-                        "type": "object",
-                        "additionalProperties": {
-                          "type": "string"
-                        }
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          }
+                        ]
                       },
                       "contentType": {
                         "type": "string"
@@ -5214,6 +5234,25 @@
                       },
                       "level": {
                         "type": "integer"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "auto",
+                          "manual"
+                        ]
+                      },
+                      "ruleId": {
+                        "type": "string"
+                      },
+                      "score": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "actor": {
+                        "type": "string"
                       }
                     },
                     "additionalProperties": false
@@ -5229,7 +5268,7 @@
         "operationId": "listBans"
       },
       "post": {
-        "summary": "Remove one active ban and reset its escalation level",
+        "summary": "Unban, bulk unban, flush, or manually create temporary bans",
         "parameters": [
           {
             "name": "Origin",
@@ -5256,13 +5295,47 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "id"
-                ],
                 "additionalProperties": false,
                 "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "unban",
+                      "bulk_unban",
+                      "flush",
+                      "ban"
+                    ],
+                    "description": "Operation to perform. Defaults to bulk_unban when ids is non-empty, or unban otherwise."
+                  },
                   "id": {
                     "type": "string"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "environment": {
+                    "type": "string"
+                  },
+                  "app": {
+                    "type": "string"
+                  },
+                  "ruleId": {
+                    "type": "string"
+                  },
+                  "address": {
+                    "type": "string"
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1440
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 256
                   }
                 }
               }
@@ -5270,6 +5343,73 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Result for bulk_unban, flush, or manual ban",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "removed"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "removed": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "address": {
+                          "type": "string"
+                        },
+                        "environment": {
+                          "type": "string"
+                        },
+                        "app": {
+                          "type": "string"
+                        },
+                        "expires": {
+                          "type": "integer"
+                        },
+                        "level": {
+                          "type": "integer"
+                        },
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "auto",
+                            "manual"
+                          ]
+                        },
+                        "ruleId": {
+                          "type": "string"
+                        },
+                        "score": {
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "actor": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "204": {
             "description": "Success"
           },
@@ -6707,6 +6847,9 @@
                         },
                         "detected": {
                           "type": "integer"
+                        },
+                        "challenged": {
+                          "type": "integer"
                         }
                       }
                     },
@@ -6726,6 +6869,9 @@
                           },
                           "detected": {
                             "type": "integer"
+                          },
+                          "challenged": {
+                            "type": "integer"
                           }
                         }
                       },
@@ -6744,6 +6890,9 @@
                             "type": "integer"
                           },
                           "detected": {
+                            "type": "integer"
+                          },
+                          "challenged": {
                             "type": "integer"
                           }
                         }
@@ -8527,6 +8676,27 @@
             "enum": [
               "off",
               "detect",
+              "challenge",
+              "block"
+            ],
+            "default": "detect"
+          },
+          "challengeTTL": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "default": 15
+          },
+          "challengeDifficulty": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 24,
+            "default": 16
+          },
+          "challengeFallback": {
+            "type": "string",
+            "enum": [
+              "detect",
               "block"
             ],
             "default": "detect"
@@ -8552,6 +8722,26 @@
             ],
             "default": "detect"
           },
+          "wafParanoia": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 1
+          },
+          "wafCategories": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            }
+          },
+          "wafDisabledRules": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          },
           "disabledRules": {
             "type": "array",
             "items": {
@@ -8563,7 +8753,20 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 16
+            "maxItems": 64
+          },
+          "ruleOverrides": {
+            "type": "object",
+            "maxProperties": 32,
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "off",
+                "detect",
+                "challenge",
+                "block"
+              ]
+            }
           },
           "secLangRules": {
             "type": "array",
@@ -8577,6 +8780,55 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "wafExceptions": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ruleIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "params": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "headers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "botMode": {
@@ -8775,6 +9027,13 @@
               "type": "string"
             },
             "description": "Global administrators only. Exempts the resolved address from temporary bans and all seven stages."
+          },
+          "banExempt": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IP addresses and CIDRs exempt from automatic temporary bans."
           }
         }
       },

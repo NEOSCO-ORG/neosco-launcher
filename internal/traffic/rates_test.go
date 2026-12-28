@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
@@ -277,4 +279,181 @@ func TestRouteLimitAdmission(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestHeaderAndCookieIPBindingAndPerIPExactCap(t *testing.T) {
+	p, v := resolve(map[string]string{
+		"*": `{"rateRules":[
+			{"id":"hdr","pathPrefix":"/hdr","rate":2,"burst":2,"windowSeconds":60,"keyBy":"header:X-Api-Key","action":"block"},
+			{"id":"ck","pathPrefix":"/ck","rate":2,"burst":2,"windowSeconds":60,"keyBy":"cookie:sid","action":"block"}
+		]}`,
+	}, "lab", "one")
+	if v.Invalid {
+		t.Fatal("unexpected invalid policy")
+	}
+
+	var l limiter
+	now := time.Unix(2000, 0)
+	attackerIP := netip.MustParseAddr("198.51.100.10")
+	legitIP := netip.MustParseAddr("192.0.2.42")
+
+	// 1. Header and cookie buckets are bound to client IP hash:
+	// two different IPs sending the same header or cookie value do not share a bucket.
+	for range 2 {
+		r := httptest.NewRequest("GET", "/hdr", nil)
+		r.Header.Set("X-Api-Key", "shared-token")
+		if out := l.evaluateRate(httptest.NewRecorder(), r, p, attackerIP, "GET", now, "lab/one", "/hdr", false); out.action != "" {
+			t.Fatalf("attacker initial header request failed: %+v", out)
+		}
+	}
+	rAttackerBlocked := httptest.NewRequest("GET", "/hdr", nil)
+	rAttackerBlocked.Header.Set("X-Api-Key", "shared-token")
+	if out := l.evaluateRate(httptest.NewRecorder(), rAttackerBlocked, p, attackerIP, "GET", now, "lab/one", "/hdr", false); out.action != "block" {
+		t.Fatalf("attacker should be blocked on 3rd request with same header, got %+v", out)
+	}
+	rLegitSameHdr := httptest.NewRequest("GET", "/hdr", nil)
+	rLegitSameHdr.Header.Set("X-Api-Key", "shared-token")
+	if out := l.evaluateRate(httptest.NewRecorder(), rLegitSameHdr, p, legitIP, "GET", now, "lab/one", "/hdr", false); out.action != "" {
+		t.Fatalf("legit IP with same header value must have isolated bucket, got %+v", out)
+	}
+
+	// 2. Single attacker IP sending 5,000 random header values AND 5,000 random cookie values
+	// cannot exhaust t.exact (4,096 slots) for another IP.
+	for i := range 5000 {
+		rH := httptest.NewRequest("GET", "/hdr", nil)
+		rH.Header.Set("X-Api-Key", fmt.Sprintf("rand-hdr-%d", i))
+		_ = l.evaluateRate(httptest.NewRecorder(), rH, p, attackerIP, "GET", now, "lab/one", "/hdr", false)
+
+		rC := httptest.NewRequest("GET", "/ck", nil)
+		rC.Header.Set("Cookie", fmt.Sprintf("sid=rand-ck-%d", i))
+		_ = l.evaluateRate(httptest.NewRecorder(), rC, p, attackerIP, "GET", now, "lab/one", "/ck", false)
+	}
+
+	for _, sc := range []string{"lab/one:rule:hdr", "lab/one:rule:ck"} {
+		tbl := l.tableFor(sc)
+		tbl.mu.Lock()
+		attackerSlots := tbl.ipCounts[attackerIP.String()]
+		totalExact := len(tbl.exact)
+		tbl.mu.Unlock()
+		if attackerSlots > defaultPerIPExactCap {
+			t.Fatalf("scope %s: attacker pinned %d slots, want <= %d", sc, attackerSlots, defaultPerIPExactCap)
+		}
+		if totalExact >= defaultExactCap {
+			t.Fatalf("scope %s: exact table exhausted (%d >= %d) by single IP", sc, totalExact, defaultExactCap)
+		}
+	}
+
+	// 3. Legitimate IP still receives exact tracking in t.exact with zero false 429s.
+	for i := range 2 {
+		rLegitH := httptest.NewRequest("GET", "/hdr", nil)
+		rLegitH.Header.Set("X-Api-Key", "legit-fresh-key")
+		if out := l.evaluateRate(httptest.NewRecorder(), rLegitH, p, legitIP, "GET", now, "lab/one", "/hdr", false); out.action != "" {
+			t.Fatalf("legit IP header request %d rejected after flood: %+v", i+1, out)
+		}
+
+		rLegitC := httptest.NewRequest("GET", "/ck", nil)
+		rLegitC.Header.Set("Cookie", "sid=legit-fresh-cookie")
+		if out := l.evaluateRate(httptest.NewRecorder(), rLegitC, p, legitIP, "GET", now, "lab/one", "/ck", false); out.action != "" {
+			t.Fatalf("legit IP cookie request %d rejected after flood: %+v", i+1, out)
+		}
+	}
+
+	for _, tc := range []struct {
+		scope string
+		rule  compiledRateRule
+		req   func() *http.Request
+	}{
+		{
+			scope: "lab/one:rule:hdr",
+			rule:  p.rateRules[0],
+			req: func() *http.Request {
+				r := httptest.NewRequest("GET", "/hdr", nil)
+				r.Header.Set("X-Api-Key", "legit-fresh-key")
+				return r
+			},
+		},
+		{
+			scope: "lab/one:rule:ck",
+			rule:  p.rateRules[1],
+			req: func() *http.Request {
+				r := httptest.NewRequest("GET", "/ck", nil)
+				r.Header.Set("Cookie", "sid=legit-fresh-cookie")
+				return r
+			},
+		},
+	} {
+		key := l.extractKey(tc.req(), legitIP, "GET", tc.rule, "lab/one", now)
+		tbl := l.tableFor(tc.scope)
+		tbl.mu.Lock()
+		_, inExact := tbl.exact[key]
+		tbl.mu.Unlock()
+		if !inExact {
+			t.Fatalf("legit IP key was pushed out of t.exact in scope %s", tc.scope)
+		}
+	}
+}
+
+func TestChargeBotPerAppIsolationAndHighCardinality(t *testing.T) {
+	p, v := resolve(map[string]string{
+		"*": `{"botMode":"throttle","botThrottlePerMinute":100}`,
+	}, "lab", "one")
+	if v.Invalid {
+		t.Fatal("unexpected invalid policy")
+	}
+
+	var l limiter
+	now := time.Unix(3000, 0)
+
+	// Send 66,000 distinct bot IPs (> 65,536) against lab/one.
+	// None of the first-hit IPs should fail closed due to a 65,536 map cap.
+	const totalDistinct = 66000
+	for i := range totalDistinct {
+		ip := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		if throttled := l.chargeBot(nil, p, ip, now, "lab/one"); throttled {
+			t.Fatalf("chargeBot failed closed at distinct IP #%d (%s)", i+1, ip)
+		}
+	}
+
+	// Verify exact table stayed bounded at defaultExactCap and overflowed into CMS.
+	tblOne := l.tableFor("bot:lab/one")
+	tblOne.mu.Lock()
+	exactLen := len(tblOne.exact)
+	hasCMS := tblOne.cms != nil
+	tblOne.mu.Unlock()
+	if exactLen > defaultExactCap || !hasCMS {
+		t.Fatalf("expected bot scope exact<=%d with active CMS, got exact=%d cms=%v", defaultExactCap, exactLen, hasCMS)
+	}
+
+	// Heavy hitter bot IP arriving past 65,536 entries is still throttled once it exceeds BotThrottlePerMinute.
+	heavyIP := netip.MustParseAddr("203.0.113.200")
+	throttledCount := 0
+	for range 120 {
+		w := httptest.NewRecorder()
+		if l.chargeBot(w, p, heavyIP, now, "lab/one") {
+			throttledCount++
+			if w.Header().Get("RateLimit-Limit") != "100" || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("missing rate limit headers on bot throttle: %v", w.Header())
+			}
+		}
+	}
+	if throttledCount == 0 {
+		t.Fatal("heavy-hitter bot IP in CMS overflow was not throttled")
+	}
+
+	// Sibling app lab/two is completely isolated: zero CMS overflow and full exact quota.
+	for i := range 20 {
+		ip := netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
+		w := httptest.NewRecorder()
+		if l.chargeBot(w, p, ip, now, "lab/two") {
+			t.Fatalf("sibling app lab/two was unexpectedly throttled for %s", ip)
+		}
+	}
+	tblTwo := l.tableFor("bot:lab/two")
+	tblTwo.mu.Lock()
+	twoCMS := tblTwo.cms != nil
+	twoExact := len(tblTwo.exact)
+	tblTwo.mu.Unlock()
+	if twoCMS || twoExact != 20 {
+		t.Fatalf("expected isolated sibling app with 20 exact entries and no CMS, got exact=%d cms=%v", twoExact, twoCMS)
+	}
 }

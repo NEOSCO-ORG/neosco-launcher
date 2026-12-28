@@ -1,10 +1,14 @@
 package admin
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/hosting"
@@ -350,5 +354,110 @@ func TestTrafficRevisionsAndRollbackAPI(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected traffic and audit SSE event after rollback apply")
+	}
+}
+
+func TestReloadWAFBundleSurfacesErrors(t *testing.T) {
+	s, code := newServer(t)
+	owner, csrf := signIn(t, s, "owner", rand.Text(), code)
+	if err := s.db.SavePolicy("owner", "*", `{"disabledRules":["script-element"]}`); err != nil {
+		t.Fatal(err)
+	}
+	h, err := hosting.New(s.db, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WithHost(h)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeSigned := func(version, publishedAt, ruleID string, key ed25519.PrivateKey) []byte {
+		t.Helper()
+		raw, err := traffic.SignWAFBundle(traffic.WAFBundle{
+			Schema:      1,
+			Version:     version,
+			PublishedAt: publishedAt,
+			Categories:  []traffic.WAFCategory{{ID: "xss", Name: "XSS"}},
+			Rules: []traffic.WAFRule{{
+				ID:       ruleID,
+				Category: "xss",
+				Pattern:  `(?i)<\s*script`,
+				Targets:  []string{"query"},
+				Paranoia: 1,
+				Score:    5,
+			}},
+		}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	validSigned := makeSigned("2026.12.10", "2026-12-27T00:00:00Z", "script-element", priv)
+	rollbackSigned := makeSigned("2026.12.9", "2026-12-26T12:00:00Z", "script-element", priv)
+	incompatibleSigned := makeSigned("2026.12.11", "2026-12-27T01:00:00Z", "removed-script-element", priv)
+	wrongKeySigned := makeSigned("2026.12.12", "2026-12-27T02:00:00Z", "script-element", otherPriv)
+
+	var body atomic.Value
+	body.Store(validSigned)
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write(body.Load().([]byte))
+	}))
+	defer srv.Close()
+
+	if err := h.Traffic.ConfigureWAFBundle(srv.URL+"/bundle.json", []ed25519.PublicKey{pub}, srv.Client().Transport); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid refresh returns HTTP 200.
+	okRes := request(t, s, "traffic/waf-bundle", "{}", owner, csrf, 200)
+	var st traffic.WAFBundleStatus
+	if err := json.Unmarshal(okRes.Body.Bytes(), &st); err != nil || st.Version != "2026.12.10" || st.Failed {
+		t.Fatalf("unexpected 200 response: %s", okRes.Body.String())
+	}
+
+	cases := []struct {
+		name        string
+		upstream    int
+		payload     []byte
+		wantStatus  int
+		wantCode    string
+		wantMessage string
+	}{
+		{"rollback", http.StatusOK, rollbackSigned, 409, "waf_bundle_rollback", "older"},
+		{"incompatible", http.StatusOK, incompatibleSigned, 409, "waf_bundle_incompatible", "*"},
+		{"bad-signature", http.StatusOK, wrongKeySigned, 422, "waf_bundle", "signature"},
+		{"upstream-failure", http.StatusInternalServerError, []byte("err"), 502, "waf_bundle", "unreachable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status.Store(int32(tc.upstream))
+			body.Store(tc.payload)
+			res := request(t, s, "traffic/waf-bundle", "{}", owner, csrf, tc.wantStatus)
+			var errResp struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("invalid error json: %s", res.Body.String())
+			}
+			if errResp.Code != tc.wantCode || !strings.Contains(strings.ToLower(errResp.Message), tc.wantMessage) {
+				t.Fatalf("unexpected error response: %+v", errResp)
+			}
+			if cur := h.Traffic.WAFStatus(); cur.Version != "2026.12.10" || !cur.Failed {
+				t.Fatalf("active bundle changed on error: %+v", cur)
+			}
+		})
 	}
 }
