@@ -1271,3 +1271,592 @@ func TestBodyInspectionLimitsAndOverflowGuardrails(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectHTTPRequestDoesNotMutateHeadersAndInspectsFallbackHost(t *testing.T) {
+	p, view := resolve(map[string]string{"*": `{
+		"waf": "block",
+		"secLangRules": [
+			"SecRule REQUEST_HEADERS:Host \"@contains coraza-host-marker\" \"id:41001,phase:1,deny,status:403,t:none\""
+		]
+	}`}, "", "")
+	if view.Invalid {
+		t.Fatal("invalid policy")
+	}
+
+	// 1. r.Host attack is detected by RE2 without mutating r.Header.
+	req := httptest.NewRequest("GET", "http://evil.example/test", nil)
+	req.Host = "<script>alert(1)</script>"
+	req.Header.Del("Host")
+	req.Header.Set("X-Trace", "keep-me")
+	origLen := len(req.Header)
+
+	res, _, err := p.inspectHTTPRequest("GET", "/test", netip.MustParseAddr("192.0.2.10"), req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, hasHost := req.Header["Host"]; hasHost {
+		t.Fatalf("inspectHTTPRequest mutated r.Header by adding Host: %+v", req.Header)
+	}
+	if len(req.Header) != origLen || req.Header.Get("X-Trace") != "keep-me" {
+		t.Fatalf("inspectHTTPRequest unexpectedly mutated r.Header: %+v", req.Header)
+	}
+	foundScript := false
+	for _, m := range res.matches {
+		if m.ID == "script-element" && m.Target == "headers" {
+			foundScript = true
+		}
+	}
+	if !foundScript {
+		t.Fatalf("expected script-element match in fallback Host header, got %+v", res.matches)
+	}
+
+	// 2. r.Host attack is detected by Coraza without mutating r.Header.
+	reqCoraza := httptest.NewRequest("GET", "http://safe.example/test", nil)
+	reqCoraza.Host = "coraza-host-marker.example"
+	reqCoraza.Header.Del("Host")
+	resCoraza, _, err := p.inspectHTTPRequest("GET", "/test", netip.MustParseAddr("192.0.2.10"), reqCoraza)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, hasHost := reqCoraza.Header["Host"]; hasHost {
+		t.Fatalf("inspectHTTPRequest mutated r.Header on Coraza path: %+v", reqCoraza.Header)
+	}
+	foundCoraza := false
+	for _, m := range resCoraza.matches {
+		if m.ID == "41001" {
+			foundCoraza = true
+		}
+	}
+	if !foundCoraza {
+		t.Fatalf("expected Coraza rule 41001 match on fallback Host, got %+v", resCoraza.matches)
+	}
+
+	// 3. Filtered header path still inspects fallback Host when another header is skipped,
+	// and suppresses fallback Host when Host itself is exempted.
+	pEx, viewEx := resolve(map[string]string{"*": `{
+		"waf": "block",
+		"wafExceptions": [
+			{"id": "skip-other", "paths": ["/other"], "headers": ["X-Ignored"]},
+			{"id": "skip-host", "paths": ["/host-ok"], "headers": ["Host"]}
+		]
+	}`}, "", "")
+	if viewEx.Invalid {
+		t.Fatal("invalid exception policy")
+	}
+
+	reqFiltered := httptest.NewRequest("GET", "http://safe.example/other", nil)
+	reqFiltered.Host = "<script>alert(1)</script>"
+	reqFiltered.Header.Del("Host")
+	reqFiltered.Header.Set("X-Ignored", "ok")
+	resFiltered, _, err := pEx.inspectHTTPRequest("GET", "/other", netip.MustParseAddr("192.0.2.10"), reqFiltered)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, hasHost := reqFiltered.Header["Host"]; hasHost {
+		t.Fatalf("inspectHTTPRequest mutated r.Header on filtered path: %+v", reqFiltered.Header)
+	}
+	if resFiltered.score == 0 {
+		t.Fatalf("expected fallback Host attack to be caught on filtered header path, got %+v", resFiltered)
+	}
+
+	reqHostOK := httptest.NewRequest("GET", "http://safe.example/host-ok", nil)
+	reqHostOK.Host = "<script>alert(1)</script>"
+	reqHostOK.Header.Del("Host")
+	resHostOK, _, err := pEx.inspectHTTPRequest("GET", "/host-ok", netip.MustParseAddr("192.0.2.10"), reqHostOK)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, hasHost := reqHostOK.Header["Host"]; hasHost {
+		t.Fatalf("inspectHTTPRequest mutated r.Header when Host exempted: %+v", reqHostOK.Header)
+	}
+	if resHostOK.score != 0 || len(resHostOK.exceptions) != 1 || resHostOK.exceptions[0] != "skip-host" {
+		t.Fatalf("expected Host exception to suppress fallback Host, got score=%d exceptions=%+v matches=%+v", resHostOK.score, resHostOK.exceptions, resHostOK.matches)
+	}
+
+	// 4. extractHeaderTargets enforces headerInspectionLimit with fallbackHost in sorted key order.
+	hdrs := http.Header{
+		"A-First": {strings.Repeat("a", headerInspectionLimit-4)},
+		"Z-Last":  {"should-be-dropped"},
+	}
+	vals, _ := extractHeaderTargets(hdrs, "host-value")
+	if len(vals) != 2 || len(vals[0]) != headerInspectionLimit-4 || vals[1] != "host" {
+		t.Fatalf("unexpected headerInspectionLimit truncation with fallbackHost: %#v", vals)
+	}
+}
+
+func TestExceptionPrefilterPrecedenceAndCoraza(t *testing.T) {
+	// Rule-specific param exception before global param exception on the same param
+	// must preserve first-writer-wins label precedence for that rule, while other rules
+	// use the shared global exception label.
+	rawPolicy := `{
+		"waf": "block",
+		"ruleOverrides": {"sql-union": "challenge"},
+		"secLangRules": [
+			"SecRule REQUEST_HEADERS:X-Coraza \"@streq trip\" \"id:42001,phase:1,deny,status:403,t:none\""
+		],
+		"wafExceptions": [
+			{
+				"id": "nomatch-method",
+				"methods": ["DELETE"],
+				"paths": ["/api/items"]
+			},
+			{
+				"id": "rule-param-first",
+				"methods": ["POST"],
+				"paths": ["/api/items"],
+				"ruleIds": ["script-element"],
+				"params": ["bio"]
+			},
+			{
+				"id": "global-param",
+				"methods": ["POST"],
+				"paths": ["/api/items"],
+				"params": ["bio"]
+			},
+			{
+				"id": "coraza-scoped",
+				"methods": ["POST"],
+				"paths": ["/api/coraza-skip"],
+				"sources": ["10.0.0.0/8"]
+			},
+			{
+				"id": "rule-full-skip",
+				"methods": ["GET"],
+				"paths": ["/api/skip-all"],
+				"ruleIds": ["script-element"]
+			},
+			{
+				"id": "global-full-skip",
+				"methods": ["GET"],
+				"paths": ["/api/skip-all"]
+			}
+		]
+	}`
+	p, view := resolve(map[string]string{"*": rawPolicy}, "", "")
+	if view.Invalid {
+		t.Fatal("invalid policy")
+	}
+
+	// Case 1: POST /api/items with JSON body containing exempted param "bio" and Coraza header.
+	body := `{"bio":"<script>ok</script>","other":"safe"}`
+	req := httptest.NewRequest("POST", "http://app.example/api/items", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Coraza", "trip")
+	res, _, err := p.inspectHTTPRequest("POST", "/api/items", netip.MustParseAddr("192.0.2.10"), req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Coraza rule 42001 still matches on /api/items because coraza-scoped only applies to /api/coraza-skip.
+	if len(res.matches) != 1 || res.matches[0].ID != "42001" {
+		t.Fatalf("expected only Coraza rule 42001 to match, got %+v", res.matches)
+	}
+	// Both rule-param-first (for script-element) and global-param (for other rules) must be recorded,
+	// and nomatch-method / coraza-scoped must NOT be recorded.
+	for _, want := range []string{"rule-param-first", "global-param"} {
+		found := false
+		for _, got := range res.exceptions {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected exception %q in %+v", want, res.exceptions)
+		}
+	}
+	for _, got := range res.exceptions {
+		if got == "nomatch-method" || got == "coraza-scoped" {
+			t.Fatalf("unexpected non-matching exception recorded: %+v", res.exceptions)
+		}
+	}
+
+	// Case 2: POST /api/coraza-skip from 10.1.2.3 suppresses Coraza rule 42001 using pre-filtered exception.
+	reqCorazaOK := httptest.NewRequest("POST", "http://app.example/api/coraza-skip", nil)
+	reqCorazaOK.Header.Set("X-Coraza", "trip")
+	resCorazaOK, _, err := p.inspectHTTPRequest("POST", "/api/coraza-skip", netip.MustParseAddr("10.1.2.3"), reqCorazaOK)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resCorazaOK.matches) != 0 || resCorazaOK.score != 0 {
+		t.Fatalf("expected Coraza rule 42001 suppressed, got matches=%+v score=%d", resCorazaOK.matches, resCorazaOK.score)
+	}
+	if len(resCorazaOK.exceptions) != 1 || resCorazaOK.exceptions[0] != "coraza-scoped" {
+		t.Fatalf("expected [coraza-scoped], got %+v", resCorazaOK.exceptions)
+	}
+
+	// Case 3: POST /api/coraza-skip from outside 10.0.0.0/8 does NOT suppress Coraza rule 42001.
+	reqCorazaMiss := httptest.NewRequest("POST", "http://app.example/api/coraza-skip", nil)
+	reqCorazaMiss.Header.Set("X-Coraza", "trip")
+	resCorazaMiss, _, err := p.inspectHTTPRequest("POST", "/api/coraza-skip", netip.MustParseAddr("192.0.2.99"), reqCorazaMiss)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resCorazaMiss.matches) != 1 || resCorazaMiss.matches[0].ID != "42001" || len(resCorazaMiss.exceptions) != 0 {
+		t.Fatalf("expected Coraza rule 42001 to match without exceptions, got matches=%+v exceptions=%+v", resCorazaMiss.matches, resCorazaMiss.exceptions)
+	}
+
+	// Case 4: GET /api/skip-all where rule-full-skip precedes global-full-skip.
+	reqSkip := httptest.NewRequest("GET", "http://app.example/api/skip-all?q=%3Cscript%3Ealert(1)%3C/script%3E", nil)
+	resSkip, _, err := p.inspectHTTPRequest("GET", "/api/skip-all", netip.MustParseAddr("192.0.2.10"), reqSkip)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resSkip.score != 0 || len(resSkip.matches) != 0 {
+		t.Fatalf("expected all rules skipped, got score=%d matches=%+v", resSkip.score, resSkip.matches)
+	}
+	if len(resSkip.exceptions) != 2 || resSkip.exceptions[0] != "rule-full-skip" || resSkip.exceptions[1] != "global-full-skip" {
+		t.Fatalf("expected [rule-full-skip global-full-skip], got %+v", resSkip.exceptions)
+	}
+}
+
+func TestLazyTargetCacheEquivalenceAndSingleParse(t *testing.T) {
+	// Test JSON (+json), malformed JSON fallback, form-encoded, query string, and filtered headers.
+	p, view := resolve(map[string]string{"*": `{
+		"waf": "block",
+		"wafExceptions": [
+			{"id": "ex-json", "paths": ["/json", "/vnd-json", "/bad-json"], "params": ["allowed"]},
+			{"id": "ex-form", "paths": ["/form"], "params": ["allowed"]},
+			{"id": "ex-query", "paths": ["/query"], "params": ["allowed"]},
+			{"id": "ex-hdr", "paths": ["/hdr"], "headers": ["X-Allowed"]}
+		]
+	}`}, "", "")
+	if view.Invalid {
+		t.Fatal("invalid policy")
+	}
+	ip := netip.MustParseAddr("192.0.2.20")
+
+	// 1. application/vnd.api+json with exempted string field, non-string fields, and clean fields.
+	vndBody := `{"allowed":"<script>ok</script>","count":42,"active":true,"nested":{"k":"v"}}`
+	reqVnd := httptest.NewRequest("POST", "http://app.example/vnd-json", strings.NewReader(vndBody))
+	reqVnd.Header.Set("Content-Type", "application/vnd.api+json; charset=utf-8")
+	resVnd, _, err := p.inspectHTTPRequest("POST", "/vnd-json", ip, reqVnd)
+	if err != nil || resVnd.score != 0 || len(resVnd.exceptions) != 1 || resVnd.exceptions[0] != "ex-json" {
+		t.Fatalf("vnd+json exception failed: score=%d exceptions=%+v matches=%+v err=%v", resVnd.score, resVnd.exceptions, resVnd.matches, err)
+	}
+
+	// 2. Non-exempted JSON field (raw/decoded string or key) is still caught.
+	badFieldBody := `{"allowed":"<script>ok</script>","evil":"\u003cscript\u003ealert(1)\u003c/script\u003e"}`
+	reqBadField := httptest.NewRequest("POST", "http://app.example/json", strings.NewReader(badFieldBody))
+	reqBadField.Header.Set("Content-Type", "application/json")
+	resBadField, _, err := p.inspectHTTPRequest("POST", "/json", ip, reqBadField)
+	if err != nil || resBadField.score == 0 {
+		t.Fatalf("expected non-exempt JSON unicode-escaped field to match, got score=%d err=%v", resBadField.score, err)
+	}
+
+	// 3. Malformed JSON falls back to raw body inspection and catches attack.
+	reqMalformed := httptest.NewRequest("POST", "http://app.example/bad-json", strings.NewReader(`{"allowed":"<script>alert(1)</script>"`))
+	reqMalformed.Header.Set("Content-Type", "application/json")
+	resMalformed, _, err := p.inspectHTTPRequest("POST", "/bad-json", ip, reqMalformed)
+	if err != nil || resMalformed.score == 0 {
+		t.Fatalf("expected malformed JSON to fall back to raw body match, got score=%d err=%v", resMalformed.score, err)
+	}
+
+	// 4. Form-encoded body with exempted param vs non-exempted param.
+	reqFormOK := httptest.NewRequest("POST", "http://app.example/form", strings.NewReader("allowed=%3Cscript%3Eok%3C%2Fscript%3E&&name=alice"))
+	reqFormOK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resFormOK, _, err := p.inspectHTTPRequest("POST", "/form", ip, reqFormOK)
+	if err != nil || resFormOK.score != 0 || len(resFormOK.exceptions) != 1 || resFormOK.exceptions[0] != "ex-form" {
+		t.Fatalf("form exception failed: score=%d exceptions=%+v matches=%+v err=%v", resFormOK.score, resFormOK.exceptions, resFormOK.matches, err)
+	}
+	reqFormBad := httptest.NewRequest("POST", "http://app.example/form", strings.NewReader("allowed=ok&other=union+select+1"))
+	reqFormBad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resFormBad, _, err := p.inspectHTTPRequest("POST", "/form", ip, reqFormBad)
+	if err != nil || resFormBad.score == 0 {
+		t.Fatalf("expected non-exempt form param to match, got score=%d err=%v", resFormBad.score, err)
+	}
+
+	// 5. Query string with percent-encoded exempted key and empty segment.
+	reqQueryOK := httptest.NewRequest("GET", "http://app.example/query?%61llowed=%3Cscript%3Eok%3C%2Fscript%3E&&page=1", nil)
+	resQueryOK, _, err := p.inspectHTTPRequest("GET", "/query", ip, reqQueryOK)
+	if err != nil || resQueryOK.score != 0 || len(resQueryOK.exceptions) != 1 || resQueryOK.exceptions[0] != "ex-query" {
+		t.Fatalf("query exception failed: score=%d exceptions=%+v matches=%+v err=%v", resQueryOK.score, resQueryOK.exceptions, resQueryOK.matches, err)
+	}
+
+	// 6. Filtered headers exclude Cookie and Authorization and canonicalize header names.
+	reqHdr := httptest.NewRequest("GET", "http://app.example/hdr", nil)
+	reqHdr.Header["x-allowed"] = []string{"<script>ok</script>"}
+	reqHdr.Header.Set("Authorization", "<script>ignored-in-header-filter</script>")
+	resHdr, _, err := p.inspectHTTPRequest("GET", "/hdr", ip, reqHdr)
+	if err != nil || resHdr.score != 0 || len(resHdr.exceptions) != 1 || resHdr.exceptions[0] != "ex-hdr" {
+		t.Fatalf("header exception failed: score=%d exceptions=%+v matches=%+v err=%v", resHdr.score, resHdr.exceptions, resHdr.matches, err)
+	}
+
+	// 7. Direct lazyTargetCache verification: nothing is parsed until invoked, and each target parses at most once.
+	cache := lazyTargetCache{
+		query:       "allowed=1&other=2",
+		body:        `{"allowed":"1","other":"2"}`,
+		bodyNormLim: defaultBodyInspectBytes,
+		headers:     http.Header{"Content-Type": {"application/json"}, "X-Allowed": {"val"}, "X-Other": {"val"}},
+	}
+	if cache.mediaParsed || cache.queryParsed || cache.bodyParsed || cache.headersParsed {
+		t.Fatal("expected lazyTargetCache fields to start unparsed")
+	}
+	var applied []string
+	re := p.rules[0].pattern
+	cache.inspectQuery(re, map[string]string{"allowed": "ex-q"}, &applied)
+	if !cache.queryParsed || cache.bodyParsed || cache.headersParsed || cache.mediaParsed {
+		t.Fatal("expected only queryParsed after inspectQuery")
+	}
+	queryPtr := &cache.queryPairs[0]
+	cache.inspectQuery(re, map[string]string{"allowed": "ex-q"}, &applied)
+	if &cache.queryPairs[0] != queryPtr {
+		t.Fatal("expected queryPairs to be reused without reparsing")
+	}
+
+	cache.inspectBody(re, map[string]string{"allowed": "ex-b"}, &applied)
+	if !cache.bodyParsed || !cache.mediaParsed || cache.headersParsed {
+		t.Fatal("expected bodyParsed and mediaParsed after inspectBody")
+	}
+	jsonPtr := &cache.jsonFields[0]
+	cache.inspectBody(re, map[string]string{"allowed": "ex-b"}, &applied)
+	if &cache.jsonFields[0] != jsonPtr {
+		t.Fatal("expected jsonFields to be reused without reparsing")
+	}
+
+	cache.inspectHeaders(re, map[string]string{"X-Allowed": "ex-h"}, &applied)
+	if !cache.headersParsed {
+		t.Fatal("expected headersParsed after inspectHeaders")
+	}
+	hdrPtr := &cache.cachedHeaders[0]
+	cache.inspectHeaders(re, map[string]string{"X-Allowed": "ex-h"}, &applied)
+	if &cache.cachedHeaders[0] != hdrPtr {
+		t.Fatal("expected cachedHeaders to be reused without reparsing")
+	}
+}
+
+func benchmarkPolicy(b *testing.B, raw string) *policy {
+	b.Helper()
+	p, view := resolve(map[string]string{"*": raw}, "", "")
+	if view.Invalid {
+		b.Fatalf("invalid benchmark policy: %s", raw)
+	}
+	return p
+}
+
+func BenchmarkWAFDefaultDetect(b *testing.B) {
+	p := benchmarkPolicy(b, `{}`)
+	req := httptest.NewRequest("GET", "http://app.example.test/api/v1/items?page=2&sort=recent", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; NeoscoBench/1.0)")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("X-Request-ID", "bench-req-0001")
+	req.Header.Set("Cookie", "session=opaque-token-value; theme=dark")
+	ip := netip.MustParseAddr("192.0.2.10")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, _, err := p.inspectHTTPRequest("GET", "/api/v1/items", ip, req)
+		if err != nil || res.score != 0 {
+			b.Fatalf("unexpected inspect result: score=%d err=%v", res.score, err)
+		}
+	}
+}
+
+func BenchmarkWAFMultiExceptionNoMatch(b *testing.B) {
+	exceptions := make([]WAFException, 32)
+	for i := range exceptions {
+		exceptions[i] = WAFException{
+			ID:      "ex-" + strconv.Itoa(i),
+			Methods: []string{"POST"},
+			Paths:   []string{"glob:/admin/other-" + strconv.Itoa(i) + "/*"},
+			Sources: []string{"10.0.0.0/8"},
+			Params:  []string{"field_" + strconv.Itoa(i)},
+		}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"waf":           "detect",
+		"wafExceptions": exceptions,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	p := benchmarkPolicy(b, string(raw))
+	req := httptest.NewRequest("GET", "http://app.example.test/api/v1/items?page=2&sort=recent", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; NeoscoBench/1.0)")
+	req.Header.Set("Accept", "application/json")
+	ip := netip.MustParseAddr("192.0.2.10")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, _, err := p.inspectHTTPRequest("GET", "/api/v1/items", ip, req)
+		if err != nil || res.score != 0 {
+			b.Fatalf("unexpected inspect result: score=%d err=%v", res.score, err)
+		}
+	}
+}
+
+func BenchmarkWAFJSONParamException(b *testing.B) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"wafExceptions": []WAFException{
+			{
+				ID:      "editorial-json",
+				Methods: []string{"POST"},
+				Paths:   []string{"glob:/api/posts/*"},
+				Params:  []string{"content"},
+				Sources: []string{"10.0.0.0/8"},
+			},
+			{
+				ID:      "other-route",
+				Methods: []string{"PUT"},
+				Paths:   []string{"/api/other"},
+				RuleIDs: []string{"sql-union"},
+			},
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	p := benchmarkPolicy(b, string(rawPolicy))
+
+	obj := map[string]any{
+		"content": "<script>console.log('allowed editorial snippet')</script>",
+		"title":   "Quarterly engineering status update",
+	}
+	for i := range 48 {
+		obj["field_"+strconv.Itoa(i)] = strings.Repeat("benign payload text value ", 12) + strconv.Itoa(i)
+	}
+	bodyBytes, err := json.Marshal(obj)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ip := netip.MustParseAddr("10.1.2.3")
+	var reader bytes.Reader
+	req := httptest.NewRequest("POST", "http://app.example.test/api/posts/42", nil)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.ContentLength = int64(len(bodyBytes))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		reader.Reset(bodyBytes)
+		req.Body = io.NopCloser(&reader)
+		res, _, err := p.inspectHTTPRequest("POST", "/api/posts/42", ip, req)
+		if err != nil || res.score != 0 {
+			b.Fatalf("unexpected inspect result: score=%d matches=%+v err=%v", res.score, res.matches, err)
+		}
+	}
+}
+
+func BenchmarkWAFFormParamException(b *testing.B) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"wafExceptions": []WAFException{
+			{
+				ID:      "editorial-form",
+				Methods: []string{"POST"},
+				Paths:   []string{"/api/form"},
+				Params:  []string{"content"},
+			},
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	p := benchmarkPolicy(b, string(rawPolicy))
+
+	var sb strings.Builder
+	sb.WriteString("content=%3Cscript%3Eok%3C%2Fscript%3E")
+	for i := range 48 {
+		sb.WriteString("&field_")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("=")
+		sb.WriteString(strings.Repeat("benign+form+value+", 8))
+		sb.WriteString(strconv.Itoa(i))
+	}
+	bodyBytes := []byte(sb.String())
+	ip := netip.MustParseAddr("10.1.2.3")
+	var reader bytes.Reader
+	req := httptest.NewRequest("POST", "http://app.example.test/api/form", nil)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.ContentLength = int64(len(bodyBytes))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		reader.Reset(bodyBytes)
+		req.Body = io.NopCloser(&reader)
+		res, _, err := p.inspectHTTPRequest("POST", "/api/form", ip, req)
+		if err != nil || res.score != 0 {
+			b.Fatalf("unexpected inspect result: score=%d matches=%+v err=%v", res.score, res.matches, err)
+		}
+	}
+}
+
+func BenchmarkWAFQueryParamException(b *testing.B) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"wafExceptions": []WAFException{
+			{
+				ID:      "search-query",
+				Methods: []string{"GET"},
+				Paths:   []string{"/search"},
+				Params:  []string{"q"},
+			},
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	p := benchmarkPolicy(b, string(rawPolicy))
+
+	var sb strings.Builder
+	sb.WriteString("q=%3Cscript%3Eok%3C%2Fscript%3E")
+	for i := range 32 {
+		sb.WriteString("&filter_")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("=benign+filter+value+")
+		sb.WriteString(strconv.Itoa(i))
+	}
+	req := httptest.NewRequest("GET", "http://app.example.test/search?"+sb.String(), nil)
+	req.Header.Set("Accept", "application/json")
+	ip := netip.MustParseAddr("192.0.2.10")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, _, err := p.inspectHTTPRequest("GET", "/search", ip, req)
+		if err != nil || res.score != 0 {
+			b.Fatalf("unexpected inspect result: score=%d matches=%+v err=%v", res.score, res.matches, err)
+		}
+	}
+}
+
+func BenchmarkWAFHeaderException(b *testing.B) {
+	rawPolicy, err := json.Marshal(map[string]any{
+		"waf": "block",
+		"wafExceptions": []WAFException{
+			{
+				ID:      "custom-header",
+				Methods: []string{"GET"},
+				Paths:   []string{"/page"},
+				Headers: []string{"X-Editorial-Html"},
+			},
+		},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	p := benchmarkPolicy(b, string(rawPolicy))
+
+	req := httptest.NewRequest("GET", "http://app.example.test/page", nil)
+	req.Header.Set("X-Editorial-Html", "<script>ok</script>")
+	for i := range 24 {
+		req.Header.Set("X-Custom-Meta-"+strconv.Itoa(i), "benign-header-value-"+strconv.Itoa(i))
+	}
+	req.Header.Set("Cookie", "session=opaque-token")
+	req.Header.Set("Authorization", "Bearer opaque-token")
+	ip := netip.MustParseAddr("192.0.2.10")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, _, err := p.inspectHTTPRequest("GET", "/page", ip, req)
+		if err != nil || res.score != 0 {
+			b.Fatalf("unexpected inspect result: score=%d matches=%+v err=%v", res.score, res.matches, err)
+		}
+	}
+}
