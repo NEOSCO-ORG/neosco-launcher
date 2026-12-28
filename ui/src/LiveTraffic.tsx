@@ -31,7 +31,6 @@ type Entry = {
   at: number;
   environment: string;
   app: string;
-  path?: string;
   action: string;
   method?: string;
   path?: string;

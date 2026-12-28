@@ -290,17 +290,20 @@ export function Updates({ session }: { session: Session }) {
                       {data.check.notes && <p>{data.check.notes}</p>}
                     </>
                   )}
-                  {candidate && data.desktopManaged && inDesktop && (
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() =>
-                        location.assign("/neosco-launcher/desktop/update")
-                      }
-                    >
-                      Update desktop app
-                    </button>
-                  )}
+                  {candidate &&
+                    data.desktopManaged &&
+                    inDesktop &&
+                    !launcher.isRemote && (
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          location.assign("/neosco-launcher/desktop/update")
+                        }
+                      >
+                        Update desktop app
+                      </button>
+                    )}
                   {candidate && data.desktopManaged && github && (
                     <a
                       href={

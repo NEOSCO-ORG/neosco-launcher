@@ -1992,3 +1992,68 @@ verification reuses the bundled Go engine):
   service-stopped / notice screens.
 
 
+## Merged passing Stitch PRs (#63–#87 wave)
+
+Merged all 19 open pull requests with `4/4` passing GitHub Actions checks
+(`MERGEABLE`/`CLEAN`) on top of local commit `1e8a516` (signed one-click desktop
+updates):
+
+- **Wave 1 — Backend, state, hosting & traffic performance**: `#75` (ACME cached
+  leaf read-lock fast path), `#86` (`Store.Export` moved to `readDB` with
+  prefix-range batch queries), `#72` (atomic session identity snapshot), `#78`
+  (indexed open incident summary query), `#80` (batched incident checks with
+  covering-index scan), `#82` (deferred IP formatting and HMAC tokenization to
+  snapshot reads).
+- **Wave 2 — Unified WAF, SecOps, rate limiting & telemetry**: `#64` (enriched
+  traffic events, 15-minute bucket analytics, SecOps telemetry export), `#69`
+  (token-bucket limiter with Count-Min Sketch overflow, local PoW challenge,
+  upstream status penalties), `#70` (signed offline-updatable 28-rule OWASP RE2
+  rule bundle with multi-pass decode and header/cookie inspection), `#63`
+  (SQLite migration `048.sql` / `SchemaVersion = 48` for
+  `traffic_acknowledgments`, rule-scoped WAF exclusions, curated rule metadata,
+  triage API), `#66` (embedded Coraza SecLang engine compiled only when
+  `secLangRules` is non-empty, avoiding duplicate rule evaluation and preserving
+  `Match.Target` + `Match.Action` and rule exclusions).
+- **Wave 3 — UI, accessibility, tokens & performance**: `#84` (expanded
+  `ui/check-tokens.mjs` forbidding undefined CSS vars, raw colors, and inline
+  TSX `style=` attributes), `#71` (audit retention `ConfirmDialog`), `#76`
+  (remote-scope guards in Users, Updates, and header), `#83` (`ConfirmDialog`
+  `checkboxLabel` migration and markup/state fixes), `#85` (closed command
+  palette render gating and memoization), `#79` (split Workspace subviews and
+  lazy-loaded `Deployment`, `Backups`, `Databases`, `Sources`), `#81`
+  (lazy-mounted `DeploymentForm` and hoisted `LiveReleases` lookup), `#87`
+  (`apps-polling.spec.ts` regression test; `Applications` already unmounts on
+  `Databases`/`Sources` via `#79`).
+
+Reconciliation fixes:
+
+- `internal/traffic/events.go`: combines `#82`'s `historyEntry`/`snapshot()`
+  with `#64`'s buckets/counters/`onEvent` callback, computing `redacted.Client`
+  outside `history.mu` only when a telemetry callback is registered for
+  `blocked`/`detected` events.
+- `internal/traffic/waf.go` & `metrics.go`: unifies `curatedRuleMetadata` and
+  `isCuratedRuleID` (and `isBuiltinRuleID`) against the active `wafBundle`,
+  merges `DisabledRules` (`#63`) and `WAFDisabledRules` (`#70`), runs RE2 +
+  optional Coraza without duplicating rules, and updates `waf_test.go` for the
+  28-rule bundle (core rule score `5`).
+- `ui/src/PolicyInputs.tsx` & `ui/src/style.css`: replaces 3 inline
+  `style={{...}}` attributes from `#66`/`#70` with `.waf-category-grid`,
+  `.nowrap`, and `.mono` classes to satisfy strict CSP and `check-tokens.mjs`.
+- `ui/src/Updates.tsx`: gates the `1e8a516` **Update desktop app** button on
+  `!launcher.isRemote`.
+- `ui/src/LiveTraffic.tsx`, `ui/src/WafEditor.tsx`, `ui/src/Traffic.tsx`:
+  removes duplicate `path` field on `Entry`, unifies `TrafficView` with optional
+  `wafBundle`, `wafCategories`, `matches`, and `score`, and guards the local WAF
+  signature card on `current.wafBundle`.
+- `ui/src/Deployment.tsx`: combines `#79`'s `./appAddress`, `./deploymentAction`,
+  `DeploymentProps`, `openRequest`, and `onPendingChange` with `#81`'s
+  `AppsSnapshot`, `LiveReleases`, and lazy-mounted `DeploymentForm`.
+
+Skipped (failed GitHub Actions, kept open and unmerged):
+
+- `#65` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52061058750` failed)
+- `#67` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52061613612` failed)
+- `#68` (`CONFLICTING`/`DIRTY`, latest `Launcher checks` run `52060711065` failed)
+- `#73` (`verify (ubuntu-latest)` failed)
+- `#74` (`verify (ubuntu-latest)` and `verify (windows-latest)` failed)
+- `#77` (`verify (ubuntu-latest)` failed)

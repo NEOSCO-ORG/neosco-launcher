@@ -580,51 +580,55 @@ function Editor({
           )}
           <Feedback error={reload.error} />
         </div>
-        <div className="release">
-          <strong>Local WAF signature data</strong>
-          <span>
-            Bundle {current.wafBundle.version} (
-            {current.wafBundle.source === "cached"
-              ? "signed local cache"
-              : "embedded baseline"}
-            ) · {current.wafBundle.rules.toLocaleString()}{" "}
-            {current.wafBundle.rules === 1 ? "rule" : "rules"} loaded.
-            {current.wafBundle.updatedAt
-              ? " Updated " +
-                new Date(current.wafBundle.updatedAt * 1000).toLocaleString() +
-                "."
-              : current.wafBundle.publishedAt
-                ? " Published " +
-                  new Date(current.wafBundle.publishedAt).toLocaleString() +
+        {current.wafBundle && (
+          <div className="release">
+            <strong>Local WAF signature data</strong>
+            <span>
+              Bundle {current.wafBundle.version} (
+              {current.wafBundle.source === "cached"
+                ? "signed local cache"
+                : "embedded baseline"}
+              ) · {current.wafBundle.rules.toLocaleString()}{" "}
+              {current.wafBundle.rules === 1 ? "rule" : "rules"} loaded.
+              {current.wafBundle.updatedAt
+                ? " Updated " +
+                  new Date(
+                    current.wafBundle.updatedAt * 1000,
+                  ).toLocaleString() +
                   "."
-                : ""}
-          </span>
-          {current.wafBundle.failed && (
-            <p role="alert">
-              {current.wafBundle.error || "Could not update WAF rule bundle."}{" "}
-              The previous valid bundle remains active.
-            </p>
-          )}
-          <small>
-            {current.wafBundle.remoteUrl
-              ? `Signed rule bundles are verified with Ed25519 and refreshed daily from ${current.wafBundle.remoteUrl}. All request inspection runs locally; no client IP or request payload leaves the launcher.`
-              : "Running offline with the embedded OWASP baseline bundle. All request inspection runs locally with zero external requests."}
-          </small>
-          {session.global && (
-            <div>
-              <button
-                type="button"
-                disabled={reloadWAF.isPending || edit.isPending}
-                onClick={() => reloadWAF.mutate()}
-              >
-                {reloadWAF.isPending
-                  ? "Refreshing WAF signatures…"
-                  : "Refresh WAF signatures"}
-              </button>
-            </div>
-          )}
-          <Feedback error={reloadWAF.error} />
-        </div>
+                : current.wafBundle.publishedAt
+                  ? " Published " +
+                    new Date(current.wafBundle.publishedAt).toLocaleString() +
+                    "."
+                  : ""}
+            </span>
+            {current.wafBundle.failed && (
+              <p role="alert">
+                {current.wafBundle.error || "Could not update WAF rule bundle."}{" "}
+                The previous valid bundle remains active.
+              </p>
+            )}
+            <small>
+              {current.wafBundle.remoteUrl
+                ? `Signed rule bundles are verified with Ed25519 and refreshed daily from ${current.wafBundle.remoteUrl}. All request inspection runs locally; no client IP or request payload leaves the launcher.`
+                : "Running offline with the embedded OWASP baseline bundle. All request inspection runs locally with zero external requests."}
+            </small>
+            {session.global && (
+              <div>
+                <button
+                  type="button"
+                  disabled={reloadWAF.isPending || edit.isPending}
+                  onClick={() => reloadWAF.mutate()}
+                >
+                  {reloadWAF.isPending
+                    ? "Refreshing WAF signatures…"
+                    : "Refresh WAF signatures"}
+                </button>
+              </div>
+            )}
+            <Feedback error={reloadWAF.error} />
+          </div>
+        )}
         {current.invalid && <p role="alert">{current.warning}</p>}
         {stale && (
           <div role="alert" className="error">
