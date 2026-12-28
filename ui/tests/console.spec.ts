@@ -1409,7 +1409,7 @@ test("embedded console runs offline, protects setup and persists the environment
       const verifyChartContrast = async (
         theme: "dark" | "light",
         expectedBg: string,
-        expectedFills: [string, string, string],
+        expectedFills: [string, string, string, string],
       ) => {
         await page.getByLabel("Theme", { exact: true }).selectOption(theme);
         await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
@@ -1466,11 +1466,13 @@ test("embedded console runs offline, protects setup and persists the environment
       await verifyChartContrast("dark", "rgb(23, 34, 55)", [
         "rgb(101, 223, 177)",
         "rgb(255, 209, 152)",
+        "rgb(180, 167, 255)",
         "rgb(255, 173, 185)",
       ]);
       await verifyChartContrast("light", "rgb(255, 255, 255)", [
         "rgb(8, 119, 85)",
         "rgb(186, 99, 0)",
+        "rgb(91, 70, 198)",
         "rgb(188, 50, 77)",
       ]);
       await page.getByLabel("Theme", { exact: true }).selectOption("system");
