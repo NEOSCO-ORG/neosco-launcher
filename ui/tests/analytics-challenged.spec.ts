@@ -129,9 +129,24 @@ async function startAnalyticsFixture(getReport: () => unknown) {
 test("Analytics renders challenged counts in totals, bars, tooltips, tables, and treats challenged-only intervals as non-empty", async ({
   page,
 }) => {
+  type Counts = {
+    allowed: number;
+    detected: number;
+    challenged?: number;
+    blocked: number;
+  };
+  type Report = {
+    start: number;
+    total: Counts;
+    minutes: Counts[];
+    apps: Record<string, Counts>;
+    matches: Record<string, number>;
+    reasons: Record<string, number>;
+  };
+
   const start = 1700000040;
-  const zero = { allowed: 0, detected: 0, blocked: 0 };
-  let report = {
+  const zero: Counts = { allowed: 0, detected: 0, blocked: 0 };
+  let report: Report = {
     start,
     total: { allowed: 42, detected: 6, challenged: 14, blocked: 8 },
     minutes: Array.from({ length: 15 }, (_, i) => {
