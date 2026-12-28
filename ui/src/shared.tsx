@@ -444,7 +444,13 @@ export function StateView({
   );
 }
 
-export { ConfirmDialog, type ConfirmDialogProps } from "./ConfirmDialog";
+export {
+  ConfirmDialog,
+  useDestructiveConfirm,
+  type ConfirmDialogProps,
+  type UseDestructiveConfirmOptions,
+  type UseDestructiveConfirmResult,
+} from "./ConfirmDialog";
 export {
   LauncherContext,
   LauncherProvider,

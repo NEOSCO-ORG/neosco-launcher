@@ -14,6 +14,7 @@ import {
   RowActionButton,
   StatusRegion,
   TargetNodeBadge,
+  useDestructiveConfirm,
   usePolledQuery,
 } from "./shared";
 
@@ -22,6 +23,15 @@ type User = Pick<Session, "username" | "global" | "roles"> & {
 };
 type Props = { session: Session; environments: Environment[] };
 
+type UserPayload = {
+  username: FormDataEntryValue | string | null;
+  create: boolean;
+  password: FormDataEntryValue | null;
+  disabled: boolean;
+  global: boolean;
+  roles: Record<string, string>;
+};
+
 function UserEditor({ session, environments, user }: Props & { user?: User }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [global, setGlobal] = useState(false);
@@ -29,30 +39,18 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
   const rolesHintId = useId();
   const disableHintId = useId();
   const save = useMutation({
-    mutationFn: (data: FormData) => {
-      const roles: Record<string, string> = {};
-      if (!global)
-        for (const env of environments) {
-          const role = data.get("env-" + env.key);
-          if (role) roles[env.key] = String(role);
-        }
-      return api(
-        "users",
-        {
-          username: user?.username ?? data.get("username"),
-          create: !user,
-          password: data.get("password"),
-          disabled: data.has("disabled"),
-          global,
-          roles,
-        },
-        session.csrf,
-      );
-    },
+    mutationFn: (payload: UserPayload) => api("users", payload, session.csrf),
     onSuccess: async () => {
+      disableConfirm.clear();
       dialog.current?.close();
       await queries.invalidateQueries({ queryKey: ["users"] });
     },
+  });
+  const disableConfirm = useDestructiveConfirm<UserPayload>({
+    shouldConfirm: (payload) =>
+      Boolean(user && !user.disabled && payload.disabled),
+    onExecute: (payload) => save.mutate(payload),
+    onReset: () => save.reset(),
   });
   const [openKey, setOpenKey] = useState(0);
   return (
@@ -86,14 +84,31 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
       <ModalDialog
         dialogRef={dialog}
         preventCancel={save.isPending}
-        onClose={() => dialog.current?.querySelector("form")?.reset()}
+        onClose={() => {
+          disableConfirm.cancel();
+          dialog.current?.querySelector("form")?.reset();
+        }}
       >
         {({ titleId }) => (
           <form
             key={openKey}
             onSubmit={(e) => {
               e.preventDefault();
-              save.mutate(new FormData(e.currentTarget));
+              const data = new FormData(e.currentTarget);
+              const roles: Record<string, string> = {};
+              if (!global)
+                for (const env of environments) {
+                  const role = data.get("env-" + env.key);
+                  if (role) roles[env.key] = String(role);
+                }
+              disableConfirm.request({
+                username: user?.username ?? data.get("username"),
+                create: !user,
+                password: data.get("password"),
+                disabled: data.has("disabled"),
+                global,
+                roles,
+              });
             }}
           >
             <div className="dialog-header">
@@ -185,13 +200,38 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
                 </p>
               </>
             )}
-            <Feedback error={save.error} />
+            <Feedback error={disableConfirm.open ? null : save.error} />
             <button className="primary" disabled={save.isPending}>
               {user ? "Save access" : "Create user"}
             </button>
           </form>
         )}
       </ModalDialog>
+      <ConfirmDialog
+        open={disableConfirm.open}
+        title={user ? `Disable ${user.username}?` : "Disable account?"}
+        targetContext={
+          user && (
+            <p className="hint">
+              Account: <strong>{user.username}</strong> ·{" "}
+              {user.global ? "Global administrator" : "Scoped user"}
+            </p>
+          )
+        }
+        impact={
+          <p>
+            Disabling <strong>{user?.username}</strong> immediately revokes all
+            active sessions and prevents this account from signing in until an
+            administrator re-enables it.
+          </p>
+        }
+        checkboxLabel="I understand this user will be signed out of all active sessions"
+        confirmLabel="Disable account"
+        isPending={save.isPending}
+        error={save.error}
+        onClose={disableConfirm.cancel}
+        onConfirm={disableConfirm.confirm}
+      />
     </>
   );
 }
@@ -270,22 +310,28 @@ function AuditRetention({
   policy: AuditPolicy;
 }) {
   const [mode, setMode] = useState<AuditPolicy["mode"]>(policy.mode);
-  const [pendingPolicy, setPendingPolicy] = useState<AuditPolicy | null>(null);
-  useEffect(() => {
-    setMode(policy.mode);
-    setPendingPolicy(null);
-  }, [policy.days, policy.mode]);
   const save = useMutation({
     mutationFn: (body: AuditPolicy & { confirm: boolean }) =>
       api("audit/retention", body, session.csrf),
     onSuccess: async () => {
-      setPendingPolicy(null);
+      confirm.clear();
       await Promise.all([
         queries.invalidateQueries({ queryKey: ["audit-retention"] }),
         queries.invalidateQueries({ queryKey: ["audit"] }),
       ]);
     },
   });
+  const confirm = useDestructiveConfirm<AuditPolicy>({
+    shouldConfirm: (next) => next.mode !== "keep",
+    onExecute: (next, confirmed) =>
+      save.mutate({ ...next, confirm: confirmed }),
+    onReset: () => save.reset(),
+  });
+  const { clear } = confirm;
+  useEffect(() => {
+    setMode(policy.mode);
+    clear();
+  }, [policy.days, policy.mode, clear]);
   return (
     <section className="site">
       <div className="titlebar">
@@ -304,16 +350,10 @@ function AuditRetention({
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          const next: AuditPolicy = {
+          confirm.request({
             days: Number(data.get("days")),
             mode,
-          };
-          if (next.mode !== "keep") {
-            save.reset();
-            setPendingPolicy(next);
-            return;
-          }
-          save.mutate({ ...next, confirm: false });
+          });
         }}
       >
         <label>
@@ -345,21 +385,21 @@ function AuditRetention({
           Archives stay in the launcher data directory outside state backups.
           Copy them separately if you need to retain them.
         </p>
-        <Feedback error={pendingPolicy !== null ? null : save.error} />
+        <Feedback error={confirm.open ? null : save.error} />
         <button disabled={save.isPending}>Save audit retention</button>
         <StatusRegion as="small">
           {save.isSuccess ? "Retention policy saved" : null}
         </StatusRegion>
       </form>
       <ConfirmDialog
-        open={pendingPolicy !== null}
+        open={confirm.open}
         title={
-          pendingPolicy?.mode === "archive"
+          confirm.pending?.mode === "archive"
             ? "Archive and remove expired audit events?"
             : "Remove expired audit events?"
         }
         targetContext={
-          pendingPolicy && (
+          confirm.pending && (
             <p className="hint">
               Audit retention:{" "}
               <strong>
@@ -367,28 +407,28 @@ function AuditRetention({
               </strong>{" "}
               →{" "}
               <strong>
-                {pendingPolicy.days} days · {pendingPolicy.mode}
+                {confirm.pending.days} days · {confirm.pending.mode}
               </strong>
             </p>
           )
         }
         impact={
-          pendingPolicy && (
+          confirm.pending && (
             <p>
-              {pendingPolicy.mode === "archive" ? (
+              {confirm.pending.mode === "archive" ? (
                 <>
                   Starting on the next minute tick, audit events older than{" "}
-                  <strong>{pendingPolicy.days} days</strong> will be exported to
-                  a private JSONL archive and permanently deleted from the audit
-                  database. Archives stay in the launcher data directory outside
-                  state backups.
+                  <strong>{confirm.pending.days} days</strong> will be exported
+                  to a private JSONL archive and permanently deleted from the
+                  audit database. Archives stay in the launcher data directory
+                  outside state backups.
                 </>
               ) : (
                 <>
                   Starting on the next minute tick, audit events older than{" "}
-                  <strong>{pendingPolicy.days} days</strong> will be permanently
-                  deleted from the audit database without archiving. This action
-                  cannot be undone.
+                  <strong>{confirm.pending.days} days</strong> will be
+                  permanently deleted from the audit database without archiving.
+                  This action cannot be undone.
                 </>
               )}
             </p>
@@ -396,21 +436,14 @@ function AuditRetention({
         }
         checkboxLabel="I understand that expired events will be archived or removed"
         confirmLabel={
-          pendingPolicy?.mode === "archive"
+          confirm.pending?.mode === "archive"
             ? "Save and archive events"
             : "Save and remove events"
         }
         isPending={save.isPending}
         error={save.error}
-        onClose={() => {
-          save.reset();
-          setPendingPolicy(null);
-        }}
-        onConfirm={() => {
-          if (pendingPolicy !== null) {
-            save.mutate({ ...pendingPolicy, confirm: true });
-          }
-        }}
+        onClose={confirm.cancel}
+        onConfirm={confirm.confirm}
       />
     </section>
   );
