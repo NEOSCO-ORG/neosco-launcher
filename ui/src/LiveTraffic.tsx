@@ -137,21 +137,31 @@ export function LiveTraffic({
   const launcher = useLauncherContext();
   const route = useLauncherRoute();
   const filterHandoff = useDraft<LiveFilterDraft>("live-filter");
-  const [initialFilters] = useState<LiveFilterDraft>(() => {
+  const [{ filters: initialFilters, consumedHandoff }] = useState<{
+    filters: LiveFilterDraft;
+    consumedHandoff: boolean;
+  }>(() => {
     const handoff = filterHandoff.read();
-    if (handoff) {
-      filterHandoff.clear();
-    }
     return {
-      environment: handoff?.environment ?? route.scopeEnv ?? "",
-      app: handoff?.app ?? route.scopeApp ?? "",
-      action: handoff?.action ?? "",
-      stage: handoff?.stage ?? "",
-      rule: handoff?.rule ?? "",
-      client: handoff?.client ?? "",
-      ack: handoff?.ack ?? "",
+      filters: {
+        environment: handoff?.environment ?? route.scopeEnv ?? "",
+        app: handoff?.app ?? route.scopeApp ?? "",
+        action: handoff?.action ?? "",
+        stage: handoff?.stage ?? "",
+        rule: handoff?.rule ?? "",
+        client: handoff?.client ?? "",
+        ack: handoff?.ack ?? "",
+      },
+      consumedHandoff: Boolean(handoff),
     };
   });
+  const clearedHandoff = useRef(false);
+  useEffect(() => {
+    if (consumedHandoff && !clearedHandoff.current) {
+      clearedHandoff.current = true;
+      filterHandoff.clear();
+    }
+  }, [consumedHandoff, filterHandoff]);
 
   const [rows, update] = useState<Entry[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});

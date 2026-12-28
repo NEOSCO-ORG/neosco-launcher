@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { api, queries, type Session } from "./api";
@@ -309,9 +309,6 @@ export function WafEditor({
   const [initialState] = useState(() => {
     const savedDraft = cache.read();
     const triage = triageDraft.read();
-    if (triage) {
-      triageDraft.clear();
-    }
     const baseSettings: Partial<Record<WafKey, Value>> = {
       ...savedDraft?.settings,
     };
@@ -344,8 +341,17 @@ export function WafEditor({
             }
           : undefined,
       stagedNotice,
+      consumedTriage: Boolean(triage),
     };
   });
+
+  const clearedTriage = useRef(false);
+  useEffect(() => {
+    if (initialState.consumedTriage && !clearedTriage.current) {
+      clearedTriage.current = true;
+      triageDraft.clear();
+    }
+  }, [initialState.consumedTriage, triageDraft]);
 
   const [restored, restore] = useState(initialState.restored);
   const [stagedNotice, setStagedNotice] = useState(initialState.stagedNotice);

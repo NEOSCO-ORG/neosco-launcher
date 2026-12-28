@@ -3164,3 +3164,225 @@ test("scoped SSE change events avoid unrelated refetches while syncing open tabs
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("SecOps lazy-loads tab chunks on demand and keeps admin editors out of non-admin sessions", async ({
+  browser,
+}) => {
+  const binary = resolve("../bin/neosco-launcher");
+  const dir = await mkdtemp(join(tmpdir(), "neosco-secops-lazy-"));
+  const env = {
+    ...process.env,
+    NEOSCO_DATA_DIR: join(dir, "data"),
+    NEOSCO_PUBLIC_PORT: "0",
+    NEOSCO_ADMIN_PORT: "20008",
+    NEOSCO_PORT_START: "20000",
+    NEOSCO_PORT_END: "29999",
+    NEOSCO_BLOCK_SIZE: "16",
+    NEOSCO_COUNTRY_DATA_URLS: "off",
+  };
+  const engine = spawn(binary, ["serve"], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(engine, "close");
+  const adminContext = await browser.newContext();
+  const viewerContext = await browser.newContext();
+  const trackAssets = (p: import("@playwright/test").Page) => {
+    const requested: string[] = [];
+    p.on("request", (req) => {
+      const pathname = new URL(req.url()).pathname;
+      if (
+        pathname.startsWith("/neosco-launcher/assets/") &&
+        pathname.endsWith(".js")
+      ) {
+        requested.push(pathname.split("/").at(-1)!);
+      }
+    });
+    return requested;
+  };
+  try {
+    const url = await Promise.race([
+      once(engine.stdout, "data").then(([data]) =>
+        String(data).trim().split(" ").at(-1)!,
+      ),
+      closed.then(() => {
+        throw Error("Temporary launcher stopped");
+      }),
+    ]);
+    const origin = new URL(url).origin;
+
+    // 1. Admin session: verify SecOps loads Traffic + SecurityRulesEditor only on initial open.
+    const adminPage = await adminContext.newPage();
+    const adminJs = trackAssets(adminPage);
+    await adminPage.goto(url);
+    await adminPage
+      .getByLabel("Setup code")
+      .fill(
+        execFileSync(binary, ["setup-code"], { env, encoding: "utf8" }).trim(),
+      );
+    await adminPage.getByLabel("Username").fill("admin");
+    await adminPage.getByLabel("Password", { exact: true }).fill(randomUUID());
+    await adminPage
+      .getByRole("button", { name: "Create administrator" })
+      .click();
+    await expect(adminPage.getByText("No environments yet")).toBeVisible();
+
+    // Create an environment and a non-admin viewer account via API.
+    const adminSession = await (
+      await adminPage.request.get(origin + "/neosco-launcher/api/v1/session")
+    ).json();
+    const viewerPassword = randomUUID();
+    const envCreated = await adminPage.request.post(
+      origin + "/neosco-launcher/api/v1/environments",
+      {
+        headers: {
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": adminSession.csrf,
+        },
+        data: { name: "SecOps Lab", key: "secops-lab" },
+      },
+    );
+    expect(envCreated.status()).toBe(201);
+    const viewerCreated = await adminPage.request.post(
+      origin + "/neosco-launcher/api/v1/users",
+      {
+        headers: {
+          Origin: origin,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": adminSession.csrf,
+        },
+        data: {
+          username: "viewer",
+          create: true,
+          password: viewerPassword,
+          disabled: false,
+          global: false,
+          roles: { "secops-lab": "viewer" },
+        },
+      },
+    );
+    expect(viewerCreated.status()).toBe(204);
+
+    // Open SecOps as admin: lands on Security rules tab.
+    await adminPage
+      .getByRole("button", { name: "SecOps", exact: true })
+      .click();
+    await expect(
+      adminPage.getByRole("heading", { name: "SecOps", exact: true }),
+    ).toBeVisible();
+    await expect(adminPage.getByText(/No networks loaded/)).toBeVisible();
+    expect(adminJs.some((f) => f.startsWith("Traffic-"))).toBe(true);
+    expect(adminJs.some((f) => f.startsWith("SecurityRulesEditor-"))).toBe(
+      true,
+    );
+    for (const unvisited of [
+      "WafEditor-",
+      "ErrorPages-",
+      "Analytics-",
+      "LiveTraffic-",
+      "Blocklist-",
+    ]) {
+      expect(
+        adminJs.some((f) => f.startsWith(unvisited)),
+        `unexpected eager load of ${unvisited} on initial admin SecOps visit`,
+      ).toBe(false);
+    }
+
+    // Switching tabs loads each admin subview chunk on demand.
+    await adminPage.getByRole("link", { name: "WAF", exact: true }).click();
+    await expect(adminPage.getByLabel("WAF mode")).toBeVisible();
+    expect(adminJs.some((f) => f.startsWith("WafEditor-"))).toBe(true);
+    expect(adminJs.some((f) => f.startsWith("ErrorPages-"))).toBe(false);
+    expect(adminJs.some((f) => f.startsWith("Blocklist-"))).toBe(false);
+
+    await adminPage
+      .getByRole("link", { name: "Error pages", exact: true })
+      .click();
+    await expect(
+      adminPage.getByText(/Customize the HTML shown to visitors/),
+    ).toBeVisible();
+    expect(adminJs.some((f) => f.startsWith("ErrorPages-"))).toBe(true);
+    expect(adminJs.some((f) => f.startsWith("Blocklist-"))).toBe(false);
+
+    await adminPage
+      .getByRole("link", { name: "Blocklist", exact: true })
+      .click();
+    await expect(
+      adminPage.getByRole("heading", { name: "Temporary bans" }),
+    ).toBeVisible();
+    expect(adminJs.some((f) => f.startsWith("Blocklist-"))).toBe(true);
+    expect(adminJs.some((f) => f.startsWith("Analytics-"))).toBe(false);
+    expect(adminJs.some((f) => f.startsWith("LiveTraffic-"))).toBe(false);
+
+    // 2. Non-admin viewer session: lands on Live traffic and never downloads admin editors.
+    const viewerPage = await viewerContext.newPage();
+    const viewerJs = trackAssets(viewerPage);
+    await viewerPage.goto(url);
+    await viewerPage.getByLabel("Username").fill("viewer");
+    await viewerPage
+      .getByLabel("Password", { exact: true })
+      .fill(viewerPassword);
+    await viewerPage.getByRole("button", { name: "Sign in" }).click();
+    await expect(
+      viewerPage.getByRole("heading", { name: "SecOps Lab" }),
+    ).toBeVisible();
+
+    await viewerPage
+      .getByRole("button", { name: "SecOps", exact: true })
+      .click();
+    await expect(
+      viewerPage.getByRole("heading", { name: "SecOps", exact: true }),
+    ).toBeVisible();
+    await expect(
+      viewerPage.getByRole("link", { name: "Live traffic", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+    await expect
+      .poll(() => viewerJs.some((f) => f.startsWith("LiveTraffic-")))
+      .toBe(true);
+    expect(viewerJs.some((f) => f.startsWith("Traffic-"))).toBe(true);
+    for (const forbidden of [
+      "SecurityRulesEditor-",
+      "WafEditor-",
+      "ErrorPages-",
+      "Blocklist-",
+      "PolicyInputs-",
+      "Analytics-",
+    ]) {
+      expect(
+        viewerJs.some((f) => f.startsWith(forbidden)),
+        `unexpected load of ${forbidden} for non-admin on Live traffic`,
+      ).toBe(false);
+    }
+
+    // Switching to Analytics loads Analytics chunk while keeping all admin chunks unfetched.
+    await viewerPage
+      .getByRole("link", { name: "Analytics", exact: true })
+      .click();
+    await expect(
+      viewerPage.getByRole("combobox", { name: "Analytics scope" }),
+    ).toBeVisible();
+    expect(viewerJs.some((f) => f.startsWith("Analytics-"))).toBe(true);
+    for (const adminOnly of [
+      "SecurityRulesEditor-",
+      "WafEditor-",
+      "ErrorPages-",
+      "Blocklist-",
+      "PolicyInputs-",
+    ]) {
+      expect(
+        viewerJs.some((f) => f.startsWith(adminOnly)),
+        `unexpected load of admin chunk ${adminOnly} in non-admin session`,
+      ).toBe(false);
+    }
+
+    await adminPage.goto("about:blank");
+    await viewerPage.goto("about:blank");
+  } finally {
+    await adminContext.close();
+    await viewerContext.close();
+    if (!engine.killed) engine.kill("SIGTERM");
+    await closed;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

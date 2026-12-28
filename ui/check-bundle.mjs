@@ -5,6 +5,7 @@ const distDir = "dist";
 const assetsDir = join(distDir, "assets");
 const maxEntryBytes = 100_000;
 const maxApplicationsBytes = 60_000;
+const maxTrafficBytes = 20_000;
 const maxChunkBytes = 500_000;
 
 const requiredLazyPrefixes = [
@@ -15,6 +16,12 @@ const requiredLazyPrefixes = [
   "Backups-",
   "Deployment-",
   "Traffic-",
+  "SecurityRulesEditor-",
+  "WafEditor-",
+  "ErrorPages-",
+  "Analytics-",
+  "LiveTraffic-",
+  "Blocklist-",
   "Fleet-",
   "Alerts-",
   "Metrics-",
@@ -60,6 +67,11 @@ for (const file of jsFiles) {
   if (file.startsWith("Applications-") && size > maxApplicationsBytes) {
     throw new Error(
       `Applications chunk ${file} is ${size} bytes, exceeding the ${maxApplicationsBytes}-byte budget`,
+    );
+  }
+  if (file.startsWith("Traffic-") && size > maxTrafficBytes) {
+    throw new Error(
+      `Traffic chunk ${file} is ${size} bytes, exceeding the ${maxTrafficBytes}-byte budget`,
     );
   }
 }
