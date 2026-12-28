@@ -70,8 +70,8 @@ func (m *challengeManager) issueToken(appScope, clientKeyHash string, now time.T
 	return nonce + "." + exp + "." + diffStr + "." + sig, diff
 }
 
-func (m *challengeManager) verifyTokenAndSolution(token, solution, appScope, clientKeyHash string, now time.Time) bool {
-	if len(token) > 256 || len(solution) == 0 || len(solution) > 64 {
+func (m *challengeManager) verifyTokenAndSolution(token, solution, appScope string, clientKeyHashes []string, now time.Time) bool {
+	if len(token) > 256 || len(solution) == 0 || len(solution) > 64 || len(clientKeyHashes) == 0 {
 		return false
 	}
 	parts := strings.Split(token, ".")
@@ -88,8 +88,18 @@ func (m *challengeManager) verifyTokenAndSolution(token, solution, appScope, cli
 		return false
 	}
 	secret, _ := m.getSecretAndDifficulty()
-	expectedSig := challengeMAC(secret, "pow", nonce, appScope, clientKeyHash, diffStr, expStr)
-	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
+	matched := false
+	for _, clientKeyHash := range clientKeyHashes {
+		if clientKeyHash == "" {
+			continue
+		}
+		expectedSig := challengeMAC(secret, "pow", nonce, appScope, clientKeyHash, diffStr, expStr)
+		if hmac.Equal([]byte(sig), []byte(expectedSig)) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return false
 	}
 	sum := sha256.Sum256([]byte(token + ":" + solution))
@@ -132,8 +142,8 @@ func (m *challengeManager) issueClearanceCookie(r *http.Request, appScope, clien
 	}
 }
 
-func (m *challengeManager) hasValidClearance(r *http.Request, appScope, clientKeyHash string, now time.Time) bool {
-	if r == nil || clientKeyHash == "" {
+func (m *challengeManager) hasValidClearance(r *http.Request, appScope string, clientKeyHashes []string, now time.Time) bool {
+	if r == nil || len(clientKeyHashes) == 0 {
 		return false
 	}
 	c, err := r.Cookie(clearanceCookieName(appScope))
@@ -149,8 +159,16 @@ func (m *challengeManager) hasValidClearance(r *http.Request, appScope, clientKe
 		return false
 	}
 	secret, _ := m.getSecretAndDifficulty()
-	expected := challengeMAC(secret, "clear", appScope, clientKeyHash, expStr)
-	return hmac.Equal([]byte(sig), []byte(expected))
+	for _, clientKeyHash := range clientKeyHashes {
+		if clientKeyHash == "" {
+			continue
+		}
+		expected := challengeMAC(secret, "clear", appScope, clientKeyHash, expStr)
+		if hmac.Equal([]byte(sig), []byte(expected)) {
+			return true
+		}
+	}
+	return false
 }
 
 // isBrowserChallengeEligible returns true only for browser-compatible HTML
@@ -236,7 +254,10 @@ func challengeSubmitURL(r *http.Request) string {
 	return u.RequestURI()
 }
 
-func (m *challengeManager) handleSubmission(w http.ResponseWriter, r *http.Request, appScope, clientKeyHash string, now time.Time) bool {
+func (m *challengeManager) handleSubmission(w http.ResponseWriter, r *http.Request, appScope string, clientKeyHashes []string, now time.Time) bool {
+	if len(clientKeyHashes) == 0 {
+		return false
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 	if err != nil {
 		return false
@@ -248,10 +269,10 @@ func (m *challengeManager) handleSubmission(w http.ResponseWriter, r *http.Reque
 	token := values.Get("token")
 	solution := values.Get("solution")
 	returnTo := safeReturnPath(values.Get("returnTo"))
-	if !m.verifyTokenAndSolution(token, solution, appScope, clientKeyHash, now) {
+	if !m.verifyTokenAndSolution(token, solution, appScope, clientKeyHashes, now) {
 		return false
 	}
-	http.SetCookie(w, m.issueClearanceCookie(r, appScope, clientKeyHash, now))
+	http.SetCookie(w, m.issueClearanceCookie(r, appScope, clientKeyHashes[0], now))
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Header.Get("X-Neosco-Challenge") == "fetch" {
 		w.Header().Set("Content-Type", "application/json")
