@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Layers3, ArrowRight, Search, X } from "lucide-react";
 import type { Environment, Session } from "./api";
 import { TargetNodeBadge, useLauncherContext } from "./LauncherContext";
@@ -34,7 +34,49 @@ export function applyTheme(theme: string = readTheme()) {
   syncDesktopTheme(next);
 }
 
-export function WorkspaceTools({
+type ChoiceInput = {
+  section: string;
+  key: string;
+  app: string;
+  label: string;
+  context: string;
+  aliases?: string;
+  view?: string;
+  sub?: string;
+  anchor?: string;
+};
+
+type Choice = ChoiceInput & {
+  idKey: string;
+  search: string;
+};
+
+const EMPTY_CHOICES: Choice[] = [];
+
+function makeChoice(item: ChoiceInput): Choice {
+  return {
+    ...item,
+    idKey: [
+      item.section,
+      item.key,
+      item.app,
+      item.view ?? "",
+      item.sub ?? "",
+      item.anchor ?? "",
+    ].join("\0"),
+    search: [
+      item.label,
+      item.aliases,
+      item.context,
+      item.app,
+      item.key + "/" + item.app,
+    ]
+      .join(" ")
+      .toLowerCase(),
+  };
+}
+
+export const WorkspaceTools = memo(function WorkspaceTools({
   sections,
   session,
   environments,
@@ -102,128 +144,117 @@ export function WorkspaceTools({
   }, [destination]);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const words = text.toLowerCase().trim().split(/\s+/);
-  const canEditRules =
-    session.global || Object.values(session.roles).includes("admin");
-  type Choice = {
-    section: string;
-    key: string;
-    app: string;
-    label: string;
-    context: string;
-    aliases?: string;
-    view?: string;
-    sub?: string;
-    anchor?: string;
-  };
-  const items: Choice[] = [
-    ...sections.map((section) => ({
-      section,
-      key: "",
-      app: "",
-      label: section,
-      context: section === "Fleet" ? "Local hub" : "",
-      aliases: section === "Fleet" ? "local hub linked spokes" : undefined,
-    })),
-    ...(session.global
-      ? [
-          ["Installed runtimes", "java node jdk runtime upgrade", "runtimes"],
-          ["Launcher updates", "update version upgrade", "launcher-updates"],
-          ["Host service", "restart service startup", "service"],
-          ["Diagnostics", "checks troubleshooting", "diagnostics"],
-          ["Launcher logs", "log file", "launcher-logs"],
-        ].map(([label, aliases, anchor]) => ({
-          label,
-          aliases,
-          anchor,
-          section: "Installation",
-          context: "Installation",
-          app: "",
-          key: "",
-        }))
-      : []),
-    ...(canEditRules
-      ? [
-          {
-            label: "Country access rules",
-            aliases: "allow deny block countries security",
-            anchor: "rules-allowCountries",
-            section: "SecOps",
-            sub: "rules",
-            context: "SecOps",
+  const items = useMemo<Choice[]>(() => {
+    if (!isOpen) return EMPTY_CHOICES;
+    const canEditRules =
+      session.global || Object.values(session.roles).includes("admin");
+    const raw: ChoiceInput[] = [
+      ...sections.map((section) => ({
+        section,
+        key: "",
+        app: "",
+        label: section,
+        context: section === "Fleet" ? "Local hub" : "",
+        aliases: section === "Fleet" ? "local hub linked spokes" : undefined,
+      })),
+      ...(session.global
+        ? [
+            ["Installed runtimes", "java node jdk runtime upgrade", "runtimes"],
+            ["Launcher updates", "update version upgrade", "launcher-updates"],
+            ["Host service", "restart service startup", "service"],
+            ["Diagnostics", "checks troubleshooting", "diagnostics"],
+            ["Launcher logs", "log file", "launcher-logs"],
+          ].map(([label, aliases, anchor]) => ({
+            label,
+            aliases,
+            anchor,
+            section: "Installation",
+            context: "Installation",
             app: "",
             key: "",
-          },
+          }))
+        : []),
+      ...(canEditRules
+        ? [
+            {
+              label: "Country access rules",
+              aliases: "allow deny block countries security",
+              anchor: "rules-allowCountries",
+              section: "SecOps",
+              sub: "rules",
+              context: "SecOps",
+              app: "",
+              key: "",
+            },
+            {
+              label: "Error pages",
+              aliases: "maintenance page",
+              section: "SecOps",
+              sub: "pages",
+              context: "SecOps",
+              app: "",
+              key: "",
+            },
+          ]
+        : []),
+      ...environments.flatMap((env) => {
+        const context = env.name + " · " + env.key;
+        return [
           {
-            label: "Error pages",
-            aliases: "maintenance page",
-            section: "SecOps",
-            sub: "pages",
-            context: "SecOps",
+            section: "Environments",
+            key: env.key,
             app: "",
-            key: "",
+            label: env.name,
+            context: env.key,
           },
-        ]
-      : []),
-    ...environments.flatMap((env) => {
-      const context = env.name + " · " + env.key;
-      return [
-        {
-          section: "Environments",
-          key: env.key,
-          app: "",
-          label: env.name,
-          context: env.key,
-        },
-        ...(session.global ||
-        ["admin", "operator"].includes(session.roles[env.key])
-          ? [
-              {
-                section: "Environments",
-                key: env.key,
-                app: "",
-                label: "Databases",
-                aliases: "sql database backup query",
-                view: "databases",
-                context,
-              },
-            ]
-          : []),
-        ...(session.global || session.roles[env.key] === "admin"
-          ? [
-              {
-                section: "Environments",
-                key: env.key,
-                app: "",
-                label: "Release sources",
-                aliases: "deploy artifact catalog",
-                view: "sources",
-                context,
-              },
-            ]
-          : []),
-        ...(env.apps ?? []).map((app) => ({
-          section: "Environments",
-          key: env.key,
-          app: app.key,
-          label: app.displayName || app.key,
-          context,
-        })),
-      ];
-    }),
-  ];
-  const choices = items.filter((item) => {
-    const match = [
-      item.label,
-      item.aliases,
-      item.context,
-      item.app,
-      item.key + "/" + item.app,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return words.every((word) => match.includes(word));
-  });
+          ...(session.global ||
+          ["admin", "operator"].includes(session.roles[env.key])
+            ? [
+                {
+                  section: "Environments",
+                  key: env.key,
+                  app: "",
+                  label: "Databases",
+                  aliases: "sql database backup query",
+                  view: "databases",
+                  context,
+                },
+              ]
+            : []),
+          ...(session.global || session.roles[env.key] === "admin"
+            ? [
+                {
+                  section: "Environments",
+                  key: env.key,
+                  app: "",
+                  label: "Release sources",
+                  aliases: "deploy artifact catalog",
+                  view: "sources",
+                  context,
+                },
+              ]
+            : []),
+          ...(env.apps ?? []).map((app) => ({
+            section: "Environments",
+            key: env.key,
+            app: app.key,
+            label: app.displayName || app.key,
+            context,
+          })),
+        ];
+      }),
+    ];
+    return raw.map(makeChoice);
+  }, [isOpen, sections, session, environments]);
+  const normalizedQuery = text.toLowerCase().trim();
+  const choices = useMemo<Choice[]>(() => {
+    if (!isOpen) return EMPTY_CHOICES;
+    if (!normalizedQuery) return items;
+    const words = normalizedQuery.split(/\s+/);
+    return items.filter((item) =>
+      words.every((word) => item.search.includes(word)),
+    );
+  }, [isOpen, items, normalizedQuery]);
   const selected = Math.min(active, choices.length - 1);
   const isExpanded = isOpen && choices.length > 0;
   function open() {
@@ -353,44 +384,39 @@ export function WorkspaceTools({
           aria-label="Destinations"
           hidden={!isExpanded}
         >
-          {choices.map((item, i) => (
-            <button
-              role="option"
-              type="button"
-              tabIndex={-1}
-              id={"choice-" + i}
-              key={JSON.stringify([
-                item.section,
-                item.key,
-                item.app,
-                item.view,
-                item.sub,
-                item.anchor,
-              ])}
-              aria-selected={i === selected}
-              onClick={() => choose(i)}
-            >
-              {item.app ? (
-                <Box size={15} />
-              ) : item.key ? (
-                <Layers3 size={15} />
-              ) : (
-                <ArrowRight size={15} />
-              )}
-              <span>
-                {item.label}
-                {item.app && item.app !== item.label && (
-                  <small> · {item.app}</small>
-                )}
-              </span>
-              <small>{item.context}</small>
-            </button>
-          ))}
+          {isOpen
+            ? choices.map((item, i) => (
+                <button
+                  role="option"
+                  type="button"
+                  tabIndex={-1}
+                  id={"choice-" + i}
+                  key={item.idKey}
+                  aria-selected={i === selected}
+                  onClick={() => choose(i)}
+                >
+                  {item.app ? (
+                    <Box size={15} />
+                  ) : item.key ? (
+                    <Layers3 size={15} />
+                  ) : (
+                    <ArrowRight size={15} />
+                  )}
+                  <span>
+                    {item.label}
+                    {item.app && item.app !== item.label && (
+                      <small> · {item.app}</small>
+                    )}
+                  </span>
+                  <small>{item.context}</small>
+                </button>
+              ))
+            : null}
         </div>
         <StatusRegion as="p">
-          {!choices.length ? "No matching destinations" : null}
+          {isOpen && !choices.length ? "No matching destinations" : null}
         </StatusRegion>
       </ModalDialog>
     </>
   );
-}
+});
