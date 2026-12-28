@@ -6,7 +6,15 @@ import (
 	"time"
 )
 
-const securityQueueLimit = 1024
+const (
+	securityQueueLimit = 1024
+	securityMaxRetries = 3
+)
+
+type queuedSecurityEvent struct {
+	event   SecurityEvent
+	retries int
+}
 
 // SecurityMatch records a matched WAF rule and the input surface it matched.
 type SecurityMatch struct {
@@ -53,10 +61,11 @@ func sanitizeSecurityPath(raw string) string {
 	return cleaned
 }
 
-// RecordSecurity enqueues a redacted blocked or detected traffic decision for
-// OTLP log export without blocking admission. Excess records increment Dropped.
+// RecordSecurity enqueues a redacted blocked, detected, or challenged traffic
+// decision for OTLP log export without blocking admission. Excess records
+// increment Dropped.
 func (e *Exporter) RecordSecurity(ev SecurityEvent) {
-	if ev.Action != "blocked" && ev.Action != "detected" {
+	if ev.Action != "blocked" && ev.Action != "detected" && ev.Action != "challenged" {
 		return
 	}
 	ev.Path = sanitizeSecurityPath(ev.Path)
@@ -78,5 +87,5 @@ func (e *Exporter) RecordSecurity(ev SecurityEvent) {
 		e.status.Dropped++
 		return
 	}
-	e.secQueue = append(e.secQueue, ev)
+	e.secQueue = append(e.secQueue, queuedSecurityEvent{event: ev})
 }

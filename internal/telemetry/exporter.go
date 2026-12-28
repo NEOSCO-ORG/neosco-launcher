@@ -97,7 +97,7 @@ type Exporter struct {
 	current  *session
 	queue    []event
 	rumQueue []rumEvent
-	secQueue []SecurityEvent
+	secQueue []queuedSecurityEvent
 	status   Status
 }
 
@@ -426,10 +426,19 @@ func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, colle
 			ok = false
 		}
 	}
-	if logs := logData(batch, rumBatch, secBatch, current.config.Level); logs != nil {
+	var secEvents []SecurityEvent
+	if len(secBatch) > 0 {
+		secEvents = make([]SecurityEvent, len(secBatch))
+		for i, item := range secBatch {
+			secEvents[i] = item.event
+		}
+	}
+	logsFailed := false
+	if logs := logData(batch, rumBatch, secEvents, current.config.Level); logs != nil {
 		sent = true
 		if !send("logs", logs) {
 			ok = false
+			logsFailed = true
 		}
 	}
 	if !sent {
@@ -440,6 +449,35 @@ func (e *Exporter) flush(ctx context.Context, transport http.RoundTripper, colle
 	defer e.mu.Unlock()
 	if current != e.current {
 		return
+	}
+	if logsFailed && len(secBatch) > 0 {
+		var retryable []queuedSecurityEvent
+		var dropped uint64
+		for _, item := range secBatch {
+			if item.retries < securityMaxRetries {
+				item.retries++
+				retryable = append(retryable, item)
+			} else {
+				dropped++
+			}
+		}
+		if len(retryable) > 0 {
+			total := len(retryable) + len(e.secQueue)
+			if total > securityQueueLimit {
+				overflow := total - securityQueueLimit
+				if overflow >= len(retryable) {
+					dropped += uint64(len(retryable))
+					retryable = nil
+				} else {
+					dropped += uint64(overflow)
+					retryable = retryable[overflow:]
+				}
+			}
+			if len(retryable) > 0 {
+				e.secQueue = append(retryable, e.secQueue...)
+			}
+		}
+		e.status.Dropped += dropped
 	}
 	e.status.State = "accepted"
 	e.status.Message = ""
