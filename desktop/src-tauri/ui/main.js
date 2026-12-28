@@ -892,22 +892,30 @@ function mountStatusView() {
     }
   });
   statusRefs.restoreAccess.addEventListener("click", openRecoveryDialog);
-  for (const [button, command] of [
-    [statusRefs.showSetup, "desktop_show_setup"],
-    [statusRefs.startUser, "desktop_prepare"],
-  ]) {
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      try {
-        await invoke(command);
+  statusRefs.showSetup.addEventListener("click", async () => {
+    statusRefs.showSetup.disabled = true;
+    try {
+      await invoke("desktop_show_setup");
+      await refreshStatus(true);
+    } catch (error) {
+      feedback.innerHTML = actionErrorPanel(errorText(error));
+    } finally {
+      statusRefs.showSetup.disabled = false;
+    }
+  });
+  statusRefs.startUser.addEventListener("click", async () => {
+    statusRefs.startUser.disabled = true;
+    try {
+      const state = await invoke("desktop_prepare");
+      if (!applyStatusState(state)) {
         await refreshStatus(true);
-      } catch (error) {
-        feedback.innerHTML = actionErrorPanel(errorText(error));
-      } finally {
-        button.disabled = false;
       }
-    });
-  }
+    } catch (error) {
+      feedback.innerHTML = actionErrorPanel(errorText(error));
+    } finally {
+      statusRefs.startUser.disabled = false;
+    }
+  });
   statusRefs.recheck.addEventListener("click", async () => {
     const wasFocused = document.activeElement === statusRefs.recheck;
     recheckPending = true;
@@ -1126,27 +1134,33 @@ function renderStatus(state, prevState = null) {
   }
 }
 
+function applyStatusState(state) {
+  if (!state || typeof state !== "object") return false;
+  syncThemeFromState(state);
+  if (servicePending || recoveryPending || installPending) return true;
+  if (lastRefreshHadError && statusRefs?.statusFeedback) {
+    statusRefs.statusFeedback.innerHTML = "";
+    lastRefreshHadError = false;
+  }
+  if (
+    !lastState ||
+    JSON.stringify(state) !== JSON.stringify(lastState) ||
+    app.dataset.view !== "status" ||
+    !document.querySelector("#recheck")
+  ) {
+    const prevState = lastState;
+    lastState = state;
+    renderStatus(state, prevState);
+  }
+  return true;
+}
+
 async function refreshStatus(refreshService = false) {
   if (servicePending || recoveryPending || installPending || statusRefreshing) return;
   statusRefreshing = true;
   try {
     const state = await invoke("desktop_state", { refreshService });
-    syncThemeFromState(state);
-    if (servicePending || recoveryPending || installPending) return;
-    if (lastRefreshHadError && statusRefs?.statusFeedback) {
-      statusRefs.statusFeedback.innerHTML = "";
-      lastRefreshHadError = false;
-    }
-    if (
-      !lastState ||
-      JSON.stringify(state) !== JSON.stringify(lastState) ||
-      app.dataset.view !== "status" ||
-      !document.querySelector("#recheck")
-    ) {
-      const prevState = lastState;
-      lastState = state;
-      renderStatus(state, prevState);
-    }
+    applyStatusState(state);
   } catch (error) {
     const message = errorText(error);
     const feedback = document.querySelector("#status-feedback");
@@ -1174,6 +1188,9 @@ function startStatus() {
 
 let lastQuitProblem = "";
 let lastQuitState = null;
+let quitRefreshing = false;
+let quitRefreshPromise = null;
+let pendingQuitProblem = null;
 
 function mountQuit() {
   if (typeof setDesktopTitle === "function") setDesktopTitle("Quit Neosco Launcher");
@@ -1239,7 +1256,7 @@ function mountQuit() {
     button.textContent = "Checking…";
     const feedback = document.querySelector("#quit-feedback");
     if (feedback) {
-      feedback.dataset.alertMessage = "";
+      delete feedback.dataset.alertMessage;
       feedback.innerHTML = '<p role="status" aria-busy="true">Checking engine status…</p>';
     }
     await renderQuit(lastQuitProblem);
@@ -1319,25 +1336,59 @@ function patchQuit(state, problem) {
 }
 
 async function renderQuit(problem = "") {
-  if (!app.querySelector("#quit-view")) {
-    if (typeof setDesktopTitle === "function") setDesktopTitle("Quit Neosco Launcher");
-    renderLoading("Quit Neosco Launcher?", "Checking engine status…");
+  if (quitRefreshing) {
+    if (problem) pendingQuitProblem = problem;
+    await quitRefreshPromise;
+    if (pendingQuitProblem !== null && !quitPending) {
+      const nextProblem = pendingQuitProblem;
+      pendingQuitProblem = null;
+      return renderQuit(nextProblem);
+    }
+    const recheckBtn = document.querySelector("#quit-recheck");
+    if (recheckBtn && !quitPending) {
+      recheckBtn.textContent = "Check again";
+      recheckBtn.disabled = false;
+    }
+    return;
   }
-  let state;
+  quitRefreshing = true;
+  const run = (async () => {
+    if (!app.querySelector("#quit-view")) {
+      if (typeof setDesktopTitle === "function") setDesktopTitle("Quit Neosco Launcher");
+      renderLoading("Quit Neosco Launcher?", "Checking engine status…");
+    }
+    let state;
+    try {
+      state = await invoke("desktop_state", { refreshService: true });
+      if (typeof syncThemeFromState === "function") syncThemeFromState(state);
+    } catch (error) {
+      state = { error: errorText(error) };
+    }
+    if (quitPending) return;
+    let finalProblem = pendingQuitProblem !== null ? pendingQuitProblem : problem;
+    pendingQuitProblem = null;
+    if (finalProblem && !finalProblem.includes("unconfirmed")) {
+      finalProblem += " Shutdown remains unconfirmed.";
+    }
+    lastQuitState = state;
+    lastQuitProblem = finalProblem;
+    if (!app.querySelector("#quit-view")) {
+      mountQuit();
+    }
+    patchQuit(state, finalProblem);
+  })();
+  quitRefreshPromise = run;
   try {
-    state = await invoke("desktop_state", { refreshService: true });
-    if (typeof syncThemeFromState === "function") syncThemeFromState(state);
-  } catch (error) {
-    state = { error: errorText(error) };
+    await run;
+  } finally {
+    quitRefreshing = false;
+    quitRefreshPromise = null;
   }
-  if (quitPending) return;
-  if (problem && !problem.includes("unconfirmed")) problem += " Shutdown remains unconfirmed.";
-  lastQuitState = state;
-  lastQuitProblem = problem;
-  if (!app.querySelector("#quit-view")) {
-    mountQuit();
+  if (pendingQuitProblem !== null && !quitPending) {
+    const nextProblem = pendingQuitProblem;
+    pendingQuitProblem = null;
+    await renderQuit(nextProblem);
   }
-  patchQuit(state, problem);
 }
 
 if (mode === "main") {

@@ -31,7 +31,17 @@ pub(super) fn read_status(
     login: bool,
 ) -> Result<PreparedOutcome, String> {
     let pid = host.launchd_pid()?;
-    read_status_with_pid(host, paths, expected, login, pid)
+    let (outcome, _) = read_status_with_pid(host, paths, expected, login, false, pid)?;
+    Ok(outcome)
+}
+
+pub(super) fn inspect_status(
+    host: &mut dyn Host,
+    paths: &EnginePaths,
+    expected: &str,
+) -> Result<(PreparedOutcome, Option<Result<bool, String>>), String> {
+    let pid = host.launchd_pid()?;
+    read_status_with_pid(host, paths, expected, false, true, pid)
 }
 
 fn read_status_with_pid(
@@ -39,8 +49,9 @@ fn read_status_with_pid(
     paths: &EnginePaths,
     expected: &str,
     login: bool,
+    probe_admin: bool,
     pid: Option<u32>,
-) -> Result<PreparedOutcome, String> {
+) -> Result<(PreparedOutcome, Option<Result<bool, String>>), String> {
     let mut state = Prepared::base(paths, true);
     state.expected_version = expected.into();
     state.service_mode = true;
@@ -62,12 +73,19 @@ fn read_status_with_pid(
         }
     }
     let mut connected = None;
+    let mut admin_blocked = None;
     if let Some(pid) = pid {
         state.phase = DesktopPhase::ServiceUnreachable;
         state.notice = Some("The Mac service is running, but the console is unavailable. Check again after startup. Stopping the service alone leaves applications running.".into());
         if let Some(d) = discovery.filter(|d| d.pid == Some(pid)) {
             state.running_version = d.version.clone();
-            if let Ok(info) = host.readyz(&d) {
+            let (ready, blocked) = if probe_admin {
+                let (ready, blocked) = host.inspect_probe(&d);
+                (ready, Some(blocked))
+            } else {
+                (host.readyz(&d), None)
+            };
+            if let Ok(info) = ready {
                 if info.status != "ready" || d.version.as_ref().is_some_and(|v| v != &info.version)
                 {
                     return Err("Service identity changed during the check. Check again.".into());
@@ -78,6 +96,7 @@ fn read_status_with_pid(
                 state.notice = None;
                 state.phase = DesktopPhase::Ready;
                 connected = Some(d);
+                admin_blocked = blocked;
             }
         }
         if let Some(running) = &state.running_version {
@@ -112,11 +131,14 @@ fn read_status_with_pid(
             connect_login(host, d, &mut state);
         }
     }
-    Ok(PreparedOutcome {
-        state,
-        discovery: connected,
-        process: None,
-    })
+    Ok((
+        PreparedOutcome {
+            state,
+            discovery: connected,
+            process: None,
+        },
+        admin_blocked,
+    ))
 }
 
 pub fn inspect_service(
@@ -166,8 +188,8 @@ pub fn control_service(
                 pid.is_some() && pid != old_pid
             };
             if changed {
-                if let Ok(after) =
-                    read_status_with_pid(host, paths, &reviewed.expected_version, false, pid)
+                if let Ok((after, _)) =
+                    read_status_with_pid(host, paths, &reviewed.expected_version, false, false, pid)
                 {
                     if action == ServiceAction::Stop
                         && after.state.phase == DesktopPhase::ServiceStopped
