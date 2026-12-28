@@ -110,6 +110,17 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 			admission.Close()
 		}
 	}()
+	if "/"+rest == challengeVerifyPath {
+		if !contains(p.exempt, ip) {
+			if left := e.blocked(banKey{env, app, ip.String()}, time.Now()); left > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(left, 10))
+				event.Stage, event.Source = "blocklist", key
+				return reject(403, "temporary ban")
+			}
+		}
+		e.handleChallengeVerify(w, r, env, app, ip, peer, p, &event, time.Now())
+		return nil
+	}
 	if p.hasChallengeRule() && isChallengeSubmission(r) {
 		now := time.Now()
 		if !contains(p.exempt, ip) {
@@ -137,6 +148,13 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	}
 	eval := evaluation{ip: ip, method: verb, path: "/" + rest, event: &event, req: r, writer: w}
 	if result := e.evaluate(p, &eval); result != "allowed" {
+		if result == "WAF challenge" {
+			event.Action = "challenged"
+			event.Reason = result
+			event.Status = 403
+			e.writeChallengePage(w, r, env, app, rest, ip, p, time.Now())
+			return nil
+		}
 		if result == "rate challenge" {
 			now := time.Now()
 			event.Reason = result
@@ -158,7 +176,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	}
 	event.Action = "allowed"
 	event.Status = http.StatusOK
-	if event.Score >= p.Threshold || eval.detected {
+	if (event.Score >= p.Threshold && event.Reason != "challenge cleared") || eval.detected {
 		event.Action = "detected"
 	}
 	admission.rateTargets = eval.rateTargets

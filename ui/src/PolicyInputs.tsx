@@ -386,6 +386,298 @@ export function PolicyRows({
   );
 }
 
+export type WAFException = {
+  id?: string;
+  paths?: string[];
+  methods?: string[];
+  ruleIds?: string[];
+  params?: string[];
+  headers?: string[];
+  sources?: string[];
+};
+
+const curatedWAFRules: { id: string; score: number }[] = [
+  { id: "script-element", score: 5 },
+  { id: "sql-union", score: 5 },
+  { id: "parent-directory", score: 3 },
+  { id: "active-uri", score: 3 },
+];
+
+export function formatRuleOverrides(overrides: Record<string, string>) {
+  const entries = Object.entries(overrides);
+  if (entries.length === 0) return "No overrides";
+  return entries.map(([id, mode]) => `${id}: ${mode}`).join(", ");
+}
+
+export function formatWAFExceptions(exceptions: WAFException[]) {
+  if (exceptions.length === 0) return "No exceptions";
+  return exceptions
+    .map((ex, i) => {
+      const label = ex.id || `exception-${i + 1}`;
+      const parts = [
+        ex.methods?.length ? ex.methods.join("/") : "",
+        ex.paths?.length ? ex.paths.join(", ") : "",
+        ex.ruleIds?.length ? "rules: " + ex.ruleIds.join(", ") : "",
+        ex.params?.length ? "params: " + ex.params.join(", ") : "",
+        ex.headers?.length ? "headers: " + ex.headers.join(", ") : "",
+        ex.sources?.length ? "sources: " + ex.sources.join(", ") : "",
+      ].filter(Boolean);
+      return parts.length ? `${label} (${parts.join(" · ")})` : label;
+    })
+    .join("; ");
+}
+
+export function RuleOverridesEditor({
+  name,
+  initial,
+  customRules,
+  changed,
+}: {
+  name: string;
+  initial: Record<string, string>;
+  customRules: string[];
+  changed: () => void;
+}) {
+  const [overrides, setOverrides] = useState<Record<string, string>>(() => ({
+    ...initial,
+  }));
+  const parsedCustom = customRules
+    .map((line) => line.split(":")[0]?.trim())
+    .filter((id): id is string => !!id);
+  const knownIds = new Set([
+    ...curatedWAFRules.map((r) => r.id),
+    ...parsedCustom,
+  ]);
+  const extraIds = Object.keys(overrides).filter((id) => !knownIds.has(id));
+  const rows: { id: string; source: string }[] = [
+    ...curatedWAFRules.map((r) => ({
+      id: r.id,
+      source: `Curated (+${r.score})`,
+    })),
+    ...parsedCustom
+      .filter((id) => !curatedWAFRules.some((r) => r.id === id))
+      .map((id) => ({ id, source: "Custom" })),
+    ...extraIds.map((id) => ({ id, source: "Override" })),
+  ];
+  const update = (id: string, mode: string) => {
+    const next = { ...overrides };
+    if (!mode) {
+      delete next[id];
+    } else {
+      next[id] = mode;
+    }
+    setOverrides(next);
+    changed();
+  };
+  return (
+    <div className="results summary-table">
+      <input type="hidden" name={name} value={JSON.stringify(overrides)} />
+      <table>
+        <thead>
+          <tr>
+            <th>Rule</th>
+            <th>Mode</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id}>
+              <th scope="row">
+                <code>{row.id}</code>
+                <div>
+                  <small>{row.source}</small>
+                </div>
+              </th>
+              <td data-label="Mode">
+                <select
+                  aria-label={`Override mode for ${row.id}`}
+                  value={overrides[row.id] ?? ""}
+                  onChange={(e) => update(row.id, e.target.value)}
+                >
+                  <option value="">Inherit</option>
+                  <option value="off">Off</option>
+                  <option value="detect">Detect</option>
+                  <option value="challenge">Challenge</option>
+                  <option value="block">Block</option>
+                </select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+type ExceptionDraft = {
+  id: string;
+  methods: string;
+  paths: string;
+  ruleIds: string;
+  params: string;
+  headers: string;
+  sources: string;
+};
+
+function toDraft(ex: WAFException): ExceptionDraft {
+  return {
+    id: ex.id ?? "",
+    methods: (ex.methods ?? []).join(", "),
+    paths: (ex.paths ?? []).join(", "),
+    ruleIds: (ex.ruleIds ?? []).join(", "),
+    params: (ex.params ?? []).join(", "),
+    headers: (ex.headers ?? []).join(", "),
+    sources: (ex.sources ?? []).join(", "),
+  };
+}
+
+function splitTokens(raw: string, upper = false): string[] {
+  return raw
+    .split(/[,\n]/)
+    .map((s) => (upper ? s.trim().toUpperCase() : s.trim()))
+    .filter(Boolean);
+}
+
+function fromDraft(draft: ExceptionDraft): WAFException {
+  const out: WAFException = {};
+  const id = draft.id.trim();
+  if (id) out.id = id;
+  const methods = splitTokens(draft.methods, true);
+  if (methods.length) out.methods = methods;
+  const paths = splitTokens(draft.paths);
+  if (paths.length) out.paths = paths;
+  const ruleIds = splitTokens(draft.ruleIds);
+  if (ruleIds.length) out.ruleIds = ruleIds;
+  const params = splitTokens(draft.params);
+  if (params.length) out.params = params;
+  const headers = splitTokens(draft.headers);
+  if (headers.length) out.headers = headers;
+  const sources = splitTokens(draft.sources);
+  if (sources.length) out.sources = sources;
+  return out;
+}
+
+export function WAFExceptionsEditor({
+  name,
+  initial,
+  changed,
+}: {
+  name: string;
+  initial: WAFException[];
+  changed: () => void;
+}) {
+  const [rows, setRows] = useState<ExceptionDraft[]>(() =>
+    initial.map(toDraft),
+  );
+  const encoded = rows.map(fromDraft);
+  return (
+    <>
+      <input type="hidden" name={name} value={JSON.stringify(encoded)} />
+      {rows.map((row, i) => {
+        const update = (patch: Partial<ExceptionDraft>) => {
+          setRows(
+            rows.map((r, index) => (index === i ? { ...r, ...patch } : r)),
+          );
+          changed();
+        };
+        return (
+          <div className="rule-row" key={i}>
+            <label>
+              Exception ID
+              <input
+                value={row.id}
+                pattern="[a-z][a-z0-9\-]{0,31}"
+                placeholder="Optional (e.g. editorial-body)"
+                onChange={(e) => update({ id: e.target.value })}
+              />
+            </label>
+            <label>
+              HTTP methods
+              <input
+                value={row.methods}
+                placeholder="Any (e.g. POST, PUT)"
+                onChange={(e) => update({ methods: e.target.value })}
+              />
+            </label>
+            <label className="rule-value">
+              Path matchers
+              <input
+                value={row.paths}
+                placeholder="Exact /path, prefix:/api/, glob:/api/posts/*, regex:^/api/"
+                onChange={(e) => update({ paths: e.target.value })}
+              />
+            </label>
+            <label>
+              Rule IDs
+              <input
+                value={row.ruleIds}
+                placeholder="Any (e.g. script-element)"
+                onChange={(e) => update({ ruleIds: e.target.value })}
+              />
+            </label>
+            <label>
+              Parameters
+              <input
+                value={row.params}
+                placeholder="Query, form, or JSON field names"
+                onChange={(e) => update({ params: e.target.value })}
+              />
+            </label>
+            <label>
+              Headers
+              <input
+                value={row.headers}
+                placeholder="Header names (e.g. X-Custom)"
+                onChange={(e) => update({ headers: e.target.value })}
+              />
+            </label>
+            <label>
+              Source IPs / CIDRs
+              <input
+                value={row.sources}
+                placeholder="Any (e.g. 10.0.0.0/8)"
+                onChange={(e) => update({ sources: e.target.value })}
+              />
+            </label>
+            <button
+              type="button"
+              aria-label={"Remove WAF exception " + (i + 1)}
+              onClick={() => {
+                setRows(rows.filter((_, j) => i !== j));
+                changed();
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        disabled={rows.length >= 64}
+        onClick={() => {
+          setRows([
+            ...rows,
+            {
+              id: "",
+              methods: "",
+              paths: "",
+              ruleIds: "",
+              params: "",
+              headers: "",
+              sources: "",
+            },
+          ]);
+          changed();
+        }}
+      >
+        <Plus size={14} />
+        Add WAF exception
+      </button>
+    </>
+  );
+}
+
 export type WAFCategoryOption = {
   id: string;
   name: string;

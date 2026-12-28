@@ -3,9 +3,14 @@ import {
   MethodChoices,
   MethodOptions,
   PolicyRows,
+  RuleOverridesEditor,
+  WAFExceptionsEditor,
   WAFCategoryChoices,
   SecLangEditor,
   countryList,
+  formatRuleOverrides,
+  formatWAFExceptions,
+  type WAFException,
 } from "./PolicyInputs";
 import { NetworkList } from "./NetworkList";
 import { Analytics } from "./Analytics";
@@ -40,7 +45,19 @@ const fields = {
   ],
   waf: [
     "WAF mode",
-    "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
+    "Detect records matches without blocking. Challenge serves a local Proof-of-Work interstitial to browsers. Block rejects scores at or above the threshold.",
+  ],
+  challengeFallback: [
+    "Non-browser challenge fallback",
+    "Action for API or non-idempotent requests when a WAF rule requires a challenge. Detect logs without blocking; Block returns HTTP 403 without auto-banning.",
+  ],
+  challengeTTL: [
+    "Challenge clearance minutes",
+    "From 1 to 1,440 minutes. Signed HttpOnly clearance cookie lifetime after solving a local Proof-of-Work challenge.",
+  ],
+  challengeDifficulty: [
+    "Challenge difficulty (bits)",
+    "Leading zero bits (1 to 24) required for the local SHA-256 Proof-of-Work puzzle.",
   ],
   banAfter: [
     "Automatic ban threshold",
@@ -53,6 +70,10 @@ const fields = {
   threshold: [
     "WAF threshold",
     "Combined score from 1 to 100. Each rule contributes once.",
+  ],
+  ruleOverrides: [
+    "Per-rule WAF overrides",
+    "Override enforcement mode for individual curated or custom rules without changing other rules.",
   ],
   wafParanoia: [
     "WAF paranoia level",
@@ -77,6 +98,10 @@ const fields = {
   secLangRules: [
     "SecLang WAF rules",
     "Up to 64 ModSecurity/Coraza directives (SecRule, SecRuleRemoveById, SecRuleUpdateTargetById). File access and engine-mode directives are blocked.",
+  ],
+  wafExceptions: [
+    "Scoped WAF exceptions",
+    "Suppress false positives for specific methods, path matchers, rules, parameters, headers, or source networks.",
   ],
   exclude: [
     "WAF exclusions",
@@ -196,12 +221,17 @@ const groups: { title: string; keys: Key[] }[] = [
     title: "Web application firewall (WAF)",
     keys: [
       "waf",
+      "challengeFallback",
+      "challengeTTL",
+      "challengeDifficulty",
       "wafParanoia",
       "threshold",
       "wafCategories",
       "wafDisabledRules",
+      "ruleOverrides",
       "rules",
       "secLangRules",
+      "wafExceptions",
       "exclude",
       "banAfter",
       "banMinutes",
@@ -220,6 +250,8 @@ const groups: { title: string; keys: Key[] }[] = [
   { title: "Rule priority", keys: ["stages"] },
 ];
 const limits: Partial<Record<Key, [number, number]>> = {
+  challengeTTL: [1, 1440],
+  challengeDifficulty: [1, 24],
   banAfter: [0, 10000],
   banMinutes: [1, 1440],
   threshold: [1, 100],
@@ -236,10 +268,25 @@ function settingText(key: Key, value: Value) {
     (key === "allowCountries" || key === "denyCountries") &&
     Array.isArray(value)
   )
-    return countryList(value);
+    return countryList(value as string[]);
+  if (
+    key === "ruleOverrides" &&
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  )
+    return formatRuleOverrides(value as Record<string, string>);
+  if (key === "wafExceptions" && Array.isArray(value))
+    return formatWAFExceptions(value as WAFException[]);
   return display(value);
 }
-type Value = string | string[] | number | boolean;
+type Value =
+  | string
+  | string[]
+  | number
+  | boolean
+  | Record<string, string>
+  | WAFException[];
 type View = TrafficView;
 type SimulationMatch = {
   id: string;
@@ -301,7 +348,9 @@ function display(v: Value) {
       ? v
         ? "Enabled"
         : "Disabled"
-      : v.toLocaleString();
+      : typeof v === "object" && v !== null
+        ? formatRuleOverrides(v)
+        : v.toLocaleString();
 }
 
 function Editor({
@@ -350,8 +399,10 @@ function Editor({
   );
   const [resetId, reset] = useState(0);
   const stale = baseRevision !== current.revision;
-  const allowedCountries = draft?.view.effective.allowCountries;
-  const deniedCountries = draft?.view.effective.denyCountries;
+  const allowedCountries = draft?.view.effective.allowCountries as
+    string[] | undefined;
+  const deniedCountries = draft?.view.effective.denyCountries as
+    string[] | undefined;
   const conflicts =
     Array.isArray(allowedCountries) && Array.isArray(deniedCountries)
       ? allowedCountries.filter((code) => deniedCountries.includes(code))
@@ -376,15 +427,29 @@ function Editor({
       if (!enabled[key]) continue;
       const raw = String(form.get(key) ?? "");
       const initial = current.effective[key];
-      settings[key] = Array.isArray(initial)
-        ? raw.split("\n").filter(Boolean)
-        : typeof initial === "boolean"
-          ? form.has(key)
-          : typeof initial === "number"
-            ? raw.trim() !== "" && Number.isFinite(Number(raw))
-              ? Number(raw)
-              : initial
-            : raw;
+      if (key === "ruleOverrides") {
+        try {
+          settings[key] = JSON.parse(raw || "{}") as Record<string, string>;
+        } catch {
+          settings[key] = initial;
+        }
+      } else if (key === "wafExceptions") {
+        try {
+          settings[key] = JSON.parse(raw || "[]") as WAFException[];
+        } catch {
+          settings[key] = initial;
+        }
+      } else {
+        settings[key] = Array.isArray(initial)
+          ? raw.split("\n").filter(Boolean)
+          : typeof initial === "boolean"
+            ? form.has(key)
+            : typeof initial === "number"
+              ? raw.trim() !== "" && Number.isFinite(Number(raw))
+                ? Number(raw)
+                : initial
+              : raw;
+      }
     }
     const sample = Object.fromEntries(
       ["method", "path", "address", "forwarded"].map((k) => [
@@ -393,12 +458,16 @@ function Editor({
       ]),
     );
     cache.write({ revision: baseRevision, settings, sample });
-    const allow = enabled.allowCountries
-      ? settings.allowCountries
-      : current.inherited.allowCountries;
-    const deny = enabled.denyCountries
-      ? settings.denyCountries
-      : current.inherited.denyCountries;
+    const allow = (
+      enabled.allowCountries
+        ? settings.allowCountries
+        : current.inherited.allowCountries
+    ) as string[] | undefined;
+    const deny = (
+      enabled.denyCountries
+        ? settings.denyCountries
+        : current.inherited.denyCountries
+    ) as string[] | undefined;
     const overlap =
       Array.isArray(allow) && Array.isArray(deny)
         ? allow.filter((code) => deny.includes(code))
@@ -422,16 +491,22 @@ function Editor({
       if (!enabled[key]) continue;
       const raw = String(form.get(key) ?? "").trim();
       const initial = current.effective[key];
-      settings[key] = Array.isArray(initial)
-        ? raw
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : typeof initial === "number"
-          ? Number(raw)
-          : typeof initial === "string"
-            ? raw
-            : form.has(key);
+      if (key === "ruleOverrides") {
+        settings[key] = JSON.parse(raw || "{}") as Record<string, string>;
+      } else if (key === "wafExceptions") {
+        settings[key] = JSON.parse(raw || "[]") as WAFException[];
+      } else {
+        settings[key] = Array.isArray(initial)
+          ? raw
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : typeof initial === "number"
+            ? Number(raw)
+            : typeof initial === "string"
+              ? raw
+              : form.has(key);
+      }
     }
     return settings;
   }
@@ -765,7 +840,10 @@ function Editor({
                       {enabled[key] && (
                         <>
                           {key === "stages" && Array.isArray(value) ? (
-                            <StageOrder initial={value} onChange={changed} />
+                            <StageOrder
+                              initial={value as string[]}
+                              onChange={changed}
+                            />
                           ) : (key === "allowCountries" ||
                               key === "denyCountries") &&
                             Array.isArray(value) &&
@@ -773,7 +851,7 @@ function Editor({
                             <Countries
                               title={title}
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
                               options={current.countryOptions}
                               changed={changed}
                             />
@@ -781,14 +859,35 @@ function Editor({
                             <MethodChoices
                               title={title}
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
+                              changed={changed}
+                            />
+                          ) : key === "ruleOverrides" &&
+                            value &&
+                            typeof value === "object" &&
+                            !Array.isArray(value) ? (
+                            <RuleOverridesEditor
+                              name={key}
+                              initial={value as Record<string, string>}
+                              customRules={
+                                Array.isArray(current.effective.rules)
+                                  ? (current.effective.rules as string[])
+                                  : []
+                              }
+                              changed={changed}
+                            />
+                          ) : key === "wafExceptions" &&
+                            Array.isArray(value) ? (
+                            <WAFExceptionsEditor
+                              name={key}
+                              initial={value as WAFException[]}
                               changed={changed}
                             />
                           ) : key === "wafCategories" &&
                             Array.isArray(value) ? (
                             <WAFCategoryChoices
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
                               options={current.wafCategories ?? []}
                               changed={changed}
                             />
@@ -809,7 +908,7 @@ function Editor({
                             <SecLangEditor
                               name={key}
                               title={title}
-                              initial={value}
+                              initial={value as string[]}
                               changed={changed}
                             />
                           ) : (key === "paths" ||
@@ -819,7 +918,7 @@ function Editor({
                             Array.isArray(value) ? (
                             <PolicyRows
                               name={key}
-                              initial={value}
+                              initial={value as string[]}
                               changed={changed}
                             />
                           ) : Array.isArray(value) &&
@@ -834,15 +933,26 @@ function Editor({
                               name={key}
                               aria-label={title + " override"}
                               rows={3}
-                              defaultValue={value.join("\n")}
+                              defaultValue={(value as string[]).join("\n")}
                             />
                           ) : Array.isArray(value) ? (
                             <textarea
                               name={key}
                               aria-label={title + " override"}
                               rows={2}
-                              defaultValue={value.join("\n")}
+                              defaultValue={(value as string[]).join("\n")}
                             />
+                          ) : key === "challengeFallback" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect (log only)</option>
+                              <option value="block">
+                                Block (HTTP 403, no ban)
+                              </option>
+                            </select>
                           ) : typeof current.effective[key] === "string" ? (
                             <select
                               name={key}
@@ -850,6 +960,7 @@ function Editor({
                               defaultValue={String(value)}
                             >
                               <option value="detect">Detect</option>
+                              <option value="challenge">Challenge</option>
                               <option value="block">Block</option>
                               <option value="off">Off</option>
                             </select>

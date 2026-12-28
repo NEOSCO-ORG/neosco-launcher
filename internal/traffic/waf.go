@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,6 +38,134 @@ var errUnsupportedEncoding = errors.New("unsupported content encoding")
 type emptyFS struct{}
 
 func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
+
+type WAFException struct {
+	ID      string   `json:"id,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+	Methods []string `json:"methods,omitempty"`
+	RuleIDs []string `json:"ruleIds,omitempty"`
+	Params  []string `json:"params,omitempty"`
+	Headers []string `json:"headers,omitempty"`
+	Sources []string `json:"sources,omitempty"`
+}
+
+type wafException struct {
+	label   string
+	paths   []pathMatcher
+	methods []string
+	ruleIDs []string
+	params  map[string]bool
+	headers map[string]bool
+	sources []netip.Prefix
+}
+
+type inspectRequest struct {
+	method      string
+	ip          netip.Addr
+	path        string
+	query       string
+	headers     http.Header
+	body        string
+	contentType string
+}
+
+type inspectResult struct {
+	matches        []Match
+	score          int
+	blockScore     int
+	challengeScore int
+	interrupted    bool
+	exceptions     []string
+}
+
+var wafHeaderNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+func wafRank(mode string) int {
+	switch mode {
+	case "off":
+		return 0
+	case "detect":
+		return 1
+	case "challenge":
+		return 2
+	case "block":
+		return 3
+	default:
+		return -1
+	}
+}
+
+func wafExceptionsEqual(a, b []WAFException) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			!slices.Equal(a[i].Paths, b[i].Paths) ||
+			!slices.Equal(a[i].Methods, b[i].Methods) ||
+			!slices.Equal(a[i].RuleIDs, b[i].RuleIDs) ||
+			!slices.Equal(a[i].Params, b[i].Params) ||
+			!slices.Equal(a[i].Headers, b[i].Headers) ||
+			!slices.Equal(a[i].Sources, b[i].Sources) {
+			return false
+		}
+	}
+	return true
+}
+
+func weakerRuleOverrides(old, next Settings) bool {
+	ids := map[string]bool{}
+	for id := range old.RuleOverrides {
+		ids[id] = true
+	}
+	for id := range next.RuleOverrides {
+		ids[id] = true
+	}
+	for id := range ids {
+		oldMode := old.WAF
+		if m, ok := old.RuleOverrides[id]; ok {
+			oldMode = m
+		}
+		nextMode := next.WAF
+		if m, ok := next.RuleOverrides[id]; ok {
+			nextMode = m
+		}
+		if wafRank(nextMode) < wafRank(oldMode) {
+			return true
+		}
+	}
+	return false
+}
+
+func compileExceptionPaths(entries []string) ([]pathMatcher, error) {
+	var result []pathMatcher
+	for _, entry := range entries {
+		if entry == "" || len(entry) > 256 {
+			return nil, ErrPolicy
+		}
+		if strings.HasPrefix(entry, "/") {
+			if strings.ContainsAny(entry, "?#\\") {
+				return nil, ErrPolicy
+			}
+			exact := entry
+			result = append(result, pathMatcher{test: func(v string) bool { return v == exact }})
+			continue
+		}
+		if exact, ok := strings.CutPrefix(entry, "exact:"); ok {
+			if !strings.HasPrefix(exact, "/") || strings.ContainsAny(exact, "?#\\") {
+				return nil, ErrPolicy
+			}
+			result = append(result, pathMatcher{test: func(v string) bool { return v == exact }})
+			continue
+		}
+		compiled, err := compilePaths([]string{entry})
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, compiled...)
+	}
+	return result, nil
+}
 
 type targetMask uint8
 
@@ -238,7 +368,13 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	if b == nil {
 		b = embeddedWAFBundle()
 	}
-	if !slices.Contains([]string{"off", "detect", "block"}, p.WAF) || p.Threshold < 1 || p.Threshold > 100 || p.WAFParanoia < 1 || p.WAFParanoia > 4 || len(p.Rules) > maxCustomWAFRules || len(p.WAFCategories) > maxWAFBundleCategories || len(p.WAFDisabledRules) > maxDisabledWAFRules {
+	if wafRank(p.WAF) < 0 || p.Threshold < 1 || p.Threshold > 100 || p.WAFParanoia < 1 || p.WAFParanoia > 4 || len(p.Rules) > maxCustomWAFRules || len(p.WAFCategories) > maxWAFBundleCategories || len(p.WAFDisabledRules) > maxDisabledWAFRules {
+		return ErrPolicy
+	}
+	if p.ChallengeTTL < 1 || p.ChallengeTTL > 1440 || p.ChallengeDifficulty < 1 || p.ChallengeDifficulty > 24 || (p.ChallengeFallback != "detect" && p.ChallengeFallback != "block") {
+		return ErrPolicy
+	}
+	if len(p.RuleOverrides) > 32 || len(p.WAFExceptions) > 64 {
 		return ErrPolicy
 	}
 	disabled := map[string]struct{}{}
@@ -329,6 +465,65 @@ func (p *policy) compileWAF(b *wafBundle) error {
 			pattern:  re,
 		})
 	}
+	for id, mode := range p.RuleOverrides {
+		if !idPattern.MatchString(id) || wafRank(mode) < 0 {
+			return ErrPolicy
+		}
+	}
+	p.exceptions = nil
+	for i, ex := range p.WAFExceptions {
+		if ex.ID != "" && !idPattern.MatchString(ex.ID) {
+			return ErrPolicy
+		}
+		if len(ex.Paths)+len(ex.Methods)+len(ex.RuleIDs)+len(ex.Params)+len(ex.Headers)+len(ex.Sources) == 0 {
+			return ErrPolicy
+		}
+		compiledPaths, err := compileExceptionPaths(ex.Paths)
+		if err != nil {
+			return ErrPolicy
+		}
+		for _, m := range ex.Methods {
+			if !method.MatchString(m) {
+				return ErrPolicy
+			}
+		}
+		for _, id := range ex.RuleIDs {
+			if !idPattern.MatchString(id) {
+				return ErrPolicy
+			}
+		}
+		params := map[string]bool{}
+		for _, name := range ex.Params {
+			if name == "" || len(name) > 128 || strings.ContainsAny(name, "\r\n\x00") {
+				return ErrPolicy
+			}
+			params[name] = true
+		}
+		headers := map[string]bool{}
+		for _, name := range ex.Headers {
+			if name == "" || len(name) > 128 || !wafHeaderNamePattern.MatchString(name) {
+				return ErrPolicy
+			}
+			headers[http.CanonicalHeaderKey(name)] = true
+		}
+		sources, err := prefixes(ex.Sources)
+		if err != nil {
+			return ErrPolicy
+		}
+		label := ex.ID
+		if label == "" {
+			label = "exception-" + strconv.Itoa(i+1)
+		}
+		p.exceptions = append(p.exceptions, wafException{
+			label:   label,
+			paths:   compiledPaths,
+			methods: ex.Methods,
+			ruleIDs: ex.RuleIDs,
+			params:  params,
+			headers: headers,
+			sources: sources,
+		})
+	}
 	secLangLines, err := normalizeSecLangDirectives(p.SecLangRules)
 	if err != nil {
 		return err
@@ -370,6 +565,25 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	}
 	p.waf = waf
 	return nil
+}
+
+func (p *policy) ruleMode(id string) string {
+	if mode, ok := p.RuleOverrides[id]; ok {
+		return mode
+	}
+	return p.WAF
+}
+
+func (p *policy) hasActiveWAF() bool {
+	if p.WAF != "off" {
+		return true
+	}
+	for _, mode := range p.RuleOverrides {
+		if mode != "off" {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *policy) isPathExcluded(path string) bool {
@@ -708,10 +922,127 @@ type inspectedTarget struct {
 	norm string
 }
 
+func (ex *wafException) matchesRequestAndRule(req inspectRequest, ruleID string) bool {
+	if len(ex.methods) > 0 && !slices.Contains(ex.methods, req.method) {
+		return false
+	}
+	if len(ex.paths) > 0 && !matches(ex.paths, req.method, req.path) {
+		return false
+	}
+	if len(ex.sources) > 0 && (!req.ip.IsValid() || !contains(ex.sources, req.ip)) {
+		return false
+	}
+	if len(ex.ruleIDs) > 0 && !slices.Contains(ex.ruleIDs, ruleID) {
+		return false
+	}
+	return true
+}
+
+func appendUnique(list []string, item string) []string {
+	if !slices.Contains(list, item) {
+		return append(list, item)
+	}
+	return list
+}
+
+func matchRawOrNorm(re *regexp.Regexp, raw string, formQuery bool) bool {
+	if raw == "" {
+		return false
+	}
+	if re.MatchString(raw) {
+		return true
+	}
+	if norm := normalizeInput(raw, formQuery); norm != raw && re.MatchString(norm) {
+		return true
+	}
+	return false
+}
+
+func inspectQueryPairs(re *regexp.Regexp, rawQuery string, skipParams map[string]string, applied *[]string) bool {
+	if rawQuery == "" {
+		return false
+	}
+	if len(skipParams) == 0 {
+		return matchRawOrNorm(re, rawQuery, true)
+	}
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		rawKey, rawVal, hasEq := strings.Cut(pair, "=")
+		key := tolerantQueryUnescape(rawKey)
+		if label, ok := skipParams[key]; ok {
+			*applied = appendUnique(*applied, label)
+			continue
+		}
+		if matchRawOrNorm(re, rawKey, true) || (key != rawKey && re.MatchString(key)) {
+			return true
+		}
+		if hasEq {
+			if matchRawOrNorm(re, rawVal, true) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func inspectBody(re *regexp.Regexp, body, contentType string, skipParams map[string]string, applied *[]string) bool {
+	if body == "" {
+		return false
+	}
+	media, _, _ := mime.ParseMediaType(contentType)
+	if len(skipParams) == 0 {
+		return matchRawOrNorm(re, body, media == "application/x-www-form-urlencoded")
+	}
+	if media == "application/x-www-form-urlencoded" {
+		return inspectQueryPairs(re, body, skipParams, applied)
+	}
+	if media == "application/json" || strings.HasSuffix(media, "+json") {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal([]byte(body), &obj) == nil && obj != nil {
+			for k, rawVal := range obj {
+				if label, ok := skipParams[k]; ok {
+					*applied = appendUnique(*applied, label)
+					continue
+				}
+				if matchRawOrNorm(re, k, false) || matchRawOrNorm(re, string(rawVal), false) {
+					return true
+				}
+				var str string
+				if json.Unmarshal(rawVal, &str) == nil && matchRawOrNorm(re, str, false) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return matchRawOrNorm(re, body, false)
+}
+
+func inspectHeadersFiltered(re *regexp.Regexp, headers http.Header, skipHeaders map[string]string, applied *[]string) bool {
+	for name, vals := range headers {
+		canonical := http.CanonicalHeaderKey(name)
+		if canonical == "Cookie" || canonical == "Authorization" {
+			continue
+		}
+		if label, ok := skipHeaders[canonical]; ok {
+			*applied = appendUnique(*applied, label)
+			continue
+		}
+		for _, v := range vals {
+			if matchRawOrNorm(re, v, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 	if len(bodies) == 0 {
-		matches, score, _ := p.inspectParts("GET", path, query, "HTTP/1.1", nil, nil, false)
-		return matches, score
+		res := p.inspectParts("GET", path, query, "HTTP/1.1", netip.Addr{}, nil, nil, false)
+		return res.matches, res.score
 	}
 	var bodyBytes []byte
 	hasBody := bodies[0] != ""
@@ -722,18 +1053,24 @@ func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 	if hasBody {
 		headers = http.Header{"Content-Type": {"text/plain"}}
 	}
-	matches, score := p.inspectRE2(path, query, bodies[0], headers, bodies[1:]...)
+	res := p.inspectRE2Detailed("GET", path, query, bodies[0], netip.Addr{}, headers, bodies[1:]...)
 	if p.waf != nil {
 		cMatches, cScore, _ := p.inspectCoraza("GET", path, query, "HTTP/1.1", headers, bodyBytes, hasBody)
-		matches = append(matches, cMatches...)
-		score += cScore
+		res.matches = append(res.matches, cMatches...)
+		res.score += cScore
 	}
-	return matches, score
+	return res.matches, res.score
 }
 
 func (p *policy) inspectRE2(path, query, body string, headers http.Header, extraBodies ...string) ([]Match, int) {
-	if p.WAF == "off" || p.isPathExcluded(path) {
-		return nil, 0
+	res := p.inspectRE2Detailed("GET", path, query, body, netip.Addr{}, headers, extraBodies...)
+	return res.matches, res.score
+}
+
+func (p *policy) inspectRE2Detailed(method, path, query, body string, ip netip.Addr, headers http.Header, extraBodies ...string) inspectResult {
+	var res inspectResult
+	if !p.hasActiveWAF() || p.isPathExcluded(path) {
+		return res
 	}
 	headerValues, cookieText := extractHeaderTargets(headers)
 	candidates := [4]inspectedTarget{
@@ -755,10 +1092,51 @@ func (p *policy) inspectRE2(path, query, body string, headers http.Header, extra
 			headerTargets[i] = inspectedTarget{mask: targetHeaders, raw: v, norm: normalizeInput(v, false)}
 		}
 	}
-	var matches []Match
-	score := 0
+	reqMeta := inspectRequest{
+		method:      method,
+		ip:          ip,
+		path:        path,
+		query:       query,
+		headers:     headers,
+		body:        body,
+		contentType: headers.Get("Content-Type"),
+	}
 	for _, r := range p.rules {
-		if p.isRuleExcluded(r.id, path) {
+		mode := p.ruleMode(r.id)
+		if mode == "off" || p.isRuleExcluded(r.id, path) {
+			continue
+		}
+		skipRule := false
+		var skipParams map[string]string
+		var skipHeaders map[string]string
+		for i := range p.exceptions {
+			ex := &p.exceptions[i]
+			if !ex.matchesRequestAndRule(reqMeta, r.id) {
+				continue
+			}
+			if len(ex.params) == 0 && len(ex.headers) == 0 {
+				res.exceptions = appendUnique(res.exceptions, ex.label)
+				skipRule = true
+				break
+			}
+			for param := range ex.params {
+				if skipParams == nil {
+					skipParams = map[string]string{}
+				}
+				if _, exists := skipParams[param]; !exists {
+					skipParams[param] = ex.label
+				}
+			}
+			for hdr := range ex.headers {
+				if skipHeaders == nil {
+					skipHeaders = map[string]string{}
+				}
+				if _, exists := skipHeaders[hdr]; !exists {
+					skipHeaders[hdr] = ex.label
+				}
+			}
+		}
+		if skipRule {
 			continue
 		}
 		matchedTarget := ""
@@ -767,12 +1145,26 @@ func (p *policy) inspectRE2(path, query, body string, headers http.Header, extra
 			if r.targets&t.mask == 0 || (t.raw == "" && t.norm == "") {
 				continue
 			}
+			if t.mask == targetQuery && len(skipParams) > 0 {
+				if inspectQueryPairs(r.pattern, query, skipParams, &res.exceptions) {
+					matchedTarget = "query"
+					break
+				}
+				continue
+			}
+			if t.mask == targetBody && len(skipParams) > 0 {
+				if inspectBody(r.pattern, body, reqMeta.contentType, skipParams, &res.exceptions) {
+					matchedTarget = "body"
+					break
+				}
+				continue
+			}
 			if (t.raw != "" && r.pattern.MatchString(t.raw)) || (t.norm != "" && t.norm != t.raw && r.pattern.MatchString(t.norm)) {
 				matchedTarget = targetName(t.mask)
 				break
 			}
 		}
-		if matchedTarget == "" && r.targets&targetBody != 0 {
+		if matchedTarget == "" && r.targets&targetBody != 0 && len(skipParams) == 0 {
 			for i := range extraBodyTargets {
 				t := &extraBodyTargets[i]
 				if (t.raw != "" && r.pattern.MatchString(t.raw)) || (t.norm != "" && t.norm != t.raw && r.pattern.MatchString(t.norm)) {
@@ -782,20 +1174,32 @@ func (p *policy) inspectRE2(path, query, body string, headers http.Header, extra
 			}
 		}
 		if matchedTarget == "" && r.targets&targetHeaders != 0 {
-			for i := range headerTargets {
-				t := &headerTargets[i]
-				if (t.raw != "" && r.pattern.MatchString(t.raw)) || (t.norm != "" && t.norm != t.raw && r.pattern.MatchString(t.norm)) {
+			if len(skipHeaders) > 0 {
+				if inspectHeadersFiltered(r.pattern, headers, skipHeaders, &res.exceptions) {
 					matchedTarget = "headers"
-					break
+				}
+			} else {
+				for i := range headerTargets {
+					t := &headerTargets[i]
+					if (t.raw != "" && r.pattern.MatchString(t.raw)) || (t.norm != "" && t.norm != t.raw && r.pattern.MatchString(t.norm)) {
+						matchedTarget = "headers"
+						break
+					}
 				}
 			}
 		}
 		if matchedTarget != "" {
-			matches = append(matches, Match{ID: r.id, Score: r.score, Target: matchedTarget})
-			score += r.score
+			res.matches = append(res.matches, Match{ID: r.id, Score: r.score, Target: matchedTarget})
+			res.score += r.score
+			if mode == "block" {
+				res.blockScore += r.score
+				res.challengeScore += r.score
+			} else if mode == "challenge" {
+				res.challengeScore += r.score
+			}
 		}
 	}
-	return matches, score
+	return res
 }
 
 func targetName(mask targetMask) string {
@@ -829,12 +1233,12 @@ func splitSampleTarget(path, query string) (string, string) {
 	return path, cleanQuery
 }
 
-func (p *policy) inspectRequest(method, path string, r *http.Request) ([]Match, int, bool, error) {
-	if p.WAF == "off" || p.isPathExcluded(path) {
-		return nil, 0, false, nil
+func (p *policy) inspectHTTPRequest(method, path string, ip netip.Addr, r *http.Request) (inspectResult, error) {
+	if !p.hasActiveWAF() || p.isPathExcluded(path) {
+		return inspectResult{}, nil
 	}
 	if isProtocolUpgrade(r) {
-		return nil, 0, false, nil
+		return inspectResult{}, nil
 	}
 	body, hasBody, bodyErr := bodyPrefixBytes(r)
 	headers := r.Header.Clone()
@@ -849,13 +1253,13 @@ func (p *policy) inspectRequest(method, path string, r *http.Request) ([]Match, 
 	if r.URL != nil {
 		query = r.URL.RawQuery
 	}
-	matches, score, interrupted := p.inspectParts(method, path, query, proto, headers, body, hasBody)
-	return matches, score, interrupted, bodyErr
+	res := p.inspectParts(method, path, query, proto, ip, headers, body, hasBody)
+	return res, bodyErr
 }
 
-func (p *policy) inspectSample(method, path string, s *Sample) ([]Match, int, bool) {
-	if p.WAF == "off" || p.isPathExcluded(path) {
-		return nil, 0, false
+func (p *policy) inspectSample(method, path string, ip netip.Addr, s *Sample) inspectResult {
+	if !p.hasActiveWAF() || p.isPathExcluded(path) {
+		return inspectResult{}
 	}
 	samplePath, query := splitSampleTarget(s.Path, s.Query)
 	if path != "" {
@@ -907,12 +1311,12 @@ func (p *policy) inspectSample(method, path string, s *Sample) ([]Match, int, bo
 			hasBody = true
 		}
 	}
-	return p.inspectParts(method, samplePath, query, "HTTP/1.1", headers, body, hasBody)
+	return p.inspectParts(method, samplePath, query, "HTTP/1.1", ip, headers, body, hasBody)
 }
 
-func (p *policy) inspectParts(method, path, query, proto string, headers http.Header, body []byte, hasBody bool) ([]Match, int, bool) {
-	if p.WAF == "off" || p.isPathExcluded(path) {
-		return nil, 0, false
+func (p *policy) inspectParts(method, path, query, proto string, ip netip.Addr, headers http.Header, body []byte, hasBody bool) inspectResult {
+	if !p.hasActiveWAF() || p.isPathExcluded(path) {
+		return inspectResult{}
 	}
 	rawBody := ""
 	var extraBodies []string
@@ -924,15 +1328,39 @@ func (p *policy) inspectParts(method, path, query, proto string, headers http.He
 			}
 		}
 	}
-	matches, score := p.inspectRE2(path, query, rawBody, headers, extraBodies...)
-	interrupted := false
+	res := p.inspectRE2Detailed(method, path, query, rawBody, ip, headers, extraBodies...)
 	if p.waf != nil {
-		cMatches, cScore, cInterrupted := p.inspectCoraza(method, path, query, proto, headers, body, hasBody)
-		matches = append(matches, cMatches...)
-		score += cScore
-		interrupted = cInterrupted
+		cMatches, _, cInterrupted := p.inspectCoraza(method, path, query, proto, headers, body, hasBody)
+		reqMeta := inspectRequest{method: method, ip: ip, path: path}
+		for _, m := range cMatches {
+			mode := p.ruleMode(m.ID)
+			if mode == "off" {
+				continue
+			}
+			skip := false
+			for i := range p.exceptions {
+				ex := &p.exceptions[i]
+				if len(ex.params) == 0 && len(ex.headers) == 0 && ex.matchesRequestAndRule(reqMeta, m.ID) {
+					res.exceptions = appendUnique(res.exceptions, ex.label)
+					skip = true
+					break
+				}
+			}
+			if skip {
+				continue
+			}
+			res.matches = append(res.matches, m)
+			res.score += m.Score
+			if mode == "block" {
+				res.blockScore += m.Score
+				res.challengeScore += m.Score
+			} else if mode == "challenge" {
+				res.challengeScore += m.Score
+			}
+		}
+		res.interrupted = cInterrupted
 	}
-	return matches, score, interrupted
+	return res
 }
 
 func (p *policy) inspectCoraza(method, path, query, proto string, headers http.Header, body []byte, hasBody bool) ([]Match, int, bool) {

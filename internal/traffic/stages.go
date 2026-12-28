@@ -48,6 +48,8 @@ type wafOutcome struct {
 	reason      string
 	blocked     bool
 	bodyErr     error
+	challenge   bool
+	exceptions  []string
 }
 
 func (p *policy) evalAddress(ip netip.Addr) (field, reason string) {
@@ -87,52 +89,76 @@ func (e *Engine) evalCountry(p *policy, ip netip.Addr) (field, reason, code, mat
 	return "", "", code, countryMatch
 }
 
-func (p *policy) evalWAF(verb, requestPath string, req *http.Request, sample *Sample, query, body string) wafOutcome {
-	if p.WAF == "off" {
+func (p *policy) evalWAF(verb, requestPath string, ip netip.Addr, req *http.Request, sample *Sample, query, body string) wafOutcome {
+	if !p.hasActiveWAF() {
 		return wafOutcome{skipped: true, skipField: "waf", skipNote: "WAF is off", threshold: p.Threshold}
 	}
 	if p.isPathExcluded(requestPath) {
 		return wafOutcome{skipped: true, skipField: "exclude", skipNote: "path excluded from WAF", threshold: p.Threshold}
 	}
 	var (
-		matched     []Match
-		score       int
-		interrupted bool
-		bodyErr     error
+		res     inspectResult
+		bodyErr error
 	)
 	if req != nil {
-		matched, score, interrupted, bodyErr = p.inspectRequest(verb, requestPath, req)
+		res, bodyErr = p.inspectHTTPRequest(verb, requestPath, ip, req)
 	} else if sample != nil {
-		matched, score, interrupted = p.inspectSample(verb, requestPath, sample)
+		res = p.inspectSample(verb, requestPath, ip, sample)
 	} else {
-		matched, score, interrupted = p.inspectParts("GET", requestPath, query, "HTTP/1.1", nil, []byte(body), body != "")
+		res = p.inspectParts("GET", requestPath, query, "HTTP/1.1", ip, nil, []byte(body), body != "")
 	}
+	matched, score := res.matches, res.score
+	blockScore, challengeScore := res.blockScore, res.challengeScore
 	if bodyErr != nil {
 		matched = append(matched, Match{ID: "unsupported-encoding", Score: p.Threshold, Target: "encoding", Action: "deny"})
 		score += p.Threshold
+		if p.WAF == "block" {
+			blockScore += p.Threshold
+			challengeScore += p.Threshold
+		} else if p.WAF == "challenge" {
+			challengeScore += p.Threshold
+		}
 	}
 	out := wafOutcome{
 		matches:     matched,
 		score:       score,
 		threshold:   p.Threshold,
-		interrupted: interrupted,
+		interrupted: res.interrupted,
 		bodyErr:     bodyErr,
+		exceptions:  res.exceptions,
 	}
-	if len(matched) > 0 || score > 0 || interrupted {
+	if len(matched) > 0 || score > 0 || res.interrupted {
 		out.reason = "WAF match"
 		if bodyErr != nil && len(matched) == 1 {
 			out.reason = "unsupported content encoding"
 		}
-		if (score >= p.Threshold || interrupted) && p.WAF == "block" {
+		if blockScore >= p.Threshold || (res.interrupted && p.WAF == "block") {
 			out.blocked = true
-			if bodyErr != nil && score == p.Threshold && !interrupted {
+			if bodyErr != nil && score == p.Threshold && !res.interrupted {
 				out.reason = "unsupported content encoding"
 			} else {
 				out.reason = "WAF block"
 			}
+		} else if challengeScore >= p.Threshold {
+			out.challenge = true
 		}
 	}
 	return out
+}
+
+// challengeDisposition decides how a request that reached the challenge
+// threshold is handled: "challenge" for browser page loads, otherwise the
+// configured fallback ("block" or "detect").
+func (p *policy) challengeDisposition(method string, req *http.Request) string {
+	isBrowserHTML := (method == "GET" || method == "HEAD" || method == "") &&
+		(req == nil || representation(req.Header.Get("Accept")) == "html")
+	if isBrowserHTML {
+		return "challenge"
+	}
+	if p.ChallengeFallback == "block" {
+		return "block"
+	}
+	return "detect"
 }
 
 func (e *Engine) evaluate(p *policy, v *evaluation) string {
@@ -192,19 +218,32 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 				}
 			}
 		case "waf":
-			res := p.evalWAF(v.method, v.path, v.req, v.sample, v.query, v.body)
+			res := p.evalWAF(v.method, v.path, ip, v.req, v.sample, v.query, v.body)
 			if res.skipped {
 				continue
 			}
-			event.Matches, event.Score = res.matches, res.score
+			event.Matches, event.Score, event.Exceptions = res.matches, res.score, res.exceptions
 			if len(res.matches) > 0 || res.score > 0 || res.interrupted {
 				event.Threshold = res.threshold
 				event.Stage, event.Source, event.Reason = stage, p.source("waf"), res.reason
 				if res.blocked {
 					field, reason = "waf", res.reason
-					if res.reason == "WAF block" && v.req != nil {
+					if res.reason == "WAF block" && v.req != nil && p.WAF == "block" {
 						if outcome := e.strike(event.Environment, event.App, ip, p, time.Now()); outcome != "" {
 							reason = outcome
+						}
+					}
+				} else if res.challenge {
+					if v.req != nil && e.hasValidClearance(v.req, event.Environment, event.App, ip, time.Now()) {
+						event.Reason = "challenge cleared"
+					} else {
+						switch p.challengeDisposition(v.method, v.req) {
+						case "challenge":
+							field, reason = "waf", "WAF challenge"
+						case "block":
+							field, reason = "waf", "WAF block"
+						default:
+							event.Reason = "WAF challenge fallback"
 						}
 					}
 				}

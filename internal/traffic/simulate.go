@@ -501,7 +501,7 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 			trace.Reason = "rate limit detect"
 		}
 	case "waf":
-		res := p.evalWAF(verb, pathPart, req, nil, "", "")
+		res := p.evalWAF(verb, pathPart, ip, req, nil, "", "")
 		trace.Threshold = res.threshold
 		if res.skipped {
 			trace.Outcome = "skipped"
@@ -524,6 +524,19 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 			trace.Outcome = "blocked"
 			trace.Reason = res.reason
 			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)
+		} else if res.challenge {
+			trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", res.score, res.threshold, p.WAF)
+			switch {
+			case p.challengeDisposition(verb, req) == "challenge":
+				trace.Outcome = "blocked"
+				trace.Reason = "WAF challenge"
+			case p.challengeDisposition(verb, req) == "block":
+				trace.Outcome = "blocked"
+				trace.Reason = "WAF block"
+			default:
+				trace.Outcome = "detected"
+				trace.Reason = "WAF challenge fallback"
+			}
 		} else if len(res.matches) > 0 || res.score > 0 || res.interrupted {
 			trace.Outcome = "detected"
 			trace.Reason = res.reason

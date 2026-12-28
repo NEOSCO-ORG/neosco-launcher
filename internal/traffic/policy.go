@@ -23,40 +23,45 @@ import (
 )
 
 type Settings struct {
-	Stages           []string   `json:"stages"`
-	AlwaysAllow      []string   `json:"alwaysAllow"`
-	AllowedPaths     []string   `json:"allowedPaths"`
-	AllowCountries   []string   `json:"allowCountries"`
-	DenyCountries    []string   `json:"denyCountries"`
-	PathLimits       []string   `json:"pathLimits"`
-	RateRules        []RateRule `json:"rateRules"`
-	Bypass           []string   `json:"maintenanceBypass"`
-	InFlight         int        `json:"inFlight"`
-	HeaderBytes      int        `json:"headerBytes"`
-	ReadSeconds      int        `json:"readSeconds"`
-	BrowserHeaders   bool       `json:"browserHeaders"`
-	ManageCORS       bool       `json:"manageCors"`
-	Origins          []string   `json:"origins"`
-	BanAfter         int        `json:"banAfter"`
-	BanMinutes       int        `json:"banMinutes"`
-	WAF              string     `json:"waf"`
-	Threshold        int        `json:"threshold"`
-	WAFParanoia      int        `json:"wafParanoia"`
-	WAFCategories    []string   `json:"wafCategories"`
-	WAFDisabledRules []string   `json:"wafDisabledRules"`
-	DisabledRules    []string   `json:"disabledRules"`
-	Rules            []string   `json:"rules"`
-	SecLangRules     []string   `json:"secLangRules"`
-	Exclude          []string   `json:"exclude"`
-	Trusted          []string   `json:"trusted"`
-	RequireProxy     bool       `json:"requireProxy"`
-	Allow            []string   `json:"allow"`
-	Deny             []string   `json:"deny"`
-	Methods          []string   `json:"methods"`
-	Paths            []string   `json:"paths"`
-	URLBytes         int        `json:"urlBytes"`
-	BodyBytes        int64      `json:"bodyBytes"`
-	PerMinute        int        `json:"perMinute"`
+	Stages              []string          `json:"stages"`
+	AlwaysAllow         []string          `json:"alwaysAllow"`
+	AllowedPaths        []string          `json:"allowedPaths"`
+	AllowCountries      []string          `json:"allowCountries"`
+	DenyCountries       []string          `json:"denyCountries"`
+	PathLimits          []string          `json:"pathLimits"`
+	RateRules           []RateRule        `json:"rateRules"`
+	Bypass              []string          `json:"maintenanceBypass"`
+	InFlight            int               `json:"inFlight"`
+	HeaderBytes         int               `json:"headerBytes"`
+	ReadSeconds         int               `json:"readSeconds"`
+	BrowserHeaders      bool              `json:"browserHeaders"`
+	ManageCORS          bool              `json:"manageCors"`
+	Origins             []string          `json:"origins"`
+	BanAfter            int               `json:"banAfter"`
+	BanMinutes          int               `json:"banMinutes"`
+	WAF                 string            `json:"waf"`
+	ChallengeTTL        int               `json:"challengeTTL"`
+	ChallengeDifficulty int               `json:"challengeDifficulty"`
+	ChallengeFallback   string            `json:"challengeFallback"`
+	Threshold           int               `json:"threshold"`
+	WAFParanoia         int               `json:"wafParanoia"`
+	WAFCategories       []string          `json:"wafCategories"`
+	WAFDisabledRules    []string          `json:"wafDisabledRules"`
+	DisabledRules       []string          `json:"disabledRules"`
+	Rules               []string          `json:"rules"`
+	RuleOverrides       map[string]string `json:"ruleOverrides"`
+	SecLangRules        []string          `json:"secLangRules"`
+	Exclude             []string          `json:"exclude"`
+	WAFExceptions       []WAFException    `json:"wafExceptions"`
+	Trusted             []string          `json:"trusted"`
+	RequireProxy        bool              `json:"requireProxy"`
+	Allow               []string          `json:"allow"`
+	Deny                []string          `json:"deny"`
+	Methods             []string          `json:"methods"`
+	Paths               []string          `json:"paths"`
+	URLBytes            int               `json:"urlBytes"`
+	BodyBytes           int64             `json:"bodyBytes"`
+	PerMinute           int               `json:"perMinute"`
 }
 type Patch map[string]json.RawMessage
 type Input struct {
@@ -163,6 +168,8 @@ type Engine struct {
 	cache            map[string]*policy
 	rates            limiter
 	challenge        challengeManager
+	challengeOnce    sync.Once
+	challengeKey     [32]byte
 }
 type policy struct {
 	origins      map[string]string
@@ -170,6 +177,7 @@ type policy struct {
 	limits       []pathLimit
 	rateRules    []compiledRateRule
 	rules        []rule
+	exceptions   []wafException
 	pathExcludes map[string]struct{}
 	ruleExcludes map[string]map[string]struct{}
 	waf          coraza.WAF
@@ -186,7 +194,7 @@ var ErrPolicy = errors.New("check the address ranges, country codes, methods, pa
 var method = regexp.MustCompile(`^[A-Z]{1,20}$`)
 
 func defaults() Settings {
-	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, SecLangRules: []string{}, Exclude: []string{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
+	return Settings{Stages: slices.Clone(stages), AlwaysAllow: []string{}, AllowedPaths: []string{}, AllowCountries: []string{}, DenyCountries: []string{}, PathLimits: []string{}, RateRules: []RateRule{}, Bypass: []string{}, HeaderBytes: 32768, ReadSeconds: 120, Origins: []string{}, BanMinutes: 5, WAF: "detect", ChallengeTTL: 15, ChallengeDifficulty: 16, ChallengeFallback: "detect", Threshold: 5, WAFParanoia: 1, WAFCategories: defaultWAFCategories(), WAFDisabledRules: []string{}, DisabledRules: []string{}, Rules: []string{}, RuleOverrides: map[string]string{}, SecLangRules: []string{}, Exclude: []string{}, WAFExceptions: []WAFException{}, Trusted: []string{}, Allow: []string{}, Deny: []string{}, Methods: []string{}, Paths: []string{}, URLBytes: 8192}
 }
 func New(db *state.Store) (*Engine, error) {
 	layers, err := db.Policies()
@@ -386,7 +394,7 @@ func weaker(old, next Settings) bool {
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}
-	if old.WAF == "block" && next.WAF != "block" || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || !slices.Equal(old.Exclude, next.Exclude) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
+	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
 	}
 	for _, cat := range old.WAFCategories {
@@ -583,11 +591,15 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 			v.SampleScore = ev.Score
 			v.Matches = ev.Matches
 			v.Score = ev.Score
-			if v.Decision == "allowed" && ev.Score >= p.Threshold {
+			if v.Decision == "WAF challenge" {
+				v.Decision = "challenged"
+			} else if v.Decision == "allowed" && ev.Score >= p.Threshold {
 				v.Decision = "allowed with WAF detection"
 			}
 			if ev.Stage == "exception" {
 				v.Decision = ev.Reason
+			} else if len(ev.Exceptions) > 0 && (v.Decision == "allowed" || v.Decision == "allowed with WAF detection") {
+				v.Decision += " (WAF exception: " + strings.Join(ev.Exceptions, ", ") + ")"
 			}
 		}
 	}

@@ -4,7 +4,7 @@ import { Plus } from "lucide-react";
 import { api, type Session } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useDraft } from "./drafts";
-import { MethodOptions, PolicyRows } from "./PolicyInputs";
+import { MethodOptions, PolicyRows, type WAFException } from "./PolicyInputs";
 import { Feedback } from "./shared";
 
 export type Scope = { environment: string; app: string };
@@ -45,7 +45,13 @@ export const wafKeys: WafKey[] = [
   "banMinutes",
 ];
 
-type Value = string | string[] | number | boolean;
+type Value =
+  | string
+  | string[]
+  | number
+  | boolean
+  | Record<string, string>
+  | WAFException[];
 
 export type TrafficView = {
   settings: Record<string, Value>;
@@ -307,11 +313,13 @@ export function WafEditor({
     let stagedNotice = "";
     if (triage && triage.rule && triage.path) {
       const entry = `${triage.rule}:${triage.path}`;
-      const existing = Array.isArray(baseSettings.exclude)
-        ? baseSettings.exclude
-        : Array.isArray(current.effective.exclude)
-          ? current.effective.exclude
-          : [];
+      const existing = (
+        Array.isArray(baseSettings.exclude)
+          ? baseSettings.exclude
+          : Array.isArray(current.effective.exclude)
+            ? current.effective.exclude
+            : []
+      ) as string[];
       baseSettings.exclude = existing.includes(entry)
         ? existing
         : [...existing, entry];
@@ -361,11 +369,11 @@ export function WafEditor({
 
   const curatedRules = current.curatedRules ?? [];
   const customRuleIds = (
-    Array.isArray(restored?.settings.rules)
+    (Array.isArray(restored?.settings.rules)
       ? restored.settings.rules
       : Array.isArray(current.effective.rules)
         ? current.effective.rules
-        : []
+        : []) as string[]
   )
     .map((line) => line.split(":")[0])
     .filter(Boolean);
