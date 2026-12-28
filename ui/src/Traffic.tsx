@@ -12,7 +12,7 @@ import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
 import { LiveTraffic } from "./LiveTraffic";
-import { WafEditor, wafKeys, type TrafficView } from "./WafEditor";
+import { WafEditor, type TrafficView } from "./WafEditor";
 import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -317,8 +317,7 @@ function Editor({
     const form = new FormData(formRef.current);
     const settings: View["settings"] = {};
     for (const key of Object.keys(fields) as Key[]) {
-      if (wafKeys.includes(key as (typeof wafKeys)[number]) || !enabled[key])
-        continue;
+      if (!enabled[key]) continue;
       const raw = String(form.get(key) ?? "");
       const initial = current.effective[key];
       settings[key] = Array.isArray(initial)
@@ -421,14 +420,11 @@ function Editor({
       }
       if (!form) return;
       const settings: View["settings"] = {};
-      for (const wafKey of wafKeys) {
-        if (wafKey in current.settings) {
-          settings[wafKey] = current.settings[wafKey];
-        }
+      if (!enabled.disabledRules && "disabledRules" in current.settings) {
+        settings.disabledRules = current.settings.disabledRules;
       }
       for (const key of Object.keys(fields) as Key[]) {
-        if (wafKeys.includes(key as (typeof wafKeys)[number]) || !enabled[key])
-          continue;
+        if (!enabled[key]) continue;
         const raw = String(form.get(key) ?? "").trim();
         const initial = current.effective[key];
         settings[key] = Array.isArray(initial)

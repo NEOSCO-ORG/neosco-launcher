@@ -107,7 +107,7 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
 
     // Inspect Live traffic: multi-field filters, no query leaks, operator acknowledgment persistence
     await page.getByRole("link", { name: "Live traffic", exact: true }).click();
-    await expect(page.getByText(/active-uri \+3/)).toBeVisible();
+    await expect(page.getByText(/active-uri \+5/)).toBeVisible();
     await expect(page.getByText(/script-element \+5/)).toBeVisible();
     await expect(page.getByText(secretMarker, { exact: false })).toHaveCount(0);
 

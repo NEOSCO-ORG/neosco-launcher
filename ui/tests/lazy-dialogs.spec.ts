@@ -849,11 +849,12 @@ test("Sources channel artifacts mount zero closed Deployment forms, preserve Cur
 }) => {
   const fixture = await startFixtureServer(4, { historyCount: 2 });
   try {
-    await page.goto(fixture.sourcesUrl);
+    await page.goto(fixture.sourcesUrl.replace(/\/sources$/, ""));
+    await expect.poll(() => fixture.getAppsRequests()).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Release sources" }).click();
     await expect(
       page.getByRole("heading", { name: "Release sources", exact: true }),
     ).toBeVisible();
-    await expect.poll(() => fixture.getAppsRequests()).toBeGreaterThan(0);
 
     const appsRequestsBeforeBrowse = fixture.getAppsRequests();
     await page.getByRole("button", { name: /^Browse releases/ }).click();
