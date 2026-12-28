@@ -24,8 +24,9 @@ type rule struct {
 	pattern *regexp.Regexp
 }
 type Match struct {
-	ID    string `json:"id"`
-	Score int    `json:"score"`
+	ID     string `json:"id"`
+	Score  int    `json:"score"`
+	Target string `json:"target,omitempty"`
 }
 
 var curated = []rule{
@@ -236,28 +237,32 @@ func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 	if p.WAF == "off" || slices.Contains(p.Exclude, path) {
 		return nil, 0
 	}
+	type inspectTarget struct {
+		name  string
+		value string
+	}
 	decodedQuery := tolerantQueryUnescape(query)
-	targets := make([]string, 0, 3+len(bodies))
+	targets := make([]inspectTarget, 0, 3+len(bodies))
 	if path != "" {
-		targets = append(targets, path)
+		targets = append(targets, inspectTarget{name: "path", value: path})
 	}
 	if query != "" {
-		targets = append(targets, query)
+		targets = append(targets, inspectTarget{name: "query", value: query})
 	}
 	if decodedQuery != "" && decodedQuery != query {
-		targets = append(targets, decodedQuery)
+		targets = append(targets, inspectTarget{name: "query", value: decodedQuery})
 	}
 	for _, body := range bodies {
 		if body != "" {
-			targets = append(targets, body)
+			targets = append(targets, inspectTarget{name: "body", value: body})
 		}
 	}
 	var matches []Match
 	score := 0
 	for _, rule := range p.rules {
 		for _, target := range targets {
-			if rule.pattern.MatchString(target) {
-				matches = append(matches, Match{rule.id, rule.score})
+			if rule.pattern.MatchString(target.value) {
+				matches = append(matches, Match{ID: rule.id, Score: rule.score, Target: target.name})
 				score += rule.score
 				break
 			}

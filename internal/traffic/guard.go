@@ -72,10 +72,24 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 	if headerSize(r) > p.HeaderBytes {
 		decision = "header limit"
 	}
-	event := Event{Environment: env, App: app, Action: "blocked", Reason: decision}
-	defer func() { e.history.record(event, ip, time.Now()) }()
+	event := Event{
+		Environment: env,
+		App:         app,
+		Action:      "blocked",
+		Reason:      decision,
+		Method:      r.Method,
+		Path:        cleanEventPath("/" + rest),
+		Host:        sanitizeHost(r.Host),
+	}
+	defer func() {
+		if event.Country == "" && ip.IsValid() {
+			event.Country = e.countryForIP(ip)
+		}
+		e.history.record(event, ip, time.Now())
+	}()
 	reject := func(code int, reason string) *Admission {
 		event.Reason = reason
+		event.Status = code
 		w.Header().Set("Cache-Control", "no-store")
 		e.Pages.Write(w, r, env, app, code, false)
 		return nil
@@ -105,10 +119,12 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		}
 		event.Action = "allowed"
 		event.Reason = "CORS preflight"
+		event.Status = http.StatusNoContent
 		w.WriteHeader(204)
 		return nil
 	}
 	event.Action = "allowed"
+	event.Status = http.StatusOK
 	if event.Score >= p.Threshold {
 		event.Action = "detected"
 	}

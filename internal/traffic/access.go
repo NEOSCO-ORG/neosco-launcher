@@ -223,6 +223,24 @@ func (e *Engine) CountryStatus() CountryStatus {
 	}
 	return CountryStatus{}
 }
+func (e *Engine) countryForIP(ip netip.Addr) string {
+	if !ip.IsValid() {
+		return ""
+	}
+	table := e.countries.current.Load()
+	if table == nil || len(table.networks) == 0 {
+		return ""
+	}
+	for _, bits := range table.widths {
+		if bits > ip.BitLen() {
+			continue
+		}
+		if code := table.networks[netip.PrefixFrom(ip, bits).Masked()]; code != "" {
+			return code
+		}
+	}
+	return ""
+}
 func (e *Engine) lookupCountry(p *policy, ip netip.Addr) (string, string) {
 	if len(p.AllowCountries)+len(p.DenyCountries) == 0 {
 		return "", ""
@@ -231,15 +249,7 @@ func (e *Engine) lookupCountry(p *policy, ip netip.Addr) (string, string) {
 	if table == nil || len(table.networks) == 0 {
 		return "", "Country check skipped. No usable local data."
 	}
-	code := ""
-	for _, bits := range table.widths {
-		if bits > ip.BitLen() {
-			continue
-		}
-		if code = table.networks[netip.PrefixFrom(ip, bits).Masked()]; code != "" {
-			break
-		}
-	}
+	code := e.countryForIP(ip)
 	if code == "" {
 		return "unmapped", "Address not mapped in local country data."
 	}

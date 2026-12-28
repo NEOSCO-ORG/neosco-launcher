@@ -72,7 +72,13 @@ func metricsData(points []Point) *metrics.MetricsData {
 			families[p.Name] = m
 			group.Metrics = append(group.Metrics, m)
 		}
-		value := &metrics.NumberDataPoint{Attributes: labels(p.Environment, p.App, 0), TimeUnixNano: now, Value: &metrics.NumberDataPoint_AsDouble{AsDouble: p.Value}}
+		attrs := labels(p.Environment, p.App, 0)
+		for _, l := range p.Labels {
+			if l.Key != "" && l.Value != "" {
+				attrs = append(attrs, attr(l.Key, l.Value))
+			}
+		}
+		value := &metrics.NumberDataPoint{Attributes: attrs, TimeUnixNano: now, Value: &metrics.NumberDataPoint_AsDouble{AsDouble: p.Value}}
 		if sum := m.GetSum(); sum != nil {
 			value.StartTimeUnixNano = started
 			sum.DataPoints = append(sum.DataPoints, value)
@@ -115,7 +121,56 @@ func traceData(events []event, rum []rumEvent) *trace.TracesData {
 	}
 	return data
 }
-func logData(events []event, rum []rumEvent, level string) *logs.LogsData {
+func securityAttributes(ev SecurityEvent) []*common.KeyValue {
+	attributes := labels(ev.Environment, ev.App, ev.Status)
+	attributes = append(attributes, attr("security.action", ev.Action))
+	if ev.Stage != "" {
+		attributes = append(attributes, attr("security.stage", ev.Stage))
+	}
+	if ev.Reason != "" {
+		attributes = append(attributes, attr("security.reason", ev.Reason))
+	}
+	if ev.ClientHash != "" {
+		attributes = append(attributes, attr("security.client_hash", ev.ClientHash))
+	}
+	if ev.Method != "" {
+		attributes = append(attributes, attr("http.request.method", ev.Method))
+	}
+	if ev.Path != "" {
+		attributes = append(attributes, attr("url.path", ev.Path))
+	}
+	if ev.Host != "" {
+		attributes = append(attributes, attr("server.address", ev.Host))
+	}
+	if ev.Country != "" {
+		attributes = append(attributes, attr("geo.country", ev.Country))
+	}
+	if ev.Score > 0 {
+		attributes = append(attributes, &common.KeyValue{Key: "security.score", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: int64(ev.Score)}}})
+	}
+	if ev.Threshold > 0 {
+		attributes = append(attributes, &common.KeyValue{Key: "security.threshold", Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: int64(ev.Threshold)}}})
+	}
+	if len(ev.Matches) > 0 {
+		ruleIDs := make([]*common.AnyValue, 0, len(ev.Matches))
+		matchEntries := make([]*common.AnyValue, 0, len(ev.Matches))
+		for _, m := range ev.Matches {
+			ruleIDs = append(ruleIDs, text(m.ID))
+			entry := m.ID
+			if m.Target != "" {
+				entry += ":" + m.Target
+			}
+			matchEntries = append(matchEntries, text(entry))
+		}
+		attributes = append(attributes,
+			&common.KeyValue{Key: "security.rule_ids", Value: &common.AnyValue{Value: &common.AnyValue_ArrayValue{ArrayValue: &common.ArrayValue{Values: ruleIDs}}}},
+			&common.KeyValue{Key: "security.matches", Value: &common.AnyValue{Value: &common.AnyValue_ArrayValue{ArrayValue: &common.ArrayValue{Values: matchEntries}}}},
+		)
+	}
+	return attributes
+}
+
+func logData(events []event, rum []rumEvent, sec []SecurityEvent, level string) *logs.LogsData {
 	data := &logs.LogsData{}
 	group := &logs.ScopeLogs{Scope: scope}
 	for _, v := range events {
@@ -126,6 +181,22 @@ func logData(events []event, rum []rumEvent, level string) *logs.LogsData {
 		if v.failed {
 			record.SeverityText = "ERROR"
 			record.SeverityNumber = logs.SeverityNumber_SEVERITY_NUMBER_ERROR
+		}
+		group.LogRecords = append(group.LogRecords, record)
+	}
+	for _, ev := range sec {
+		sevNum := logs.SeverityNumber_SEVERITY_NUMBER_WARN
+		sevText := "WARN"
+		if ev.Action == "blocked" {
+			sevNum = logs.SeverityNumber_SEVERITY_NUMBER_ERROR
+			sevText = "ERROR"
+		}
+		record := &logs.LogRecord{
+			TimeUnixNano:   uint64(ev.At.UnixNano()),
+			Body:           text("security." + ev.Action),
+			SeverityNumber: sevNum,
+			SeverityText:   sevText,
+			Attributes:     securityAttributes(ev),
 		}
 		group.LogRecords = append(group.LogRecords, record)
 	}

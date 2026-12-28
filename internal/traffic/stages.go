@@ -67,6 +67,11 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 		case "country":
 			var code string
 			code, v.country = e.lookupCountry(p, ip)
+			if code != "" && code != "unmapped" {
+				event.Country = code
+			} else if code == "" {
+				event.Country = e.countryForIP(ip)
+			}
 			if code != "" {
 				if slices.Contains(p.DenyCountries, code) {
 					field, reason = "denyCountries", "country restriction"
@@ -93,7 +98,7 @@ func (e *Engine) evaluate(p *policy, v *evaluation) string {
 			}
 			event.Matches, event.Score = p.inspect(v.path, query, rawBody, decodedBody)
 			if bodyErr != nil {
-				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold})
+				event.Matches = append(event.Matches, Match{ID: "unsupported-encoding", Score: p.Threshold, Target: "encoding"})
 				event.Score += p.Threshold
 			}
 			if event.Score > 0 {

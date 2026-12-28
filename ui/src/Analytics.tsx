@@ -184,8 +184,8 @@ export function Analytics({
         updatedAt={dataUpdatedAt}
       />
       <p>
-        Current minute and the previous 14 minutes, limited to the last 2,000
-        requests across this launcher. Detected requests were allowed through.
+        Current minute and the previous 14 minutes across this launcher.
+        Detected requests were allowed through.
       </p>
       <QueryState
         isPending={analytics.isPending}

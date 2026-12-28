@@ -219,3 +219,71 @@ func TestScoringAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmitEnrichesEventAndMatchTargets(t *testing.T) {
+	e := &Engine{
+		layers: map[string]string{
+			"*":       `{"trusted":["127.0.0.1"],"waf":"block","rules":["path-rule:5:forbidden-path","query-rule:5:forbidden-query","body-rule:5:forbidden-body"]}`,
+			"lab/det": `{"waf":"detect"}`,
+		},
+		cache: map[string]*policy{},
+	}
+	e.countries.current.Store(&countryTable{
+		networks: map[netip.Prefix]string{netip.MustParsePrefix("192.0.2.0/24"): "CA"},
+		widths:   []int{24},
+	})
+
+	run := func(app, method, route, rawURL, body, encoding string) Event {
+		t.Helper()
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, rawURL, strings.NewReader(body))
+			r.Header.Set("Content-Type", "text/plain")
+		} else {
+			r = httptest.NewRequest(method, rawURL, nil)
+		}
+		if encoding != "" {
+			r.Header.Set("Content-Encoding", encoding)
+		}
+		r.Host = "portal.example.test"
+		r.RemoteAddr = "127.0.0.1:44321"
+		r.Header.Set("X-Forwarded-For", "192.0.2.42")
+		w := httptest.NewRecorder()
+		_ = allowedRequest(e, w, r, "lab", app, route)
+		view := e.Events(state.Identity{Global: true}, "")
+		return view.Events[len(view.Events)-1]
+	}
+
+	// 1. Allowed request
+	ev := run("app", "GET", "items/list", "http://portal.example.test/items/list?token=secret-query#frag", "", "")
+	if ev.Action != "allowed" || ev.Method != "GET" || ev.Path != "/items/list" || ev.Host != "portal.example.test" || ev.Status != 200 || ev.Country != "CA" {
+		t.Fatalf("unexpected allowed event: %+v", ev)
+	}
+	if strings.Contains(ev.Path, "secret-query") || strings.Contains(ev.Path, "frag") {
+		t.Fatalf("query/fragment leaked into path: %q", ev.Path)
+	}
+
+	// 2. Detected request matching path
+	ev = run("det", "GET", "forbidden-path", "http://portal.example.test/forbidden-path?secret=1", "", "")
+	if ev.Action != "detected" || ev.Status != 200 || ev.Path != "/forbidden-path" || ev.Country != "CA" || len(ev.Matches) != 1 || ev.Matches[0].Target != "path" {
+		t.Fatalf("unexpected path-detected event: %+v", ev)
+	}
+
+	// 3. Blocked request matching query
+	ev = run("app", "POST", "search", "http://portal.example.test/search?q=forbidden-query", "", "")
+	if ev.Action != "blocked" || ev.Status != 403 || ev.Method != "POST" || ev.Path != "/search" || len(ev.Matches) != 1 || ev.Matches[0].Target != "query" {
+		t.Fatalf("unexpected query-blocked event: %+v", ev)
+	}
+
+	// 4. Blocked request matching body
+	ev = run("app", "PUT", "submit", "http://portal.example.test/submit?safe=1", "payload forbidden-body here", "")
+	if ev.Action != "blocked" || ev.Status != 403 || ev.Method != "PUT" || ev.Path != "/submit" || len(ev.Matches) != 1 || ev.Matches[0].Target != "body" {
+		t.Fatalf("unexpected body-blocked event: %+v", ev)
+	}
+
+	// 5. Blocked request with unsupported encoding
+	ev = run("app", "POST", "upload", "http://portal.example.test/upload", "raw-data", "br")
+	if ev.Action != "blocked" || ev.Status != 415 || ev.Path != "/upload" || len(ev.Matches) != 1 || ev.Matches[0].ID != "unsupported-encoding" || ev.Matches[0].Target != "encoding" {
+		t.Fatalf("unexpected encoding-blocked event: %+v", ev)
+	}
+}
