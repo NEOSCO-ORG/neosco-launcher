@@ -1,14 +1,19 @@
 package state
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 func openAlertTestStore(t testing.TB) *Store {
@@ -733,6 +738,463 @@ func BenchmarkOpenIncidentSummary(b *testing.B) {
 					b.Fatalf("unexpected summary: %+v", summary)
 				}
 			}
+		})
+	}
+}
+
+const alertCountingDriverName = "sqlite-alert-counter"
+
+var (
+	registerAlertCountingDriverOnce sync.Once
+	alertReadQueries                atomic.Int64
+	alertWriteQueries               atomic.Int64
+	alertWriteExecs                 atomic.Int64
+	alertWriteTxBegins              atomic.Int64
+)
+
+type alertCountingDriver struct {
+	base sqlite.Driver
+}
+
+func (d *alertCountingDriver) Open(name string) (driver.Conn, error) {
+	c, err := d.base.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &alertCountingConn{
+		Conn:     c,
+		readOnly: strings.Contains(name, "_query_only=on"),
+	}, nil
+}
+
+type alertCountingConn struct {
+	driver.Conn
+	readOnly bool
+}
+
+func (c *alertCountingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.readOnly {
+		alertReadQueries.Add(1)
+	} else {
+		alertWriteQueries.Add(1)
+	}
+	if q, ok := c.Conn.(driver.QueryerContext); ok {
+		return q.QueryContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *alertCountingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if !c.readOnly {
+		alertWriteExecs.Add(1)
+	}
+	if e, ok := c.Conn.(driver.ExecerContext); ok {
+		return e.ExecContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *alertCountingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if p, ok := c.Conn.(driver.ConnPrepareContext); ok {
+		return p.PrepareContext(ctx, query)
+	}
+	return c.Conn.Prepare(query)
+}
+
+func (c *alertCountingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if !c.readOnly {
+		alertWriteTxBegins.Add(1)
+	}
+	if b, ok := c.Conn.(driver.ConnBeginTx); ok {
+		return b.BeginTx(ctx, opts)
+	}
+	return c.Conn.Begin()
+}
+
+func openCountingAlertTestStore(tb testing.TB) *Store {
+	tb.Helper()
+	registerAlertCountingDriverOnce.Do(func() {
+		sql.Register(alertCountingDriverName, &alertCountingDriver{})
+	})
+	s, err := OpenDriver(filepath.Join(tb.TempDir(), "data"), "", alertCountingDriverName)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { s.Close() })
+	creds := Account{Username: "owner", Salt: make([]byte, 16), Hash: make([]byte, 32)}
+	if err = s.Claim(creds); err != nil {
+		tb.Fatal(err)
+	}
+	return s
+}
+
+func resetAlertCounters() {
+	alertReadQueries.Store(0)
+	alertWriteQueries.Store(0)
+	alertWriteExecs.Store(0)
+	alertWriteTxBegins.Store(0)
+}
+
+func buildSteadyStateReports(apps int) []IncidentReport {
+	reports := make([]IncidentReport, 0, 6*apps+2)
+	reports = append(reports,
+		IncidentReport{Incident: Incident{Reason: "Low disk space", Critical: true}},
+		IncidentReport{Incident: Incident{Reason: "Certificate expiry or reload failure", Critical: true}},
+	)
+	for i := 0; i < apps; i++ {
+		app := fmt.Sprintf("app-%03d", i)
+		reports = append(reports,
+			IncidentReport{Incident: Incident{Environment: "prod", App: app, Reason: "Temporary traffic ban", Critical: true}},
+			IncidentReport{Incident: Incident{Environment: "prod", App: app, Reason: "WAF detection burst"}},
+			IncidentReport{Incident: Incident{Environment: "prod", App: app, Reason: "Maintenance waiting for readiness", Critical: true}},
+			IncidentReport{Incident: Incident{Environment: "prod", App: app, Reason: "Process memory limit exceeded", Critical: true}},
+			IncidentReport{Incident: Incident{Environment: "prod", App: app, Reason: "Process restart limit reached", Critical: true}},
+			IncidentReport{Incident: Incident{Environment: "prod", App: app, Reason: "Application health check failed", Critical: true}},
+		)
+	}
+	return reports
+}
+
+func TestReportBatchQueryPlan(t *testing.T) {
+	s := openAlertTestStore(t)
+	plan := explainPlan(t, s.readDB, "SELECT environment,app,reason FROM incidents WHERE resolved=0")
+	if !strings.Contains(plan, "COVERING INDEX active_incident") {
+		t.Fatalf("expected ReportBatch snapshot query to use COVERING INDEX active_incident, got:\n%s", plan)
+	}
+}
+
+func TestReportBatchQueryCounts(t *testing.T) {
+	s := openCountingAlertTestStore(t)
+	now := time.Now().Truncate(time.Second)
+
+	// Empty batch executes zero queries.
+	resetAlertCounters()
+	if err := s.ReportBatch(nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReportBatch([]IncidentReport{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if alertReadQueries.Load() != 0 || alertWriteQueries.Load() != 0 || alertWriteExecs.Load() != 0 || alertWriteTxBegins.Load() != 0 {
+		t.Fatalf("expected 0 queries for empty batch, got read=%d writeQ=%d writeExec=%d writeTx=%d",
+			alertReadQueries.Load(), alertWriteQueries.Load(), alertWriteExecs.Load(), alertWriteTxBegins.Load())
+	}
+
+	// Steady-state healthy batch across 100 apps executes 1 read query and 0 write queries/txs.
+	reports := buildSteadyStateReports(100)
+	resetAlertCounters()
+	if err := s.ReportBatch(reports, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := alertReadQueries.Load(); got != 1 {
+		t.Fatalf("expected 1 read query for steady-state healthy batch, got %d", got)
+	}
+	if alertWriteQueries.Load() != 0 || alertWriteExecs.Load() != 0 || alertWriteTxBegins.Load() != 0 {
+		t.Fatalf("expected 0 write operations for steady-state healthy batch, got writeQ=%d writeExec=%d writeTx=%d",
+			alertWriteQueries.Load(), alertWriteExecs.Load(), alertWriteTxBegins.Load())
+	}
+
+	// Open 3 incidents in one batch: 1 read query + 1 write tx.
+	reports[2].Failed = true
+	reports[8].Failed = true
+	reports[20].Failed = true
+	resetAlertCounters()
+	if err := s.ReportBatch(reports, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := alertReadQueries.Load(); got != 1 {
+		t.Fatalf("expected 1 read query for transition batch, got %d", got)
+	}
+	if got := alertWriteTxBegins.Load(); got != 1 {
+		t.Fatalf("expected 1 write tx for transition batch, got %d", got)
+	}
+
+	// Steady-state batch with 3 already-open incidents still failing: 1 read query, 0 writes.
+	resetAlertCounters()
+	if err := s.ReportBatch(reports, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := alertReadQueries.Load(); got != 1 {
+		t.Fatalf("expected 1 read query for steady-state open batch, got %d", got)
+	}
+	if alertWriteQueries.Load() != 0 || alertWriteExecs.Load() != 0 || alertWriteTxBegins.Load() != 0 {
+		t.Fatalf("expected 0 write operations for steady-state open batch, got writeQ=%d writeExec=%d writeTx=%d",
+			alertWriteQueries.Load(), alertWriteExecs.Load(), alertWriteTxBegins.Load())
+	}
+
+	// Duplicate keys that cancel out to the current snapshot also skip s.db.
+	cancelInc := Incident{Environment: "prod", App: "cancel", Reason: "WAF detection burst"}
+	resetAlertCounters()
+	if err := s.ReportBatch([]IncidentReport{
+		{Incident: cancelInc, Failed: true},
+		{Incident: cancelInc, Failed: false},
+	}, now.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := alertReadQueries.Load(); got != 1 {
+		t.Fatalf("expected 1 read query for cancelling duplicate batch, got %d", got)
+	}
+	if alertWriteQueries.Load() != 0 || alertWriteExecs.Load() != 0 || alertWriteTxBegins.Load() != 0 {
+		t.Fatalf("expected 0 write operations for cancelling duplicate batch, got writeQ=%d writeExec=%d writeTx=%d",
+			alertWriteQueries.Load(), alertWriteExecs.Load(), alertWriteTxBegins.Load())
+	}
+}
+
+func TestReportBatchNoOpBypassWriteLock(t *testing.T) {
+	s := openAlertTestStore(t)
+	now := time.Now().Truncate(time.Second)
+
+	runUnderWriteLock := func(t *testing.T, fn func() error) {
+		t.Helper()
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec("INSERT INTO audit(actor,action,target) VALUES('owner','tx.hold','alerts-batch')"); err != nil {
+			t.Fatal(err)
+		}
+		beforeWaits := s.db.Stats().WaitCount
+		done := make(chan error, 1)
+		go func() {
+			done <- fn()
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no-op ReportBatch blocked behind active s.db write transaction")
+		}
+		if got := s.db.Stats().WaitCount - beforeWaits; got != 0 {
+			t.Fatalf("expected 0 write-pool waits for no-op ReportBatch, got %d", got)
+		}
+	}
+
+	reports := buildSteadyStateReports(50)
+	runUnderWriteLock(t, func() error {
+		return s.ReportBatch(reports, now)
+	})
+
+	// Open two incidents, then verify steady-state failing batch also bypasses s.db.
+	reports[0].Failed = true
+	reports[5].Failed = true
+	if err := s.ReportBatch(reports, now); err != nil {
+		t.Fatal(err)
+	}
+	runUnderWriteLock(t, func() error {
+		return s.ReportBatch(reports, now.Add(time.Minute))
+	})
+}
+
+func TestReportBatchTransitionsDuplicatesAndRaces(t *testing.T) {
+	s := openAlertTestStore(t)
+	if err := s.ConfigureAlert("owner", "save", AlertTarget{Name: "ops", Kind: "slack"}, []byte(`{"url":"https://ops.example.test/hook"}`)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	owner := Identity{Username: "owner", Global: true}
+
+	drainDeliveries := func(t *testing.T, at time.Time) []Delivery {
+		t.Helper()
+		var out []Delivery
+		for {
+			d, err := s.NextDelivery(at)
+			if err == sql.ErrNoRows {
+				return out
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, d)
+			if err := s.FinishDelivery(d, true, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	incA := Incident{Environment: "prod", App: "api", Reason: "Application health check failed", Critical: true}
+	incB := Incident{Environment: "prod", App: "web", Reason: "Temporary traffic ban", Critical: true}
+	incC := Incident{Environment: "prod", App: "worker", Reason: "Process restart limit reached", Critical: true}
+
+	// Open A and B together in one batch.
+	if err := s.ReportBatch([]IncidentReport{
+		{Incident: incA, Failed: true},
+		{Incident: incB, Failed: true},
+		{Incident: incC, Failed: false},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	got := drainDeliveries(t, now)
+	if len(got) != 2 || got[0].Event != "opened" || got[1].Event != "opened" {
+		t.Fatalf("expected 2 opened deliveries, got %+v", got)
+	}
+
+	// Trigger reminders at +1h so A and B both have pending reminder deliveries.
+	t1 := now.Add(time.Hour)
+	if err := s.Remind(t1); err != nil {
+		t.Fatal(err)
+	}
+	var reminderCount int
+	if err := s.readDB.QueryRow("SELECT COUNT(*) FROM deliveries WHERE event='reminder'").Scan(&reminderCount); err != nil {
+		t.Fatal(err)
+	}
+	if reminderCount != 2 {
+		t.Fatalf("expected 2 queued reminder deliveries, got %d", reminderCount)
+	}
+
+	// Mixed batch: resolve A (must clear A's reminder and enqueue recovered), keep B open, open C.
+	t2 := t1.Add(time.Minute)
+	if err := s.ReportBatch([]IncidentReport{
+		{Incident: incA, Failed: false},
+		{Incident: incB, Failed: true},
+		{Incident: incC, Failed: true},
+	}, t2); err != nil {
+		t.Fatal(err)
+	}
+	// B's reminder should remain, A's reminder should be deleted, plus A recovered and C opened.
+	got = drainDeliveries(t, t2)
+	events := make(map[string]int)
+	for _, d := range got {
+		events[d.App+":"+d.Event]++
+	}
+	if len(got) != 3 || events["web:reminder"] != 1 || events["api:recovered"] != 1 || events["worker:opened"] != 1 {
+		t.Fatalf("unexpected deliveries after mixed batch: %+v", got)
+	}
+
+	// Duplicate keys within a single batch must not create duplicate incidents or deliveries.
+	dup1 := Incident{Environment: "prod", App: "dup1", Reason: "WAF detection burst"}
+	dup2 := Incident{Environment: "prod", App: "dup2", Reason: "WAF detection burst"}
+	t3 := t2.Add(time.Minute)
+	if err := s.ReportBatch([]IncidentReport{
+		{Incident: dup1, Failed: true},
+		{Incident: dup1, Failed: true},
+		{Incident: dup2, Failed: true},
+		{Incident: dup2, Failed: false},
+	}, t3); err != nil {
+		t.Fatal(err)
+	}
+	got = drainDeliveries(t, t3)
+	if len(got) != 1 || got[0].App != "dup1" || got[0].Event != "opened" {
+		t.Fatalf("expected single dup1 opened delivery, got %+v", got)
+	}
+
+	// Duplicate resolve in one batch -> single recovered delivery.
+	t4 := t3.Add(time.Minute)
+	if err := s.ReportBatch([]IncidentReport{
+		{Incident: dup1, Failed: false},
+		{Incident: dup1, Failed: false},
+	}, t4); err != nil {
+		t.Fatal(err)
+	}
+	got = drainDeliveries(t, t4)
+	if len(got) != 1 || got[0].App != "dup1" || got[0].Event != "recovered" {
+		t.Fatalf("expected single dup1 recovered delivery, got %+v", got)
+	}
+
+	// Concurrent races between ReportBatch and Report on overlapping keys.
+	raceA := Incident{Environment: "prod", App: "race-a", Reason: "Process memory limit exceeded", Critical: true}
+	raceB := Incident{Environment: "prod", App: "race-b", Reason: "Application health check failed", Critical: true}
+	runRace := func(failed bool, at time.Time) {
+		const workers = 8
+		var wg sync.WaitGroup
+		errs := make(chan error, workers)
+		start := make(chan struct{})
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			useBatch := i%2 == 0
+			go func() {
+				defer wg.Done()
+				<-start
+				var err error
+				if useBatch {
+					err = s.ReportBatch([]IncidentReport{
+						{Incident: raceA, Failed: failed},
+						{Incident: raceB, Failed: failed},
+					}, at)
+				} else {
+					if e := s.Report(raceA, failed, at); e != nil {
+						err = e
+					} else {
+						err = s.Report(raceB, failed, at)
+					}
+				}
+				if err != nil {
+					errs <- err
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("concurrent Report/ReportBatch(failed=%v) failed: %v", failed, err)
+		}
+	}
+
+	t5 := t4.Add(time.Minute)
+	runRace(true, t5)
+	got = drainDeliveries(t, t5)
+	if len(got) != 2 || got[0].Event != "opened" || got[1].Event != "opened" {
+		t.Fatalf("expected 2 opened deliveries from concurrent race, got %+v", got)
+	}
+
+	t6 := t5.Add(time.Minute)
+	runRace(false, t6)
+	got = drainDeliveries(t, t6)
+	if len(got) != 2 || got[0].Event != "recovered" || got[1].Event != "recovered" {
+		t.Fatalf("expected 2 recovered deliveries from concurrent race, got %+v", got)
+	}
+
+	// Verify no duplicate open incidents exist for raceA or raceB.
+	list, err := s.Incidents(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raceCount := 0
+	for _, item := range list {
+		if item.App == "race-a" || item.App == "race-b" {
+			raceCount++
+			if item.Resolved != t6.Unix() {
+				t.Fatalf("expected resolved race incident %+v at %d", item, t6.Unix())
+			}
+		}
+	}
+	if raceCount != 2 {
+		t.Fatalf("expected exactly 2 race incidents total, got %d", raceCount)
+	}
+}
+
+func BenchmarkReportVsReportBatch(b *testing.B) {
+	now := time.Now().Truncate(time.Second)
+	for _, apps := range []int{100, 500} {
+		reports := buildSteadyStateReports(apps)
+		b.Run(fmt.Sprintf("apps=%d/Report", apps), func(b *testing.B) {
+			s := openCountingAlertTestStore(b)
+			resetAlertCounters()
+			b.ResetTimer()
+			for b.Loop() {
+				for _, r := range reports {
+					if err := s.Report(r.Incident, r.Failed, now); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(alertReadQueries.Load()+alertWriteQueries.Load())/float64(b.N), "queries/op")
+		})
+		b.Run(fmt.Sprintf("apps=%d/ReportBatch", apps), func(b *testing.B) {
+			s := openCountingAlertTestStore(b)
+			resetAlertCounters()
+			b.ResetTimer()
+			for b.Loop() {
+				if err := s.ReportBatch(reports, now); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(alertReadQueries.Load()+alertWriteQueries.Load())/float64(b.N), "queries/op")
 		})
 	}
 }
