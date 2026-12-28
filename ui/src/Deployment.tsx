@@ -1,6 +1,8 @@
 import { navigateRoute } from "./navigation";
 import { KeyField, PublicAPI, BaseURL } from "./FormFields";
-import { useRef, useState } from "react";
+import { appAddress } from "./appAddress";
+import { deploymentAction } from "./deploymentAction";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, queries, type Environment, type Session } from "./api";
@@ -46,28 +48,6 @@ type Defaults = {
   compatibility?: Compatibility;
   requiredVariables?: string[];
 };
-export function appAddress(
-  app: {
-    tlsDomain?: string;
-    route: { alias: string; domain: string };
-    prefix: string;
-    probe?: string;
-  },
-  address: string,
-  secure: boolean,
-  automatic: boolean,
-) {
-  if (!address || app.probe === "process") return "";
-  if (!automatic)
-    return (secure ? "https://" : "http://") + address + app.prefix;
-  if (!app.tlsDomain) return "";
-  return (
-    "https://" +
-    app.tlsDomain +
-    address.slice(address.lastIndexOf(":")) +
-    (app.tlsDomain === app.route.domain ? "/" : "/" + app.route.alias + "/")
-  );
-}
 type Target = {
   activeRelease?: Approval;
   displayName?: string;
@@ -183,6 +163,18 @@ function APIEndpoint({
     </fieldset>
   );
 }
+export type DeploymentProps = {
+  session: Session;
+  env: Environment;
+  release: Approval;
+  app?: string;
+  context?: string;
+  rollback?: number;
+  kind: string;
+  compatibility?: Compatibility;
+  apply?: boolean;
+  available?: string[];
+};
 export function Deployment({
   session,
   env,
@@ -194,17 +186,11 @@ export function Deployment({
   compatibility,
   apply,
   available = [],
-}: {
-  session: Session;
-  env: Environment;
-  release: Approval;
-  app?: string;
-  context?: string;
-  rollback?: number;
-  kind: string;
-  compatibility?: Compatibility;
-  apply?: boolean;
-  available?: string[];
+  openRequest,
+  onPendingChange,
+}: DeploymentProps & {
+  openRequest?: number;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
@@ -347,43 +333,41 @@ export function Deployment({
       ]);
     },
   });
-  const action = apply
-    ? "Apply changes"
-    : rollback
-      ? "Roll back"
-      : app
-        ? "Redeploy release"
-        : "Review deployment";
+  const action = deploymentAction({ apply, rollback, app });
+  const openDialog = () => {
+    deploy.reset();
+    inspect.reset();
+    toggle(true);
+    select(app ?? "");
+    if (!dialog.current?.open) {
+      dialog.current?.showModal();
+    }
+  };
+  const openDialogRef = useRef(openDialog);
+  openDialogRef.current = openDialog;
+  useEffect(() => {
+    if (!openRequest) return;
+    openDialogRef.current();
+  }, [openRequest]);
+  useEffect(() => {
+    onPendingChange?.(deploy.isPending);
+  }, [deploy.isPending, onPendingChange]);
   return (
     <>
-      {context ? (
-        <RowActionButton
-          context={context}
-          disabled={deploy.isPending}
-          onClick={() => {
-            deploy.reset();
-            inspect.reset();
-            toggle(true);
-            select(app ?? "");
-            dialog.current?.showModal();
-          }}
-        >
-          {action}
-        </RowActionButton>
-      ) : (
-        <button
-          disabled={deploy.isPending}
-          onClick={() => {
-            deploy.reset();
-            inspect.reset();
-            toggle(true);
-            select(app ?? "");
-            dialog.current?.showModal();
-          }}
-        >
-          {action}
-        </button>
-      )}
+      {openRequest === undefined &&
+        (context ? (
+          <RowActionButton
+            context={context}
+            disabled={deploy.isPending}
+            onClick={openDialog}
+          >
+            {action}
+          </RowActionButton>
+        ) : (
+          <button disabled={deploy.isPending} onClick={openDialog}>
+            {action}
+          </button>
+        ))}
       {deploy.data?.sha === release.sha256 && (
         <p role="status">
           Installed {deploy.data.version} on {deploy.data.key} ·{" "}
