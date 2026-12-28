@@ -873,6 +873,22 @@ export function Workspace({ session }: { session: Session }) {
                     </select>
                   </label>
                 )}
+              {session.global && spokes.isError && (
+                <span className="launcher-switch-error" role="status">
+                  <span>
+                    {isRemote || (spokes.data?.length ?? 0) > 0
+                      ? "Spoke list unavailable"
+                      : "Launchers unavailable"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={spokes.isFetching}
+                    onClick={() => void spokes.refetch()}
+                  >
+                    {spokes.isFetching ? "Retrying…" : "Retry"}
+                  </button>
+                </span>
+              )}
               {isRemote ? (
                 <span className="local remote-pill">
                   <i />

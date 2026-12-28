@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
+import { useLauncherContext } from "./LauncherContext";
 import { ModalDialog } from "./ModalDialog";
 import {
   Feedback,
@@ -193,6 +194,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
 }
 
 export function Access(props: Props) {
+  const launcher = useLauncherContext();
   const users = useQuery({
     queryKey: ["users"],
     queryFn: () => api<User[]>("users"),
@@ -231,7 +233,8 @@ export function Access(props: Props) {
                   </small>
                 </div>
                 <div className="ml-auto">
-                  {u.username === props.session.username ? (
+                  {!launcher.isRemote &&
+                  u.username === props.session.username ? (
                     "You"
                   ) : (
                     <UserEditor {...props} user={u} />

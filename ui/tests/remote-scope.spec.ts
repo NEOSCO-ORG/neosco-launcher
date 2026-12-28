@@ -112,6 +112,7 @@ async function startFixtureServer(handler?: ApiHandler) {
     openStreams,
     close: async () => {
       for (const stream of openStreams) stream.end();
+      server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
     },
   };
@@ -355,6 +356,274 @@ test("Security shows local and remote TargetNodeBadge, hub-only banner, and remo
     );
     await expect(confirmToggle).toContainText("local recovery on edge-eu-1");
     await expect(confirmToggle).not.toContainText("disconnect my console");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("remote Users allows managing a spoke user matching local session.username while local Users preserves You guard", async ({
+  page,
+}) => {
+  const spokes = [
+    {
+      key: "edge-eu-1",
+      name: "edge-eu-1",
+      url: "https://edge-eu-1.example.test:9443",
+      allowHttp: false,
+      hasCredential: true,
+      created: 1700000000,
+      updated: 1700000000,
+    },
+  ];
+  const remoteUsers = [
+    { username: "operator", global: true, roles: {}, disabled: false },
+    { username: "alice", global: false, roles: {}, disabled: false },
+  ];
+  const localUsers = [
+    { username: "operator", global: true, roles: {}, disabled: false },
+    { username: "bob", global: false, roles: {}, disabled: false },
+  ];
+  let savedPayload: Record<string, unknown> | null = null;
+
+  const fixture = await startFixtureServer(async (path, req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, spokes);
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/users") {
+      if (req.method === "POST") {
+        savedPayload = JSON.parse(await readBody(req)) as Record<
+          string,
+          unknown
+        >;
+        sendJson(res, 200, {});
+        return true;
+      }
+      sendJson(res, 200, remoteUsers);
+      return true;
+    }
+    if (path === "users") {
+      sendJson(res, 200, localUsers);
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.baseUrl}/users?launcher=edge-eu-1`);
+
+    const remoteOperatorRow = page
+      .locator(".rows .env")
+      .filter({ has: page.getByRole("heading", { name: "operator" }) });
+    await expect(remoteOperatorRow).toBeVisible();
+    await expect(remoteOperatorRow.locator(".ml-auto")).not.toHaveText("You");
+
+    const manageButton = remoteOperatorRow.getByRole("button", {
+      name: /^Manage/,
+    });
+    await expect(manageButton).toBeVisible();
+    await manageButton.click();
+
+    const dialog = page.getByRole("dialog", { name: "operator" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Target: edge-eu-1");
+    await dialog.getByLabel("Disable this account").check();
+    await dialog.getByRole("button", { name: "Save access" }).click();
+    await expect(dialog).toBeHidden();
+
+    expect(savedPayload).toMatchObject({
+      username: "operator",
+      create: false,
+      disabled: true,
+    });
+
+    // Switch back to Local launcher and confirm local self-edit guard remains active.
+    await page.getByLabel("Active launcher").selectOption("");
+    await page.getByRole("button", { name: "Users" }).click();
+
+    const localOperatorRow = page
+      .locator(".rows .env")
+      .filter({ has: page.getByRole("heading", { name: "operator" }) });
+    await expect(localOperatorRow).toBeVisible();
+    await expect(localOperatorRow.locator(".ml-auto")).toHaveText("You");
+    await expect(
+      localOperatorRow.getByRole("button", { name: /^Manage/ }),
+    ).toHaveCount(0);
+
+    const localBobRow = page
+      .locator(".rows .env")
+      .filter({ has: page.getByRole("heading", { name: "bob" }) });
+    await expect(
+      localBobRow.getByRole("button", { name: /^Manage/ }),
+    ).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("remote Updates header suppresses local session.version while pending or failed and shows spoke version once loaded", async ({
+  page,
+}) => {
+  const spokes = [
+    {
+      key: "edge-eu-1",
+      name: "edge-eu-1",
+      url: "https://edge-eu-1.example.test:9443",
+      allowHttp: false,
+      hasCredential: true,
+      created: 1700000000,
+      updated: 1700000000,
+    },
+  ];
+  let releasePendingUpdates: () => void = () => {};
+  let pendingUpdatesStarted = false;
+  const pendingLocalResolvers: Array<() => void> = [];
+  let closing = false;
+  let remoteUpdatesCalls = 0;
+
+  const fixture = await startFixtureServer(async (path, _req, res) => {
+    if (path === "fleet/spokes") {
+      sendJson(res, 200, spokes);
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/overview") {
+      sendJson(res, 200, { ...overview, version: "0.9.1+spoke" });
+      return true;
+    }
+    if (path === "fleet/proxy/edge-eu-1/updates") {
+      remoteUpdatesCalls++;
+      if (remoteUpdatesCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releasePendingUpdates = resolve;
+          pendingUpdatesStarted = true;
+        });
+        sendJson(res, 502, { message: "Remote updates unavailable." });
+        return true;
+      }
+      sendJson(res, 200, {
+        current: "0.9.1+spoke",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        intervalHours: 24,
+        keyConfigured: false,
+        desktopManaged: false,
+        packageManaged: false,
+        serviceManager: "",
+      });
+      return true;
+    }
+    if (path === "updates") {
+      if (!closing) {
+        await new Promise<void>((resolve) => {
+          pendingLocalResolvers.push(resolve);
+        });
+      }
+      sendJson(res, 502, { message: "Cancelled." });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.baseUrl}/installation?launcher=edge-eu-1`);
+
+    const updatesSection = page
+      .locator("section.site")
+      .filter({ has: page.locator("#launcher-updates") });
+    const headerVersion = updatesSection.locator(".titlebar strong");
+
+    await expect(headerVersion).toHaveText("Loading version…");
+    await expect(headerVersion).not.toContainText(session.version);
+
+    // Let the first proxied updates request fail and verify unavailable state.
+    await expect.poll(() => pendingUpdatesStarted).toBe(true);
+    releasePendingUpdates();
+
+    await expect(headerVersion).toHaveText("Version unavailable");
+    await expect(headerVersion).not.toContainText(session.version);
+
+    // Retry and verify the remote spoke version renders once loaded.
+    await updatesSection.getByRole("button", { name: "Retry" }).click();
+    await expect(headerVersion).toHaveText("Version 0.9.1+spoke");
+
+    // Local launcher still falls back to session.version while pending.
+    await page.getByLabel("Active launcher").selectOption("");
+    await expect(headerVersion).toHaveText(`Version ${session.version}`);
+  } finally {
+    closing = true;
+    releasePendingUpdates();
+    for (const resolve of pendingLocalResolvers) resolve();
+    await fixture.close();
+  }
+});
+
+test("header switcher shows retryable degraded state when fleet/spokes fails on local and remote launchers", async ({
+  page,
+}) => {
+  const spokes = [
+    {
+      key: "edge-eu-1",
+      name: "edge-eu-1",
+      url: "https://edge-eu-1.example.test:9443",
+      allowHttp: false,
+      hasCredential: true,
+      created: 1700000000,
+      updated: 1700000000,
+    },
+  ];
+  let failSpokes = true;
+  let spokeCalls = 0;
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "fleet/spokes") {
+      spokeCalls++;
+      if (failSpokes) {
+        sendJson(res, 502, { message: "Fleet directory unavailable." });
+        return true;
+      }
+      sendJson(res, 200, spokes);
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    // 1. Local launcher: fleet/spokes fails -> degraded indicator with Retry restores dropdown.
+    await page.goto(`${fixture.baseUrl}/environments`);
+
+    const degraded = page.locator(".launcher-switch-error");
+    await expect(degraded).toBeVisible();
+    await expect(degraded).toHaveAttribute("role", "status");
+    await expect(degraded).toContainText("Launchers unavailable");
+    await expect(page.getByLabel("Active launcher")).toHaveCount(0);
+
+    failSpokes = false;
+    const callsBeforeRetry = spokeCalls;
+    await degraded.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => spokeCalls).toBeGreaterThan(callsBeforeRetry);
+
+    await expect(degraded).toHaveCount(0);
+    const switcher = page.getByLabel("Active launcher");
+    await expect(switcher).toBeVisible();
+    await expect(switcher.locator('option[value="edge-eu-1"]')).toHaveText(
+      "edge-eu-1",
+    );
+
+    // 2. Remote launcher: fleet/spokes fails -> Active launcher remains usable alongside Retry.
+    failSpokes = true;
+    await page.goto(`${fixture.baseUrl}/environments?launcher=edge-eu-1`);
+
+    await expect(switcher).toBeVisible();
+    await expect(switcher).toHaveValue("edge-eu-1");
+    await expect(switcher.locator('option[value=""]')).toHaveText(
+      "Local launcher",
+    );
+    await expect(degraded).toBeVisible();
+    await expect(degraded).toContainText("Spoke list unavailable");
+    await expect(degraded.getByRole("button", { name: "Retry" })).toBeVisible();
+
+    await switcher.selectOption("");
+    await expect(page).toHaveURL(/\/neosco-launcher\/environments$/);
+    await expect(page.locator(".remote-banner")).toHaveCount(0);
   } finally {
     await fixture.close();
   }
