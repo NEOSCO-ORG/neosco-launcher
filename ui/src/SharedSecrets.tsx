@@ -232,6 +232,7 @@ export function SharedSecrets(props: Props) {
         isFetching={shared.isFetching}
         error={shared.error}
         data={shared.data}
+        dataUpdatedAt={shared.dataUpdatedAt}
         refetch={shared.refetch}
         loadingLabel="Loading shared secrets…"
         empty={
@@ -337,6 +338,7 @@ export function Grants({
                 isFetching={grants.isFetching}
                 error={grants.error}
                 data={grants.data}
+                dataUpdatedAt={grants.dataUpdatedAt}
                 refetch={grants.refetch}
                 loadingLabel="Loading shared secrets…"
                 empty={

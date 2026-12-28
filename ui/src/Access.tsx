@@ -9,10 +9,12 @@ import {
   ConfirmDialog,
   Feedback,
   FilteredEmptyState,
+  LiveUpdateControl,
   QueryState,
   RowActionButton,
   StatusRegion,
   TargetNodeBadge,
+  usePolledQuery,
 } from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
@@ -212,6 +214,7 @@ export function Access(props: Props) {
         isFetching={users.isFetching}
         error={users.error}
         data={users.data}
+        dataUpdatedAt={users.dataUpdatedAt}
         refetch={users.refetch}
         loadingLabel="Loading users…"
         empty={<p>No users configured.</p>}
@@ -437,10 +440,10 @@ export function Audit({ session }: { session: Session }) {
     }, 300);
     return () => clearTimeout(timer);
   }, [text, debouncedText]);
-  const audit = useQuery({
+  const audit = usePolledQuery({
     queryKey: ["audit"],
     queryFn: () => api<Event[]>("audit"),
-    refetchInterval: 15000,
+    intervalMs: 15000,
   });
   const retention = useQuery({
     queryKey: ["audit-retention"],
@@ -471,6 +474,7 @@ export function Audit({ session }: { session: Session }) {
   return (
     <>
       <h1>Audit log</h1>
+      <LiveUpdateControl {...audit.liveControlProps} />
       <p>Latest 200 events · newest first · UTC</p>
       <div className="actions">
         <label>
@@ -501,6 +505,7 @@ export function Audit({ session }: { session: Session }) {
         isFetching={audit.isFetching}
         error={audit.error}
         data={audit.data}
+        dataUpdatedAt={audit.dataUpdatedAt}
         refetch={audit.refetch}
         loadingLabel="Loading audit log…"
       >
@@ -561,6 +566,7 @@ export function Audit({ session }: { session: Session }) {
           isFetching={retention.isFetching}
           error={retention.error}
           data={retention.data}
+          dataUpdatedAt={retention.dataUpdatedAt}
           refetch={retention.refetch}
           loadingLabel="Loading audit retention…"
         >

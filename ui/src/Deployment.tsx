@@ -640,6 +640,7 @@ function DeploymentForm({
         isFetching={targets.isFetching}
         error={targets.error}
         data={targets.data}
+        dataUpdatedAt={targets.dataUpdatedAt}
         refetch={targets.refetch}
         loadingLabel="Loading deployment targets…"
       >

@@ -44,6 +44,7 @@ export function Executable({ path }: { path?: string }) {
         isFetching={inventory.isFetching}
         error={inventory.error}
         data={inventory.data}
+        dataUpdatedAt={inventory.dataUpdatedAt}
         refetch={inventory.refetch}
         loadingLabel="Scanning installed runtimes…"
       >
@@ -108,6 +109,7 @@ export function RuntimeList({ session }: { session: Session }) {
         isFetching={inventory.isFetching}
         error={inventory.error}
         data={inventory.data}
+        dataUpdatedAt={inventory.dataUpdatedAt}
         refetch={inventory.refetch}
         loadingLabel="Scanning installed runtimes…"
         empty={

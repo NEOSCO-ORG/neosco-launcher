@@ -1,4 +1,9 @@
 import {
+  useQuery,
+  type QueryKey,
+  type UseQueryOptions,
+} from "@tanstack/react-query";
+import {
   Component,
   useEffect,
   useId,
@@ -464,7 +469,7 @@ export function QueryState<T>({
   isFetching?: boolean;
   error: Error | null;
   data: T | undefined;
-  dataUpdatedAt?: number;
+  dataUpdatedAt: number;
   refetch?: () => unknown;
   loadingLabel?: string;
   empty?: ReactNode;
@@ -541,7 +546,7 @@ export function JumpTo({ sections }: { sections: Record<string, string> }) {
   );
 }
 
-type LiveUpdateControlProps = {
+export type LiveUpdateControlProps = {
   paused: boolean;
   onToggle: () => void;
   onRefresh: () => void | Promise<unknown>;
@@ -667,4 +672,106 @@ export function FilteredEmptyState({
     );
   }
   return <p>{emptyMessage}</p>;
+}
+
+export type OperationOutcomeItem = {
+  key: Key;
+  label: ReactNode;
+  detail?: ReactNode;
+  failed?: boolean;
+};
+
+export type OperationOutcomeProps = {
+  title: ReactNode;
+  summary?: ReactNode;
+  failed: boolean;
+  items?: readonly OperationOutcomeItem[];
+  footer?: ReactNode;
+  className?: string;
+};
+
+export function OperationOutcome({
+  title,
+  summary,
+  failed,
+  items,
+  footer,
+  className,
+}: OperationOutcomeProps) {
+  const classes = [
+    "release",
+    "outcome-summary",
+    failed ? "error" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div
+      className={classes}
+      role={failed ? "alert" : "status"}
+      aria-live={failed ? undefined : "polite"}
+      aria-atomic={failed ? undefined : "true"}
+    >
+      <strong>{title}</strong>
+      {summary && <div className="outcome-body">{summary}</div>}
+      {items && items.length > 0 && (
+        <ul className="outcome-items">
+          {items.map((item) => (
+            <li
+              key={item.key}
+              className={item.failed ? "outcome-item-failed" : undefined}
+            >
+              <strong>{item.label}</strong>
+              {item.detail ? (
+                <>
+                  {" "}
+                  · <span>{item.detail}</span>
+                </>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {footer && <small>{footer}</small>}
+    </div>
+  );
+}
+
+export function usePolledQuery<
+  TQueryFnData,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+>(
+  options: Omit<
+    UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
+    "refetchInterval"
+  > & {
+    intervalMs: number;
+    initialPaused?: boolean;
+  },
+) {
+  const { intervalMs, initialPaused = false, ...queryOptions } = options;
+  const [paused, setPaused] = useState(initialPaused);
+  const query = useQuery({
+    ...queryOptions,
+    refetchInterval: paused ? false : intervalMs,
+  });
+  const togglePaused = () => setPaused((p) => !p);
+  const liveControlProps: LiveUpdateControlProps = {
+    paused,
+    onToggle: togglePaused,
+    onRefresh: () => query.refetch(),
+    refreshing: query.isFetching,
+    updatedAt: query.dataUpdatedAt,
+  };
+  return {
+    ...query,
+    paused,
+    setPaused,
+    togglePaused,
+    liveControlProps,
+  };
 }
