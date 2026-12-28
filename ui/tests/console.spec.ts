@@ -1830,6 +1830,35 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.unroute(fleetApply);
       await page.unroute(fleetCheck);
       await page.getByLabel("Active launcher").selectOption("remote-lab");
+      // Hub-scoped Fleet stays reachable even when the selected remote launcher is offline.
+      await expect(
+        page.getByRole("heading", { name: "Fleet and linked launchers" }),
+      ).toBeVisible();
+      await expect(page.locator(".hub-only-banner")).toContainText(
+        "Local hub scope",
+      );
+      await expect(page.locator(".hub-only-banner")).toContainText(
+        "Remote lab",
+      );
+      // Fleet dialogs explicitly mark that they target the local hub.
+      await page.getByRole("button", { name: "New link credential" }).click();
+      const fleetLinkDialog = page.getByRole("dialog", {
+        name: "New link credential",
+      });
+      await expect(fleetLinkDialog).toContainText("Target: Local hub");
+      await fleetLinkDialog.getByRole("button", { name: "Close" }).click();
+      // Command palette shows the active remote target badge and labels Fleet as Local hub.
+      await page.keyboard.press("Control+k");
+      const remotePalette = page.getByRole("dialog", {
+        name: "Search workspace",
+      });
+      await expect(remotePalette).toContainText("Target: Remote lab");
+      await expect(
+        remotePalette.getByRole("option", { name: /Fleet/ }),
+      ).toContainText("Local hub");
+      await remotePalette.getByRole("button", { name: "Close" }).click();
+      // Switching to a launcher-scoped tab surfaces the remote unavailable state.
+      await page.getByRole("button", { name: "Environments" }).click();
       await expect(
         page.getByRole("heading", { name: "Remote lab unavailable" }),
       ).toBeVisible();
@@ -1859,8 +1888,8 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(
         page.getByText("Request failed. Check the remote launcher."),
       ).toBeVisible();
-      // Mock a healthy remote overview + host service to verify remote Installation,
-      // destructive dialog target badge, Fleet hub-only disclaimer, and command palette.
+      // Mock a healthy remote overview + host service to verify recovery,
+      // remote Environments/Installation, and destructive dialog target badges.
       await page.unroute(proxiedOverview);
       await page.route(proxiedOverview, (route) =>
         route.fulfill({
@@ -1901,34 +1930,7 @@ test("embedded console runs offline, protects setup and persists the environment
         }),
       );
       await page.getByRole("button", { name: "Retry connection" }).click();
-      await expect(
-        page.getByRole("heading", { name: "Fleet and linked launchers" }),
-      ).toBeVisible();
-      await expect(page.locator(".hub-only-banner")).toContainText(
-        "Local hub scope",
-      );
-      await expect(page.locator(".hub-only-banner")).toContainText(
-        "Remote lab",
-      );
-      // Fleet dialogs explicitly mark that they target the local hub.
-      await page.getByRole("button", { name: "New link credential" }).click();
-      const fleetLinkDialog = page.getByRole("dialog", {
-        name: "New link credential",
-      });
-      await expect(fleetLinkDialog).toContainText("Target: Local hub");
-      await fleetLinkDialog.getByRole("button", { name: "Close" }).click();
-      // Command palette shows the active remote target badge and labels Fleet as Local hub.
-      await page.keyboard.press("Control+k");
-      const remotePalette = page.getByRole("dialog", {
-        name: "Search workspace",
-      });
-      await expect(remotePalette).toContainText("Target: Remote lab");
-      await expect(
-        remotePalette.getByRole("option", { name: /Fleet/ }),
-      ).toContainText("Local hub");
-      await remotePalette.getByRole("button", { name: "Close" }).click();
       // Remote Environments DeleteEnvironment dialog shows Target: Remote lab.
-      await page.getByRole("button", { name: "Environments" }).click();
       await page.getByRole("button", { name: "Delete environment" }).click();
       const remoteDeleteEnv = page.getByRole("dialog", {
         name: "Delete environment",
