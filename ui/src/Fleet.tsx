@@ -601,6 +601,7 @@ function BulkUpdates({
             ariaLabel="Bulk launcher update"
             title={`Apply launcher ${version}`}
             message={`Apply launcher version ${version} to ${selected.length} linked launcher${selected.length === 1 ? "" : "s"} one at a time. Each target downloads, verifies and self-checks independently, then restarts through its own host service if configured. Remaining targets pause after a failure.`}
+            checkboxLabel="I confirm the explicit bulk launcher update"
             isPending={apply.isPending}
             error={apply.error}
             confirmLabel="Confirm bulk update"
@@ -610,7 +611,7 @@ function BulkUpdates({
             scope="local"
             danger
             onClose={() => setReviewOpen(false)}
-            onSubmit={() => {
+            onConfirm={() => {
               if (canReview && !apply.isPending) apply.mutate();
             }}
           >
@@ -620,10 +621,6 @@ function BulkUpdates({
                 <code className="digest">{sha256}</code>
               </p>
             ))}
-            <label className="toggle">
-              <input type="checkbox" name="confirm" required />I confirm the
-              explicit bulk launcher update
-            </label>
           </ConfirmDialog>
         </>
       )}

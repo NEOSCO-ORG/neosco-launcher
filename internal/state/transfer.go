@@ -82,7 +82,12 @@ func (s *Store) Missing(env string) ([]Placeholder, error) {
 }
 func (s *Store) Export(actor, key string) (Portable, error) {
 	out := Portable{Version: 1, Key: key, Sources: []string{}, Apps: []Definition{}}
-	err := s.change(actor, "environment.export", key, func(tx *sql.Tx) error {
+	err := func() error {
+		tx, err := s.readDB.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
 		if err := tx.QueryRow("SELECT name,group_label,stable_only FROM environments WHERE key=?", key).Scan(&out.Name, &out.Group, &out.StableOnly); err != nil {
 			if err == sql.ErrNoRows {
 				return ErrMissing
@@ -107,15 +112,16 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			var item Definition
 			var raw string
 			if err = rows.Scan(&item.Key, &item.DisplayName, &item.Alias, &item.Default, &raw); err != nil {
+				rows.Close()
 				return err
 			}
 			var c Config
 			if err = json.Unmarshal([]byte(raw), &c); err != nil {
+				rows.Close()
 				return err
 			}
 			item.Logging = c.Logging
@@ -124,8 +130,57 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 			out.Apps = append(out.Apps, item)
 		}
 		if err = rows.Err(); err != nil {
+			rows.Close()
 			return err
 		}
+		rows.Close()
+		if s.onExportRead != nil {
+			s.onExportRead()
+		}
+		// Batch all traffic policies and error pages for this environment and its apps
+		// using an indexed prefix range ('/' is ASCII 47, immediately preceding '0' at 48).
+		prefixLo, prefixHi := key+"/", key+"0"
+		policies := map[string]string{}
+		policyRows, err := tx.Query("SELECT scope, settings FROM traffic_policy WHERE scope = ? OR (scope >= ? AND scope < ?)", key, prefixLo, prefixHi)
+		if err != nil {
+			return err
+		}
+		for policyRows.Next() {
+			var scope, policy string
+			if err = policyRows.Scan(&scope, &policy); err != nil {
+				policyRows.Close()
+				return err
+			}
+			policies[scope] = policy
+		}
+		if err = policyRows.Err(); err != nil {
+			policyRows.Close()
+			return err
+		}
+		policyRows.Close()
+		pagesByScope := map[string]map[int]Page{}
+		pageRows, err := tx.Query("SELECT scope, status, template, intercept FROM error_pages WHERE scope = ? OR (scope >= ? AND scope < ?)", key, prefixLo, prefixHi)
+		if err != nil {
+			return err
+		}
+		for pageRows.Next() {
+			var scope string
+			var status int
+			var page Page
+			if err = pageRows.Scan(&scope, &status, &page.Template, &page.Intercept); err != nil {
+				pageRows.Close()
+				return err
+			}
+			if pagesByScope[scope] == nil {
+				pagesByScope[scope] = map[int]Page{}
+			}
+			pagesByScope[scope][status] = page
+		}
+		if err = pageRows.Err(); err != nil {
+			pageRows.Close()
+			return err
+		}
+		pageRows.Close()
 		// Store only relative scopes. Import always rebinds them to the new environment.
 		scopes := append([]Definition{{}}, out.Apps...)
 		for _, item := range scopes {
@@ -134,40 +189,28 @@ func (s *Store) Export(actor, key string) (Portable, error) {
 				scope += "/" + item.Key
 			}
 			entry := ScopedSettings{App: item.Key, Pages: map[int]Page{}}
-			var policy string
-			err = tx.QueryRow("SELECT settings FROM traffic_policy WHERE scope=?", scope).Scan(&policy)
-			if err != nil && err != sql.ErrNoRows {
-				return err
-			}
-			if policy != "" {
+			if policy := policies[scope]; policy != "" {
 				if !json.Valid([]byte(policy)) {
 					return ErrInvalid
 				}
 				entry.Policy = json.RawMessage(policy)
 			}
-			pages, err := tx.Query("SELECT status,template,intercept FROM error_pages WHERE scope=?", scope)
-			if err != nil {
-				return err
-			}
-			for pages.Next() {
-				var status int
-				var page Page
-				if err = pages.Scan(&status, &page.Template, &page.Intercept); err != nil {
-					pages.Close()
-					return err
-				}
-				entry.Pages[status] = page
-			}
-			if err = pages.Err(); err != nil {
-				return err
+			if scopedPages := pagesByScope[scope]; len(scopedPages) > 0 {
+				entry.Pages = scopedPages
 			}
 			if len(entry.Pages) > 0 || len(entry.Policy) > 0 {
 				out.Overrides = append(out.Overrides, entry)
 			}
 		}
 		return nil
-	})
-	return out, err
+	}()
+	if err != nil {
+		return out, err
+	}
+	if err = s.Record(actor, "environment.export", key); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 var portableKey = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)

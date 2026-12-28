@@ -40,6 +40,7 @@ type MockState = {
   telemetryPaused: boolean;
   telegramPaired: boolean;
   telegramCode: string | null;
+  auditPolicy: { days: number; mode: "keep" | "archive" | "prune" };
   pending: Record<string, Deferred>;
   failures: Record<string, string>;
   posts: { path: string; body: unknown }[];
@@ -75,6 +76,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
     telemetryPaused: false,
     telegramPaired: true,
     telegramCode: null,
+    auditPolicy: { days: 90, mode: "keep" },
     pending: {},
     failures: {},
     posts: [],
@@ -251,6 +253,49 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
           return json({});
         }
         return json({});
+      }
+      if (apiPath === "audit/retention") {
+        const payload = body as {
+          days: number;
+          mode: "keep" | "archive" | "prune";
+          confirm: boolean;
+        };
+        if (payload.mode !== "keep" && !payload.confirm) {
+          return json(
+            {
+              code: "policy",
+              message:
+                "Choose 1–3650 days and confirm removal of expired events.",
+            },
+            400,
+          );
+        }
+        state.auditPolicy = { days: payload.days, mode: payload.mode };
+        return route.fulfill({ status: 204 });
+      }
+      if (apiPath === "fleet/updates/check") {
+        return json([
+          {
+            key: "edge-eu",
+            name: "Edge EU",
+            result: {
+              current: "0.7.4",
+              version: "0.8.0",
+              sha256: "a".repeat(64),
+              available: true,
+              checkedAt: now,
+            },
+          },
+        ]);
+      }
+      if (apiPath === "fleet/updates/apply") {
+        return json({
+          complete: true,
+          updated: 1,
+          failed: 0,
+          paused: 0,
+          results: [{ key: "edge-eu", name: "Edge EU", status: "updated" }],
+        });
       }
       return json({});
     }
@@ -452,6 +497,49 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
     if (apiPath === "incidents") {
       return json([]);
     }
+    if (apiPath === "runtimes") {
+      return json([]);
+    }
+    if (apiPath === "logging") {
+      return json({
+        level: "info",
+        path: "/var/lib/neosco-launcher/logs/launcher.log",
+        maxSizeMiB: 10,
+        retain: 5,
+      });
+    }
+    if (apiPath === "service") {
+      return json({
+        mode: "user",
+        manager: "systemd",
+        serviceName: "neosco-launcher",
+        executable: "/usr/local/bin/neosco-launcher",
+        dataDir: "/var/lib/neosco-launcher",
+        desktopManaged: false,
+        startup: { restore: 1, always: 0, manual: 0 },
+        installCommand: "neosco-launcher service install",
+        applicationCount: 1,
+      });
+    }
+    if (apiPath === "updates") {
+      return json({
+        current: "0.7.4",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        intervalHours: 24,
+        keyConfigured: true,
+        desktopManaged: false,
+        packageManaged: false,
+        serviceManager: "systemd",
+        check: {
+          current: "0.7.4",
+          version: "0.8.0",
+          sha256: "a".repeat(64),
+          notes: "Security and stability fixes.",
+          available: true,
+          checkedAt: now,
+        },
+      });
+    }
     if (apiPath === "telegram") {
       return json({
         status: "connected",
@@ -460,6 +548,12 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
         handle: "ops_test_bot",
         paired: state.telegramPaired,
       });
+    }
+    if (apiPath === "audit") {
+      return json([]);
+    }
+    if (apiPath === "audit/retention") {
+      return json(state.auditPolicy);
     }
     return json({});
   });
@@ -778,6 +872,7 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
             function Harness() {
               const [open, setOpen] = useState(false);
               const [confirmed, setConfirmed] = useState(0);
+              const [formKey, setFormKey] = useState("v1");
               return (
                 <main>
                   <button type="button" onClick={() => setOpen(true)}>Open dialog</button>
@@ -785,7 +880,15 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
                   <ConfirmDialog
                     open={open}
                     title="Delete shared secret?"
-                    impact={<p>All process grants for this secret will be revoked.</p>}
+                    impact={
+                      <>
+                        <p>All process grants for this secret will be revoked.</p>
+                        <button type="button" onClick={() => setFormKey((k) => k + "-next")}>
+                          Change formKey
+                        </button>
+                      </>
+                    }
+                    formKey={formKey}
                     confirmLabel="Confirm deletion"
                     checkboxLabel="I understand this revokes all grants"
                     isPending={false}
@@ -847,6 +950,13 @@ test("ConfirmActionDialog optional checkbox safeguard gates confirmation and res
     await expect(openBtn).toBeFocused();
 
     await openBtn.click();
+    await expect(checkbox).not.toBeChecked();
+    await expect(confirmBtn).toBeDisabled();
+
+    // Changing formKey while open resets checkbox state without unmounting
+    await checkbox.check();
+    await expect(confirmBtn).toBeEnabled();
+    await dialog.getByRole("button", { name: "Change formKey" }).click();
     await expect(checkbox).not.toBeChecked();
     await expect(confirmBtn).toBeDisabled();
 
@@ -1361,4 +1471,260 @@ test("Canonical ConfirmDialog renders TargetNodeBadge, Cancel-first order, ARIA 
   await revokeDialog.getByRole("button", { name: "Cancel" }).click();
   await expect(revokeDialog).toBeHidden();
   await expect(revokeTrigger).toBeFocused();
+});
+
+test("Audit retention archive and prune require ConfirmDialog while keep remains single-step", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page, {
+    auditPolicy: { days: 90, mode: "keep" },
+  });
+  await page.goto(`${baseOrigin}/neosco-launcher/audit-log`);
+
+  await page.getByText("Audit retention settings").click();
+  const daysInput = page.getByLabel("Retention days");
+  const modeSelect = page.getByLabel("Expired-event handling");
+  const saveBtn = page.getByRole("button", { name: "Save audit retention" });
+
+  await expect(daysInput).toHaveValue("90");
+  await expect(page.getByText("90 days · keep")).toBeVisible();
+
+  // Keep mode stays single-step without modal and sends confirm: false
+  await daysInput.fill("120");
+  await saveBtn.click();
+  await expect
+    .poll(() => state.posts.at(-1))
+    .toEqual({
+      path: "audit/retention",
+      body: { days: 120, mode: "keep", confirm: false },
+    });
+  await expect(page.getByText("120 days · keep")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Archive mode opens ConfirmDialog without calling the API
+  const postsBeforeArchive = state.posts.length;
+  await daysInput.fill("30");
+  await modeSelect.selectOption("archive");
+  await saveBtn.click();
+
+  const archiveDialog = page.getByRole("dialog", {
+    name: "Archive and remove expired audit events?",
+  });
+  await expect(archiveDialog).toBeVisible();
+  await expect(archiveDialog).toContainText("Target: Local launcher");
+  await expect(archiveDialog).toContainText(
+    "120 days · keep → 30 days · archive",
+  );
+  await expect(archiveDialog).toContainText("next minute tick");
+  await expect(archiveDialog).toContainText("permanently deleted");
+  expect(state.posts).toHaveLength(postsBeforeArchive);
+
+  const archiveConfirmBtn = archiveDialog.getByRole("button", {
+    name: "Save and archive events",
+  });
+  await expect(archiveConfirmBtn).toHaveClass(/danger-action/);
+  await expect(archiveConfirmBtn).toBeDisabled();
+
+  // Checking the modal checkbox enables the danger-action button
+  const archiveCheckbox = archiveDialog.getByLabel(
+    "I understand that expired events will be archived or removed",
+  );
+  await archiveCheckbox.check();
+  await expect(archiveConfirmBtn).toBeEnabled();
+
+  // Cancel performs zero API calls and restores focus
+  await archiveDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(archiveDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeArchive);
+  await expect(saveBtn).toBeFocused();
+
+  // Escape performs zero API calls and restores focus
+  await saveBtn.click();
+  await expect(archiveDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(archiveDialog).toBeHidden();
+  expect(state.posts).toHaveLength(postsBeforeArchive);
+  await expect(saveBtn).toBeFocused();
+
+  // Server error stays inside the dialog without duplicate inline error
+  state.failures["audit/retention"] = "Audit retention update failed.";
+  await saveBtn.click();
+  await archiveCheckbox.check();
+  await archiveConfirmBtn.click();
+  await expect(archiveDialog).toBeVisible();
+  await expect(
+    archiveDialog
+      .getByRole("alert")
+      .filter({ hasText: "Audit retention update failed." }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator("section.site form")
+      .getByRole("alert")
+      .filter({ hasText: "Audit retention update failed." }),
+  ).toHaveCount(0);
+
+  // Pending state disables buttons, blocks Escape, and mutates on resolution
+  const archiveDeferred = defer();
+  state.pending["audit/retention"] = archiveDeferred;
+  await archiveConfirmBtn.click();
+  await expect(archiveConfirmBtn).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(archiveDialog).toBeVisible();
+
+  archiveDeferred.resolve();
+  await expect(archiveDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "audit/retention",
+    body: { days: 30, mode: "archive", confirm: true },
+  });
+  await expect(page.getByText("30 days · archive")).toBeVisible();
+
+  // Prune mode also opens ConfirmDialog and submits confirm: true
+  await daysInput.fill("14");
+  await modeSelect.selectOption("prune");
+  await saveBtn.click();
+
+  const pruneDialog = page.getByRole("dialog", {
+    name: "Remove expired audit events?",
+  });
+  await expect(pruneDialog).toBeVisible();
+  await expect(pruneDialog).toContainText("Target: Local launcher");
+  await expect(pruneDialog).toContainText(
+    "30 days · archive → 14 days · prune",
+  );
+  await expect(pruneDialog).toContainText("without archiving");
+
+  const pruneConfirmBtn = pruneDialog.getByRole("button", {
+    name: "Save and remove events",
+  });
+  await expect(pruneConfirmBtn).toHaveClass(/danger-action/);
+  await expect(pruneConfirmBtn).toBeDisabled();
+  await pruneDialog
+    .getByLabel("I understand that expired events will be archived or removed")
+    .check();
+  await expect(pruneConfirmBtn).toBeEnabled();
+  await pruneConfirmBtn.click();
+  await expect(pruneDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "audit/retention",
+    body: { days: 14, mode: "prune", confirm: true },
+  });
+  await expect(page.getByText("14 days · prune")).toBeVisible();
+});
+
+test("Updates and Fleet bulk update dialogs gate confirm on checkboxLabel and render valid DOM", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page);
+
+  // 1. Updates: Apply launcher update renders zero nested <p> elements and gates submit
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+  await page.getByRole("button", { name: "Installation", exact: true }).click();
+  const applyTrigger = page.getByRole("button", {
+    name: "Apply update",
+    exact: true,
+  });
+  await applyTrigger.click();
+  const updateDialog = page.getByRole("dialog", {
+    name: "Apply launcher update",
+  });
+  const updateConfirm = updateDialog.getByRole("button", {
+    name: "Confirm update",
+  });
+  const updateCheckbox = updateDialog.getByRole("checkbox", {
+    name: "I understand that the launcher will restart to install this update",
+  });
+  await expect(updateDialog).toBeVisible();
+  await expect(updateDialog.locator("p p")).toHaveCount(0);
+  await expect(updateCheckbox).not.toBeChecked();
+  await expect(updateConfirm).toBeDisabled();
+  await updateCheckbox.check();
+  await expect(updateConfirm).toBeEnabled();
+  await updateDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(updateDialog).toBeHidden();
+
+  await applyTrigger.click();
+  await expect(updateCheckbox).not.toBeChecked();
+  await expect(updateConfirm).toBeDisabled();
+  await updateCheckbox.check();
+  await updateConfirm.click();
+  await expect(updateDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "updates/apply",
+    body: { version: "0.8.0", sha256: "a".repeat(64), confirm: true },
+  });
+
+  // 2. Fleet: Bulk launcher update gates confirm on checkboxLabel and resets on close
+  await page.goto(`${baseOrigin}/neosco-launcher/fleet`);
+  await page.getByLabel("Edge EU (edge-eu)").check();
+  await page.getByRole("button", { name: "Check update metadata" }).click();
+  await page.getByLabel("Target version").selectOption("0.8.0");
+  const reviewBtn = page.getByRole("button", { name: "Review bulk update" });
+  await expect(reviewBtn).toBeEnabled();
+  await reviewBtn.click();
+
+  const bulkDialog = page.getByRole("dialog", {
+    name: "Bulk launcher update",
+  });
+  const bulkConfirm = bulkDialog.getByRole("button", {
+    name: "Confirm bulk update",
+  });
+  const bulkCheckbox = bulkDialog.getByRole("checkbox", {
+    name: "I confirm the explicit bulk launcher update",
+  });
+  await expect(bulkDialog).toBeVisible();
+  await expect(bulkCheckbox).not.toBeChecked();
+  await expect(bulkConfirm).toBeDisabled();
+  await bulkCheckbox.check();
+  await expect(bulkConfirm).toBeEnabled();
+  await bulkDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(bulkDialog).toBeHidden();
+
+  await reviewBtn.click();
+  await expect(bulkCheckbox).not.toBeChecked();
+  await expect(bulkConfirm).toBeDisabled();
+  await bulkCheckbox.check();
+  await bulkConfirm.click();
+  await expect(bulkDialog).toBeHidden();
+  expect(state.posts.at(-1)).toEqual({
+    path: "fleet/updates/apply",
+    body: {
+      keys: ["edge-eu"],
+      version: "0.8.0",
+      sha256ByKey: { "edge-eu": "a".repeat(64) },
+      confirm: true,
+    },
+  });
+});
+
+test("Applications Pause Traffic dialog closes on 10-second polling eligibility loss and stays closed when eligibility returns", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { state, baseOrigin } = await mountConsole(page);
+  await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
+
+  const pauseTrigger = page.getByRole("button", {
+    name: "Pause public traffic now for api",
+    exact: true,
+  });
+  await expect(pauseTrigger).toBeVisible();
+  await pauseTrigger.click();
+
+  const pauseDialog = page.getByRole("dialog", {
+    name: "Pause public traffic",
+  });
+  await expect(pauseDialog).toBeVisible();
+
+  // Simulate background 10-second poll observing the app stopped (ineligible to pause)
+  state.running = false;
+  await page.clock.runFor(10_500);
+  await expect(pauseDialog).toBeHidden();
+
+  // Simulate another 10-second poll observing the app running again (eligible to pause)
+  state.running = true;
+  await page.clock.runFor(10_500);
+  await expect(pauseTrigger).toBeVisible();
+  await expect(pauseDialog).toBeHidden();
 });

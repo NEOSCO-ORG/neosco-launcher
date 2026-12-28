@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type Session } from "./api";
+import { useLauncherContext } from "./LauncherContext";
 import { ConfirmDialog, Feedback, QueryState, StatusRegion } from "./shared";
 
 type Check = {
@@ -44,6 +45,7 @@ const statusLabels: Record<Status["state"], string> = {
   failed: "Failed",
 };
 export function Updates({ session }: { session: Session }) {
+  const launcher = useLauncherContext();
   const [selected, setSelected] = useState<{
     version: string;
     sha256: string;
@@ -99,6 +101,11 @@ export function Updates({ session }: { session: Session }) {
     !data.check.error &&
     data.check.available;
   const github = data?.url === releases + "/latest/download/update.json";
+  const inDesktop =
+    typeof window !== "undefined" &&
+    Boolean(
+      (window as Window & { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__,
+    );
   const portable = !data?.desktopManaged && !data?.packageManaged;
   const candidate =
     available && data?.check?.version && data.check.sha256
@@ -119,13 +126,20 @@ export function Updates({ session }: { session: Session }) {
       setSelected(null);
     }
   }, [selected, apply.isPending, error, data, portable, candidate]);
+  const versionLabel = launcher.isRemote
+    ? data?.current
+      ? `Version ${data.current}`
+      : updates.isPending
+        ? "Loading version…"
+        : "Version unavailable"
+    : `Version ${data?.current ?? session.version}`;
   return (
     <section className="site">
       <div className="titlebar">
         <h2 id="launcher-updates" tabIndex={-1}>
           Launcher updates
         </h2>
-        <strong>Version {data?.current ?? session.version}</strong>
+        <strong>{versionLabel}</strong>
       </div>
       <p>
         Check for signed releases{" "}
@@ -276,6 +290,20 @@ export function Updates({ session }: { session: Session }) {
                       {data.check.notes && <p>{data.check.notes}</p>}
                     </>
                   )}
+                  {candidate &&
+                    data.desktopManaged &&
+                    inDesktop &&
+                    !launcher.isRemote && (
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          location.assign("/neosco-launcher/desktop/update")
+                        }
+                      >
+                        Update desktop app
+                      </button>
+                    )}
                   {candidate && data.desktopManaged && github && (
                     <a
                       href={
@@ -327,7 +355,7 @@ export function Updates({ session }: { session: Session }) {
               open={Boolean(selected)}
               ariaLabel="Apply launcher update"
               title={selected ? `Apply ${selected.version}` : "Apply update"}
-              message={
+              impact={
                 selected ? (
                   <>
                     <p>
@@ -343,6 +371,11 @@ export function Updates({ session }: { session: Session }) {
                   </>
                 ) : undefined
               }
+              checkboxLabel={
+                selected
+                  ? "I understand that the launcher will restart to install this update"
+                  : undefined
+              }
               isPending={apply.isPending}
               error={apply.error}
               confirmLabel="Confirm update"
@@ -355,22 +388,15 @@ export function Updates({ session }: { session: Session }) {
               onClose={() => {
                 if (!apply.isPending) setSelected(null);
               }}
-              onSubmit={(form) => {
+              onConfirm={() => {
                 if (!selected) return;
                 apply.mutate({
                   version: selected.version,
                   sha256: selected.sha256,
-                  confirm: new FormData(form).has("confirm"),
+                  confirm: true,
                 });
               }}
-            >
-              {selected && (
-                <label className="toggle">
-                  <input type="checkbox" name="confirm" required />I understand
-                  that the launcher will restart to install this update
-                </label>
-              )}
-            </ConfirmDialog>
+            />
           </>
         )}
       </QueryState>

@@ -1333,3 +1333,135 @@ func BenchmarkFleetChecks(b *testing.B) {
 		})
 	}
 }
+
+func seedFleetIncidents(tb testing.TB, dir string, resolvedCount, openCount int, oldestOpenCritical bool) {
+	tb.Helper()
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer raw.Close()
+
+	now := time.Now().Truncate(time.Second).Unix()
+	tx, err := raw.Begin()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	stmt, err := tx.Prepare("INSERT INTO incidents(environment,app,reason,critical,opened,resolved,reminder) VALUES(?,?,?,?,?,?,?)")
+	if err != nil {
+		tx.Rollback()
+		tb.Fatal(err)
+	}
+	for i := 0; i < resolvedCount; i++ {
+		critical := 0
+		if i%2 == 0 {
+			critical = 1
+		}
+		if _, err := stmt.Exec("prod", fmt.Sprintf("resolved-%d", i), "Application health check failed", critical, now-1000, now-500, now); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			tb.Fatal(err)
+		}
+	}
+	for i := 0; i < openCount; i++ {
+		critical := 0
+		if oldestOpenCritical && i == 0 {
+			critical = 1
+		}
+		if _, err := stmt.Exec("prod", fmt.Sprintf("open-%04d", i), "Application health check failed", critical, now+int64(i), 0, now+3600); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			tb.Fatal(err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		tb.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func TestNodeStatusDataOpenIncidentSummary(t *testing.T) {
+	t.Run("zero open with resolved critical history stays ready", func(t *testing.T) {
+		db, dir := openCountingStore(t)
+		srv, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(srv.CloseEvents)
+
+		seedFleetIncidents(t, dir, 25, 0, false)
+		status, err := srv.nodeStatusData(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Incidents != 0 || status.Health != "ready" {
+			t.Fatalf("expected Incidents=0 Health=ready, got %+v", status)
+		}
+	})
+
+	t.Run("205 open non-critical reports exact count and ready", func(t *testing.T) {
+		db, dir := openCountingStore(t)
+		srv, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(srv.CloseEvents)
+
+		seedFleetIncidents(t, dir, 50, 205, false)
+		status, err := srv.nodeStatusData(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Incidents != 205 || status.Health != "ready" {
+			t.Fatalf("expected Incidents=205 Health=ready, got %+v", status)
+		}
+	})
+
+	t.Run("205 open with only oldest critical reports exact count and degraded", func(t *testing.T) {
+		db, dir := openCountingStore(t)
+		srv, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(srv.CloseEvents)
+
+		seedFleetIncidents(t, dir, 50, 205, true)
+		status, err := srv.nodeStatusData(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Incidents != 205 || status.Health != "degraded" {
+			t.Fatalf("expected Incidents=205 Health=degraded, got %+v", status)
+		}
+	})
+}
+
+func BenchmarkNodeStatusDataResolvedIncidents(b *testing.B) {
+	for _, resolved := range []int{1000, 10000} {
+		b.Run(fmt.Sprintf("resolved=%d", resolved), func(b *testing.B) {
+			db, dir := openCountingStore(b)
+			srv, err := New(db, host, "test", rand.Text(), func() {}, fstest.MapFS{"index.html": {Data: []byte("test")}})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(srv.CloseEvents)
+
+			seedFleetIncidents(b, dir, resolved, 2, true)
+			ctx := context.Background()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				status, err := srv.nodeStatusData(ctx)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if status.Incidents != 2 || status.Health != "degraded" {
+					b.Fatalf("unexpected status: %+v", status)
+				}
+			}
+		})
+	}
+}

@@ -706,15 +706,18 @@ test("embedded console runs offline, protects setup and persists the environment
       const deleteDatabase = page.getByRole("dialog", {
         name: "Delete database",
       });
+      const confirmDeleteDatabase = deleteDatabase.getByRole("button", {
+        name: "Confirm deletion",
+      });
       await expect(deleteDatabase).toContainText("SQLite database file");
+      await expect(confirmDeleteDatabase).toBeDisabled();
       await deleteDatabase
         .getByLabel(
           "I understand the profile, history and launcher-managed files will be removed",
         )
         .check();
-      await deleteDatabase
-        .getByRole("button", { name: "Confirm deletion" })
-        .click();
+      await expect(confirmDeleteDatabase).toBeEnabled();
+      await confirmDeleteDatabase.click();
       await expect(
         page.getByRole("heading", { name: "disposable-db" }),
       ).toHaveCount(0);
@@ -1322,18 +1325,21 @@ test("embedded console runs offline, protects setup and persists the environment
       const deleteDialog = page.getByRole("dialog", {
         name: "Delete application",
       });
+      const confirmDeleteApp = deleteDialog.getByRole("button", {
+        name: "Confirm deletion",
+      });
       await expect(deleteDialog).toContainText(
         "launcher-managed release packages",
       );
       await expect(deleteDialog).toContainText("data directories");
+      await expect(confirmDeleteApp).toBeDisabled();
       await deleteDialog
         .getByLabel(
           "I understand these launcher-managed records will be removed",
         )
         .check();
-      await deleteDialog
-        .getByRole("button", { name: "Confirm deletion" })
-        .click();
+      await expect(confirmDeleteApp).toBeEnabled();
+      await confirmDeleteApp.click();
       await expect(
         page.getByRole("heading", { name: "disposable", exact: true }),
       ).toHaveCount(0);
@@ -1533,12 +1539,20 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("Retention days")).toHaveValue("90");
       await page.getByLabel("Retention days").fill("30");
       await page.getByLabel("Expired-event handling").selectOption("archive");
-      await page
+      await page.getByRole("button", { name: "Save audit retention" }).click();
+      const retentionDialog = page.getByRole("dialog", {
+        name: "Archive and remove expired audit events?",
+      });
+      await expect(retentionDialog).toBeVisible();
+      await retentionDialog
         .getByLabel(
           "I understand that expired events will be archived or removed",
         )
         .check();
-      await page.getByRole("button", { name: "Save audit retention" }).click();
+      await retentionDialog
+        .getByRole("button", { name: "Save and archive events" })
+        .click();
+      await expect(retentionDialog).toBeHidden();
       await expect(page.locator("details").getByRole("status")).toContainText(
         "Retention policy saved",
       );
@@ -1997,13 +2011,19 @@ test("embedded console runs offline, protects setup and persists the environment
       const stopAll = page.getByRole("dialog", {
         name: "Stop all applications",
       });
+      const confirmStopAll = stopAll.getByRole("button", {
+        name: "Stop all applications",
+        exact: true,
+      });
       await expect(stopAll).toBeVisible();
-      await expect(
-        stopAll.getByRole("button", {
-          name: "Stop all applications",
-          exact: true,
-        }),
-      ).toBeVisible();
+      await expect(confirmStopAll).toBeVisible();
+      await expect(confirmStopAll).toBeDisabled();
+      await stopAll
+        .getByLabel(
+          "I understand that all managed applications will be stopped",
+        )
+        .check();
+      await expect(confirmStopAll).toBeEnabled();
       await expectAlignedAccessibleNames(page);
       await stopAll.getByRole("button", { name: "Close" }).click();
       await page.getByRole("button", { name: "Run local checks" }).click();
@@ -2089,12 +2109,19 @@ test("embedded console runs offline, protects setup and persists the environment
       const confirmUpdate = page.getByRole("dialog", {
         name: "Apply launcher update",
       });
+      const confirmUpdateBtn = confirmUpdate.getByRole("button", {
+        name: "Confirm update",
+      });
+      await expect(confirmUpdate.locator("p p")).toHaveCount(0);
+      await expect(confirmUpdateBtn).toBeDisabled();
       await confirmUpdate.getByRole("checkbox").check();
+      await expect(confirmUpdateBtn).toBeEnabled();
       digest = "b".repeat(64);
       await refreshUpdates();
       await expect(confirmUpdate).toBeHidden();
       await review.click();
       await expect(confirmUpdate.getByRole("checkbox")).not.toBeChecked();
+      await expect(confirmUpdateBtn).toBeDisabled();
       await expect(confirmUpdate).toContainText(digest);
       await confirmUpdate.getByRole("button", { name: "Close" }).click();
       packageOwned = true;
@@ -2469,17 +2496,20 @@ test("embedded console runs offline, protects setup and persists the environment
       const deleteEnvironment = page.getByRole("dialog", {
         name: "Delete environment",
       });
+      const confirmDeleteEnv = deleteEnvironment.getByRole("button", {
+        name: "Confirm deletion",
+      });
       await expect(deleteEnvironment).toContainText(
         "Operator-owned site directories",
       );
+      await expect(confirmDeleteEnv).toBeDisabled();
       await deleteEnvironment
         .getByLabel(
           "I understand the environment and its launcher-managed records will be removed",
         )
         .check();
-      await deleteEnvironment
-        .getByRole("button", { name: "Confirm deletion" })
-        .click();
+      await expect(confirmDeleteEnv).toBeEnabled();
+      await confirmDeleteEnv.click();
       await expect(page.getByRole("heading", { name: "Imported" })).toHaveCount(
         0,
       );

@@ -369,3 +369,100 @@ func Check(ctx context.Context, current, metadataURL string, publicKey ed25519.P
 	result.Size = artifact.Size
 	return result, nil
 }
+
+// DesktopArtifactTarget maps a runtime OS/arch to the desktop installer entry
+// carried in signed update.json manifests.
+func DesktopArtifactTarget(goos, goarch string) (string, string, bool) {
+	switch goos {
+	case "windows":
+		if goarch == "amd64" {
+			return "windowsdesktop", "amd64", true
+		}
+	case "darwin":
+		if goarch == "amd64" || goarch == "arm64" {
+			return "darwindesktop", "universal", true
+		}
+	}
+	return "", "", false
+}
+
+// SelectDesktopArtifact returns the exact desktop installer artifact for goos/goarch.
+// It never falls back to a wildcard entry.
+func SelectDesktopArtifact(m Manifest, goos, goarch string) (Artifact, error) {
+	targetOS, targetArch, ok := DesktopArtifactTarget(goos, goarch)
+	if !ok {
+		return Artifact{}, ErrArtifact
+	}
+	for i := range m.Artifacts {
+		a := m.Artifacts[i]
+		if a.OS == targetOS && a.Arch == targetArch {
+			return a, nil
+		}
+	}
+	return Artifact{}, ErrArtifact
+}
+
+// DesktopCheckResult is the JSON contract emitted by `desktop-update check`.
+type DesktopCheckResult struct {
+	Supported          bool   `json:"supported"`
+	KeyConfigured      bool   `json:"keyConfigured"`
+	Current            string `json:"current"`
+	URL                string `json:"url"`
+	Version            string `json:"version,omitempty"`
+	Commit             string `json:"commit,omitempty"`
+	PublishedAt        string `json:"publishedAt,omitempty"`
+	Notes              string `json:"notes,omitempty"`
+	Available          bool   `json:"available"`
+	InstallerAvailable bool   `json:"installerAvailable"`
+	ArtifactPath       string `json:"artifactPath,omitempty"`
+	SHA256             string `json:"sha256,omitempty"`
+	Size               int64  `json:"size,omitempty"`
+	ReleaseURL         string `json:"releaseUrl,omitempty"`
+	CheckedAt          int64  `json:"checkedAt"`
+	Error              string `json:"error,omitempty"`
+}
+
+// CheckDesktop checks a signed update manifest for a desktop shell update.
+// Missing desktop installer entries in older manifests keep Available set with
+// InstallerAvailable=false so the shell can fall back to the release link.
+func CheckDesktop(ctx context.Context, current, metadataURL string, publicKey ed25519.PublicKey, transport http.RoundTripper, now time.Time) DesktopCheckResult {
+	_, _, supported := DesktopArtifactTarget(runtime.GOOS, runtime.GOARCH)
+	result := DesktopCheckResult{
+		Supported:     supported,
+		KeyConfigured: len(publicKey) == ed25519.PublicKeySize,
+		Current:       current,
+		URL:           metadataURL,
+		CheckedAt:     now.Unix(),
+	}
+	if !supported {
+		result.Error = ErrArtifact.Error()
+		return result
+	}
+	if !result.KeyConfigured {
+		result.Error = ErrKey.Error()
+		return result
+	}
+	m, err := FetchManifest(ctx, metadataURL, publicKey, transport)
+	if err != nil {
+		result.Error = err.Error()
+		return result
+	}
+	result.Version = m.Version
+	result.Commit = m.Commit
+	result.PublishedAt = m.PublishedAt
+	result.Notes = m.Notes
+	result.Available = Newer(current, m.Version)
+	if githubReleaseSource(metadataURL) {
+		result.ReleaseURL = "https://github.com/NEOSCO-ORG/neosco-launcher/releases/tag/v" + m.Version
+	}
+	artifact, err := SelectDesktopArtifact(m, runtime.GOOS, runtime.GOARCH)
+	if err == nil {
+		result.InstallerAvailable = true
+		result.ArtifactPath = artifact.Path
+		result.SHA256 = artifact.SHA256
+		result.Size = artifact.Size
+	} else if !errors.Is(err, ErrArtifact) {
+		result.Error = err.Error()
+	}
+	return result
+}

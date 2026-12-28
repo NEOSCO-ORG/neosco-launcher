@@ -1288,6 +1288,58 @@ test("background apps refetch failures preserve environment and focused applicat
   }
 });
 
+test("Updates panel shows Update desktop app inside desktop shell and routes to the native updater", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __NEOSCO_DESKTOP__?: boolean }).__NEOSCO_DESKTOP__ =
+      true;
+  });
+  let hitDesktopUpdate = false;
+  await page.route("**/neosco-launcher/desktop/update", async (route) => {
+    hitDesktopUpdate = true;
+    await route.abort();
+  });
+
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "updates") {
+      sendJson(res, 200, {
+        current: "0.7.5",
+        url: "https://github.com/NEOSCO-ORG/neosco-launcher/releases/latest/download/update.json",
+        intervalHours: 24,
+        keyConfigured: true,
+        desktopManaged: true,
+        packageManaged: false,
+        serviceManager: "",
+        check: {
+          current: "0.7.5",
+          version: "0.7.6",
+          commit: "c".repeat(40),
+          sha256: "d".repeat(64),
+          available: true,
+          checkedAt: 1700000000,
+          nextCheck: 1700086400,
+        },
+      });
+      return true;
+    }
+    return false;
+  });
+
+  try {
+    await page.goto(`${fixture.url}installation`);
+    const updateBtn = page.getByRole("button", { name: "Update desktop app" });
+    await expect(updateBtn).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: /Get desktop installer for 0\.7\.6/ }),
+    ).toBeVisible();
+    await updateBtn.click();
+    await expect.poll(() => hitDesktopUpdate).toBe(true);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("initial environment load failure keeps back navigation, heading, and retryable error", async ({
   page,
 }) => {

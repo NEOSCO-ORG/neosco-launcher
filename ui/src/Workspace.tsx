@@ -37,6 +37,7 @@ import {
   refreshSession,
   setRemoteLauncher,
   switchLauncher,
+  type Environment,
   type Session,
   type Overview,
 } from "./api";
@@ -68,6 +69,12 @@ import { useLauncherRum } from "./rum";
 
 const Applications = lazy(() =>
   import("./Applications").then((m) => ({ default: m.Applications })),
+);
+const Databases = lazy(() =>
+  import("./Databases").then((m) => ({ default: m.Databases })),
+);
+const Sources = lazy(() =>
+  import("./Sources").then((m) => ({ default: m.Sources })),
 );
 const Metrics = lazy(() =>
   import("./Metrics").then((m) => ({ default: m.Metrics })),
@@ -312,12 +319,13 @@ function DeleteEnvironment({
         title={`Delete ${env.name}`}
         isPending={remove.isPending}
         error={remove.error}
+        checkboxLabel="I understand the environment and its launcher-managed records will be removed"
         confirmLabel="Confirm deletion"
         pendingLabel="Deleting…"
         confirmAriaLabel="Confirm deletion"
         danger
         onClose={() => setOpen(false)}
-        onSubmit={(form) => remove.mutate(new FormData(form).has("confirm"))}
+        onConfirm={() => remove.mutate(true)}
       >
         <p>
           This stops running processes and removes this environment's
@@ -331,10 +339,6 @@ function DeleteEnvironment({
           records are retained. The port block and public aliases are released.
           This action cannot be undone.
         </p>
-        <label className="toggle">
-          <input type="checkbox" name="confirm" required />I understand the
-          environment and its launcher-managed records will be removed
-        </label>
       </ConfirmDialog>
     </>
   );
@@ -446,6 +450,8 @@ function RouteCommitSentinel({
   return null;
 }
 
+const EMPTY_ENVIRONMENTS: Environment[] = [];
+
 export function Workspace({ session }: { session: Session }) {
   const route = useLauncherRoute();
   const launcherKey = route.launcher;
@@ -469,12 +475,15 @@ export function Workspace({ session }: { session: Session }) {
   const launcherLabel = isRemote
     ? (linked?.name ?? launcherKey)
     : "Local launcher";
-  const launcherContext = {
-    isRemote,
-    key: launcherKey,
-    label: launcherLabel,
-    unresolved,
-  };
+  const launcherContext = useMemo(
+    () => ({
+      isRemote,
+      key: launcherKey,
+      label: launcherLabel,
+      unresolved,
+    }),
+    [isRemote, launcherKey, launcherLabel, unresolved],
+  );
   const changeLauncher = (key: string) => {
     navigateRoute({
       launcher: key,
@@ -484,30 +493,49 @@ export function Workspace({ session }: { session: Session }) {
       scopeApp: "",
     });
   };
-  const menus = [
-    { name: "Environments", icon: Layers3 },
-    ...(session.global
-      ? [
-          { name: "Users", icon: Users },
-          { name: "Shared secrets", icon: KeyRound },
-          { name: "Audit log", icon: History },
-          { name: "Public status", icon: Globe },
-          { name: "Fleet", icon: Network },
-        ]
-      : []),
-    ...(session.global ||
-    Object.values(session.roles).some((r) => r === "admin" || r === "operator")
-      ? [{ name: "Alerts", icon: Bell }]
-      : []),
-    ...(session.global || Object.keys(session.roles).length > 0
-      ? [
-          { name: "SecOps", icon: ShieldCheck },
-          { name: "Metrics", icon: Activity },
-        ]
-      : []),
-    { name: "Security", icon: KeyRound },
-    { name: "Installation", icon: Server },
-  ];
+  const menus = useMemo(
+    () => [
+      { name: "Environments", icon: Layers3 },
+      ...(session.global
+        ? [
+            { name: "Users", icon: Users },
+            { name: "Shared secrets", icon: KeyRound },
+            { name: "Audit log", icon: History },
+            { name: "Public status", icon: Globe },
+            { name: "Fleet", icon: Network },
+          ]
+        : []),
+      ...(session.global ||
+      Object.values(session.roles).some(
+        (r) => r === "admin" || r === "operator",
+      )
+        ? [{ name: "Alerts", icon: Bell }]
+        : []),
+      ...(session.global || Object.keys(session.roles).length > 0
+        ? [
+            { name: "SecOps", icon: ShieldCheck },
+            { name: "Metrics", icon: Activity },
+          ]
+        : []),
+      { name: "Security", icon: KeyRound },
+      { name: "Installation", icon: Server },
+    ],
+    [session.global, session.roles],
+  );
+  const toolSections = useMemo(() => menus.map((m) => m.name), [menus]);
+  const navigateFromTools = useCallback(
+    (section: string, key: string, application: string, view = "", sub = "") =>
+      navigateRoute({
+        section,
+        environment: section === "Environments" ? key : "",
+        application,
+        view,
+        sub,
+        scopeEnv: "",
+        scopeApp: "",
+      }),
+    [],
+  );
   const groupsOfLinks = [
     ["Workspace", ["Environments", "Shared secrets", "Fleet", "Public status"]],
     ["Monitoring", ["Metrics", "Alerts", "SecOps", "Audit log"]],
@@ -572,6 +600,10 @@ export function Workspace({ session }: { session: Session }) {
       cancelled = true;
     };
   }, [launcherKey, syncedLauncher]);
+  const toolEnvironments = useMemo(
+    () => data?.environments ?? EMPTY_ENVIRONMENTS,
+    [data?.environments],
+  );
   const current = data?.environments.find((e) => e.key === selected);
   const availableBlocks = useMemo(() => {
     const environments = data?.environments;
@@ -833,20 +865,10 @@ export function Workspace({ session }: { session: Session }) {
             <Breadcrumbs items={breadcrumbItems} />
             <div className="launcher-controls">
               <WorkspaceTools
-                sections={menus.map((m) => m.name)}
-                environments={data?.environments ?? []}
+                sections={toolSections}
+                environments={toolEnvironments}
                 session={session}
-                navigate={(section, key, application, view = "", sub = "") =>
-                  navigateRoute({
-                    section,
-                    environment: section === "Environments" ? key : "",
-                    application,
-                    view,
-                    sub,
-                    scopeEnv: "",
-                    scopeApp: "",
-                  })
-                }
+                navigate={navigateFromTools}
               />
               {session.global &&
                 ((spokes.data?.length ?? 0) > 0 || isRemote) && (
@@ -873,6 +895,22 @@ export function Workspace({ session }: { session: Session }) {
                     </select>
                   </label>
                 )}
+              {session.global && spokes.isError && (
+                <span className="launcher-switch-error" role="status">
+                  <span>
+                    {isRemote || (spokes.data?.length ?? 0) > 0
+                      ? "Spoke list unavailable"
+                      : "Launchers unavailable"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={spokes.isFetching}
+                    onClick={() => void spokes.refetch()}
+                  >
+                    {spokes.isFetching ? "Retrying…" : "Retry"}
+                  </button>
+                </span>
+              )}
               {isRemote ? (
                 <span className="local remote-pill">
                   <i />
@@ -1126,15 +1164,31 @@ export function Workspace({ session }: { session: Session }) {
                   ) : (
                     <Suspense fallback={<p role="status">Loading section…</p>}>
                       {current ? (
-                        <Applications
-                          key={current.key}
-                          application={route.application}
-                          env={current}
-                          session={session}
-                          view={route.view}
-                          viewChange={(view) => navigateRoute({ view })}
-                          back={() => select("")}
-                        />
+                        route.view === "databases" &&
+                        (admin || role === "operator") ? (
+                          <Databases
+                            key={current.key}
+                            env={current}
+                            session={session}
+                            back={() => navigateRoute({ view: "" })}
+                          />
+                        ) : route.view === "sources" && admin ? (
+                          <Sources
+                            key={current.key}
+                            session={session}
+                            env={current}
+                            back={() => navigateRoute({ view: "" })}
+                          />
+                        ) : (
+                          <Applications
+                            key={current.key}
+                            application={route.application}
+                            env={current}
+                            session={session}
+                            viewChange={(view) => navigateRoute({ view })}
+                            back={() => select("")}
+                          />
+                        )
                       ) : tab === "Metrics" ? (
                         <Metrics session={session} />
                       ) : tab === "SecOps" ? (

@@ -66,7 +66,7 @@ func (s *Server) configureUser(w http.ResponseWriter, r *http.Request, v session
 	}
 	// Another administrator may have revoked this session while we waited.
 	if !v.relay {
-		_, actor, lookupErr := s.db.Lookup(v.user)
+		actor, lookupErr := s.db.LookupIdentity(v.user)
 		if lookupErr != nil || actor.Revision != v.identity.Revision || actor.Disabled || !actor.Global {
 			denied(w)
 			return
