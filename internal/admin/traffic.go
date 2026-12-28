@@ -136,6 +136,14 @@ func (s *Server) reloadCountries(w http.ResponseWriter, r *http.Request, v sessi
 	respond(w, 200, s.host.Traffic.CountryStatus())
 }
 
+func (s *Server) reloadWAFBundle(w http.ResponseWriter, r *http.Request, v session) {
+	if !decode(w, r, &struct{}{}) {
+		return
+	}
+	_ = s.host.Traffic.RefreshWAFBundle(r.Context(), v.user)
+	respond(w, 200, s.host.Traffic.WAFStatus())
+}
+
 func (s *Server) analytics(w http.ResponseWriter, r *http.Request, v session) {
 	env := r.URL.Query().Get("environment")
 	if env != "" && v.identity.Role(env) == "" {

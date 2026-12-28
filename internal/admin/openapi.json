@@ -6031,6 +6031,90 @@
         "operationId": "reloadCountries"
       }
     },
+    "/traffic/waf-bundle": {
+      "post": {
+        "summary": "Download, verify and reload signed WAF rule bundle as global administrator",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact origin of the local console"
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Current session csrf value"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "description": "Current WAF rule bundle status and refresh result. A failed or invalid download preserves the previous active bundle and reports the error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "rules": {
+                      "type": "integer"
+                    },
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "updatedAt": {
+                      "type": "integer"
+                    },
+                    "publishedAt": {
+                      "type": "string"
+                    },
+                    "remoteUrl": {
+                      "type": "string"
+                    },
+                    "failed": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "reloadWAFBundle"
+      }
+    },
     "/traffic/analytics": {
       "get": {
         "summary": "Recent aggregate admission decisions in authorized environments",
