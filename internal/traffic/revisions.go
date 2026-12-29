@@ -227,7 +227,7 @@ func (e *Engine) Rollback(actor string, input RollbackInput) (RollbackView, erro
 			return RollbackView{}, err
 		}
 		e.mu.Lock()
-		e.layers, e.cache = next, map[string]*policy{}
+		e.layers, e.cache = next, policyCache{}
 		e.mu.Unlock()
 		applied := toRevisionEntry(savedRev)
 		result.Applied = &applied

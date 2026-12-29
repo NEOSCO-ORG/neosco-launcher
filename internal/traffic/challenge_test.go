@@ -28,7 +28,7 @@ func solvePoWForTest(token string, difficulty int) string {
 
 func TestProofOfWorkChallengeFlowAndBrowserFallback(t *testing.T) {
 	e := &Engine{
-		cache:     map[string]*policy{},
+		cache:     policyCache{},
 		challenge: challengeManager{difficulty: 8}, // fast deterministic PoW for unit tests
 		layers: map[string]string{
 			"*": `{"manageCors":true,"origins":["https://app.example"],"rateRules":[{"id":"chal","pathPrefix":"/app","rate":1,"burst":1,"windowSeconds":60,"keyBy":"ip","action":"challenge"}]}`,
@@ -320,7 +320,7 @@ func TestDetectModeNeverBansOnUpstreamErrors(t *testing.T) {
 
 func TestClearedClientBoundedPostChallengeCap(t *testing.T) {
 	e := &Engine{
-		cache:     map[string]*policy{},
+		cache:     policyCache{},
 		challenge: challengeManager{difficulty: 8},
 		layers: map[string]string{
 			"*": `{"rateRules":[{"id":"chal","pathPrefix":"/app","rate":1,"burst":1,"windowSeconds":60,"keyBy":"ip","action":"challenge"}]}`,

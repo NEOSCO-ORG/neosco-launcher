@@ -151,7 +151,7 @@ func TestBotHeuristicScoringAndRedaction(t *testing.T) {
 	}
 
 	// Detect mode records action="detected", stage="bot", signal IDs, and never leaks raw headers/cookies.
-	e := &Engine{layers: map[string]string{"*": `{}`}, cache: map[string]*policy{}}
+	e := &Engine{layers: map[string]string{"*": `{}`}, cache: policyCache{}}
 	w := httptest.NewRecorder()
 	r := scraperRequest("GET", "/catalog", "192.0.2.55")
 	if !allowedRequest(e, w, r, "lab", "site", "catalog") || w.Code != 200 {
@@ -177,7 +177,7 @@ func TestBotEnforcementModesThrottleChallengeBlockAndBans(t *testing.T) {
 	// 1. Throttle mode: allows up to botThrottlePerMinute, then returns 429 with RateLimit-* and Retry-After.
 	throttleEngine := &Engine{
 		layers: map[string]string{"*": `{"botMode":"throttle","botThrottlePerMinute":1}`},
-		cache:  map[string]*policy{},
+		cache:  policyCache{},
 	}
 	w1 := httptest.NewRecorder()
 	if !allowedRequest(throttleEngine, w1, scraperRequest("GET", "/page", "192.0.2.60"), "lab", "site", "page") || w1.Code != 200 {
@@ -195,7 +195,7 @@ func TestBotEnforcementModesThrottleChallengeBlockAndBans(t *testing.T) {
 	// non-HTML API route bypasses HTML interstitial.
 	challengeEngine := &Engine{
 		layers: map[string]string{"*": `{"botMode":"challenge","botThrottlePerMinute":5}`},
-		cache:  map[string]*policy{},
+		cache:  policyCache{},
 	}
 	// Non-HTML API request bypasses challenge HTML interstitial.
 	apiReq := scraperRequest("GET", "/api/items", "192.0.2.61")
@@ -309,7 +309,7 @@ func TestBotExclusionsAndAlwaysAllow(t *testing.T) {
 		layers: map[string]string{
 			"*": `{"botMode":"block","botExclude":["/healthz","/api/"],"alwaysAllow":["192.0.2.99"],"methods":["GET"]}`,
 		},
-		cache: map[string]*policy{},
+		cache: policyCache{},
 	}
 	// Excluded exact and prefix paths skip bot enforcement.
 	for _, p := range []string{"healthz", "api/v1/status"} {

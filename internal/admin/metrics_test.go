@@ -293,3 +293,24 @@ func TestSecOpsBotSignalAndRateChallengeMetrics(t *testing.T) {
 		t.Fatalf("bot signals must not appear in neosco_secops_waf_rule_matches_total:\n%s", body)
 	}
 }
+
+func TestProxyMetricsExport(t *testing.T) {
+	var data metricsSnapshot
+	if err := json.Unmarshal([]byte(`{"launcher":{},"apps":[{"environment":"lab","app":"api","upstreamNew":2,"upstreamReused":6,"upstreamFirstBytes":7,"upstreamFirstByteSeconds":0.125}]}`), &data); err != nil {
+		t.Fatal(err)
+	}
+	var report strings.Builder
+	data.write(&report)
+	for name, value := range map[string]string{
+		"upstream_connections_new_total":    "2",
+		"upstream_connections_reused_total": "6",
+		"upstream_first_bytes_total":        "7",
+		"upstream_first_byte_seconds_total": "0.125",
+	} {
+		metric := "neosco_application_" + name
+		want := "# TYPE " + metric + " counter\n" + metric + `{environment="lab",application="api"} ` + value + "\n"
+		if !strings.Contains(report.String(), want) {
+			t.Fatalf("missing counter %q in %s", want, report.String())
+		}
+	}
+}

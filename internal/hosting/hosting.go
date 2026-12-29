@@ -587,7 +587,7 @@ func (h *Host) serveApplication(w http.ResponseWriter, r *http.Request, fixed st
 		h.Traffic.Pages.Write(w, r, "", "", 404, false)
 		return
 	}
-	for _, part := range strings.Split(r.URL.Path, "/") {
+	for part := range strings.SplitSeq(r.URL.Path, "/") {
 		if part == "." || part == ".." {
 			h.Traffic.Pages.Write(w, r, "", "", 404, false)
 			return

@@ -72,6 +72,23 @@ import from the previous implementation. Never overwrite an unfamiliar state fil
 - Support WebSocket upgrades and SSE without buffering. Drain ordinary requests
   and close old long-lived streams cleanly at cutover.
 
+## Proxy request lifecycle
+
+[Cloudflare’s Pingora design](https://blog.cloudflare.com/how-we-built-pingora-the-proxy-that-connects-cloudflare-to-the-internet/)
+informs how the Go engine shares connections and separates request stages.
+
+1. Resolve the route and register the request with its active process slot.
+2. Select the current traffic policy. Concurrent requests share one compilation
+   per scope and cache generation. Compile outside the engine lock. A policy
+   change replaces the cache, so an older compilation cannot repopulate it.
+3. Apply admission and maintenance before dispatch. Shared and dedicated
+   listeners use one Go transport with idle connections keyed by upstream
+   address. A parallel candidate listens on a different port. Health probes
+   use separate, fresh connections.
+4. Count connection acquisitions and time the first response byte at dispatch.
+   Keep counters on the stable application route across slot changes. Stream
+   the response and release the admission and drain slots on completion.
+
 ## Operator interface
 
 Use a collapsible sidebar, full-width workspace, command palette, light and dark

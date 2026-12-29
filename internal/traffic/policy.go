@@ -186,7 +186,7 @@ type Engine struct {
 	mu               sync.RWMutex
 	db               *state.Store
 	layers           map[string]string
-	cache            map[string]*policy
+	cache            policyCache
 	rates            limiter
 	challenge        challengeManager
 	challengeOnce    sync.Once
@@ -278,7 +278,7 @@ func New(db *state.Store) (*Engine, error) {
 	e := &Engine{
 		db:     db,
 		layers: layers,
-		cache:  map[string]*policy{},
+		cache:  policyCache{},
 		bans:   newBans(),
 		acks:   acknowledgments{entries: map[ackKey]state.Acknowledgment{}},
 	}
@@ -390,19 +390,34 @@ func merge(parent Settings, key, raw string) (Settings, Patch, error) {
 }
 
 func mergeWithBundle(parent Settings, key, raw string, b *wafBundle) (Settings, Patch, error) {
-	changes := Patch{}
-	if raw == "" {
-		return parent, changes, nil
+	compiled, changes, err := compileLayer(parent, key, raw, b)
+	if compiled == nil {
+		return parent, changes, err
 	}
-	if json.Unmarshal([]byte(raw), &changes) != nil || changes == nil {
-		return parent, nil, ErrPolicy
-	}
-	fields, _ := json.Marshal(defaults())
+	return compiled.Settings, changes, nil
+}
+
+// The set of accepted JSON fields is fixed for this binary.
+var policyFields = sync.OnceValue(func() Patch {
+	fields, _ := json.Marshal(Settings{})
 	var known Patch
 	json.Unmarshal(fields, &known)
+	return known
+})
+
+// Empty layers inherit the last compiled policy without recompiling its rules.
+func compileLayer(parent Settings, key, raw string, b *wafBundle) (*policy, Patch, error) {
+	changes := Patch{}
+	if raw == "" {
+		return nil, changes, nil
+	}
+	if json.Unmarshal([]byte(raw), &changes) != nil || changes == nil {
+		return nil, nil, ErrPolicy
+	}
+	known := policyFields()
 	for k, v := range changes {
 		if _, ok := known[k]; !ok || string(v) == "null" || key != "*" && (k == "trusted" || k == "requireProxy" || k == "alwaysAllow") {
-			return parent, nil, ErrPolicy
+			return nil, nil, ErrPolicy
 		}
 	}
 	// Deep copy slices before decoding overrides so inherited data stays intact.
@@ -412,13 +427,14 @@ func mergeWithBundle(parent Settings, key, raw string, b *wafBundle) (Settings, 
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&next) != nil || decoder.Decode(new(any)) != io.EOF {
-		return parent, nil, ErrPolicy
+		return nil, nil, ErrPolicy
 	}
 	next.Stages = normalizeStages(next.Stages)
-	if _, err := compileWithBundle(next, b); err != nil {
-		return parent, nil, err
+	compiled, err := compileWithBundle(next, b)
+	if err != nil {
+		return nil, nil, err
 	}
-	return next, changes, nil
+	return compiled, changes, nil
 }
 func resolve(layers map[string]string, env, app string) (*policy, View) {
 	return resolveWithBundle(layers, env, app, embeddedWAFBundle())
@@ -439,16 +455,19 @@ func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) 
 	rateScope := "*"
 	origins := map[string]string{}
 	hash := sha256.New()
+	var p *policy
 	for _, key := range keys {
 		raw := layers[key]
 		fmt.Fprintf(hash, "%s\x00%s\x00", key, raw)
 		v.Inherited = v.Effective
-		next, patch, err := mergeWithBundle(v.Inherited, key, raw, b)
+		next, patch, err := compileLayer(v.Inherited, key, raw, b)
 		if err != nil {
 			v.Invalid = true
 			patch = Patch{}
+		} else if next != nil {
+			p, v.Effective = next, next.Settings
 		}
-		v.Settings, v.Effective = patch, next
+		v.Settings = patch
 		for field := range patch {
 			origins[field] = key
 		}
@@ -457,7 +476,9 @@ func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) 
 		}
 	}
 	v.Revision = fmt.Sprintf("%x", hash.Sum(nil))
-	p, _ := compileWithBundle(v.Effective, b)
+	if p == nil {
+		p, _ = compileWithBundle(v.Effective, b)
+	}
 	p.origins = origins
 	p.Invalid, p.rateScope = v.Invalid, rateScope
 	if v.Invalid {
@@ -569,7 +590,7 @@ func (e *Engine) Reload() error {
 	}
 	e.mu.Lock()
 	e.layers = layers
-	e.cache = map[string]*policy{}
+	e.cache = policyCache{}
 	e.mu.Unlock()
 	if err = e.Pages.load(e.db); err != nil {
 		return err
@@ -589,19 +610,32 @@ func (p *policy) hasEnforcingRateRule() bool {
 	return false
 }
 
+// Each policy generation owns its lazy compilers. Policy edits, rollbacks
+// and rule refreshes replace the cache. A late result can only be observed
+// by requests that already selected that generation.
+type policyCache map[string]func() *policy
+
 func (e *Engine) lookup(env, app string) *policy {
 	key := scope(env, app)
 	e.mu.RLock()
-	p := e.cache[key]
+	load := e.cache[key]
 	e.mu.RUnlock()
-	if p != nil {
-		return p
+	if load == nil {
+		e.mu.Lock()
+		load = e.cache[key]
+		if load == nil {
+			// Layers are immutable after publication. Compile outside the
+			// engine lock so other applications can keep serving requests.
+			layers, bundle := e.layers, e.activeWAFBundle()
+			load = sync.OnceValue(func() *policy {
+				p, _ := resolveWithBundle(layers, env, app, bundle)
+				return p
+			})
+			e.cache[key] = load
+		}
+		e.mu.Unlock()
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	p, _ = resolveWithBundle(e.layers, env, app, e.activeWAFBundle())
-	e.cache[key] = p
-	return p
+	return load()
 }
 
 func (e *Engine) Edit(actor string, input Input) (View, error) {
@@ -654,7 +688,7 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 				return View{}, err
 			}
 			e.mu.Lock()
-			e.layers, e.cache = next, map[string]*policy{}
+			e.layers, e.cache = next, policyCache{}
 			e.mu.Unlock()
 		} else {
 			v.Revision = previous.Revision

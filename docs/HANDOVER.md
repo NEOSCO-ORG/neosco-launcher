@@ -2109,3 +2109,25 @@ three systems because valid test updates had older publication dates.
 The refresh tests now derive their timestamps and revision numbers from
 the embedded rules. They still exercise older dates and lower versions
 independently, without changing the production freshness checks.
+
+## Proxy metrics and policy compilation
+
+The [proxy request lifecycle](ARCHITECTURE.md#proxy-request-lifecycle) keeps
+the existing shared Go connection pool. The [Metrics view](../README.md#metrics-and-probes)
+now reports upstream reuse and first-byte latency per application. The API,
+Prometheus and OTLP use cumulative totals. Older remote engines without these
+fields display a dash. No new configuration or state migration is required.
+
+After a cache reset, requests for one scope share a lazy compiler. Unrelated
+routes can proceed while it runs. The final validated layer supplies the
+compiled policy, including when a child inherits all settings. A failed layer
+still marks the affected policy invalid.
+
+Run the focused checks with the production UI built first.
+
+```sh
+go test -race ./internal/traffic -run 'TestPolicyConcurrentFirstUse|TestPolicyCompilationDoesNotBlockOtherRoutesOrReload'
+go test -race ./internal/hosting -run 'TestProxyUpstreamMetricsAcrossRoutes|TestStreamReconnectDuringProcessSwitch'
+go test -race ./internal/admin -run 'TestProxyMetricsExport|TestMetricsScopeAndRedaction'
+go test ./internal/traffic ./internal/hosting -run '^$' -bench '^(BenchmarkPolicyColdBurst|BenchmarkProxy)$' -benchmem
+```

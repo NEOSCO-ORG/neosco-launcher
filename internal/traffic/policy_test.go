@@ -95,7 +95,7 @@ func TestPolicyInheritanceAndRecovery(t *testing.T) {
 }
 
 func TestPublicAdmission(t *testing.T) {
-	e := &Engine{cache: map[string]*policy{}, layers: map[string]string{"*": `{"trusted":["10.0.0.0/8"],"deny":["192.0.2.1"],"methods":["GET"],"paths":["prefix:/hidden","glob:/*.tmp","regex:^/test[0-9]+$"],"bodyBytes":30,"urlBytes":128}`}}
+	e := &Engine{cache: policyCache{}, layers: map[string]string{"*": `{"trusted":["10.0.0.0/8"],"deny":["192.0.2.1"],"methods":["GET"],"paths":["prefix:/hidden","glob:/*.tmp","regex:^/test[0-9]+$"],"bodyBytes":30,"urlBytes":128}`}}
 	for _, tc := range []struct {
 		peer, forward, method, path string
 		size                        int64
@@ -139,7 +139,7 @@ func TestPublicAdmission(t *testing.T) {
 	if got := defaults().BodyBytes; got != 10<<20 {
 		t.Fatalf("expected default BodyBytes=10MiB, got %d", got)
 	}
-	chunkEngine := &Engine{cache: map[string]*policy{}, layers: map[string]string{"*": `{"bodyBytes":30,"waf":"block"}`}}
+	chunkEngine := &Engine{cache: policyCache{}, layers: map[string]string{"*": `{"bodyBytes":30,"waf":"block"}`}}
 	// Chunked text body within limit is admitted and replayed intact.
 	rSmall := httptest.NewRequest("POST", "/upload", io.NopCloser(strings.NewReader("within-limit")))
 	rSmall.ContentLength = -1

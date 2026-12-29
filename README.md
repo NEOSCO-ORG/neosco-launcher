@@ -845,6 +845,20 @@ Only resolved application routes are counted. Maintenance and process
 identity appear separately from readiness. Global administrators also see
 launcher uptime, Go heap size and goroutine count.
 
+For proxied applications, **Upstream reuse** shows the percentage of
+connection acquisitions that used an existing connection. **First byte**
+shows mean time from dispatch to the first upstream response byte, including
+connection setup and any interim response. Open streams contribute immediately.
+A dash indicates no samples. Static responses, readiness probes and requests
+handled entirely by the launcher contribute no upstream samples.
+
+Prometheus and OpenTelemetry expose four cumulative counters with the
+`neosco_application_` prefix. Compute reuse from `upstream_connections_reused_total`
+divided by the sum of that counter and `upstream_connections_new_total`.
+For mean first-byte time, divide `upstream_first_byte_seconds_total` by
+`upstream_first_bytes_total`. Use rates over the same interval for a recent
+window. A transport retry can acquire another connection for the same request.
+
 Prometheus scraping starts disabled. As a global administrator, supply a
 dedicated random token of 32 to 128 URL-safe letters, digits, underscores or
 hyphens. Configure the scraper to use bearer authentication with that token

@@ -150,6 +150,10 @@ func (m metricsSnapshot) points() []telemetry.Point {
 		{"http_client_errors_total", "counter", func(a app) float64 { return float64(a.ClientErrors) }},
 		{"http_server_errors_total", "counter", func(a app) float64 { return float64(a.ServerErrors) }},
 		{"http_duration_seconds_total", "counter", func(a app) float64 { return a.Seconds }},
+		{"upstream_connections_new_total", "counter", func(a app) float64 { return float64(a.UpstreamNew) }},
+		{"upstream_connections_reused_total", "counter", func(a app) float64 { return float64(a.UpstreamReused) }},
+		{"upstream_first_bytes_total", "counter", func(a app) float64 { return float64(a.UpstreamFirstBytes) }},
+		{"upstream_first_byte_seconds_total", "counter", func(a app) float64 { return a.UpstreamFirstByteSeconds }},
 	} {
 		name := "neosco_application_" + family.name
 		for _, a := range m.Apps {

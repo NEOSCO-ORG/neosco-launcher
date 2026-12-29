@@ -144,6 +144,10 @@ func TestStreamReconnectDuringProcessSwitch(t *testing.T) {
 	echo(first, old)
 	stream := events(old, "")
 	defer stream.Close()
+	before := h.metrics.snapshot("/lab/service/")
+	if before.InFlight != 2 || before.UpstreamFirstBytes != 3 || before.UpstreamFirstByteSeconds <= 0 {
+		t.Fatalf("first-byte samples must include open streams: %+v", before)
+	}
 	switched = make(chan error, 1)
 	go func() { switched <- h.Change("tester", "lab", "service", "reload") }()
 	current := old
@@ -155,6 +159,10 @@ func TestStreamReconnectDuringProcessSwitch(t *testing.T) {
 		case <-time.After(25 * time.Millisecond):
 			current = serving()
 		}
+	}
+	after := h.metrics.snapshot("/lab/service/")
+	if after.UpstreamNew <= before.UpstreamNew || after.UpstreamFirstBytes <= before.UpstreamFirstBytes {
+		t.Fatalf("new process slot missing from proxy samples: %+v", after)
 	}
 	echo(first, old)
 	next := connect()

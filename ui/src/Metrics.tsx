@@ -23,6 +23,10 @@ type AppMetrics = {
   serverErrors: number;
   inFlight: number;
   seconds: number;
+  upstreamNew?: number;
+  upstreamReused?: number;
+  upstreamFirstBytes?: number;
+  upstreamFirstByteSeconds?: number;
 };
 type Snapshot = {
   apps: AppMetrics[];
@@ -186,13 +190,36 @@ export function Metrics({ session }: { session: Session }) {
                               " ms"
                             : "—",
                       },
+                      {
+                        header: "Upstream reuse",
+                        render: (a) => {
+                          const reused = a.upstreamReused ?? 0;
+                          const total = reused + (a.upstreamNew ?? 0);
+                          return total
+                            ? ((reused * 100) / total).toFixed(1) + "%"
+                            : "—";
+                        },
+                      },
+                      {
+                        header: "First byte",
+                        render: (a) =>
+                          a.upstreamFirstBytes &&
+                          a.upstreamFirstByteSeconds != null
+                            ? (
+                                (a.upstreamFirstByteSeconds * 1000) /
+                                a.upstreamFirstBytes
+                              ).toFixed(1) + " ms"
+                            : "—",
+                      },
                     ]}
                   />
                 )}
                 <p className="hint">
                   Mean time covers completed requests, including streamed
-                  responses. Active reports the route state. Check application
-                  readiness in Environments.
+                  responses. Upstream reuse shows how often the proxy used an
+                  existing connection. First byte is the mean time from proxy
+                  dispatch to the first byte from the application, including
+                  open streams. A dash means no samples.
                 </p>
               </section>
               {engine && (

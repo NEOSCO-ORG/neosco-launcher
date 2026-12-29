@@ -393,7 +393,7 @@ func TestStructuredWAFExceptionsAndBodyReplay(t *testing.T) {
 			}
 		]
 	}`
-	e := &Engine{layers: map[string]string{"*": policyJSON}, cache: map[string]*policy{}}
+	e := &Engine{layers: map[string]string{"*": policyJSON}, cache: policyCache{}}
 
 	// 1. Exact scoped exception suppresses script-element in JSON body field from 10.0.0.0/8.
 	payload := `{"body":"<script>alert(1)</script>","title":"Safe Title"}`
@@ -466,7 +466,7 @@ func TestRuleOverridesIndependentEnforcement(t *testing.T) {
 		layers: map[string]string{
 			"*": `{"waf":"block","ruleOverrides":{"script-element":"detect","active-uri":"off"}}`,
 		},
-		cache: map[string]*policy{},
+		cache: policyCache{},
 	}
 
 	// script-element is overridden to detect -> allowed with detected action.

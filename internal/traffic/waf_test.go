@@ -109,7 +109,7 @@ func TestInspectionAndReplay(t *testing.T) {
 		{"detect", "application/octet-stream", `binary-data`, "submit", "", http.Header{"Content-Encoding": {"br"}}, "detected", 200, ""},
 		{"block", "application/octet-stream", `not-valid-gzip`, "submit", "", http.Header{"Content-Encoding": {"gzip"}}, "blocked", 415, ""},
 	} {
-		e := &Engine{layers: map[string]string{"*": `{"waf":"` + tc.mode + `","rules":["sample:5:fixture-marker"],"exclude":["/skip"]}`}, cache: map[string]*policy{}}
+		e := &Engine{layers: map[string]string{"*": `{"waf":"` + tc.mode + `","rules":["sample:5:fixture-marker"],"exclude":["/skip"]}`}, cache: policyCache{}}
 		query := tc.query
 		if query == "" {
 			query = "key=private-value"
@@ -149,7 +149,7 @@ func TestInspectionAndReplay(t *testing.T) {
 }
 
 func TestWebSocketUpgradeAllowed(t *testing.T) {
-	e := &Engine{layers: map[string]string{"*": `{"waf":"block","rules":["sample:5:fixture-marker"]}`}, cache: map[string]*policy{}}
+	e := &Engine{layers: map[string]string{"*": `{"waf":"block","rules":["sample:5:fixture-marker"]}`}, cache: policyCache{}}
 	r := httptest.NewRequest("GET", "/ws", nil)
 	r.Header.Set("Connection", "keep-alive, Upgrade")
 	r.Header.Set("Upgrade", "websocket")
@@ -246,7 +246,7 @@ func TestAdmitEnrichesEventAndMatchTargets(t *testing.T) {
 			"*":       `{"trusted":["127.0.0.1"],"waf":"block","rules":["path-rule:5:forbidden-path","query-rule:5:forbidden-query","body-rule:5:forbidden-body"]}`,
 			"lab/det": `{"waf":"detect"}`,
 		},
-		cache: map[string]*policy{},
+		cache: policyCache{},
 	}
 	e.countries.current.Store(&countryTable{
 		networks: map[netip.Prefix]string{netip.MustParsePrefix("192.0.2.0/24"): "CA"},
@@ -390,7 +390,7 @@ func TestWAFCorpusMeasurement(t *testing.T) {
 }
 
 func TestWAFHeadersCookiesAndMultiPassDecoding(t *testing.T) {
-	e := &Engine{layers: map[string]string{"*": `{"waf":"block"}`}, cache: map[string]*policy{}}
+	e := &Engine{layers: map[string]string{"*": `{"waf":"block"}`}, cache: policyCache{}}
 
 	cases := []struct {
 		name    string
@@ -606,7 +606,7 @@ func TestRuleScopedExclusionsAndCuratedRules(t *testing.T) {
 	}
 
 	// ValidateTransfer with legacy exclude, rule-scoped exclude, disabledRules, and invalid exclude
-	e := &Engine{layers: map[string]string{"*": `{}`}, cache: map[string]*policy{}}
+	e := &Engine{layers: map[string]string{"*": `{}`}, cache: policyCache{}}
 	validPortable := state.Portable{
 		Key: "lab",
 		Overrides: []state.ScopedSettings{
@@ -627,7 +627,7 @@ func TestRuleScopedExclusionsAndCuratedRules(t *testing.T) {
 	}
 
 	// Event records query-stripped path and never leaks query string
-	e2 := &Engine{layers: map[string]string{"*": `{"waf":"detect","threshold":3}`}, cache: map[string]*policy{}}
+	e2 := &Engine{layers: map[string]string{"*": `{"waf":"detect","threshold":3}`}, cache: policyCache{}}
 	r := httptest.NewRequest("GET", "/editor/preview?secret=top-secret&x=javascript:1", nil)
 	w := httptest.NewRecorder()
 	if !allowedRequest(e2, w, r, "lab", "site", "editor/preview") {
@@ -797,7 +797,7 @@ func TestSecLangSelectorsChainingTransformsAndActions(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Engine{layers: map[string]string{"*": string(rawPolicy)}, cache: map[string]*policy{}}
+			e := &Engine{layers: map[string]string{"*": string(rawPolicy)}, cache: policyCache{}}
 			var bodyReader io.Reader
 			if tc.body != "" {
 				bodyReader = strings.NewReader(tc.body)
@@ -1226,7 +1226,7 @@ func TestBodyInspectionLimitsAndOverflowGuardrails(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Engine{layers: map[string]string{"*": tc.policyJSON}, cache: map[string]*policy{}}
+			e := &Engine{layers: map[string]string{"*": tc.policyJSON}, cache: policyCache{}}
 			r := httptest.NewRequest("POST", "/submit", strings.NewReader(tc.body))
 			r.RemoteAddr = "192.0.2.55:12345"
 			if tc.media != "" {
@@ -1328,7 +1328,7 @@ func TestWAFDefaultAdmitCorpus(t *testing.T) {
 	run := func(tc sample) Event {
 		t.Helper()
 		// Default policy: waf=detect, threshold=5, wafParanoia=1.
-		e := &Engine{layers: map[string]string{}, cache: map[string]*policy{}}
+		e := &Engine{layers: map[string]string{}, cache: policyCache{}}
 		var bodyReader io.Reader
 		if tc.body != "" {
 			bodyReader = strings.NewReader(tc.body)

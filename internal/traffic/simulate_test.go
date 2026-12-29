@@ -260,7 +260,7 @@ func TestSimulateShadowedWAFAndNoEditLock(t *testing.T) {
 		layers: map[string]string{
 			"*": `{"paths":["prefix:/blocked"],"waf":"block","threshold":5}`,
 		},
-		cache: map[string]*policy{},
+		cache: policyCache{},
 		bans:  newBans(),
 	}
 

@@ -190,7 +190,7 @@ func TestRateRulesValidationKeyByAndDetectMode(t *testing.T) {
 	}
 
 	// KeyBy header:<name> hashes secret key and isolates distinct tokens.
-	e := &Engine{cache: map[string]*policy{}, layers: map[string]string{
+	e := &Engine{cache: policyCache{}, layers: map[string]string{
 		"*": `{"rateRules":[
 			{"id":"hdr","pathPrefix":"/api","methods":["POST"],"rate":1,"burst":1,"windowSeconds":60,"keyBy":"header:X-Api-Key","action":"block"},
 			{"id":"ck","pathPrefix":"/sess","rate":1,"burst":1,"windowSeconds":60,"keyBy":"cookie:sid","action":"block"},
@@ -266,7 +266,7 @@ func TestRateRulesValidationKeyByAndDetectMode(t *testing.T) {
 
 func TestRouteLimitAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		e := &Engine{cache: map[string]*policy{}, layers: map[string]string{"*": `{"pathLimits":["1 /login"]}`}}
+		e := &Engine{cache: policyCache{}, layers: map[string]string{"*": `{"pathLimits":["1 /login"]}`}}
 		for _, tc := range []struct {
 			app, path string
 			status    int

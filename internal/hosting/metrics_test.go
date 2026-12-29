@@ -568,3 +568,43 @@ func BenchmarkCountersWithHostMetrics(b *testing.B) {
 		b.Fatal(v)
 	}
 }
+
+func TestProxyUpstreamMetricsAcrossRoutes(t *testing.T) {
+	_, _, h, env, _ := startProxyFixture(t)
+	key := "/" + env + "/api/"
+	request := func(fixed string, status int) {
+		t.Helper()
+		path := key + "ping"
+		if fixed != "" {
+			path = "/ping"
+		}
+		w := httptest.NewRecorder()
+		h.serveApplication(w, httptest.NewRequest("GET", "http://example.test"+path, nil), fixed)
+		if w.Code != status {
+			t.Fatalf("status %d for %q, want %d", w.Code, path, status)
+		}
+	}
+	// Shared and dedicated routes to the same process use one pool.
+	request("", 200)
+	request(key, 200)
+	request("", 200)
+	got := h.metrics.snapshot(key)
+	if got.UpstreamNew != 1 || got.UpstreamReused != 2 || got.UpstreamFirstBytes != 3 ||
+		got.UpstreamFirstByteSeconds <= 0 || got.UpstreamFirstByteSeconds > got.Seconds {
+		t.Fatalf("unexpected proxy measurements: %+v", got)
+	}
+
+	if err := h.Change("tester", env, "api", "hold"); err != nil {
+		t.Fatal(err)
+	}
+	request("", 503)
+	rows, err := h.Metrics(state.Identity{Roles: map[string]string{env: "viewer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := findAppMetrics(t, rows, env, "api")
+	if row.Requests != 4 || row.UpstreamNew != 1 || row.UpstreamReused != 2 ||
+		row.UpstreamFirstBytes != 3 || row.UpstreamFirstByteSeconds != got.UpstreamFirstByteSeconds {
+		t.Fatalf("maintenance changed upstream measurements: %+v", row)
+	}
+}

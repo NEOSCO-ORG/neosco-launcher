@@ -16,7 +16,7 @@ func allowedRequest(e *Engine, w http.ResponseWriter, r *http.Request, env, app,
 	return true
 }
 func TestBrowserPolicy(t *testing.T) {
-	e := &Engine{cache: map[string]*policy{}, layers: map[string]string{"lab/one": `{"inFlight":1,"headerBytes":512,"manageCors":true,"browserHeaders":true,"origins":["https://ui.example.test"],"methods":["GET","PUT"]}`}}
+	e := &Engine{cache: policyCache{}, layers: map[string]string{"lab/one": `{"inFlight":1,"headerBytes":512,"manageCors":true,"browserHeaders":true,"origins":["https://ui.example.test"],"methods":["GET","PUT"]}`}}
 	for _, tc := range []struct {
 		origin, verb, headers string
 		want                  int

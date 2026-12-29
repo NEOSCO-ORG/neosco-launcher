@@ -243,7 +243,15 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
         "4xx",
         "5xx",
         "Mean time",
+        "Upstream reuse",
+        "First byte",
       ]);
+      await expect(
+        metricsTable.locator('td[data-label="Upstream reuse"]'),
+      ).toHaveText("—");
+      await expect(
+        metricsTable.locator('td[data-label="First byte"]'),
+      ).toHaveText("—");
       if (process.env.CAPTURE_SCREENSHOTS) {
         await page.screenshot({
           path: `/tmp/datatable-metrics-${label}.png`,
@@ -251,6 +259,29 @@ test("DataTable renders accessible captions, header scopes, and named scroll reg
         });
       }
     }
+
+    // First-byte samples can include streams still in flight.
+    await page.route("**/api/v1/metrics", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      Object.assign(data.apps[0], {
+        upstreamNew: 1,
+        upstreamReused: 3,
+        upstreamFirstBytes: 4,
+        upstreamFirstByteSeconds: 0.05,
+      });
+      await route.fulfill({ response, json: data });
+    });
+    await page
+      .locator(".live-updates")
+      .getByRole("button", { name: "Refresh", exact: true })
+      .click();
+    await expect(
+      metricsTable.locator('td[data-label="Upstream reuse"]'),
+    ).toHaveText("75.0%");
+    await expect(
+      metricsTable.locator('td[data-label="First byte"]'),
+    ).toHaveText("12.5 ms");
 
     await page.goto("about:blank");
   } finally {

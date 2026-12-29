@@ -348,6 +348,8 @@ func BenchmarkProxy(b *testing.B) {
 		return identifyOS(pid)
 	})
 
+	key := "/" + envKey + "/api/"
+	warm := h.metrics.snapshot(key)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -359,5 +361,14 @@ func BenchmarkProxy(b *testing.B) {
 		}
 	}
 	b.StopTimer()
+	end := h.metrics.snapshot(key)
+	reused := end.UpstreamReused - warm.UpstreamReused
+	acquired := reused + (end.UpstreamNew - warm.UpstreamNew)
+	samples := end.UpstreamFirstBytes - warm.UpstreamFirstBytes
+	if acquired == 0 || samples != uint64(b.N) {
+		b.Fatalf("unexpected proxy samples: %d acquisitions, %d first bytes for %d requests", acquired, samples, b.N)
+	}
+	b.ReportMetric(100*float64(reused)/float64(acquired), "reuse-%")
+	b.ReportMetric((end.UpstreamFirstByteSeconds-warm.UpstreamFirstByteSeconds)*1e6/float64(samples), "us/first-byte")
 	b.ReportMetric(float64(calls.Load())/float64(b.N), "identify/op")
 }

@@ -6118,6 +6118,22 @@
                           "inFlight": {
                             "type": "integer"
                           },
+                          "upstreamNew": {
+                            "type": "integer",
+                            "description": "New upstream connection acquisitions for proxied traffic."
+                          },
+                          "upstreamReused": {
+                            "type": "integer",
+                            "description": "Reused upstream connection acquisitions, including across public routes."
+                          },
+                          "upstreamFirstBytes": {
+                            "type": "integer",
+                            "description": "Proxied requests with a first response byte, including open streams."
+                          },
+                          "upstreamFirstByteSeconds": {
+                            "type": "number",
+                            "description": "Sum of elapsed seconds from proxy dispatch to the first upstream byte."
+                          },
                           "seconds": {
                             "type": "number"
                           }

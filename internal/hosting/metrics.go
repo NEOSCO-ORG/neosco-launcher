@@ -2,6 +2,7 @@ package hosting
 
 import (
 	"net/http"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,20 +11,28 @@ import (
 )
 
 type routeCounters struct {
-	requests      atomic.Uint64
-	clientErrors  atomic.Uint64
-	serverErrors  atomic.Uint64
-	inFlight      atomic.Int64
-	durationNanos atomic.Uint64
+	requests       atomic.Uint64
+	clientErrors   atomic.Uint64
+	serverErrors   atomic.Uint64
+	inFlight       atomic.Int64
+	durationNanos  atomic.Uint64
+	upstreamNew    atomic.Uint64
+	upstreamReused atomic.Uint64
+	firstBytes     atomic.Uint64
+	firstByteNanos atomic.Uint64
 }
 
 func (r *routeCounters) snapshot() totals {
 	return totals{
-		Requests:     r.requests.Load(),
-		ClientErrors: r.clientErrors.Load(),
-		ServerErrors: r.serverErrors.Load(),
-		InFlight:     int(r.inFlight.Load()),
-		Seconds:      float64(r.durationNanos.Load()) / float64(time.Second),
+		UpstreamNew:              r.upstreamNew.Load(),
+		UpstreamReused:           r.upstreamReused.Load(),
+		UpstreamFirstBytes:       r.firstBytes.Load(),
+		UpstreamFirstByteSeconds: float64(r.firstByteNanos.Load()) / float64(time.Second),
+		Requests:                 r.requests.Load(),
+		ClientErrors:             r.clientErrors.Load(),
+		ServerErrors:             r.serverErrors.Load(),
+		InFlight:                 int(r.inFlight.Load()),
+		Seconds:                  float64(r.durationNanos.Load()) / float64(time.Second),
 	}
 }
 
@@ -43,11 +52,15 @@ func (c *counters) snapshot(key string) totals {
 }
 
 type totals struct {
-	Requests     uint64  `json:"requests"`
-	ClientErrors uint64  `json:"clientErrors"`
-	ServerErrors uint64  `json:"serverErrors"`
-	InFlight     int     `json:"inFlight"`
-	Seconds      float64 `json:"seconds"`
+	UpstreamNew              uint64  `json:"upstreamNew"`
+	UpstreamReused           uint64  `json:"upstreamReused"`
+	UpstreamFirstBytes       uint64  `json:"upstreamFirstBytes"`
+	UpstreamFirstByteSeconds float64 `json:"upstreamFirstByteSeconds"`
+	Requests                 uint64  `json:"requests"`
+	ClientErrors             uint64  `json:"clientErrors"`
+	ServerErrors             uint64  `json:"serverErrors"`
+	InFlight                 int     `json:"inFlight"`
+	Seconds                  float64 `json:"seconds"`
 }
 type ApplicationMetrics struct {
 	Environment  string `json:"environment"`
@@ -60,6 +73,31 @@ type ApplicationMetrics struct {
 type measuredWriter struct {
 	http.ResponseWriter
 	status int
+	route  *routeCounters
+}
+
+// Count actual transport acquisitions, including replacement connections after
+// stale keep-alives. A stream contributes its first byte while it is still open.
+// The callbacks can outlive ServeHTTP, so only capture the stable route counters.
+func (c *routeCounters) traceUpstream(r *http.Request) *http.Request {
+	start := time.Now()
+	var seen atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				c.upstreamReused.Add(1)
+			} else {
+				c.upstreamNew.Add(1)
+			}
+		},
+		GotFirstResponseByte: func() {
+			if seen.CompareAndSwap(false, true) {
+				c.firstByteNanos.Add(uint64(time.Since(start)))
+				c.firstBytes.Add(1)
+			}
+		},
+	}
+	return r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
 }
 
 // Preserve ResponseController access to flushing, hijacking and deadlines.
@@ -97,6 +135,7 @@ func (c *counters) begin(w http.ResponseWriter, key string) (*measuredWriter, fu
 		}
 		c.mu.Unlock()
 	}
+	mw.route = entry
 	entry.inFlight.Add(1)
 	return mw, func() {
 		elapsed := time.Since(start)

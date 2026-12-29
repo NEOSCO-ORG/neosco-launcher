@@ -623,7 +623,7 @@ func (e *Engine) loadWAFBundle() error {
 
 func (e *Engine) invalidatePolicyCache() {
 	e.mu.Lock()
-	e.cache = map[string]*policy{}
+	e.cache = policyCache{}
 	e.mu.Unlock()
 }
 

@@ -75,7 +75,7 @@ func TestStageOrderAndPreview(t *testing.T) {
 }
 
 func TestFixedGuardsAndExceptions(t *testing.T) {
-	e := &Engine{layers: map[string]string{"*": `{"alwaysAllow":["192.0.2.1"],"deny":["192.0.2.0/24"],"bodyBytes":8,"methods":["GET"],"waf":"block","rules":["sample:8:fixture-marker"]}`}, cache: map[string]*policy{}}
+	e := &Engine{layers: map[string]string{"*": `{"alwaysAllow":["192.0.2.1"],"deny":["192.0.2.0/24"],"bodyBytes":8,"methods":["GET"],"waf":"block","rules":["sample:8:fixture-marker"]}`}, cache: policyCache{}}
 	for _, tc := range []struct {
 		addr   string
 		length int64

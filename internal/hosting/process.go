@@ -616,13 +616,14 @@ func terminateWithCtx(ctx context.Context, p state.Process, policy state.Supervi
 }
 
 func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application, prefix, rest string, modify func(*http.Response) error) {
-	if !h.liveness.alive(a.Process) {
-		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
+	// Keep the full application configuration out of the proxy callbacks.
+	env, key, proc := a.Environment, a.Key, a.Process
+	if !h.liveness.alive(proc) {
+		h.Traffic.Pages.Write(w, r, env, key, 503, false)
 		return
 	}
-	upstream := &url.URL{Scheme: "http", Host: target(a.Process.Port)}
 	forward := &httputil.ReverseProxy{Transport: transport, BufferPool: proxyBuffers, ModifyResponse: func(res *http.Response) error {
-		h.Traffic.Pages.Intercept(r, res, a.Environment, a.Key)
+		h.Traffic.Pages.Intercept(r, res, env, key)
 		// Preserve the quota used for admission if an upstream sets its own.
 		if w.Header().Get("RateLimit-Limit") != "" {
 			for _, name := range []string{"RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"} {
@@ -633,25 +634,28 @@ func (h *Host) proxy(w http.ResponseWriter, r *http.Request, a state.Application
 	}, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.Out.URL.Path = "/" + rest
 		pr.Out.URL.RawPath = ""
-		pr.SetURL(upstream)
+		pr.SetURL(&url.URL{Scheme: "http", Host: target(proc.Port)})
 		pr.SetXForwarded()
 		pr.Out.Header.Set("X-Forwarded-Prefix", strings.TrimSuffix(prefix, "/"))
+		if measured, ok := w.(*measuredWriter); ok {
+			pr.Out = measured.route.traceUpstream(pr.Out)
+		}
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, http.StatusRequestEntityTooLarge, false)
+			h.Traffic.Pages.Write(w, r, env, key, http.StatusRequestEntityTooLarge, false)
 			return
 		}
-		h.liveness.invalidateAdopted(a.Process)
-		if !alive(a.Process) {
-			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 503, false)
+		h.liveness.invalidateAdopted(proc)
+		if !alive(proc) {
+			h.Traffic.Pages.Write(w, r, env, key, 503, false)
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 504, false)
+			h.Traffic.Pages.Write(w, r, env, key, 504, false)
 			return
 		}
-		h.Traffic.Pages.Write(w, r, a.Environment, a.Key, 502, false)
+		h.Traffic.Pages.Write(w, r, env, key, 502, false)
 	}}
 	forward.ServeHTTP(w, r)
 }
