@@ -481,7 +481,14 @@ impl Controller {
     }
 
     fn prepare_view(&self) -> DesktopView {
-        let (paths, mut host, previous_owned, previous_process_alive) = {
+        self.prepare_view_with(ensure_paths)
+    }
+
+    fn prepare_view_with(
+        &self,
+        resolve_paths: impl FnOnce() -> Result<EnginePaths, String>,
+    ) -> DesktopView {
+        let mut host = {
             let mut inner = match self.inner.lock() {
                 Ok(inner) => inner,
                 Err(_) => return self.state_view(),
@@ -491,12 +498,17 @@ impl Controller {
             }
             inner.busy = true;
             inner.action_error = None;
-            let paths = match ensure_paths() {
-                Ok(paths) => {
-                    inner.paths = Some(paths.clone());
-                    paths
-                }
-                Err(err) => {
+            inner.host.clone()
+        };
+        let mut guard = BusyGuard::new(self);
+        let paths = match resolve_paths() {
+            Ok(paths) => paths,
+            Err(err) => {
+                let (paths, view) = {
+                    let mut inner = match self.inner.lock() {
+                        Ok(inner) => inner,
+                        Err(_) => return self.state_view(),
+                    };
                     let paths = inner.paths.clone().unwrap_or_else(fallback_paths);
                     inner.paths = Some(paths.clone());
                     let state =
@@ -505,12 +517,20 @@ impl Controller {
                     inner.discovery = None;
                     inner.process = None;
                     inner.busy = false;
+                    guard.disarm();
                     let view = self.build_view(&inner, true);
-                    drop(inner);
-                    write_desktop_log(&paths, &format!("engine binary resolution failed: {err}"));
-                    return view;
-                }
+                    (paths, view)
+                };
+                write_desktop_log(&paths, &format!("engine binary resolution failed: {err}"));
+                return view;
+            }
+        };
+        let (previous_owned, previous_process_alive) = {
+            let mut inner = match self.inner.lock() {
+                Ok(inner) => inner,
+                Err(_) => return self.state_view(),
             };
+            inner.paths = Some(paths.clone());
             let previous_owned = inner
                 .state
                 .as_ref()
@@ -524,14 +544,8 @@ impl Controller {
                 }
             }
             let previous_process_alive = inner.process.is_some();
-            (
-                paths,
-                inner.host.clone(),
-                previous_owned,
-                previous_process_alive,
-            )
+            (previous_owned, previous_process_alive)
         };
-        let mut guard = BusyGuard::new(self);
         let outcome = prepare_engine(&mut host, &paths);
         let mut state = outcome.state;
         let summary = format!(
@@ -1068,57 +1082,94 @@ impl Controller {
     }
 
     fn begin_download(&self, url: &str, initial: Option<&str>) -> Result<PathBuf, String> {
-        let dir = {
-            let inner = self
-                .inner
-                .lock()
-                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-            inner
-                .downloads_dir
-                .clone()
-                .ok_or_else(|| "No user-visible download directory is available.".to_string())?
-        };
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("Could not create the download directory: {err}"))?;
+        self.begin_download_with(url, initial, |dir, suggested, reserved| {
+            available_download_path(dir, suggested, |candidate| {
+                reserved
+                    .iter()
+                    .any(|path| path.as_os_str().eq_ignore_ascii_case(candidate.as_os_str()))
+            })
+        })
+    }
+
+    fn begin_download_with(
+        &self,
+        url: &str,
+        initial: Option<&str>,
+        mut resolve_path: impl FnMut(&Path, &str, &[PathBuf]) -> PathBuf,
+    ) -> Result<PathBuf, String> {
         let initial = initial.map(str::trim).filter(|value| !value.is_empty());
         let suggested = match initial {
             Some(value) => value.to_string(),
             None => suggested_name_from_url(url),
         };
-        let now = now_seconds();
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
-        // Prune stale pending reservations if a webview dropped a download without emitting Finished.
-        inner
-            .pending_downloads
-            .retain(|item| now.saturating_sub(item.started_at) < PENDING_DOWNLOAD_TTL_SECS);
-        while inner.pending_downloads.len() >= MAX_PENDING_DOWNLOADS {
-            inner.pending_downloads.remove(0);
-        }
-        let path = available_download_path(&dir, &suggested, |candidate| {
-            inner.pending_downloads.iter().any(|item| {
-                item.path
-                    .as_os_str()
-                    .eq_ignore_ascii_case(candidate.as_os_str())
-            })
-        });
-        let record = DownloadRecord {
-            path: path.to_string_lossy().to_string(),
-            suggested_name: suggested.clone(),
-            success: None,
-            error: None,
-            at: now,
+        let (dir, mut reserved) = {
+            let now = now_seconds();
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            let dir = inner
+                .downloads_dir
+                .clone()
+                .ok_or_else(|| "No user-visible download directory is available.".to_string())?;
+            // Prune stale pending reservations if a webview dropped a download without emitting Finished.
+            inner
+                .pending_downloads
+                .retain(|item| now.saturating_sub(item.started_at) < PENDING_DOWNLOAD_TTL_SECS);
+            let reserved: Vec<PathBuf> = inner
+                .pending_downloads
+                .iter()
+                .map(|item| item.path.clone())
+                .collect();
+            (dir, reserved)
         };
-        inner.pending_downloads.push(PendingDownload {
-            url: url.to_string(),
-            path: path.clone(),
-            suggested,
-            started_at: now,
-        });
-        inner.last_download = Some(record);
-        Ok(path)
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| format!("Could not create the download directory: {err}"))?;
+
+        let max_attempts = MAX_PENDING_DOWNLOADS + 1;
+        for _ in 0..max_attempts {
+            let path = resolve_path(&dir, &suggested, &reserved);
+            let now = now_seconds();
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "Desktop state lock is unavailable.".to_string())?;
+            inner
+                .pending_downloads
+                .retain(|item| now.saturating_sub(item.started_at) < PENDING_DOWNLOAD_TTL_SECS);
+            let conflict = inner
+                .pending_downloads
+                .iter()
+                .any(|item| item.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()));
+            if conflict {
+                reserved = inner
+                    .pending_downloads
+                    .iter()
+                    .map(|item| item.path.clone())
+                    .collect();
+                continue;
+            }
+            while inner.pending_downloads.len() >= MAX_PENDING_DOWNLOADS {
+                inner.pending_downloads.remove(0);
+            }
+            let record = DownloadRecord {
+                path: path.to_string_lossy().to_string(),
+                suggested_name: suggested.clone(),
+                success: None,
+                error: None,
+                at: now,
+            };
+            inner.pending_downloads.push(PendingDownload {
+                url: url.to_string(),
+                path: path.clone(),
+                suggested,
+                started_at: now,
+            });
+            inner.last_download = Some(record);
+            return Ok(path);
+        }
+
+        Err("Could not reserve a unique download path due to concurrent downloads.".to_string())
     }
 
     fn finish_download(
@@ -2217,5 +2268,387 @@ mod tests {
         assert!(user_impact.will_exit_desktop);
         assert!(!user_impact.restarts_service);
         assert!(user_impact.disconnects_sessions);
+    }
+
+    #[test]
+    fn concurrent_begin_download_reserves_distinct_paths_and_retries_on_conflict() {
+        use std::collections::HashSet;
+        use std::sync::Barrier;
+
+        let dir = std::env::temp_dir().join(format!(
+            "neosco-concurrent-downloads-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let controller = Arc::new(Controller::new());
+        controller.inner.lock().unwrap().downloads_dir = Some(dir.clone());
+
+        let threads = 16usize;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+        for i in 0..threads {
+            let ctrl = Arc::clone(&controller);
+            let bar = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                ctrl.begin_download(&format!("blob:concurrent-{i}"), Some("report.csv"))
+                    .expect("concurrent download reservation should succeed")
+            }));
+        }
+        let mut seen = HashSet::new();
+        for handle in handles {
+            let path = handle.join().unwrap();
+            let key = path.to_string_lossy().to_ascii_lowercase();
+            assert!(
+                seen.insert(key),
+                "duplicate download path reserved: {path:?}"
+            );
+        }
+        assert_eq!(seen.len(), threads);
+
+        // Deterministically exercise optimistic commit conflict & retry.
+        let mut attempts = 0usize;
+        let retried = controller
+            .begin_download_with("blob:race", Some("race.json"), |d, suggested, reserved| {
+                attempts += 1;
+                if attempts == 1 {
+                    // Simulate another thread committing the first choice while the lock is dropped.
+                    let winner = controller
+                        .begin_download("blob:winner", Some("race.json"))
+                        .expect("winner reservation succeeds");
+                    assert_eq!(winner, d.join("race.json"));
+                    return winner;
+                }
+                available_download_path(d, suggested, |candidate| {
+                    reserved
+                        .iter()
+                        .any(|path| path.as_os_str().eq_ignore_ascii_case(candidate.as_os_str()))
+                })
+            })
+            .expect("retry after conflict should succeed");
+        assert_eq!(attempts, 2);
+        assert_eq!(retried, dir.join("race (1).json"));
+
+        // Verify retry loop is bounded at MAX_PENDING_DOWNLOADS + 1 attempts.
+        let existing = controller
+            .begin_download("blob:stuck", Some("stuck.json"))
+            .unwrap();
+        let mut exhausted_attempts = 0usize;
+        let err = controller
+            .begin_download_with("blob:always-conflicts", Some("stuck.json"), |_, _, _| {
+                exhausted_attempts += 1;
+                existing.clone()
+            })
+            .expect_err("persistent conflict must fail after bounded retries");
+        assert_eq!(exhausted_attempts, MAX_PENDING_DOWNLOADS + 1);
+        assert!(err.contains("concurrent downloads"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_origin_and_state_view_do_not_block_during_download_probe() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir =
+            std::env::temp_dir().join(format!("neosco-download-lockfree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let controller = Arc::new(Controller::new());
+        {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.downloads_dir = Some(dir.clone());
+            inner.discovery = Some(Discovery {
+                url: "http://127.0.0.1:20000/neosco-launcher/".into(),
+                ..Discovery::default()
+            });
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_controller = Arc::clone(&controller);
+        let worker = std::thread::spawn(move || {
+            worker_controller
+                .begin_download_with(
+                    "blob:blocked",
+                    Some("export.json"),
+                    move |d, s, reserved| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        available_download_path(d, s, |candidate| {
+                            reserved.iter().any(|path| {
+                                path.as_os_str().eq_ignore_ascii_case(candidate.as_os_str())
+                            })
+                        })
+                    },
+                )
+                .expect("download reservation should complete after release")
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker should enter probe hook");
+
+        let (read_tx, read_rx) = mpsc::channel();
+        let reader_controller = Arc::clone(&controller);
+        let reader = std::thread::spawn(move || {
+            let origin = reader_controller.engine_origin();
+            let view = reader_controller.state_view();
+            read_tx.send((origin, view.busy)).unwrap();
+        });
+
+        let read_result = read_rx.recv_timeout(Duration::from_millis(500));
+        let _ = release_tx.send(());
+        let reserved_path = worker.join().unwrap();
+        reader.join().unwrap();
+
+        let (origin, busy) = read_result
+            .expect("engine_origin and state_view must not block while begin_download probes disk");
+        assert_eq!(origin.as_deref(), Some("http://127.0.0.1:20000"));
+        assert!(!busy);
+        assert_eq!(reserved_path, dir.join("export.json"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_origin_and_state_view_do_not_block_during_prepare_view_path_resolution() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir =
+            std::env::temp_dir().join(format!("neosco-prepare-lockfree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let controller = Arc::new(Controller::new());
+        {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.paths = Some(EnginePaths::new(
+                dir.clone(),
+                PathBuf::from("neosco-launcher"),
+                "20000".into(),
+            ));
+            inner.discovery = Some(Discovery {
+                url: "http://127.0.0.1:20000/neosco-launcher/".into(),
+                ..Discovery::default()
+            });
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_controller = Arc::clone(&controller);
+        let worker = std::thread::spawn(move || {
+            worker_controller.prepare_view_with(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Err("simulated slow path resolution failure".into())
+            })
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker should enter path resolution hook");
+
+        let (read_tx, read_rx) = mpsc::channel();
+        let reader_controller = Arc::clone(&controller);
+        let reader = std::thread::spawn(move || {
+            let origin = reader_controller.engine_origin();
+            let view = reader_controller.state_view();
+            read_tx.send((origin, view.busy)).unwrap();
+        });
+
+        let read_result = read_rx.recv_timeout(Duration::from_millis(500));
+        let _ = release_tx.send(());
+        let prepared = worker.join().unwrap();
+        reader.join().unwrap();
+
+        let (origin, busy_during_prepare) = read_result.expect(
+            "engine_origin and state_view must not block during prepare_view path resolution",
+        );
+        assert_eq!(origin.as_deref(), Some("http://127.0.0.1:20000"));
+        assert!(busy_during_prepare);
+        assert!(!prepared.busy);
+        assert_eq!(prepared.engine.phase, DesktopPhase::Failed);
+        assert!(prepared
+            .engine
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("simulated slow path resolution failure"));
+        assert!(!controller.state_view().busy);
+        assert!(controller.engine_origin().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_view_resets_busy_on_path_resolution_panic() {
+        let controller = Controller::new();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            controller.prepare_view_with(|| panic!("simulated panic in ensure_paths"))
+        }));
+        assert!(panicked.is_err());
+        assert!(
+            !controller.state_view().busy,
+            "BusyGuard must reset busy to false if ensure_paths panics"
+        );
+    }
+
+    #[test]
+    fn benchmark_controller_read_latency_under_downloads_and_path_resolution() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!("neosco-bench-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("export.json"), b"0").unwrap();
+        for i in 1..500 {
+            std::fs::write(dir.join(format!("export ({i}).json")), b"x").unwrap();
+        }
+
+        let controller = Arc::new(Controller::new());
+        {
+            let mut inner = controller.inner.lock().unwrap();
+            inner.downloads_dir = Some(dir.clone());
+            inner.paths = Some(EnginePaths::new(
+                dir.clone(),
+                PathBuf::from("neosco-launcher"),
+                "20000".into(),
+            ));
+            inner.discovery = Some(Discovery {
+                url: "http://127.0.0.1:20000/neosco-launcher/".into(),
+                ..Discovery::default()
+            });
+        }
+
+        let pct = |samples: &[Duration], p: usize| -> Duration {
+            let idx = (samples.len() * p / 100).min(samples.len() - 1);
+            samples[idx]
+        };
+
+        // Scenario 1: Concurrent N=500 colliding downloads.
+        let running = Arc::new(AtomicBool::new(true));
+        let worker_done = Arc::new(AtomicUsize::new(0));
+        let worker_controller = Arc::clone(&controller);
+        let worker_running = Arc::clone(&running);
+        let worker_counter = Arc::clone(&worker_done);
+        let worker = std::thread::spawn(move || {
+            let mut seq = 0usize;
+            while worker_running.load(Ordering::Relaxed) {
+                let url = format!("blob:bench-{seq}");
+                if worker_controller
+                    .begin_download(&url, Some("export.json"))
+                    .is_ok()
+                {
+                    let _ = worker_controller.finish_download(&url, true, None);
+                }
+                seq += 1;
+                worker_counter.store(seq, Ordering::Relaxed);
+            }
+        });
+
+        while worker_done.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+
+        let mut origin_latencies = Vec::with_capacity(200);
+        let mut state_latencies = Vec::with_capacity(200);
+        for _ in 0..200 {
+            let t0 = Instant::now();
+            let origin = controller.engine_origin();
+            origin_latencies.push(t0.elapsed());
+            assert_eq!(origin.as_deref(), Some("http://127.0.0.1:20000"));
+            std::thread::sleep(Duration::from_micros(100));
+
+            let t1 = Instant::now();
+            let _view = controller.state_view();
+            state_latencies.push(t1.elapsed());
+            std::thread::sleep(Duration::from_micros(100));
+        }
+
+        running.store(false, Ordering::Relaxed);
+        worker.join().unwrap();
+
+        origin_latencies.sort();
+        state_latencies.sort();
+        let origin_p95 = pct(&origin_latencies, 95);
+        let state_p95 = pct(&state_latencies, 95);
+        println!(
+            "AFTER downloads (N=500 colliding files, {} iterations): engine_origin p50={:?} p95={:?} max={:?} | state_view p50={:?} p95={:?} max={:?}",
+            worker_done.load(Ordering::Relaxed),
+            pct(&origin_latencies, 50),
+            origin_p95,
+            *origin_latencies.last().unwrap(),
+            pct(&state_latencies, 50),
+            state_p95,
+            *state_latencies.last().unwrap(),
+        );
+        assert!(
+            origin_p95 < Duration::from_millis(1),
+            "engine_origin p95 exceeded 1ms during colliding downloads: {origin_p95:?}"
+        );
+        assert!(
+            state_p95 < Duration::from_millis(1),
+            "state_view p95 exceeded 1ms during colliding downloads: {state_p95:?}"
+        );
+
+        // Scenario 2: Simulated slow path resolution in prepare_view (25ms).
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let prepare_controller = Arc::clone(&controller);
+        let prepare_worker = std::thread::spawn(move || {
+            prepare_controller.prepare_view_with(move || {
+                entered_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(25));
+                Err("simulated slow path scan".into())
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("prepare_view worker should enter path resolution");
+
+        let mut slow_origin = Vec::with_capacity(50);
+        let mut slow_state = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let t0 = Instant::now();
+            let _ = controller.engine_origin();
+            slow_origin.push(t0.elapsed());
+
+            let t1 = Instant::now();
+            let _ = controller.state_view();
+            slow_state.push(t1.elapsed());
+
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let _ = prepare_worker.join().unwrap();
+
+        slow_origin.sort();
+        slow_state.sort();
+        let slow_origin_p95 = pct(&slow_origin, 95);
+        let slow_state_p95 = pct(&slow_state, 95);
+        println!(
+            "AFTER slow path resolution (25ms): engine_origin p50={:?} p95={:?} max={:?} | state_view p50={:?} p95={:?} max={:?}",
+            pct(&slow_origin, 50),
+            slow_origin_p95,
+            *slow_origin.last().unwrap(),
+            pct(&slow_state, 50),
+            slow_state_p95,
+            *slow_state.last().unwrap(),
+        );
+        assert!(
+            slow_origin_p95 < Duration::from_millis(1),
+            "engine_origin p95 exceeded 1ms during slow path resolution: {slow_origin_p95:?}"
+        );
+        assert!(
+            slow_state_p95 < Duration::from_millis(1),
+            "state_view p95 exceeded 1ms during slow path resolution: {slow_state_p95:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
