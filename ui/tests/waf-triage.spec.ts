@@ -115,9 +115,7 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
       page.getByText(/Matched rules · Score 5 of 5 · crs-911100/),
     ).toBeVisible();
     await page.getByLabel("Request method").fill("GET");
-    await expect(page.getByText(/Matched rules · Score 5 of 5/)).toHaveCount(
-      0,
-    );
+    await expect(page.getByText(/Matched rules · Score 5 of 5/)).toHaveCount(0);
     await page.getByLabel("Request method").fill("TRACE");
     await page.getByLabel("Override disabled signature IDs").check();
     await page.getByRole("button", { name: "Disable crs-911100" }).click();
