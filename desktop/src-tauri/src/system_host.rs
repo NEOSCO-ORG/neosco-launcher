@@ -6,8 +6,8 @@ use crate::lifecycle::DesktopUpdateMode;
 use crate::lifecycle::ServiceAction;
 use crate::lifecycle::{
     tail_file, AdminRecoveryPreview, AdminRecoveryResult, ApiFailure, DesktopUpdateCheck,
-    DesktopUpdatePlan, EnginePaths, EngineProcess, Host, LaunchSpec, LoginLink, ReadyInfo,
-    StopSummary,
+    DesktopUpdatePlan, EnginePaths, EngineProcess, Host, LaunchSpec, LoginLink, PollBackoff,
+    ReadyInfo, StopSummary,
 };
 use serde::Deserialize;
 use std::env;
@@ -643,19 +643,19 @@ impl Host for SystemHost {
         timeout: Duration,
     ) -> Result<(), String> {
         let started = Instant::now();
+        let mut backoff = PollBackoff::new(self.timeouts.poll.min(Duration::from_millis(60)));
         loop {
-            let missing = matches!(discovery::read_discovery(runtime_path), Ok(None));
-            let unreachable = self.readyz(discovery).is_err();
-            if missing && unreachable {
+            if discovery::discovery_missing(runtime_path) && self.readyz(discovery).is_err() {
                 // Give the old engine a brief moment to finish releasing the
                 // SQLite directory lock and loopback listener.
                 thread::sleep(Duration::from_millis(120));
                 return Ok(());
             }
-            if started.elapsed() >= timeout {
+            let elapsed = started.elapsed();
+            if elapsed >= timeout {
                 return Err("the previous engine did not become unavailable".into());
             }
-            thread::sleep(Duration::from_millis(60));
+            backoff.sleep(timeout.saturating_sub(elapsed));
         }
     }
 

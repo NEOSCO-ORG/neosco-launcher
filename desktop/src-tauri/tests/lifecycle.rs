@@ -1603,3 +1603,101 @@ fn desktop_update_orchestration_covers_service_stopped_and_platform_modes() {
         vec!["download", "apply:WindowsServiceRunning"]
     );
 }
+
+#[test]
+fn poll_backoff_doubles_clamps_to_ceiling_and_remaining_deadline() {
+    let paths = EnginePaths::new(
+        "/tmp/neosco-test".into(),
+        "/tmp/neosco-launcher".into(),
+        "8080".into(),
+    );
+    assert_eq!(paths.timeouts.poll, Duration::from_millis(100));
+
+    let mut backoff = PollBackoff::new(paths.timeouts.poll);
+    let long = Duration::from_secs(5);
+    assert_eq!(backoff.next_delay(long), Duration::from_millis(10));
+    assert_eq!(backoff.next_delay(long), Duration::from_millis(20));
+    assert_eq!(backoff.next_delay(long), Duration::from_millis(40));
+    assert_eq!(backoff.next_delay(long), Duration::from_millis(80));
+    assert_eq!(backoff.next_delay(long), Duration::from_millis(100));
+    assert_eq!(backoff.next_delay(long), Duration::from_millis(100));
+
+    // Remaining deadline clamping
+    assert_eq!(
+        backoff.next_delay(Duration::from_millis(35)),
+        Duration::from_millis(35)
+    );
+    assert_eq!(backoff.next_delay(Duration::ZERO), Duration::ZERO);
+
+    // Ceiling smaller than initial 10ms
+    let mut small = PollBackoff::new(Duration::from_millis(5));
+    assert_eq!(small.next_delay(long), Duration::from_millis(5));
+    assert_eq!(small.next_delay(long), Duration::from_millis(5));
+
+    // Zero ceiling
+    let mut zero = PollBackoff::new(Duration::ZERO);
+    assert_eq!(zero.next_delay(long), Duration::ZERO);
+}
+
+#[test]
+fn fast_transitions_regression_benchmark_below_prior_100ms_floor() {
+    let paths = EnginePaths::new(
+        "/tmp/neosco-bench".into(),
+        "/tmp/neosco-launcher".into(),
+        "8080".into(),
+    );
+    assert_eq!(paths.timeouts.poll, Duration::from_millis(100));
+
+    // Benchmark prepare_engine when the launched engine becomes ready on the second poll.
+    let mut prepare_samples = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let mut host = FakeHost::new("0.8.0");
+        host.launch_behavior = LaunchBehavior::Ready {
+            discovery: discovery("0.8.0"),
+            ready: ReadyInfo {
+                status: "ready".into(),
+                version: "0.8.0".into(),
+            },
+            pid: 4242,
+        };
+        host.ready_after_checks = 1;
+        let started = std::time::Instant::now();
+        let outcome = prepare_engine(&mut host, &paths);
+        let elapsed = started.elapsed();
+        assert_eq!(outcome.state.phase, DesktopPhase::Ready);
+        prepare_samples.push(elapsed);
+    }
+    prepare_samples.sort();
+    let prepare_median = prepare_samples[prepare_samples.len() / 2];
+    assert!(
+        prepare_median < Duration::from_millis(45),
+        "prepare_engine median latency {prepare_median:?} exceeded budget (prior fixed-sleep floor was 100ms); samples={prepare_samples:?}"
+    );
+
+    // Benchmark wait_service_ready (via install_service) when the service reports ready on the second poll.
+    let mut service_samples = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let mut host = FakeHost::new("0.8.0");
+        let mut svc_discovery = discovery("0.8.0");
+        svc_discovery.service_manager = Some("systemd".into());
+        host.service_state = Some((
+            svc_discovery,
+            ReadyInfo {
+                status: "ready".into(),
+                version: "0.8.0".into(),
+            },
+        ));
+        host.ready_after_checks = 1;
+        let started = std::time::Instant::now();
+        let outcome = install_service(&mut host, &paths, None, "0.8.0").unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(outcome.state.phase, DesktopPhase::Ready);
+        service_samples.push(elapsed);
+    }
+    service_samples.sort();
+    let service_median = service_samples[service_samples.len() / 2];
+    assert!(
+        service_median < Duration::from_millis(45),
+        "wait_service_ready median latency {service_median:?} exceeded budget (prior fixed-sleep floor was 100ms); samples={service_samples:?}"
+    );
+}
