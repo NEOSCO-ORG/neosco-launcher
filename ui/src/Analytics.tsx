@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type Session, type Environment } from "./api";
 import { useDraft } from "./drafts";
 import type { LiveFilterDraft } from "./LiveTraffic";
-import { navigateRoute } from "./navigation";
+import { navigateRoute, useLauncherRoute } from "./navigation";
 import { DataTable, LiveUpdateControl, QueryState } from "./shared";
 
 type Counts = {
@@ -12,7 +12,17 @@ type Counts = {
   challenged?: number;
   blocked: number;
 };
+type ReviewGroup = {
+  environment: string;
+  app: string;
+  action: string;
+  path: string;
+  rule: string;
+  count: number;
+  last: number;
+};
 type Report = {
+  review?: { groups: ReviewGroup[]; total: number; events: number };
   start: number;
   minutes: Counts[];
   total: Counts;
@@ -38,63 +48,88 @@ const colors: Record<CountType, string> = {
   challenged: "var(--chart-challenged)",
   blocked: "var(--chart-blocked)",
 };
-function Timeline({ report }: { report: Report }) {
+function Timeline({
+  report,
+  overview,
+  inspect,
+}: {
+  report: Report;
+  overview: boolean;
+  inspect?: (type: CountType) => void;
+}) {
   const high = Math.max(1, ...report.minutes.map(total));
   return (
     <>
-      <div className="traffic-totals">
+      <div className={overview ? "decision-counts" : "traffic-totals"}>
         {types.map((type) => (
           <span key={type}>
             <svg width="10" height="10" aria-hidden="true">
               <circle cx={5} cy={5} r={5} fill={colors[type]} />
             </svg>
-            {type} <strong>{countOf(report.total, type)}</strong>
+            {type}{" "}
+            <strong>{countOf(report.total, type).toLocaleString()}</strong>
+            {inspect && countOf(report.total, type) > 0 && (
+              <button
+                type="button"
+                aria-label={"Inspect " + type + " requests"}
+                onClick={() => inspect(type)}
+              >
+                →
+              </button>
+            )}
           </span>
         ))}
       </div>
-      <svg
-        role="img"
-        aria-label="Admission decisions per minute"
-        viewBox="0 0 600 120"
-        className="traffic-bars"
-      >
-        {[0, 60, 119].map((y) => (
-          <line key={y} x1="0" x2="600" y1={y} y2={y} stroke="var(--line)" />
-        ))}
-        {report.minutes.map((row, i) => {
-          const scale = 114 / high;
-          const challenged = challengedCount(row);
-          const above: Record<CountType, number> = {
-            allowed: row.allowed,
-            detected: row.allowed + row.detected,
-            challenged: row.allowed + row.detected + challenged,
-            blocked: total(row),
-          };
-          return (
-            <g key={i}>
-              <title>
-                {minute(report.start, i)} · {row.allowed} allowed ·{" "}
-                {row.detected} detected · {challenged} challenged ·{" "}
-                {row.blocked} blocked
-              </title>
-              {types.map((type) => (
-                <rect
-                  key={type}
-                  x={i * 40 + 6}
-                  y={119 - above[type] * scale}
-                  width={28}
-                  height={countOf(row, type) * scale}
-                  fill={colors[type]}
-                />
-              ))}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="traffic-time">
-        {[0, 7, 14].map((i) => (
-          <span key={i}>{minute(report.start, i)}</span>
-        ))}
+      <div className="decision-plot">
+        <div className="decision-scale" aria-hidden="true">
+          <span>{high.toLocaleString()}</span>
+          <span>0</span>
+        </div>
+        <svg
+          preserveAspectRatio="none"
+          role="img"
+          aria-label="Admission decisions per minute"
+          viewBox="0 0 600 120"
+          className="traffic-bars"
+        >
+          {[0, 60, 119].map((y) => (
+            <line key={y} x1="0" x2="600" y1={y} y2={y} stroke="var(--line)" />
+          ))}
+          {report.minutes.map((row, i) => {
+            const scale = 114 / high;
+            const challenged = challengedCount(row);
+            const above: Record<CountType, number> = {
+              allowed: row.allowed,
+              detected: row.allowed + row.detected,
+              challenged: row.allowed + row.detected + challenged,
+              blocked: total(row),
+            };
+            return (
+              <g key={i}>
+                <title>
+                  {minute(report.start, i)} · {row.allowed} allowed ·{" "}
+                  {row.detected} detected · {challenged} challenged ·{" "}
+                  {row.blocked} blocked
+                </title>
+                {types.map((type) => (
+                  <rect
+                    key={type}
+                    x={i * 40 + 6}
+                    y={119 - above[type] * scale}
+                    width={28}
+                    height={countOf(row, type) * scale}
+                    fill={colors[type]}
+                  />
+                ))}
+              </g>
+            );
+          })}
+        </svg>
+        <div className="traffic-time">
+          {[0, 7, 14].map((i) => (
+            <span key={i}>{minute(report.start, i)}</span>
+          ))}
+        </div>
       </div>
       <details>
         <summary>Minute counts</summary>
@@ -175,20 +210,124 @@ function Ranking({
     </div>
   );
 }
+function ReviewQueue({
+  report,
+  env,
+  openLive,
+}: {
+  report: Report;
+  env: string;
+  openLive: (f: LiveFilterDraft) => void;
+}) {
+  const queue = report.review;
+  return (
+    <section className="review-queue">
+      <div className="titlebar">
+        <h3>Needs review</h3>
+        <button
+          type="button"
+          onClick={() =>
+            openLive({ environment: env, ack: "review", since: report.start })
+          }
+        >
+          Review all events
+        </button>
+      </div>
+      {!queue ? (
+        <p>
+          Grouped review is unavailable on this launcher. Open Live traffic to
+          inspect recent decisions.
+        </p>
+      ) : queue.total === 0 ? (
+        <p>
+          No unacknowledged detections, challenges or blocks in the available
+          events.
+        </p>
+      ) : (
+        <>
+          <p>
+            {queue.events.toLocaleString()} unacknowledged{" "}
+            {queue.events === 1 ? "event" : "events"} · Showing{" "}
+            {queue.groups.length} of {queue.total}{" "}
+            {queue.total === 1 ? "group" : "groups"} by volume, then most recent
+          </p>
+          <div className="review-list">
+            {queue.groups.map((g) => (
+              <button
+                type="button"
+                className="review-group"
+                key={JSON.stringify([
+                  g.environment,
+                  g.app,
+                  g.action,
+                  g.rule,
+                  g.path,
+                ])}
+                onClick={() =>
+                  openLive({
+                    environment: g.environment,
+                    app: g.app,
+                    action: g.action,
+                    ack: "review",
+                    since: report.start,
+                    group: { rule: g.rule, path: g.path },
+                  })
+                }
+              >
+                <span className="decision-label" data-action={g.action}>
+                  {g.action}
+                </span>
+                <span>
+                  <strong>
+                    {g.environment}/{g.app}
+                  </strong>
+                  <code>{g.path}</code>
+                </span>
+                <span>{g.rule}</span>
+                <span>
+                  <strong>
+                    {g.count.toLocaleString()}{" "}
+                    {g.count === 1 ? "event" : "events"}
+                  </strong>
+                  <small>Last {new Date(g.last).toLocaleTimeString()}</small>
+                </span>
+                <span aria-hidden="true">→</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <small>
+        Only the latest 2,000 requests on this launcher are available for
+        investigation. Groups use your operator and administrator permissions.
+        Acknowledging a rule and path affects future matches across actions in
+        the same application.
+      </small>
+    </section>
+  );
+}
 export function Analytics({
   session,
   environments,
+  overview,
 }: {
+  overview: boolean;
   session: Session;
   environments: Environment[];
 }) {
-  const [env, choose] = useState("");
+  const { scopeEnv: env } = useLauncherRoute();
+  const choose = (scopeEnv: string) =>
+    navigateRoute({ scopeEnv, scopeApp: "" });
   const [paused, setPaused] = useState(false);
   const liveFilter = useDraft<LiveFilterDraft>("live-filter");
   const analytics = useQuery({
-    queryKey: ["analytics", session.username, env],
+    queryKey: ["analytics", session.username, env, overview],
     queryFn: () =>
-      api<Report>("traffic/analytics?environment=" + encodeURIComponent(env)),
+      api<Report>(
+        "traffic/analytics?environment=" +
+          encodeURIComponent(env) +
+          (overview ? "&review=1" : ""),
+      ),
     refetchInterval: paused ? false : 5000,
   });
   const { dataUpdatedAt, isFetching, refetch } = analytics;
@@ -218,11 +357,11 @@ export function Analytics({
   };
 
   return (
-    <section className="site">
+    <section className="site security-analytics">
       <div className="titlebar">
-        <h2>Recent decisions</h2>
+        <h2>{overview ? "Traffic overview" : "Recent decisions"}</h2>
         <label>
-          Analytics scope
+          {overview ? "Overview scope" : "Analytics scope"}
           <select value={env} onChange={(e) => choose(e.target.value)}>
             <option value="">All visible environments</option>
             {environments.map((item) => (
@@ -241,8 +380,13 @@ export function Analytics({
         updatedAt={dataUpdatedAt}
       />
       <p>
-        Current minute and the previous 14 minutes across this launcher.
-        Detected requests were allowed through.
+        {analytics.data && (
+          <strong>
+            {total(analytics.data.total).toLocaleString()} requests ·{" "}
+          </strong>
+        )}
+        Last 15 minutes, including the current minute. Detected requests were
+        allowed through.
       </p>
       <QueryState
         isPending={analytics.isPending}
@@ -252,89 +396,132 @@ export function Analytics({
         dataUpdatedAt={dataUpdatedAt}
         refetch={analytics.refetch}
         loadingLabel="Loading analytics…"
-        isEmpty={(d) => total(d.total) === 0}
+        isEmpty={(d) => !overview && total(d.total) === 0}
         empty={<p>No traffic in this interval.</p>}
       >
         {(data) => (
           <>
-            <Timeline report={data} />
-            <h3>By application</h3>
-            <Breakdown
-              title="Application"
-              rows={Object.entries(data.apps).sort(
-                (a, b) =>
-                  b[1].blocked - a[1].blocked ||
-                  challengedCount(b[1]) - challengedCount(a[1]) ||
-                  total(b[1]) - total(a[1]),
-              )}
-              renderLabel={(label) => {
-                const slash = label.indexOf("/");
-                if (slash < 0) return label;
-                const appEnv = label.slice(0, slash);
-                const appKey = label.slice(slash + 1);
-                const role = session.global ? "admin" : session.roles[appEnv];
-                const canLive = role === "operator" || role === "admin";
-                const canWaf = role === "admin";
-                return (
-                  <div className="app-links">
-                    <span>{label}</span>
-                    {canLive && (
-                      <button
-                        type="button"
-                        className="link-button"
-                        aria-label={`Live traffic for ${label}`}
-                        onClick={() =>
-                          openLive({ environment: appEnv, app: appKey })
-                        }
-                      >
-                        Live
-                      </button>
-                    )}
-                    {canWaf && (
-                      <button
-                        type="button"
-                        className="link-button"
-                        aria-label={`WAF rules for ${label}`}
-                        onClick={() => openWaf(appEnv, appKey)}
-                      >
-                        WAF
-                      </button>
-                    )}
-                  </div>
-                );
-              }}
-            />
-            {details && (
-              <>
-                <div className="policy-fields">
-                  <Ranking
-                    title="Top blocking reasons"
-                    counts={data.reasons}
-                    onSelect={(reason) =>
-                      openLive({
-                        environment: env,
-                        action: "blocked",
-                        rule: reason,
-                      })
-                    }
-                  />
-                  <Ranking
-                    title="Top WAF matches"
-                    counts={data.matches}
-                    onSelect={(ruleId) =>
-                      openLive({
-                        environment: env,
-                        stage: "waf",
-                        rule: ruleId,
-                      })
-                    }
-                  />
-                </div>
-                <p className="hint">
-                  Rankings cover your operator and administrator scopes. Select
-                  any reason, rule, or application to inspect matching live
-                  events or configure WAF rules.
+            {total(data.total) > 0 ? (
+              <Timeline
+                report={data}
+                overview={overview}
+                inspect={
+                  overview &&
+                  details &&
+                  (env ||
+                    session.global ||
+                    !Object.values(session.roles).includes("viewer"))
+                    ? (action) =>
+                        openLive({
+                          environment: env,
+                          action,
+                          since: data.start,
+                        })
+                    : undefined
+                }
+              />
+            ) : (
+              <div className="release">
+                <strong>No traffic in this interval.</strong>
+                <span>
+                  Send a request to a public application in this scope to see
+                  its admission decision. Console activity is excluded.
+                </span>
+              </div>
+            )}
+            {overview ? (
+              details ? (
+                <ReviewQueue report={data} env={env} openLive={openLive} />
+              ) : (
+                <p>
+                  Viewer access includes aggregate traffic only. Open Analytics
+                  for application totals.
                 </p>
+              )
+            ) : (
+              <>
+                <h3>By application</h3>
+                <Breakdown
+                  title="Application"
+                  rows={Object.entries(data.apps).sort(
+                    (a, b) =>
+                      b[1].blocked - a[1].blocked ||
+                      challengedCount(b[1]) - challengedCount(a[1]) ||
+                      total(b[1]) - total(a[1]),
+                  )}
+                  renderLabel={(label) => {
+                    const slash = label.indexOf("/");
+                    if (slash < 0) return label;
+                    const appEnv = label.slice(0, slash);
+                    const appKey = label.slice(slash + 1);
+                    const role = session.global
+                      ? "admin"
+                      : session.roles[appEnv];
+                    const canLive = role === "operator" || role === "admin";
+                    const canWaf = role === "admin";
+                    return (
+                      <div className="app-links">
+                        <span>{label}</span>
+                        {canLive && (
+                          <button
+                            type="button"
+                            className="link-button"
+                            aria-label={`Live traffic for ${label}`}
+                            onClick={() =>
+                              openLive({ environment: appEnv, app: appKey })
+                            }
+                          >
+                            Live
+                          </button>
+                        )}
+                        {canWaf && (
+                          <button
+                            type="button"
+                            className="link-button"
+                            aria-label={`WAF rules for ${label}`}
+                            onClick={() => openWaf(appEnv, appKey)}
+                          >
+                            WAF
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }}
+                />
+                {details && (
+                  <>
+                    <div className="policy-fields">
+                      <Ranking
+                        title="Top blocking reasons"
+                        counts={data.reasons}
+                        onSelect={(reason) =>
+                          openLive({
+                            environment: env,
+                            action: "blocked",
+                            since: data.start,
+                            rule: reason,
+                          })
+                        }
+                      />
+                      <Ranking
+                        title="Top rule matches"
+                        counts={data.matches}
+                        onSelect={(ruleId) =>
+                          openLive({
+                            environment: env,
+                            rule: ruleId,
+                            since: data.start,
+                          })
+                        }
+                      />
+                    </div>
+                    <p className="hint">
+                      Rankings cover your operator and administrator scopes.
+                      Select any reason, rule, or application to inspect
+                      matching live events or configure WAF rules.
+                    </p>
+                  </>
+                )}
               </>
             )}
           </>

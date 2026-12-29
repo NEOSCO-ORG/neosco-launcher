@@ -145,7 +145,13 @@ func TestSimulateWAFQueryHeadersCookiesAndBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Result.Decision != "WAF block" || len(report.Result.Matches) == 0 || report.Result.Matches[0].ID != "script-element" {
+	sawBodyMatch := false
+	for _, match := range report.Result.Matches {
+		if match.ID == "crs-941100" {
+			sawBodyMatch = true
+		}
+	}
+	if report.Result.Decision != "WAF block" || !sawBodyMatch {
 		t.Fatalf("expected gzipped body WAF block, got %+v", report.Result)
 	}
 
@@ -309,5 +315,41 @@ func TestSimulateShadowedWAFAndNoEditLock(t *testing.T) {
 	}
 	if wafStage == nil || wafStage.Outcome != "blocked" || wafStage.Score != 10 || len(wafStage.Matches) != 2 {
 		t.Fatalf("expected shadowed WAF breakdown in traceAll mode, got %+v", wafStage)
+	}
+}
+
+func TestSimulateBotPolicy(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	e, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := &Sample{Method: "GET", Path: "/", Address: "192.0.2.10", UserAgent: "test", Headers: map[string]string{"Accept": "text/html"}}
+	for _, tc := range []struct{ mode, decision string }{{"block", "bot block"}, {"detect", "allowed with bot detection"}, {"challenge", "bot challenge"}, {"throttle", "allowed with bot detection"}, {"off", "allowed"}} {
+		mode, _ := json.Marshal(tc.mode)
+		input := SimulationInput{Sample: sample, Settings: Patch{"botMode": mode, "botThreshold": json.RawMessage("10")}}
+		report, err := e.Simulate(input)
+		if err != nil || report.Result.Decision != tc.decision {
+			t.Fatalf("%s: %+v %v", tc.mode, report, err)
+		}
+		if tc.mode == "throttle" && len(e.rates.scopes) > 0 {
+			t.Fatal("simulation allocated a rate bucket")
+		}
+	}
+	ip := netip.MustParseAddr(sample.Address)
+	if e.rates.chargeBot(httptest.NewRecorder(), &policy{Settings: Settings{BotThrottlePerMinute: 1}}, ip, time.Now(), "*") {
+		t.Fatal("first request unexpectedly throttled")
+	}
+	report, err := e.Simulate(SimulationInput{Sample: sample, Settings: Patch{"botMode": json.RawMessage(`"throttle"`), "botThreshold": json.RawMessage("10"), "botThrottlePerMinute": json.RawMessage("1")}})
+	if err != nil || report.Result.Decision != "bot rate limit" {
+		t.Fatalf("expected existing quota to be respected: %+v %v", report, err)
+	}
+	sample.UserAgent = "test\r\ninvalid"
+	if _, _, err := buildSampleRequest(sample); err == nil {
+		t.Fatal("expected malformed sample error")
 	}
 }

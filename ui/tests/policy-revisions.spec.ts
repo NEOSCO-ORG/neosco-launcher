@@ -51,6 +51,10 @@ test("SecOps policy revision history shows field diffs and supports one-click ro
     await expect(page.getByText("No environments yet")).toBeVisible();
 
     await page.getByRole("button", { name: "SecOps", exact: true }).click();
+    await page.getByRole("link", { name: "Security rules" }).click();
+    await page
+      .getByRole("button", { name: "All settings", exact: true })
+      .click();
     await expect(page.getByRole("heading", { name: "SecOps" })).toBeVisible();
 
     const history = page.locator("#history");

@@ -18,7 +18,7 @@ import { NetworkList } from "./NetworkList";
 import { Analytics } from "./Analytics";
 import { ErrorPages } from "./ErrorPages";
 import { Blocklist } from "./Blocklist";
-import { LiveTraffic } from "./LiveTraffic";
+import { LiveTraffic, type SampleHandoff } from "./LiveTraffic";
 import { WafEditor, type TrafficView } from "./WafEditor";
 import { useDraft } from "./drafts";
 import { useState, useRef, useLayoutEffect } from "react";
@@ -111,7 +111,7 @@ const fields = {
   ],
   ruleOverrides: [
     "Per-rule WAF overrides",
-    "Override enforcement mode for individual curated or custom rules without changing other rules.",
+    "Overrides apply to curated and custom rules. OWASP CRS uses the managed profile mode and its own scoring.",
   ],
   bodyInspectBytes: [
     "WAF body inspection limit",
@@ -123,15 +123,15 @@ const fields = {
   ],
   wafParanoia: [
     "WAF paranoia level",
-    "Level 1 enables core OWASP signatures with the lowest false positives. Levels 2 to 4 add progressively stricter rules.",
+    "Higher levels run more rules and may flag additional legitimate requests. Start at level 1.",
   ],
   wafCategories: [
-    "Managed WAF rule categories",
-    "Select the OWASP rule categories to evaluate locally from the active signature bundle.",
+    "Curated WAF rule categories",
+    "Applies only to the Launcher curated profile. Manage official OWASP rules from WAF.",
   ],
   wafDisabledRules: [
-    "Disabled curated rule IDs",
-    "One rule ID per line to disable individual curated rules from the active signature bundle.",
+    "Disabled signature IDs",
+    "One ID per line. Use crs- followed by the six-digit rule ID for OWASP CRS.",
   ],
   disabledRules: [
     "Disabled curated rules",
@@ -147,7 +147,7 @@ const fields = {
   ],
   wafExceptions: [
     "Scoped WAF exceptions",
-    "Suppress false positives for specific methods, path matchers, rules, parameters, headers, or source networks.",
+    "For CRS, specify the exact crs- rule IDs. Narrow the exception by method, path, parameter, header or source network.",
   ],
   exclude: [
     "WAF exclusions",
@@ -436,6 +436,7 @@ type RollbackView = {
   applied?: PolicyRevisionEntry;
 };
 function fieldLabel(field: string): string {
+  if (field === "wafProfile") return "WAF rule set";
   return field in fields ? fields[field as Key][0] : field;
 }
 function formatDiffValue(
@@ -495,6 +496,47 @@ function Editor({
     revision: string;
     sample: Record<string, string>;
   }>("policy", scope.environment, scope.app);
+  const sampleHandoff = useDraft<SampleHandoff>(
+    "test-request",
+    scope.environment,
+    scope.app,
+  );
+  const [incoming] = useState(() => sampleHandoff.read());
+  useLayoutEffect(() => {
+    if (!incoming) return;
+    sampleHandoff.clear();
+    const target = document.getElementById("sample");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+  }, [incoming]);
+  const [category, setCategory] = useState(groups[0].title);
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const matchesSetting = (key: Key) =>
+    !scope.environment ||
+    !["trusted", "requireProxy", "alwaysAllow"].includes(key);
+  const matchSearch = (group: string, key: Key) =>
+    [group, key, ...fields[key]].some((text) =>
+      text.toLowerCase().includes(query),
+    );
+  const visibleGroups = groups.filter((group) =>
+    query
+      ? group.keys.some(
+          (key) => matchesSetting(key) && matchSearch(group.title, key),
+        )
+      : !category || category === group.title,
+  );
+  // Preserve settings owned by other editors and newer launcher versions.
+  const editableKeys = groups
+    .flatMap((group) => group.keys)
+    .filter(matchesSetting);
+  function untouchedSettings(): View["settings"] {
+    return Object.fromEntries(
+      Object.entries(current.settings).filter(
+        ([key]) => !editableKeys.includes(key as Key),
+      ),
+    );
+  }
   const [restored, restore] = useState(() => cache.read());
   const [dirty, markDirty] = useState(!!restored);
   const [confirmed, confirmBlock] = useState(false);
@@ -548,8 +590,8 @@ function Editor({
     )
       return;
     const form = new FormData(formRef.current);
-    const settings: View["settings"] = {};
-    for (const key of Object.keys(fields) as Key[]) {
+    const settings = untouchedSettings();
+    for (const key of editableKeys) {
       if (!enabled[key]) continue;
       const raw = String(form.get(key) ?? "");
       const initial = current.effective[key];
@@ -602,6 +644,7 @@ function Editor({
   });
   const [, tick] = useState(0);
   function changed() {
+    simulate.reset();
     markDirty(true);
     confirmBlock(false);
     setConfirmApply(false);
@@ -610,11 +653,8 @@ function Editor({
     stage(undefined);
   }
   function collectSettings(form: FormData): View["settings"] {
-    const settings: View["settings"] = {};
-    if (!enabled.disabledRules && "disabledRules" in current.settings) {
-      settings.disabledRules = current.settings.disabledRules;
-    }
-    for (const key of Object.keys(fields) as Key[]) {
+    const settings = untouchedSettings();
+    for (const key of editableKeys) {
       if (!enabled[key]) continue;
       const raw = String(form.get(key) ?? "").trim();
       const initial = current.effective[key];
@@ -649,6 +689,8 @@ function Editor({
         method: String(form.get("method") ?? "").trim(),
         path: String(form.get("path") ?? "").trim(),
       };
+      const userAgent = String(form.get("userAgent") ?? "").trim();
+      if (userAgent) sample.userAgent = userAgent;
       const forwarded = String(form.get("forwarded") ?? "").trim();
       if (forwarded) sample.forwarded = forwarded;
       const query = simQuery.trim();
@@ -805,12 +847,28 @@ function Editor({
       <form
         className="site"
         ref={formRef}
+        onInvalidCapture={(e) => {
+          if (e.target instanceof HTMLElement && e.target.closest("[hidden]")) {
+            setCategory("");
+            setSearch("");
+            const field = e.target as HTMLElement;
+            requestAnimationFrame(() => field.focus());
+          }
+        }}
         onChange={(e) => {
           if (
-            e.target.id !== "ack-country-block" &&
-            !e.target.closest("[data-simulate-only]")
+            e.target.id === "ack-country-block" ||
+            e.target.id === "find-setting"
           )
-            changed();
+            return;
+          if (e.target.closest("[data-simulate-only]")) {
+            simulate.reset();
+            stage(undefined);
+            setConfirmApply(false);
+            confirmBlock(false);
+            return;
+          }
+          changed();
         }}
         onSubmit={(e) => {
           e.preventDefault();
@@ -832,160 +890,173 @@ function Editor({
             </button>
           </div>
         )}
+        <div className="policy-summary">
+          <strong>Active · {scopeLabel}</strong>
+          <span>WAF · {String(current.effective.waf)}</span>
+          {current.crsVersion && (
+            <span>
+              {current.effective.wafProfile === "crs"
+                ? "OWASP CRS " + current.crsVersion
+                : "Launcher curated"}
+            </span>
+          )}
+          <span>Bots · {String(current.effective.botMode)}</span>
+          <span>{Object.keys(current.settings).length} local settings</span>
+        </div>
         <p>
-          Check a setting to change it here. Uncheck it to use the parent
-          setting. Preview the result before applying it.
+          Check a setting to override it here. Uncheck to inherit. Preview all
+          changes before applying. Console access is unaffected.
         </p>
         <JumpTo
-          sections={{
-            ...Object.fromEntries(
-              groups.map(({ title, keys }) => ["rules-" + keys[0], title]),
-            ),
-            sample: "Try a request",
-            history: "Revision history",
-          }}
+          sections={{ sample: "Try a request", history: "Revision history" }}
         />
-        <div className="release">
-          <strong>Local country data</strong>
-          <span>
-            {current.country.networks
-              ? current.country.networks.toLocaleString() +
-                (current.country.networks === 1
-                  ? " network loaded."
-                  : " networks loaded.") +
-                (current.country.updatedAt
-                  ? " Updated " +
-                    new Date(
-                      current.country.updatedAt * 1000,
-                    ).toLocaleString() +
-                    "."
-                  : "")
-              : "No networks loaded. Country checks are skipped until data is downloaded."}
-          </span>
-          {current.country.failed && (
-            <p role="alert">
-              {current.country.error || "Could not update country data."}{" "}
-              {current.country.networks
-                ? "The previous data remains active."
-                : "Country checks are skipped until the next successful download."}
-            </p>
-          )}
-          <small>
-            Powered by{" "}
-            <a href="https://www.ipdeny.com" target="_blank" rel="noreferrer">
-              IPDeny.com
-            </a>{" "}
-            IP database. Data downloads automatically and refreshes daily; no
-            client address leaves the launcher.
-          </small>
-          {session.global && (
-            <div>
-              <button
-                type="button"
-                disabled={reload.isPending || edit.isPending}
-                onClick={() => reload.mutate()}
-              >
-                {reload.isPending
-                  ? "Refreshing country data…"
-                  : "Refresh country data"}
-              </button>
-            </div>
-          )}
-          <Feedback error={reload.error} />
-        </div>
-        <div className="release">
-          <strong>Verified-bot feeds</strong>
-          <span>
-            {current.botFeed?.networks
-              ? current.botFeed.networks.toLocaleString() +
-                (current.botFeed.networks === 1
-                  ? " network loaded."
-                  : " networks loaded.") +
-                (current.botFeed.updatedAt
-                  ? " Updated " +
-                    new Date(
-                      current.botFeed.updatedAt * 1000,
-                    ).toLocaleString() +
-                    "."
-                  : "")
-              : "No networks loaded. Verified crawlers match once CIDR feeds are cached."}
-          </span>
-          {current.botFeed?.failed && (
-            <p role="alert">
-              {current.botFeed.error || "Could not update verified-bot feeds."}{" "}
-              {current.botFeed.networks
-                ? "The previous cached CIDR list remains active."
-                : "Bot feed matching will resume after the next successful download."}
-            </p>
-          )}
-          <small>
-            Published search and monitoring crawler CIDR ranges download into a
-            local cache and refresh daily; no client data leaves the launcher.
-          </small>
-          {session.global && (
-            <div>
-              <button
-                type="button"
-                disabled={reloadBots.isPending || edit.isPending}
-                onClick={() => reloadBots.mutate()}
-              >
-                {reloadBots.isPending
-                  ? "Refreshing verified-bot feeds…"
-                  : "Refresh verified-bot feeds"}
-              </button>
-            </div>
-          )}
-          <Feedback error={reloadBots.error} />
-        </div>
-        {current.wafBundle && (
+        <details className="policy-feeds">
+          <summary>Country data, verified bots and WAF signatures</summary>
           <div className="release">
-            <strong>Local WAF signature data</strong>
+            <strong>Local country data</strong>
             <span>
-              Bundle {current.wafBundle.version} (
-              {current.wafBundle.source === "cached"
-                ? "signed local cache"
-                : "embedded baseline"}
-              ) · {current.wafBundle.rules.toLocaleString()}{" "}
-              {current.wafBundle.rules === 1 ? "rule" : "rules"} loaded.
-              {current.wafBundle.updatedAt
-                ? " Updated " +
-                  new Date(
-                    current.wafBundle.updatedAt * 1000,
-                  ).toLocaleString() +
-                  "."
-                : current.wafBundle.publishedAt
-                  ? " Published " +
-                    new Date(current.wafBundle.publishedAt).toLocaleString() +
-                    "."
-                  : ""}
+              {current.country.networks
+                ? current.country.networks.toLocaleString() +
+                  (current.country.networks === 1
+                    ? " network loaded."
+                    : " networks loaded.") +
+                  (current.country.updatedAt
+                    ? " Updated " +
+                      new Date(
+                        current.country.updatedAt * 1000,
+                      ).toLocaleString() +
+                      "."
+                    : "")
+                : "No networks loaded. Country checks are skipped until data is downloaded."}
             </span>
-            {current.wafBundle.failed && (
+            {current.country.failed && (
               <p role="alert">
-                {current.wafBundle.error || "Could not update WAF rule bundle."}{" "}
-                The previous valid bundle remains active.
+                {current.country.error || "Could not update country data."}{" "}
+                {current.country.networks
+                  ? "The previous data remains active."
+                  : "Country checks are skipped until the next successful download."}
               </p>
             )}
             <small>
-              {current.wafBundle.remoteUrl
-                ? `Signed rule bundles are verified with Ed25519 and refreshed daily from ${current.wafBundle.remoteUrl}. All request inspection runs locally; no client IP or request payload leaves the launcher.`
-                : "Running offline with the embedded OWASP baseline bundle. All request inspection runs locally with zero external requests."}
+              Powered by{" "}
+              <a href="https://www.ipdeny.com" target="_blank" rel="noreferrer">
+                IPDeny.com
+              </a>{" "}
+              IP database. Data downloads automatically and refreshes daily; no
+              client address leaves the launcher.
             </small>
             {session.global && (
               <div>
                 <button
                   type="button"
-                  disabled={reloadWAF.isPending || edit.isPending}
-                  onClick={() => reloadWAF.mutate()}
+                  disabled={reload.isPending || edit.isPending}
+                  onClick={() => reload.mutate()}
                 >
-                  {reloadWAF.isPending
-                    ? "Refreshing WAF signatures…"
-                    : "Refresh WAF signatures"}
+                  {reload.isPending
+                    ? "Refreshing country data…"
+                    : "Refresh country data"}
                 </button>
               </div>
             )}
-            <Feedback error={reloadWAF.error} />
+            <Feedback error={reload.error} />
           </div>
-        )}
+          <div className="release">
+            <strong>Verified-bot feeds</strong>
+            <span>
+              {current.botFeed?.networks
+                ? current.botFeed.networks.toLocaleString() +
+                  (current.botFeed.networks === 1
+                    ? " network loaded."
+                    : " networks loaded.") +
+                  (current.botFeed.updatedAt
+                    ? " Updated " +
+                      new Date(
+                        current.botFeed.updatedAt * 1000,
+                      ).toLocaleString() +
+                      "."
+                    : "")
+                : "No networks loaded. Verified crawlers match once CIDR feeds are cached."}
+            </span>
+            {current.botFeed?.failed && (
+              <p role="alert">
+                {current.botFeed.error ||
+                  "Could not update verified-bot feeds."}{" "}
+                {current.botFeed.networks
+                  ? "The previous cached CIDR list remains active."
+                  : "Bot feed matching will resume after the next successful download."}
+              </p>
+            )}
+            <small>
+              Published search and monitoring crawler CIDR ranges download into
+              a local cache and refresh daily; no client data leaves the
+              launcher.
+            </small>
+            {session.global && (
+              <div>
+                <button
+                  type="button"
+                  disabled={reloadBots.isPending || edit.isPending}
+                  onClick={() => reloadBots.mutate()}
+                >
+                  {reloadBots.isPending
+                    ? "Refreshing verified-bot feeds…"
+                    : "Refresh verified-bot feeds"}
+                </button>
+              </div>
+            )}
+            <Feedback error={reloadBots.error} />
+          </div>
+          {current.wafBundle && (
+            <div className="release">
+              <strong>Launcher curated signatures</strong>
+              <span>
+                Bundle {current.wafBundle.version} (
+                {current.wafBundle.source === "cached"
+                  ? "signed local cache"
+                  : "embedded baseline"}
+                ) · {current.wafBundle.rules.toLocaleString()}{" "}
+                {current.wafBundle.rules === 1 ? "rule" : "rules"} loaded.
+                {current.wafBundle.updatedAt
+                  ? " Updated " +
+                    new Date(
+                      current.wafBundle.updatedAt * 1000,
+                    ).toLocaleString() +
+                    "."
+                  : current.wafBundle.publishedAt
+                    ? " Published " +
+                      new Date(current.wafBundle.publishedAt).toLocaleString() +
+                      "."
+                    : ""}
+              </span>
+              {current.wafBundle.failed && (
+                <p role="alert">
+                  {current.wafBundle.error ||
+                    "Could not update WAF rule bundle."}{" "}
+                  The previous valid bundle remains active.
+                </p>
+              )}
+              <small>
+                {current.wafBundle.remoteUrl
+                  ? `Curated bundles are verified with Ed25519 and refreshed daily from ${current.wafBundle.remoteUrl}. All request inspection runs locally; no client IP or request payload leaves the launcher.`
+                  : "The curated profile uses the embedded launcher bundle. Official OWASP CRS updates ship with launcher releases."}
+              </small>
+              {session.global && (
+                <div>
+                  <button
+                    type="button"
+                    disabled={reloadWAF.isPending || edit.isPending}
+                    onClick={() => reloadWAF.mutate()}
+                  >
+                    {reloadWAF.isPending
+                      ? "Refreshing WAF signatures…"
+                      : "Refresh WAF signatures"}
+                  </button>
+                </div>
+              )}
+              <Feedback error={reloadWAF.error} />
+            </div>
+          )}
+        </details>
         {current.invalid && <p role="alert">{current.warning}</p>}
         {stale && (
           <div role="alert" className="error">
@@ -997,6 +1068,41 @@ function Editor({
           </div>
         )}
         <MethodOptions />
+        <div className="rule-controls">
+          <label>
+            Find a setting
+            <input
+              type="search"
+              id="find-setting"
+              placeholder="Name or description"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.preventDefault();
+              }}
+            />
+          </label>
+          <div className="actions" role="group" aria-label="Rule categories">
+            {[...groups.map((g) => g.title), ""].map((title) => (
+              <button
+                key={title}
+                type="button"
+                aria-pressed={!query && category === title}
+                onClick={() => {
+                  setCategory(title);
+                  setSearch("");
+                }}
+              >
+                {title || "All settings"}
+              </button>
+            ))}
+          </div>
+        </div>
+        {!visibleGroups.length && (
+          <p role="status">
+            No matching settings. Select a category or clear the search.
+          </p>
+        )}
         <div
           key={
             resetId +
@@ -1010,245 +1116,255 @@ function Editor({
               id={"rules-" + group.keys[0]}
               tabIndex={-1}
               key={group.title}
+              hidden={!visibleGroups.includes(group)}
               disabled={edit.isPending || stale}
               className="policy-fields"
             >
               <legend>{group.title}</legend>
-              {group.keys
-                .filter(
-                  (key) =>
-                    !scope.environment ||
-                    !["trusted", "requireProxy", "alwaysAllow"].includes(key),
-                )
-                .map((key) => {
-                  const [title, hint] = fields[key];
-                  const value =
-                    restored?.settings[key] ?? current.effective[key];
-                  return (
-                    <div className="release" key={key}>
-                      <label className="toggle">
-                        <input
-                          type="checkbox"
-                          checked={!!enabled[key]}
-                          onChange={(e) =>
-                            set({ ...enabled, [key]: e.target.checked })
-                          }
-                        />
-                        {title}
-                      </label>
-                      <span>
-                        Inherited · {settingText(key, current.inherited[key])}
-                      </span>
-                      {key in current.settings && (
-                        <strong>
-                          Active · {settingText(key, current.effective[key])}
+              {group.keys.filter(matchesSetting).map((key) => {
+                const [title, hint] = fields[key];
+                const value = restored?.settings[key] ?? current.effective[key];
+                return (
+                  <div
+                    className="release"
+                    key={key}
+                    hidden={!!query && !matchSearch(group.title, key)}
+                  >
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={!!enabled[key]}
+                        onChange={(e) =>
+                          set({ ...enabled, [key]: e.target.checked })
+                        }
+                      />
+                      {title}
+                    </label>
+                    <span>
+                      Inherited · {settingText(key, current.inherited[key])}
+                    </span>
+                    {key in current.settings && (
+                      <strong>
+                        Active · {settingText(key, current.effective[key])}
+                      </strong>
+                    )}
+                    {(key === "allowCountries" || key === "denyCountries") &&
+                      liveConflict.length > 0 && (
+                        <strong role="alert">
+                          Also on the other list. Blocked —{" "}
+                          {countryList(liveConflict)}
                         </strong>
                       )}
-                      {(key === "allowCountries" || key === "denyCountries") &&
-                        liveConflict.length > 0 && (
-                          <strong role="alert">
-                            Also on the other list. Blocked —{" "}
-                            {countryList(liveConflict)}
-                          </strong>
-                        )}
-                      {enabled[key] && (
-                        <>
-                          {key === "stages" && Array.isArray(value) ? (
-                            <StageOrder
-                              initial={value as string[]}
-                              onChange={changed}
-                            />
-                          ) : (key === "allowCountries" ||
-                              key === "denyCountries") &&
-                            Array.isArray(value) &&
-                            current.countryOptions ? (
-                            <Countries
-                              title={title}
-                              name={key}
-                              initial={value as string[]}
-                              options={current.countryOptions}
-                              changed={changed}
-                            />
-                          ) : key === "verifiedBots" &&
-                            Array.isArray(value) &&
-                            current.botOptions ? (
-                            <BotChoices
-                              title={title}
-                              name={key}
-                              initial={value as string[]}
-                              options={current.botOptions}
-                              changed={changed}
-                            />
-                          ) : key === "methods" && Array.isArray(value) ? (
-                            <MethodChoices
-                              title={title}
-                              name={key}
-                              initial={value as string[]}
-                              changed={changed}
-                            />
-                          ) : key === "ruleOverrides" &&
-                            value &&
-                            typeof value === "object" &&
-                            !Array.isArray(value) ? (
-                            <RuleOverridesEditor
-                              name={key}
-                              initial={value as Record<string, string>}
-                              customRules={
-                                Array.isArray(current.effective.rules)
-                                  ? (current.effective.rules as string[])
-                                  : []
-                              }
-                              changed={changed}
-                            />
-                          ) : key === "wafExceptions" &&
-                            Array.isArray(value) ? (
-                            <WAFExceptionsEditor
-                              name={key}
-                              initial={value as WAFException[]}
-                              changed={changed}
-                            />
-                          ) : key === "wafCategories" &&
-                            Array.isArray(value) ? (
-                            <WAFCategoryChoices
-                              name={key}
-                              initial={value as string[]}
-                              options={current.wafCategories ?? []}
-                              changed={changed}
-                            />
-                          ) : key === "wafParanoia" ? (
-                            <select
-                              name={key}
-                              aria-label={title + " override"}
-                              defaultValue={String(value)}
-                            >
-                              <option value="1">
-                                1 — Baseline (lowest false positives)
-                              </option>
-                              <option value="2">2 — Moderate</option>
-                              <option value="3">3 — Strict</option>
-                              <option value="4">4 — Maximum</option>
-                            </select>
-                          ) : key === "secLangRules" && Array.isArray(value) ? (
-                            <SecLangEditor
-                              name={key}
-                              title={title}
-                              initial={value as string[]}
-                              changed={changed}
-                            />
-                          ) : (key === "paths" ||
-                              key === "allowedPaths" ||
-                              key === "pathLimits" ||
-                              key === "rules") &&
-                            Array.isArray(value) ? (
-                            <PolicyRows
-                              name={key}
-                              initial={value as string[]}
-                              changed={changed}
-                            />
-                          ) : Array.isArray(value) &&
-                            [
-                              "trusted",
-                              "allow",
-                              "deny",
-                              "alwaysAllow",
-                              "banExempt",
-                              "maintenanceBypass",
-                            ].includes(key) ? (
-                            <NetworkList
-                              name={key}
-                              aria-label={title + " override"}
-                              rows={3}
-                              defaultValue={(value as string[]).join("\n")}
-                            />
-                          ) : Array.isArray(value) ? (
-                            <textarea
-                              name={key}
-                              aria-label={title + " override"}
-                              rows={2}
-                              defaultValue={(value as string[]).join("\n")}
-                            />
-                          ) : key === "challengeFallback" ? (
-                            <select
-                              name={key}
-                              aria-label={title + " override"}
-                              defaultValue={String(value)}
-                            >
-                              <option value="detect">Detect (log only)</option>
-                              <option value="block">
-                                Block (HTTP 403, no ban)
-                              </option>
-                            </select>
-                          ) : key === "bodyOverflow" ? (
-                            <select
-                              name={key}
-                              aria-label={title + " override"}
-                              defaultValue={String(value)}
-                            >
-                              <option value="detect">Detect</option>
-                              <option value="block">Block</option>
-                              <option value="allow">Allow</option>
-                            </select>
-                          ) : typeof current.effective[key] === "string" ? (
-                            <select
-                              name={key}
-                              aria-label={title + " override"}
-                              defaultValue={String(value)}
-                            >
-                              {key === "botMode" ? (
-                                <>
-                                  <option value="detect">Detect</option>
-                                  <option value="throttle">Throttle</option>
-                                  <option value="challenge">Challenge</option>
-                                  <option value="block">Block</option>
-                                  <option value="off">Off</option>
-                                </>
-                              ) : (
-                                <>
-                                  <option value="detect">Detect</option>
-                                  <option value="challenge">Challenge</option>
-                                  <option value="block">Block</option>
-                                  <option value="off">Off</option>
-                                </>
-                              )}
-                            </select>
-                          ) : typeof current.effective[key] === "boolean" ? (
-                            <label className="toggle">
-                              <input
-                                name={key}
-                                type="checkbox"
-                                defaultChecked={Boolean(value)}
-                              />
-                              Enabled
-                            </label>
-                          ) : (
+                    {enabled[key] && (
+                      <>
+                        {key === "stages" && Array.isArray(value) ? (
+                          <StageOrder
+                            initial={value as string[]}
+                            onChange={changed}
+                          />
+                        ) : (key === "allowCountries" ||
+                            key === "denyCountries") &&
+                          Array.isArray(value) &&
+                          current.countryOptions ? (
+                          <Countries
+                            title={title}
+                            name={key}
+                            initial={value as string[]}
+                            options={current.countryOptions}
+                            changed={changed}
+                          />
+                        ) : key === "verifiedBots" &&
+                          Array.isArray(value) &&
+                          current.botOptions ? (
+                          <BotChoices
+                            title={title}
+                            name={key}
+                            initial={value as string[]}
+                            options={current.botOptions}
+                            changed={changed}
+                          />
+                        ) : key === "methods" && Array.isArray(value) ? (
+                          <MethodChoices
+                            title={title}
+                            name={key}
+                            initial={value as string[]}
+                            changed={changed}
+                          />
+                        ) : key === "ruleOverrides" &&
+                          value &&
+                          typeof value === "object" &&
+                          !Array.isArray(value) ? (
+                          <RuleOverridesEditor
+                            curatedWAFRules={
+                              current.effective.wafProfile === "crs"
+                                ? []
+                                : (current.curatedRules ?? [])
+                            }
+                            name={key}
+                            initial={value as Record<string, string>}
+                            customRules={
+                              Array.isArray(current.effective.rules)
+                                ? (current.effective.rules as string[])
+                                : []
+                            }
+                            changed={changed}
+                          />
+                        ) : key === "wafExceptions" && Array.isArray(value) ? (
+                          <WAFExceptionsEditor
+                            name={key}
+                            initial={value as WAFException[]}
+                            changed={changed}
+                          />
+                        ) : key === "wafCategories" && Array.isArray(value) ? (
+                          <WAFCategoryChoices
+                            name={key}
+                            initial={value as string[]}
+                            options={current.wafCategories ?? []}
+                            changed={changed}
+                          />
+                        ) : key === "wafParanoia" ? (
+                          <select
+                            name={key}
+                            aria-label={title + " override"}
+                            defaultValue={String(value)}
+                          >
+                            <option value="1">
+                              1 — Baseline (lowest false positives)
+                            </option>
+                            <option value="2">2 — Moderate</option>
+                            <option value="3">3 — Strict</option>
+                            <option value="4">4 — Maximum</option>
+                          </select>
+                        ) : key === "secLangRules" && Array.isArray(value) ? (
+                          <SecLangEditor
+                            name={key}
+                            title={title}
+                            initial={value as string[]}
+                            changed={changed}
+                          />
+                        ) : (key === "paths" ||
+                            key === "allowedPaths" ||
+                            key === "pathLimits" ||
+                            key === "rules") &&
+                          Array.isArray(value) ? (
+                          <PolicyRows
+                            name={key}
+                            initial={value as string[]}
+                            changed={changed}
+                          />
+                        ) : Array.isArray(value) &&
+                          [
+                            "trusted",
+                            "allow",
+                            "deny",
+                            "alwaysAllow",
+                            "banExempt",
+                            "maintenanceBypass",
+                          ].includes(key) ? (
+                          <NetworkList
+                            name={key}
+                            aria-label={title + " override"}
+                            rows={3}
+                            defaultValue={(value as string[]).join("\n")}
+                          />
+                        ) : Array.isArray(value) ? (
+                          <textarea
+                            name={key}
+                            aria-label={title + " override"}
+                            rows={2}
+                            defaultValue={(value as string[]).join("\n")}
+                          />
+                        ) : key === "challengeFallback" ? (
+                          <select
+                            name={key}
+                            aria-label={title + " override"}
+                            defaultValue={String(value)}
+                          >
+                            <option value="detect">Detect (log only)</option>
+                            <option value="block">
+                              Block (HTTP 403, no ban)
+                            </option>
+                          </select>
+                        ) : key === "bodyOverflow" ? (
+                          <select
+                            name={key}
+                            aria-label={title + " override"}
+                            defaultValue={String(value)}
+                          >
+                            <option value="detect">Detect</option>
+                            <option value="block">Block</option>
+                            <option value="allow">Allow</option>
+                          </select>
+                        ) : typeof current.effective[key] === "string" ? (
+                          <select
+                            name={key}
+                            aria-label={title + " override"}
+                            defaultValue={String(value)}
+                          >
+                            {key === "botMode" ? (
+                              <>
+                                <option value="detect">Detect</option>
+                                <option value="throttle">Throttle</option>
+                                <option value="challenge">Challenge</option>
+                                <option value="block">Block</option>
+                                <option value="off">Off</option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="detect">Detect</option>
+                                <option value="challenge">Challenge</option>
+                                <option value="block">Block</option>
+                                <option value="off">Off</option>
+                              </>
+                            )}
+                          </select>
+                        ) : typeof current.effective[key] === "boolean" ? (
+                          <label className="toggle">
                             <input
-                              aria-label={title + " override"}
                               name={key}
-                              type="number"
-                              defaultValue={Number(value)}
-                              min={limits[key]?.[0]}
-                              max={limits[key]?.[1]}
-                              required
+                              type="checkbox"
+                              defaultChecked={Boolean(value)}
                             />
-                          )}
-                          <p className="hint">{hint}</p>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
+                            Enabled
+                          </label>
+                        ) : (
+                          <input
+                            aria-label={title + " override"}
+                            name={key}
+                            type="number"
+                            defaultValue={Number(value)}
+                            min={limits[key]?.[0]}
+                            max={limits[key]?.[1]}
+                            required
+                          />
+                        )}
+                        <p className="hint">{hint}</p>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
             </fieldset>
           ))}
         </div>
         <h2 id="sample" tabIndex={-1}>
           Try a request
         </h2>
+        {incoming && (
+          <div className="release">
+            <strong>Sample from Live traffic · {scopeLabel}</strong>Only the
+            method and path were copied. Use synthetic values for any other
+            inputs. This sample may produce a different decision.
+          </div>
+        )}
         <p>
-          Simulate an L7 request against the current draft rules without
-          contacting an app, mutating rate limits, or issuing bans. Headers,
-          cookies, and request bodies are never saved to browser storage.
+          Test the draft locally. Simulation uses the supplied headers and local
+          bot feeds. It skips reverse DNS, sends no traffic to the application
+          and consumes no quota. Preview rules to review the policy change
+          before applying it.
         </p>
         <fieldset
+          data-simulate-only="true"
           key={"sample-" + resetId}
           className="policy-fields"
           disabled={edit.isPending || stale}
@@ -1258,7 +1374,10 @@ function Editor({
             Peer IP
             <input
               name="address"
-              defaultValue={restored?.sample.address ?? "192.0.2.10"}
+              defaultValue={
+                (incoming ? undefined : restored?.sample.address) ??
+                "192.0.2.10"
+              }
               required
             />
           </label>
@@ -1266,7 +1385,7 @@ function Editor({
             Forwarded addresses
             <input
               name="forwarded"
-              defaultValue={restored?.sample.forwarded}
+              defaultValue={incoming ? undefined : restored?.sample.forwarded}
               placeholder="Optional"
             />
           </label>
@@ -1275,7 +1394,9 @@ function Editor({
             <input
               name="method"
               list="request-methods"
-              defaultValue={restored?.sample.method ?? "GET"}
+              defaultValue={
+                incoming?.method ?? restored?.sample.method ?? "GET"
+              }
               pattern="[A-Z]{1,20}"
               required
             />
@@ -1284,7 +1405,7 @@ function Editor({
             Application path
             <input
               name="path"
-              defaultValue={restored?.sample.path ?? "/"}
+              defaultValue={incoming?.path ?? restored?.sample.path ?? "/"}
               pattern="/.*"
               required
             />
@@ -1299,7 +1420,9 @@ function Editor({
             User-Agent
             <input
               name="userAgent"
-              defaultValue={restored?.sample.userAgent ?? ""}
+              defaultValue={
+                (incoming ? undefined : restored?.sample.userAgent) ?? ""
+              }
               placeholder="Optional (e.g. curl/8.5.0)"
             />
           </label>
@@ -1958,12 +2081,13 @@ export function Traffic({ session, environments }: Props) {
     (e) => session.global || session.roles[e.key] === "admin",
   );
   const manage = allowed.length > 0 || session.global;
-  const tabs = manage
-    ? ["rules", "waf", "pages", "analytics", "live", "bans"]
-    : ["analytics", "live"];
-  const tab = tabs.includes(route.sub) ? route.sub : manage ? "rules" : "live";
+  const tab = route.sub;
   const show = (next: string) =>
-    navigateRoute({ section: "SecOps", sub: next });
+    navigateRoute({
+      section: "SecOps",
+      sub: next,
+      scopeApp: next === "" ? "" : route.scopeApp,
+    });
   const rules = tab === "rules";
   const wafTab = tab === "waf";
   const policyTab = rules || wafTab;
@@ -2026,67 +2150,40 @@ export function Traffic({ session, environments }: Props) {
   const activeQuery = policyTab && scope.app ? target : traffic;
   const selectedEnvironment = allowed.find((e) => e.key === scope.environment);
   const sectionNavItems: SectionNavItem[] = [
-    ...(manage
+    ["", "Overview"],
+    ["live", "Live traffic"],
+    ["analytics", "Analytics"],
+    ...(manage && !missingEnvironment
       ? [
-          {
-            key: "rules",
-            label: "Security rules",
-            href: routeURL({ ...route, section: "SecOps", sub: "rules" }),
-            current: rules,
-            onSelect: () => show("rules"),
-          },
-          {
-            key: "waf",
-            label: "WAF",
-            href: routeURL({ ...route, section: "SecOps", sub: "waf" }),
-            current: wafTab,
-            onSelect: () => show("waf"),
-          },
-          {
-            key: "pages",
-            label: "Error pages",
-            href: routeURL({ ...route, section: "SecOps", sub: "pages" }),
-            current: tab === "pages",
-            onSelect: () => show("pages"),
-          },
+          ["bans", "Blocklist"],
+          ["rules", "Security rules"],
+          ["waf", "WAF"],
+          ["pages", "Error pages"],
         ]
       : []),
-    {
-      key: "analytics",
-      label: "Analytics",
-      href: routeURL({ ...route, section: "SecOps", sub: "analytics" }),
-      current: tab === "analytics",
-      onSelect: () => show("analytics"),
-    },
-    {
-      key: "live",
-      label: "Live traffic",
-      href: routeURL({ ...route, section: "SecOps", sub: "live" }),
-      current: tab === "live",
-      onSelect: () => show("live"),
-    },
-    ...(manage
-      ? [
-          {
-            key: "bans",
-            label: "Blocklist",
-            href: routeURL({ ...route, section: "SecOps", sub: "bans" }),
-            current: tab === "bans",
-            onSelect: () => show("bans"),
-          },
-        ]
-      : []),
-  ];
+  ].map(([key, label]) => ({
+    key: key || "overview",
+    label,
+    current: tab === key,
+    href: routeURL({
+      ...route,
+      section: "SecOps",
+      sub: key,
+      scopeApp: key === "" ? "" : route.scopeApp,
+    }),
+    onSelect: () => show(key),
+  }));
   return (
     <>
       <h1>SecOps</h1>
-      <p>
-        Protect public applications and inspect incoming traffic. These rules do
-        not affect console access.
-      </p>
       <SectionNav label="SecOps sections" items={sectionNavItems} />
-      {tab === "analytics" ? (
-        <Analytics session={session} environments={environments} />
+      {tab === "analytics" || !tab ? (
+        <Analytics
+          key={tab}
+          overview={!tab}
+          session={session}
+          environments={environments}
+        />
       ) : tab === "bans" ? (
         <Blocklist session={session} environments={environments} />
       ) : tab === "live" ? (

@@ -26,6 +26,8 @@ export type LiveFilterDraft = {
   rule?: string;
   client?: string;
   ack?: string;
+  group?: { rule: string; path: string };
+  since?: number;
 };
 type Entry = {
   id: number;
@@ -156,6 +158,35 @@ type VisibleEvent = {
   ack: Acknowledgment | undefined;
 };
 
+export type SampleHandoff = { method: string; path: string };
+
+function TestRequest({ row }: { row: Entry }) {
+  const sample = useDraft<SampleHandoff>(
+    "test-request",
+    row.environment,
+    row.app,
+  );
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        sample.write({
+          method: row.method || "GET",
+          path: (row.path || "/").split(/[?#]/, 1)[0],
+        });
+        navigateRoute({
+          section: "SecOps",
+          sub: "rules",
+          scopeEnv: row.environment,
+          scopeApp: row.app,
+        });
+      }}
+    >
+      Test request
+    </button>
+  );
+}
+
 const LiveTrafficEventList = memo(function LiveTrafficEventList({
   items,
   session,
@@ -175,84 +206,87 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
         const envRole = session.global
           ? "admin"
           : session.roles[row.environment];
-        const canAck = envRole === "operator" || envRole === "admin";
-        const canEditWaf = envRole === "admin";
+        const canAck =
+          (envRole === "operator" || envRole === "admin") &&
+          (row.action !== "allowed" || !!ack);
+        const canEditWaf = envRole === "admin" && row.stage === "waf";
         const rowPath = row.path || "/";
         const bodyBadge = row.bodyInspection
           ? bodyInspectionBadges[row.bodyInspection]
           : undefined;
         return (
-          <article className="release" key={row.id}>
+          <article className="release traffic-event" key={row.id}>
             <div className="event-header">
+              <span className="decision-label" data-action={row.action}>
+                {row.action}
+              </span>
               <strong>
-                {row.environment}/{row.app} · {row.action}
-                {row.status ? ` · HTTP ${row.status}` : ""}
-                {row.path ? ` · ${row.path}` : ""}
+                {row.environment}/{row.app}
               </strong>
-              <div className="event-badges">
-                {bodyBadge && (
-                  <span className={bodyBadge.className}>{bodyBadge.label}</span>
-                )}
-                {ack && (
-                  <span className="ack-badge">
-                    Acknowledged by {ack.actor} ·{" "}
-                    {formatTimestamp(ack.acknowledgedAt)}
-                  </span>
-                )}
-              </div>
+              <code>
+                {row.method} {rowPath}
+              </code>
+              {row.status ? <span>HTTP {row.status}</span> : null}
+              <time dateTime={new Date(row.at).toISOString()}>
+                {formatTimestamp(row.at)}
+              </time>
             </div>
-            {(row.method || row.path || row.host) && (
-              <span>
-                {[[row.method, row.path].filter(Boolean).join(" "), row.host]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            )}
-            <span>
-              {formatTimestamp(row.at)} ·{" "}
-              {row.address ?? row.client ?? "Unknown peer"}
-              {row.country ? ` · ${row.country}` : ""}
-            </span>
-            {row.stage && (
-              <span>
-                Stage · {row.stage} ·{" "}
-                {row.source === "*" ? "Global" : row.source}
-              </span>
-            )}
-            {row.matches ? (
-              <>
-                <span>
-                  {row.reason} · Score {row.score} of {row.threshold} ·{" "}
-                  {row.matches
-                    .map((m) => {
-                      const details = [m.target, m.action].filter(Boolean);
-                      return (
-                        m.id +
-                        " +" +
-                        m.score +
-                        (details.length ? " (" + details.join(", ") + ")" : "")
-                      );
-                    })
-                    .join(", ")}
-                </span>
-                {row.matches.some((m) => curatedDescriptions[m.id]) && (
-                  <small>
-                    {row.matches
-                      .filter((m) => curatedDescriptions[m.id])
-                      .map((m) => `${m.id}: ${curatedDescriptions[m.id]}`)
-                      .join(" ")}
-                  </small>
+            <div className="event-badges">
+              {row.stage &&
+                !row.reason
+                  .toLowerCase()
+                  .startsWith(row.stage.toLowerCase()) && (
+                  <strong>{row.stage.toUpperCase()}</strong>
                 )}
-              </>
-            ) : (
-              row.reason !== "allowed" && <span>{row.reason}</span>
-            )}
-            {row.exceptions && row.exceptions.length > 0 && (
-              <span>WAF exceptions · {row.exceptions.join(", ")}</span>
-            )}
-            {(canAck ||
-              (canEditWaf && row.matches && row.matches.length > 0)) && (
+              {row.reason && row.reason !== "allowed" && (
+                <span>{row.reason}</span>
+              )}
+              {!!row.matches?.length && (
+                <>
+                  <span>
+                    Score {row.score} · Threshold {row.threshold}
+                  </span>
+                  <span>
+                    {row.matches.map((m) => m.id + " +" + m.score).join(", ")}
+                  </span>
+                </>
+              )}
+              {bodyBadge && (
+                <span className={bodyBadge.className}>{bodyBadge.label}</span>
+              )}
+              {ack && (
+                <span className="ack-badge">
+                  Acknowledged by {ack.actor} ·{" "}
+                  {formatTimestamp(ack.acknowledgedAt)}
+                </span>
+              )}
+            </div>
+            <details>
+              <summary>
+                {row.address ?? row.client ?? "Unknown peer"}
+                {row.country ? " · " + row.country : ""} · Request details
+              </summary>
+              {row.host && <p>Host · {row.host}</p>}
+              {row.source && (
+                <p>
+                  Policy source · {row.source === "*" ? "Global" : row.source}
+                </p>
+              )}
+              {row.matches?.map((m) => (
+                <p key={m.id}>
+                  {[m.id, m.target, m.action, curatedDescriptions[m.id]]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              ))}
+              {!!row.exceptions?.length && (
+                <p>WAF exceptions · {row.exceptions.join(", ")}</p>
+              )}
+              {ack?.note && <p>Review note · {ack.note}</p>}
+            </details>
+            {(canAck || envRole === "admin") && (
               <div className="event-actions">
+                {envRole === "admin" && row.app && <TestRequest row={row} />}
                 {canAck &&
                   (ack ? (
                     <button
@@ -290,17 +324,29 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
                 {canEditWaf &&
                   row.matches &&
                   row.matches.length > 0 &&
-                  row.matches.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => onStageWafExclusion(row, m.id)}
-                    >
-                      {row.matches && row.matches.length === 1
-                        ? "Exclude rule on path"
-                        : `Exclude ${m.id} on path`}
-                    </button>
-                  ))}
+                  row.matches
+                    .filter(
+                      (m) =>
+                        m.id !== "crs-inspection-error" &&
+                        !bodyInspectionBadges[m.id] &&
+                        ![
+                          "missing-content-type",
+                          "malformed-content-type",
+                          "unsupported-encoding",
+                          "body-truncated",
+                        ].includes(m.id),
+                    )
+                    .map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => onStageWafExclusion(row, m.id)}
+                      >
+                        {row.matches && row.matches.length === 1
+                          ? "Exclude rule on path"
+                          : `Exclude ${m.id} on path`}
+                      </button>
+                    ))}
               </div>
             )}
           </article>
@@ -317,6 +363,80 @@ function ackMapKey(
   path: string,
 ): string {
   return `${environment}\0${app}\0${rule}\0${path || "/"}`;
+}
+
+function SavedReviews({
+  entries,
+  clear,
+  pending,
+}: {
+  entries: Acknowledgment[];
+  clear: (input: AckActionInput) => void;
+  pending: boolean;
+}) {
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(20);
+  const query = search.trim().toLowerCase();
+  const filtered = entries.filter((a) =>
+    [a.environment + "/" + a.app, a.rule, a.path, a.actor].some((v) =>
+      v.toLowerCase().includes(query),
+    ),
+  );
+  return (
+    <details className="saved-reviews">
+      <summary>Saved acknowledgments · {entries.length}</summary>
+      <p>
+        All authorized applications, independent of event filters. Clear an
+        acknowledgment to return matching events to review.
+      </p>
+      <label>
+        Find an acknowledgment
+        <input
+          type="search"
+          placeholder="Application, rule, path or reviewer"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setLimit(20);
+          }}
+        />
+      </label>
+      {filtered.length === 0 && <p>No matching acknowledgments.</p>}
+      {filtered
+        .slice(0, limit)
+        .map(
+          ({ environment, app, rule, path, actor, acknowledgedAt, note }) => (
+            <div
+              key={ackMapKey(environment, app, rule, path)}
+              className="titlebar"
+            >
+              <span>
+                <strong>
+                  {environment}/{app} · {rule}
+                </strong>{" "}
+                <code>{path}</code>
+                <br />
+                {actor} · {formatTimestamp(acknowledgedAt)} {note}
+              </span>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() =>
+                  clear({ action: "clear", environment, app, rule, path })
+                }
+              >
+                Return to review
+              </button>
+            </div>
+          ),
+        )}
+      {filtered.length > limit && (
+        <button type="button" onClick={() => setLimit((n) => n + 20)}>
+          Show more
+        </button>
+      )}
+    </details>
+  );
 }
 
 export function LiveTraffic({
@@ -342,6 +462,8 @@ export function LiveTraffic({
       rule: handoff?.rule ?? "",
       client: handoff?.client ?? "",
       ack: handoff?.ack ?? "",
+      group: handoff?.group,
+      since: handoff?.since,
     };
   });
 
@@ -354,6 +476,9 @@ export function LiveTraffic({
   const [ruleFilter, setRuleFilter] = useState(initialFilters.rule ?? "");
   const [clientFilter, setClientFilter] = useState(initialFilters.client ?? "");
   const [ackFilter, setAckFilter] = useState(initialFilters.ack ?? "");
+  const [pathFilter, setPathFilter] = useState("");
+  const [group, setGroup] = useState(initialFilters.group);
+  const [since, setSince] = useState(initialFilters.since);
   const [paused, setPaused] = useState(false);
   const [pending, setPending] = useState(0);
   const pausedRef = useRef(false);
@@ -369,7 +494,7 @@ export function LiveTraffic({
     queryKey: ["traffic-acks", session.username],
     queryFn: () => api<Acknowledgment[]>("traffic/acknowledgments"),
     enabled: canInspect,
-    refetchOnWindowFocus: false,
+    refetchInterval: paused ? false : 15000,
   });
 
   const acksMap = useMemo(() => {
@@ -395,7 +520,13 @@ export function LiveTraffic({
         session.csrf,
       );
     },
-    onSuccess: (saved, input) => {
+    onSuccess: async (saved, input) => {
+      await queries.cancelQueries({
+        queryKey: ["traffic-acks", session.username],
+      });
+      void queries.invalidateQueries({
+        queryKey: ["analytics", session.username],
+      });
       queries.setQueryData<Acknowledgment[]>(
         ["traffic-acks", session.username],
         (prev) => {
@@ -588,6 +719,13 @@ export function LiveTraffic({
     const result: VisibleEvent[] = [];
     for (let i = rows.length - 1; i >= 0 && result.length < 100; i--) {
       const row = rows[i];
+      if (since && row.at < since * 1000) continue;
+      if (pathFilter && !(row.path || "/").includes(pathFilter)) continue;
+      if (
+        group &&
+        ((row.path || "/") !== group.path || eventAckRule(row) !== group.rule)
+      )
+        continue;
       if (filter && row.action !== filter) continue;
       if (envFilter && row.environment !== envFilter) continue;
       if (appFilter && row.app !== appFilter) continue;
@@ -608,6 +746,8 @@ export function LiveTraffic({
       const ack = lookupAck(row, ruleKey);
       if (ackFilter) {
         const isAcked = !!ack;
+        if (ackFilter === "review" && (isAcked || row.action === "allowed"))
+          continue;
         if (ackFilter === "acknowledged" && !isAcked) continue;
         if (ackFilter === "unacknowledged" && isAcked) continue;
       }
@@ -620,6 +760,9 @@ export function LiveTraffic({
     envFilter,
     appFilter,
     stageFilter,
+    group,
+    since,
+    pathFilter,
     ruleQuery,
     clientQuery,
     ackFilter,
@@ -629,6 +772,9 @@ export function LiveTraffic({
     envFilter ||
     appFilter ||
     stageFilter ||
+    group ||
+    since ||
+    pathFilter ||
     ruleFilter ||
     clientFilter ||
     ackFilter
@@ -642,6 +788,9 @@ export function LiveTraffic({
     setRuleFilter("");
     setClientFilter("");
     setAckFilter("");
+    setGroup(undefined);
+    setSince(undefined);
+    setPathFilter("");
   };
 
   const degraded =
@@ -656,7 +805,7 @@ export function LiveTraffic({
         : "warning";
   const totalCounts = Object.values(counts).reduce((a, b) => a + b, 0);
   return (
-    <section className="site">
+    <section className="site security-stream">
       <div className="titlebar">
         <h2>Live traffic</h2>
         <span role="status" className={badgeClass}>
@@ -673,11 +822,19 @@ export function LiveTraffic({
       <p>
         Admission decisions from the last 2,000 requests{" "}
         {launcher.isRemote ? `on ${launcher.label}` : "on this launcher"}.
-        Viewers see totals only. Client references rotate daily.
+        Counts cover all visible environments before filters. Client references
+        rotate daily.
       </p>
       <div className="actions">
         {["", "allowed", "detected", "challenged", "blocked"].map((k) => (
-          <button key={k} aria-pressed={filter === k} onClick={() => select(k)}>
+          <button
+            key={k}
+            aria-pressed={filter === k}
+            onClick={() => {
+              select(k);
+              if (k === "allowed" && ackFilter === "review") setAckFilter("");
+            }}
+          >
             {k || "All"} · {k ? (counts[k] ?? 0) : totalCounts}
           </button>
         ))}
@@ -694,11 +851,17 @@ export function LiveTraffic({
               }}
             >
               <option value="">All environments</option>
-              {environments.map((env) => (
-                <option key={env.key} value={env.key}>
-                  {env.name}
-                </option>
-              ))}
+              {environments
+                .filter(
+                  (e) =>
+                    session.global ||
+                    ["operator", "admin"].includes(session.roles[e.key]),
+                )
+                .map((env) => (
+                  <option key={env.key} value={env.key}>
+                    {env.name}
+                  </option>
+                ))}
             </select>
           </label>
           <label>
@@ -722,6 +885,7 @@ export function LiveTraffic({
               onChange={(e) => setStageFilter(e.target.value)}
             >
               <option value="">All stages</option>
+              <option value="bot">bot</option>
               <option value="waf">waf</option>
               <option value="address">address</option>
               <option value="method">method</option>
@@ -742,6 +906,15 @@ export function LiveTraffic({
             />
           </label>
           <label>
+            Request path
+            <input
+              type="search"
+              value={pathFilter}
+              placeholder="Contains /path"
+              onChange={(e) => setPathFilter(e.target.value)}
+            />
+          </label>
+          <label>
             Client or IP
             <input
               type="search"
@@ -754,14 +927,29 @@ export function LiveTraffic({
             Acknowledgment
             <select
               value={ackFilter}
-              onChange={(e) => setAckFilter(e.target.value)}
+              onChange={(e) => {
+                setAckFilter(e.target.value);
+                if (e.target.value === "review" && filter === "allowed")
+                  select("");
+              }}
             >
               <option value="">All events</option>
+              <option value="review">Needs review</option>
               <option value="unacknowledged">Unacknowledged</option>
               <option value="acknowledged">Acknowledged</option>
             </select>
           </label>
-          {hasSecondaryFilters && (
+          {group && (
+            <button type="button" onClick={() => setGroup(undefined)}>
+              Exact match · {group.rule} · {group.path} ×
+            </button>
+          )}
+          {since && (
+            <button type="button" onClick={() => setSince(undefined)}>
+              Since {new Date(since * 1000).toLocaleTimeString()} ×
+            </button>
+          )}
+          {hasSecondaryFilters && (visible.length > 0 || !rows.length) && (
             <div className="live-filter-reset">
               <button type="button" onClick={clearFilters}>
                 Clear filters
@@ -770,7 +958,41 @@ export function LiveTraffic({
           )}
         </div>
       )}
+      {canInspect && (
+        <small>
+          Acknowledgments cover the same rule and path in this application,
+          including future matches across actions. Enforcement stays unchanged.
+        </small>
+      )}
+      {canInspect && !!acksQuery.data?.length && (
+        <SavedReviews
+          entries={acksQuery.data}
+          clear={onAckAction}
+          pending={ackMutation.isPending}
+        />
+      )}
       <Feedback error={ackMutation.error} />
+      {ackMutation.isSuccess && (
+        <div className="event-badges" role="status">
+          <strong>
+            {ackMutation.variables.action === "clear"
+              ? "Acknowledgment cleared"
+              : "Acknowledged"}{" "}
+            · {ackMutation.variables.environment}/{ackMutation.variables.app} ·{" "}
+            {ackMutation.variables.rule} · {ackMutation.variables.path}
+          </strong>
+          {ackMutation.variables.action === "acknowledge" && (
+            <button
+              type="button"
+              onClick={() =>
+                mutateAck({ ...ackMutation.variables, action: "clear" })
+              }
+            >
+              Undo acknowledgment
+            </button>
+          )}
+        </div>
+      )}
       {acksQuery.error && (
         <div className="error query-error" role="alert">
           <div>
@@ -846,7 +1068,11 @@ export function LiveTraffic({
           />
         )
       ) : visible.length > 0 ? (
-        <p>Showing the latest {visible.length} matching events.</p>
+        <p>
+          Showing {visible.length} matching{" "}
+          {visible.length === 1 ? "event" : "events"}
+          {visible.length === 100 ? " (latest 100)" : ""}.
+        </p>
       ) : null}
       <LiveTrafficEventList
         items={visible}

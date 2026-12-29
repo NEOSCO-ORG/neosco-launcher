@@ -352,6 +352,10 @@ test("embedded console runs offline, protects setup and persists the environment
       ).toBe(true);
       await page.setViewportSize(initialSize);
       await page.getByRole("button", { name: "SecOps" }).click();
+      await page.getByRole("link", { name: "Security rules" }).click();
+      await page
+        .getByText("Country data, verified bots and WAF signatures")
+        .click();
       const countryData = page.locator(".release").filter({
         has: page.getByText("Local country data", { exact: true }),
       });
@@ -421,6 +425,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await expect(page.getByLabel("HTML template")).toHaveValue("");
       await page.getByRole("link", { name: "Security rules" }).click();
+      await page
+        .getByRole("button", { name: "All settings", exact: true })
+        .click();
       await page.getByRole("checkbox", { name: "Evaluation order" }).check();
       await page.getByRole("button", { name: "Move method up" }).click();
       await expect(page.getByText("1. method", { exact: true })).toBeVisible();
@@ -1391,7 +1398,7 @@ test("embedded console runs offline, protects setup and persists the environment
       expect(res.status()).toBe(200);
       await page.getByRole("button", { name: "SecOps" }).click();
       await page.getByRole("link", { name: "Live traffic" }).click();
-      await expect(page.getByText(/script-element \+5/)).toBeVisible();
+      await expect(page.getByText(/crs-941[0-9]+ \+5/)).toBeVisible();
       await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
         0,
       );
@@ -1403,9 +1410,7 @@ test("embedded console runs offline, protects setup and persists the environment
         name: "Admission decisions per minute",
       });
       await expect(chart).toBeVisible();
-      await expect(
-        page.getByText("script-element", { exact: true }),
-      ).toBeVisible();
+      await expect(page.getByText(/^crs-941[0-9]+$/).first()).toBeVisible();
       await expect(page.getByText(trafficMarker, { exact: false })).toHaveCount(
         0,
       );

@@ -51,6 +51,10 @@ test("Try a request simulates L7 payloads via POST /traffic/simulate with full s
     await expect(page.getByText("No environments yet")).toBeVisible();
 
     await page.getByRole("button", { name: "SecOps" }).click();
+    await page.getByRole("link", { name: "Security rules" }).click();
+    await page
+      .getByRole("button", { name: "All settings", exact: true })
+      .click();
     await expect(
       page.getByRole("heading", { name: "Security rules" }),
     ).toBeVisible();
@@ -89,11 +93,16 @@ test("Try a request simulates L7 payloads via POST /traffic/simulate with full s
     await expect(
       report.getByText("Simulation decision · WAF block"),
     ).toBeVisible();
-    await expect(report.getByText("WAF score · 10 / 5")).toBeVisible();
     await expect(
-      report.getByText("script-element", { exact: true }),
+      report.getByText(/WAF score · [1-9][0-9]* \/ 5/),
     ).toBeVisible();
-    await expect(report.getByText("sql-union", { exact: true })).toBeVisible();
+    await expect(report.getByText("crs-941100", { exact: true })).toBeVisible();
+    await expect(
+      report
+        .locator("code")
+        .filter({ hasText: /^crs-942/ })
+        .first(),
+    ).toBeVisible();
     await expect(report.getByText(/Quota 25 \/ 25/)).toBeVisible();
     expect(simulateCalls).toBe(1);
 
@@ -112,6 +121,30 @@ test("Try a request simulates L7 payloads via POST /traffic/simulate with full s
     // Capture screenshot of the Try a request simulator and stage trace.
     await report.scrollIntoViewIfNeeded();
     await page.screenshot({ path: "/tmp/traffic-simulate-trace.png" });
+    await page.getByLabel("User-Agent").fill("synthetic-client");
+    await expect(report).toHaveCount(0);
+    const sent = page.waitForRequest((req) =>
+      req.url().endsWith("/traffic/simulate"),
+    );
+    await page.getByRole("button", { name: "Simulate request" }).click();
+    expect((await sent).postDataJSON().sample.userAgent).toBe(
+      "synthetic-client",
+    );
+    await expect(report).toBeVisible();
+    await page.getByLabel("Find a setting").fill("requests per minute");
+    await expect(page.getByLabel("Requests per minute override")).toHaveValue(
+      "25",
+    );
+    await page.getByLabel("Requests per minute override").fill("31");
+    await expect(report).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Traffic limits", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Simulate request" }).click();
+    await expect(report.getByText(/Quota 31 \/ 31/)).toBeVisible();
+    await expect(
+      report.getByText("Simulation decision · WAF block"),
+    ).toBeVisible();
   } finally {
     engine.kill("SIGTERM");
     await closed.catch(() => undefined);

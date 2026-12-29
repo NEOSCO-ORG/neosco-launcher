@@ -642,8 +642,10 @@ scopes that match the recipients' access.
 
 ### Preview a public traffic policy
 
-Open **SecOps** as an administrator. Choose a scope, check only the settings
-to override, and enter a sample peer, method and path. **Preview rules**
+Open **SecOps → Security rules** as an administrator. Choose a scope and
+find a setting by category or search. Check only the settings to override.
+All categories contribute to the draft. Enter a sample peer, method and path.
+Use **Simulate request** to see each stage with synthetic request data. **Preview rules**
 shows the admission decision at that scope and the routes in scope. Check
 child overrides separately. The preview does not send a request or consume
 rate limits. **Apply policy** saves the overrides. Uncheck a setting and
@@ -664,24 +666,38 @@ listener and remains reachable.
 
 ### Review a WAF detection
 
-The WAF starts in **Detect** mode. Open **SecOps → Live traffic** and filter
-for detected requests. A detection lists the matching rule IDs and their
-scores. The original request still goes to the application if independent
-access checks allow it. Choose **Security rules** and select the application
-to add an exact path exclusion or change the threshold. Review the proposed
-scope before enabling **Block**. Exclusions affect only WAF inspection.
+The WAF starts in **Detect** mode. Open **SecOps → Overview**. Select a
+group in **Needs review** to see the matching events in **Live traffic**.
+Check the application, path, rule IDs and scores. Detected requests were
+allowed through. Administrators can choose **Test request** to copy the
+method and path into the application simulator. Use synthetic values for
+other inputs.
 
-Each rule contributes once per request. Built-in checks look for script
-elements, SQL union expressions, parent directory references and active
-script URIs. Add up to 16 custom rules per effective policy. Each line uses
-`name:score:expression` with a unique lowercase key, a score of 1–100 and a
-Go regular expression. A score of 5 reaches the default threshold.
+**Acknowledge** removes matching events from review, including future
+matches for that rule and path in the same application. Enforcement stays
+unchanged. Use **Saved acknowledgments** to reverse that decision. For a
+false positive, **Exclude rule on path** stages a change in **WAF**. Preview
+the scope before applying it. See the [operator workflow](docs/SECOPS.md#operator-workflow)
+for retention limits, permission boundaries and rollback.
 
-Inspection covers the relative path, decoded query and the first 128 KiB
-of uncompressed text, JSON or URL-encoded form bodies. Multipart, binary,
-encoded bodies and upgraded connections skip body inspection. These limited
-checks can miss harmful requests and flag legitimate text. Keep application
-authentication and validation in place.
+New installations use the [OWASP Core Rule Set](https://coreruleset.org/)
+through Coraza in **Detect** mode at paranoia level 1 and threshold 5.
+Existing installations keep their previous profile. To try the managed
+rules, open **SecOps → WAF**, select one application, enable **Override rule
+set** and choose **OWASP CRS**. Verify the mode is **Detect** before saving.
+Search rules by ID or description and preview representative requests.
+[Review the rollout and exclusion guidance](docs/SECOPS.md#managed-waf-rules)
+before enabling enforcement.
+
+Both profiles support up to 64 custom regular expressions per effective
+policy. Each line uses `name:score:expression` with a unique lowercase key,
+a score of 1–100 and a Go regular expression. Managed rule IDs use the
+reserved `crs-` prefix.
+
+The launcher inspects requests only. Body inspection defaults to the first
+128 KiB of supported payloads. Binary data, multipart bodies and upgraded
+connections have limited or no coverage. Keep application authentication
+and validation in place.
 
 ### Respond to repeated WAF blocks
 

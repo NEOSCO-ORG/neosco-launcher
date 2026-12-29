@@ -125,6 +125,9 @@ func TestWAFBundleSignedRefreshCacheAndInvalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := db.SavePolicy("owner", "*", `{"wafProfile":"curated"}`); err != nil {
+		t.Fatal(err)
+	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -685,6 +688,9 @@ func TestWAFBundleCuratedRulesAndNewRemoteCategories(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := db.SavePolicy("owner", "*", `{"wafProfile":"curated"}`); err != nil {
+		t.Fatal(err)
+	}
 
 	// Scope "explicit" overrides wafCategories to only ["xss"]; global "*" uses default category inheritance.
 	if err := db.SavePolicy("owner", "explicit", `{"wafCategories":["xss"]}`); err != nil {
@@ -787,6 +793,9 @@ func TestWAFBundleDeleteCacheInvalidatesPolicyCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := db.SavePolicy("owner", "*", `{"wafProfile":"curated"}`); err != nil {
+		t.Fatal(err)
+	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

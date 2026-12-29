@@ -442,13 +442,6 @@ export type WAFException = {
   sources?: string[];
 };
 
-const curatedWAFRules: { id: string; score: number }[] = [
-  { id: "script-element", score: 5 },
-  { id: "sql-union", score: 5 },
-  { id: "parent-directory", score: 3 },
-  { id: "active-uri", score: 3 },
-];
-
 export function formatRuleOverrides(overrides: Record<string, string>) {
   const entries = Object.entries(overrides);
   if (entries.length === 0) return "No overrides";
@@ -477,11 +470,13 @@ export function RuleOverridesEditor({
   name,
   initial,
   customRules,
+  curatedWAFRules,
   changed,
 }: {
   name: string;
   initial: Record<string, string>;
   customRules: string[];
+  curatedWAFRules: { id: string; score: number }[];
   changed: () => void;
 }) {
   const [overrides, setOverrides] = useState<Record<string, string>>(() => ({
@@ -518,6 +513,12 @@ export function RuleOverridesEditor({
   return (
     <div className="results summary-table">
       <input type="hidden" name={name} value={JSON.stringify(overrides)} />
+      {!rows.length && (
+        <p>
+          No custom rules at this scope. Use the WAF tab to manage CRS
+          exclusions.
+        </p>
+      )}
       <table>
         <thead>
           <tr>

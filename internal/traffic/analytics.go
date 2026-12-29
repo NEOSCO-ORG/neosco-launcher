@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"sort"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -34,6 +35,7 @@ func (c *Counts) merge(other Counts) {
 }
 
 type Analytics struct {
+	Review  *ReviewQueue      `json:"review,omitempty"`
 	Total   Counts            `json:"total"`
 	Start   int64             `json:"start"`
 	Minutes [15]Counts        `json:"minutes"`
@@ -83,4 +85,71 @@ func (e *Engine) Analytics(u state.Identity, env string, now time.Time) Analytic
 		}
 	}
 	return result
+}
+
+type ReviewQueue struct {
+	Groups []ReviewGroup `json:"groups"`
+	Total  int           `json:"total"`
+	Events int           `json:"events"`
+}
+
+type ReviewGroup struct {
+	Environment string `json:"environment"`
+	App         string `json:"app"`
+	Action      string `json:"action"`
+	Rule        string `json:"rule"`
+	Path        string `json:"path"`
+	Count       int    `json:"count"`
+	Last        int64  `json:"last"`
+}
+
+// Review groups only events that can still be inspected in the live stream.
+// Keep grouping off the admission path and outside the history lock.
+func (e *Engine) Review(u state.Identity, env string, now time.Time) *ReviewQueue {
+	start := now.Truncate(time.Minute).Add(-(analyticsSlots - 1) * time.Minute).UnixMilli()
+	entries, _, _, _ := e.history.snapshot()
+	type key struct {
+		ackKey
+		action string
+	}
+	indexes := make(map[key]int)
+	q := &ReviewQueue{Groups: []ReviewGroup{}}
+	for _, entry := range entries {
+		ev := entry.event
+		if ev.At < start || ev.At > now.UnixMilli() || (env != "" && ev.Environment != env) {
+			continue
+		}
+		if ev.Action != "blocked" && ev.Action != "detected" && ev.Action != "challenged" {
+			continue
+		}
+		role := u.Role(ev.Environment)
+		if role != "operator" && role != "admin" {
+			continue
+		}
+		ev.Path = cleanEventPath(ev.Path)
+		if e.lookupEventAck(ev) != nil {
+			continue
+		}
+		rule := eventAckRule(ev)
+		k := key{ackKey{ev.Environment, ev.App, rule, ev.Path}, ev.Action}
+		i, exists := indexes[k]
+		if !exists {
+			i = len(q.Groups)
+			indexes[k] = i
+			q.Groups = append(q.Groups, ReviewGroup{Environment: ev.Environment, App: ev.App, Action: ev.Action, Rule: rule, Path: ev.Path})
+		}
+		q.Events++
+		q.Groups[i].Count++
+		q.Groups[i].Last = max(q.Groups[i].Last, ev.At)
+	}
+	sort.SliceStable(q.Groups, func(i, j int) bool {
+		a, b := q.Groups[i], q.Groups[j]
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		return a.Last > b.Last
+	})
+	q.Total = len(q.Groups)
+	q.Groups = q.Groups[:min(8, q.Total)]
+	return q
 }

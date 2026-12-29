@@ -27,6 +27,9 @@ export type WafTriageDraft = {
 };
 
 export type WafKey =
+  | "wafProfile"
+  | "wafParanoia"
+  | "wafDisabledRules"
   | "waf"
   | "threshold"
   | "disabledRules"
@@ -36,6 +39,9 @@ export type WafKey =
   | "banMinutes";
 
 export const wafKeys: WafKey[] = [
+  "wafProfile",
+  "wafParanoia",
+  "wafDisabledRules",
   "waf",
   "threshold",
   "disabledRules",
@@ -53,7 +59,10 @@ type Value =
   | Record<string, string>
   | WAFException[];
 
+type ManagedRule = { id: string; description: string; paranoia: number };
 export type TrafficView = {
+  crsVersion?: string;
+  crsRules?: ManagedRule[];
   settings: Record<string, Value>;
   inherited: Record<string, Value>;
   effective: Record<string, Value>;
@@ -99,13 +108,22 @@ export type TrafficView = {
 };
 
 const wafLabels: Record<WafKey, [string, string]> = {
+  wafProfile: ["Rule set", "Choose the baseline used for inbound requests."],
+  wafParanoia: [
+    "Paranoia level",
+    "Higher levels run more rules. Review detections before enforcing a higher level.",
+  ],
+  wafDisabledRules: [
+    "Disabled signature IDs",
+    "Disables a rule across this scope. Prefer an exact path exclusion for a single route.",
+  ],
   waf: [
     "WAF mode",
     "Detect records matches without blocking requests. Block rejects scores at or above the threshold.",
   ],
   threshold: [
     "WAF threshold",
-    "Combined score from 1 to 100. Each rule contributes once.",
+    "The request score combines the baseline and custom rules. The recommended starting threshold for CRS is 5.",
   ],
   disabledRules: [
     "Curated rule overrides",
@@ -285,6 +303,113 @@ function CuratedRuleSelector({
   );
 }
 
+function ManagedCatalog({
+  rules,
+  level,
+  disabled,
+  editable,
+  onChange,
+}: {
+  rules: ManagedRule[];
+  level: number;
+  disabled: string[];
+  editable: boolean;
+  onChange: (ids: string[]) => void;
+}) {
+  const [search, find] = useState("");
+  const [status, filter] = useState("all");
+  const [limit, more] = useState(12);
+  const statusOf = (r: ManagedRule) =>
+    disabled.includes(r.id)
+      ? "Disabled"
+      : r.paranoia > level
+        ? "Higher level"
+        : "Included";
+  const visible = rules.filter(
+    (r) =>
+      (status === "all" || status === statusOf(r)) &&
+      (r.id + " " + r.description)
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
+  return (
+    <>
+      <div className="titlebar" data-catalog-filter="true">
+        <label>
+          Find a managed rule
+          <input
+            type="search"
+            value={search}
+            placeholder="ID or description"
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.preventDefault();
+            }}
+            onChange={(e) => {
+              find(e.target.value);
+              more(12);
+            }}
+          />
+        </label>
+        <label>
+          Rule status
+          <select
+            value={status}
+            onChange={(e) => {
+              filter(e.target.value);
+              more(12);
+            }}
+          >
+            <option value="all">All levels</option>
+            {["Included", "Higher level", "Disabled"].map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+        </label>
+        <span>
+          {visible.length} {visible.length === 1 ? "result" : "results"} ·{" "}
+          {rules.filter((r) => statusOf(r) === "Included").length} included at
+          PL{level}
+        </span>
+      </div>
+      <div className="curated-rules">
+        {visible.slice(0, limit).map((rule) => (
+          <div className="curated-rule-row" key={rule.id}>
+            <div className="titlebar">
+              <strong>
+                <code>{rule.id}</code> · PL{rule.paranoia} · {statusOf(rule)}
+              </strong>
+              {editable && (
+                <button
+                  type="button"
+                  aria-label={
+                    (disabled.includes(rule.id) ? "Enable " : "Disable ") +
+                    rule.id
+                  }
+                  onClick={() =>
+                    onChange(
+                      disabled.includes(rule.id)
+                        ? disabled.filter((id) => id !== rule.id)
+                        : [...disabled, rule.id],
+                    )
+                  }
+                >
+                  {disabled.includes(rule.id) ? "Enable" : "Disable"}
+                </button>
+              )}
+            </div>
+            <span>{rule.description}</span>
+          </div>
+        ))}
+        {visible.length > limit && (
+          <button type="button" onClick={() => more((n) => n + 24)}>
+            Show more rules
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function WafEditor({
   session,
   scope,
@@ -313,7 +438,12 @@ export function WafEditor({
       triageDraft.clear();
     }
     const baseSettings: Partial<Record<WafKey, Value>> = {
-      ...savedDraft?.settings,
+      ...(savedDraft?.settings ??
+        Object.fromEntries(
+          Object.entries(current.settings).filter(([key]) =>
+            wafKeys.includes(key as WafKey),
+          ),
+        )),
     };
     const baseSample: Record<string, string> = {
       ...savedDraft?.sample,
@@ -353,13 +483,10 @@ export function WafEditor({
   const formRef = useRef<HTMLFormElement>(null);
   const [enabled, setEnabled] = useState<Partial<Record<WafKey, boolean>>>(
     () => {
-      const keys = new Set<string>([
-        ...Object.keys(current.settings).filter((k) =>
-          wafKeys.includes(k as WafKey),
-        ),
-        ...Object.keys(initialState.restored?.settings ?? {}),
-      ]);
-      return Object.fromEntries([...keys].map((k) => [k, true]));
+      const keys = Object.keys(
+        initialState.restored?.settings ?? current.settings,
+      ).filter((k) => wafKeys.includes(k as WafKey));
+      return Object.fromEntries(keys.map((k) => [k, true]));
     },
   );
   const [draft, stage] = useState<{
@@ -385,9 +512,57 @@ export function WafEditor({
     (current.effective.waf !== "off" ||
       (draft.settings.waf === "off" && current.settings.waf !== "off")),
   );
-  const needsApplyConfirm = Boolean(draft && (isGlobalScope || disablesWaf));
+  const changesProfile =
+    !!draft && draft.view.effective.wafProfile !== current.effective.wafProfile;
+  const disablesSignatures =
+    !!draft &&
+    Array.isArray(draft.view.effective.wafDisabledRules) &&
+    (draft.view.effective.wafDisabledRules as string[]).some(
+      (id) =>
+        !(current.effective.wafDisabledRules as string[] | undefined)?.includes(
+          id,
+        ),
+    );
+  const needsApplyConfirm = Boolean(
+    draft &&
+    (isGlobalScope || disablesWaf || changesProfile || disablesSignatures),
+  );
+  const [profile, setProfile] = useState(
+    String(
+      restored?.settings.wafProfile ??
+        current.effective.wafProfile ??
+        "curated",
+    ),
+  );
+  const [level, setLevel] = useState(
+    Number(
+      restored?.settings.wafParanoia ?? current.effective.wafParanoia ?? 1,
+    ),
+  );
+  const [disabledIds, setDisabledIds] = useState(
+    (restored?.settings.wafDisabledRules ??
+      current.effective.wafDisabledRules ??
+      []) as string[],
+  );
+  const selectedProfile = enabled.wafProfile
+    ? profile
+    : (current.inherited.wafProfile ?? "curated");
+  const managed = selectedProfile === "crs";
+  const selectedLevel = enabled.wafParanoia
+    ? level
+    : Number(current.inherited.wafParanoia ?? 1);
+  const selectedIds = enabled.wafDisabledRules
+    ? disabledIds
+    : ((current.inherited.wafDisabledRules ?? []) as string[]);
+  const managedRules = current.crsRules ?? [];
 
   const curatedRules = current.curatedRules ?? [];
+  const [search, setSearch] = useState("");
+  const visibleRules = curatedRules.filter((rule) =>
+    [rule.id, rule.description, rule.pattern].some((text) =>
+      text.toLowerCase().includes(search.trim().toLowerCase()),
+    ),
+  );
   const customRuleIds = (
     (Array.isArray(restored?.settings.rules)
       ? restored.settings.rules
@@ -397,7 +572,10 @@ export function WafEditor({
   )
     .map((line) => line.split(":")[0])
     .filter(Boolean);
-  const ruleOptions = [...curatedRules.map((r) => r.id), ...customRuleIds];
+  const ruleOptions = [
+    ...(managed ? managedRules : curatedRules).map((r) => r.id),
+    ...customRuleIds,
+  ];
 
   useLayoutEffect(() => {
     if (
@@ -441,6 +619,9 @@ export function WafEditor({
   }
 
   function reloadPolicy() {
+    setProfile(String(current.effective.wafProfile ?? "curated"));
+    setLevel(Number(current.effective.wafParanoia ?? 1));
+    setDisabledIds((current.effective.wafDisabledRules ?? []) as string[]);
     cache.clear();
     restore(undefined);
     setStagedNotice("");
@@ -540,7 +721,13 @@ export function WafEditor({
       <form
         className="site"
         ref={formRef}
-        onChange={changed}
+        onChange={(e) => {
+          if (
+            e.target.id !== "find-rule" &&
+            !e.target.closest("[data-catalog-filter]")
+          )
+            changed();
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           edit.mutate(new FormData(e.currentTarget));
@@ -567,10 +754,19 @@ export function WafEditor({
             Preview and apply to save.
           </p>
         )}
-        <p>
-          Inspect built-in curated rules, manage custom expressions, and add
-          narrow rule-plus-path exclusions without disabling unrelated checks.
-        </p>
+        <div className="policy-summary">
+          <strong>Active · {scopeLabel}</strong>
+          <span>
+            {current.effective.wafProfile === "crs"
+              ? "OWASP CRS " + current.crsVersion
+              : "Launcher curated"}
+          </span>
+          <span>Mode · {String(current.effective.waf)}</span>
+          <span>
+            PL{String(current.effective.wafParanoia ?? 1)} · Threshold{" "}
+            {String(current.effective.threshold)}
+          </span>
+        </div>
         {current.invalid && <p role="alert">{current.warning}</p>}
         {stale && (
           <div role="alert" className="error">
@@ -583,6 +779,94 @@ export function WafEditor({
         )}
         <MethodOptions />
         <div key={resetId} className="policy-groups">
+          {current.crsVersion && (
+            <fieldset
+              className="policy-fields"
+              disabled={edit.isPending || stale}
+            >
+              <legend>Managed rules</legend>
+              <div className="release">
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={!!enabled.wafProfile}
+                    onChange={(e) =>
+                      setEnabled({ ...enabled, wafProfile: e.target.checked })
+                    }
+                  />
+                  Override rule set
+                </label>
+                <span>
+                  Inherited ·{" "}
+                  {current.inherited.wafProfile === "crs"
+                    ? "OWASP CRS"
+                    : "Launcher curated"}
+                </span>
+                {enabled.wafProfile && (
+                  <select
+                    name="wafProfile"
+                    aria-label="Rule set override"
+                    value={profile}
+                    onChange={(e) => setProfile(e.target.value)}
+                  >
+                    <option value="crs">OWASP CRS {current.crsVersion}</option>
+                    <option value="curated">Launcher curated</option>
+                  </select>
+                )}
+                <span>
+                  {managed
+                    ? "Official inbound rules bundled with this launcher release."
+                    : "Launcher signatures from the embedded or signed local bundle."}{" "}
+                  Custom rules remain active with either set.
+                </span>
+              </div>
+              <div className="release">
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={!!enabled.wafParanoia}
+                    onChange={(e) =>
+                      setEnabled({ ...enabled, wafParanoia: e.target.checked })
+                    }
+                  />
+                  Override paranoia level
+                </label>
+                <span>
+                  Inherited · PL{String(current.inherited.wafParanoia)}
+                </span>
+                {enabled.wafParanoia && (
+                  <select
+                    name="wafParanoia"
+                    aria-label="Paranoia level override"
+                    value={level}
+                    onChange={(e) => setLevel(Number(e.target.value))}
+                  >
+                    {[1, 2, 3, 4].map((pl) => (
+                      <option key={pl} value={pl}>
+                        Level {pl}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <span>{wafLabels.wafParanoia[1]}</span>
+              </div>
+            </fieldset>
+          )}
+          {enabled.wafDisabledRules && (
+            <input
+              type="hidden"
+              name="wafDisabledRules"
+              value={disabledIds.join("\n")}
+            />
+          )}
+          {current.crsVersion &&
+            selectedProfile !== current.effective.wafProfile && (
+              <p className="warning" role="status">
+                Switching rule sets changes coverage. Review inherited modes and
+                child overrides. Test in Detect mode before enabling
+                enforcement. Curated category selections do not apply to CRS.
+              </p>
+            )}
           <fieldset
             className="policy-fields"
             disabled={edit.isPending || stale}
@@ -649,7 +933,45 @@ export function WafEditor({
             )}
           </fieldset>
 
+          {managed && (
+            <fieldset
+              className="policy-fields"
+              disabled={edit.isPending || stale}
+            >
+              <legend>OWASP Core Rule Set {current.crsVersion}</legend>
+              <div className="release">
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={!!enabled.wafDisabledRules}
+                    onChange={(e) =>
+                      setEnabled({
+                        ...enabled,
+                        wafDisabledRules: e.target.checked,
+                      })
+                    }
+                  />
+                  Override disabled signature IDs
+                </label>
+                <span>{wafLabels.wafDisabledRules[1]}</span>
+                {selectedIds.length > 0 && (
+                  <span>Disabled IDs · {selectedIds.join(", ")}</span>
+                )}
+                <ManagedCatalog
+                  rules={managedRules}
+                  level={selectedLevel}
+                  disabled={selectedIds}
+                  editable={!!enabled.wafDisabledRules}
+                  onChange={(ids) => {
+                    setDisabledIds(ids);
+                    changed();
+                  }}
+                />
+              </div>
+            </fieldset>
+          )}
           <fieldset
+            hidden={managed}
             className="policy-fields"
             disabled={edit.isPending || stale}
           >
@@ -673,10 +995,26 @@ export function WafEditor({
                   Active disabled · {display(current.effective.disabledRules)}
                 </strong>
               )}
+              <label>
+                Find a curated rule
+                <input
+                  type="search"
+                  id="find-rule"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Rule ID, description or pattern"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.preventDefault();
+                  }}
+                />
+              </label>
+              <small>
+                {visibleRules.length} of {curatedRules.length} rules
+              </small>
               {enabled.disabledRules ? (
                 <>
                   <CuratedRuleSelector
-                    rules={curatedRules}
+                    rules={visibleRules}
                     initialDisabled={
                       Array.isArray(valueFor("disabledRules"))
                         ? (valueFor("disabledRules") as string[])
@@ -688,7 +1026,7 @@ export function WafEditor({
                 </>
               ) : (
                 <div className="curated-rules">
-                  {curatedRules.map((rule) => {
+                  {visibleRules.map((rule) => {
                     const effDisabled = Array.isArray(
                       current.effective.disabledRules,
                     )
@@ -900,7 +1238,13 @@ export function WafEditor({
       <ConfirmDialog
         open={Boolean(confirmApply && draft && !stale)}
         title={
-          disablesWaf ? "Disable WAF protection" : "Apply Global WAF policy"
+          disablesWaf
+            ? "Disable WAF protection"
+            : changesProfile
+              ? "Change WAF rule set"
+              : disablesSignatures
+                ? "Disable WAF signatures"
+                : "Apply Global WAF policy"
         }
         ariaLabel="Confirm WAF policy apply"
         message={`Apply WAF policy changes to ${isGlobalScope ? "Global (all environments)" : scopeLabel}?`}
@@ -911,6 +1255,18 @@ export function WafEditor({
                 <p role="alert" className="warning">
                   Global scope changes apply to all environments and
                   applications without explicit overrides.
+                </p>
+              )}
+              {changesProfile && (
+                <p role="alert">
+                  The new rule set replaces the current baseline for every
+                  inheriting scope. Check for child applications already in
+                  Block or Challenge mode.
+                </p>
+              )}
+              {disablesSignatures && (
+                <p role="alert">
+                  This change disables signatures throughout the selected scope.
                 </p>
               )}
               {disablesWaf && (

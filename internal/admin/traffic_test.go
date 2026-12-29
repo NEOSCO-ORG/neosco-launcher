@@ -55,7 +55,16 @@ func TestPolicyAuthorization(t *testing.T) {
 		request(t, s, "users", fmt.Sprintf(`{"username":%q,"password":%q,"create":true,"roles":{"lab":%q}}`, role, pass, role), owner, csrf, 204)
 		user, token := signIn(t, s, role, pass, "")
 		request(t, s, "traffic/analytics?environment=other", "", user, token, 403)
-		request(t, s, "traffic/analytics?environment=lab", "", user, token, 200)
+		plain := request(t, s, "traffic/analytics?environment=lab", "", user, token, 200)
+		if strings.Contains(plain.Body.String(), `"review"`) {
+			t.Fatal("unexpected review on aggregate request")
+		}
+		request(t, s, "traffic/analytics?environment=other&review=1", "", user, token, 403)
+		queued := request(t, s, "traffic/analytics?environment=lab&review=1", "", user, token, 200)
+		var report traffic.Analytics
+		if err := json.Unmarshal(queued.Body.Bytes(), &report); err != nil || report.Review == nil || len(report.Review.Groups) != 0 {
+			t.Fatal("expected empty review queue", err)
+		}
 		request(t, s, "traffic/countries", "{}", user, token, 403)
 		request(t, s, "traffic/bots", "{}", user, token, 403)
 		request(t, s, "traffic/waf-bundle", "{}", user, token, 403)

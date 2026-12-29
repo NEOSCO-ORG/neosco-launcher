@@ -4700,6 +4700,22 @@
                         "type": "string"
                       }
                     },
+                    "crsRules": {
+                      "type": "array",
+                      "description": "Searchable metadata for inbound OWASP CRS detections.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {"type": "string"},
+                          "description": {"type": "string"},
+                          "paranoia": {"type": "integer", "minimum": 1, "maximum": 4}
+                        }
+                      }
+                    },
+                    "crsVersion": {
+                      "type": "string",
+                      "description": "Embedded OWASP Core Rule Set version available for the crs profile."
+                    },
                     "curatedRules": {
                       "type": "array",
                       "description": "Built-in curated WAF rule metadata.",
@@ -6813,6 +6829,12 @@
         "parameters": [
           {
             "in": "query",
+            "name": "review",
+            "description": "Set to 1 to group unacknowledged events retained in the live request buffer for operator and administrator scopes.",
+            "schema": { "type": "string", "enum": ["1"] }
+          },
+          {
+            "in": "query",
             "name": "environment",
             "required": false,
             "schema": {
@@ -6831,6 +6853,31 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "review": {
+                      "type": "object",
+                      "required": ["total", "events", "groups"],
+                      "properties": {
+                        "total": { "type": "integer", "description": "Number of distinct groups before limiting." },
+                        "events": { "type": "integer" },
+                        "groups": {
+                          "type": "array",
+                          "maxItems": 8,
+                          "items": {
+                            "type": "object",
+                            "required": ["environment", "app", "action", "rule", "path", "count", "last"],
+                            "properties": {
+                              "environment": { "type": "string" },
+                              "app": { "type": "string" },
+                              "action": { "type": "string", "enum": ["blocked", "challenged", "detected"] },
+                              "rule": { "type": "string" },
+                              "path": { "type": "string" },
+                              "count": { "type": "integer" },
+                              "last": { "type": "integer", "format": "int64", "description": "Unix milliseconds" }
+                            }
+                          }
+                        }
+                      }
+                    },
                     "total": {
                       "type": "object",
                       "properties": {
@@ -8665,6 +8712,11 @@
             "minimum": 0,
             "maximum": 1099511627776,
             "default": 10485760
+          },
+          "wafProfile": {
+            "type": "string",
+            "enum": ["crs", "curated"],
+            "description": "Managed inbound inspection profile. Fresh installations set crs globally. Omitting all profile overrides retains the original curated baseline."
           },
           "waf": {
             "type": "string",

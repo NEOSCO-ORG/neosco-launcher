@@ -250,3 +250,52 @@ test("Analytics renders challenged counts in totals, bars, tooltips, tables, and
     await fixture.close();
   }
 });
+
+test("SecOps viewers see aggregate decisions without investigation or editing controls", async ({
+  page,
+}) => {
+  const zero = { allowed: 0, blocked: 0, detected: 0, challenged: 0 };
+  const total = { ...zero, blocked: 1 };
+  const fixture = await startAnalyticsFixture(() => ({
+    start: Math.floor(Date.now() / 60000) * 60 - 14 * 60,
+    total,
+    minutes: Array.from({ length: 15 }, (_, i) => (i === 14 ? total : zero)),
+    apps: { "prod/web": total },
+    matches: {},
+    reasons: {},
+  }));
+  try {
+    await page.route("**/api/v1/session", (route) =>
+      route.fulfill({
+        json: {
+          ...session,
+          username: "reader",
+          global: false,
+          roles: { prod: "viewer" },
+        },
+      }),
+    );
+    await page.goto(fixture.url + "secops");
+    await expect(page.locator(".decision-counts")).toContainText("blocked 1");
+    await expect(
+      page.getByText(/Viewer access includes aggregate/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Needs review" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Inspect blocked requests" }),
+    ).toHaveCount(0);
+    const nav = page.getByRole("navigation", { name: "SecOps sections" });
+    await expect(nav.getByRole("link")).toHaveCount(3);
+    await nav.getByRole("link", { name: "Analytics" }).click();
+    await expect(
+      page.getByRole("table", { name: "Application counts" }),
+    ).toContainText("prod/web");
+    await expect(
+      page.getByRole("button", { name: /WAF rules for|Live traffic for/ }),
+    ).toHaveCount(0);
+  } finally {
+    await fixture.close();
+  }
+});

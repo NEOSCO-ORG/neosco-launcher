@@ -97,12 +97,13 @@ type inspectRequest struct {
 }
 
 type inspectResult struct {
-	matches        []Match
-	score          int
-	blockScore     int
-	challengeScore int
-	interrupted    bool
-	exceptions     []string
+	inspectionError bool
+	matches         []Match
+	score           int
+	blockScore      int
+	challengeScore  int
+	interrupted     bool
+	exceptions      []string
 }
 
 var wafHeaderNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
@@ -404,6 +405,17 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	if len(p.RuleOverrides) > 32 || len(p.WAFExceptions) > 64 {
 		return ErrPolicy
 	}
+	switch p.WAFProfile {
+	case "crs":
+		engine, err := managedEngine()
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrPolicy, err)
+		}
+		p.managed = engine
+	case "curated":
+	default:
+		return ErrPolicy
+	}
 	disabled := map[string]struct{}{}
 	for _, id := range p.DisabledRules {
 		if !isCuratedRuleID(b, id) {
@@ -454,7 +466,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 	}
 	p.rules = make([]rule, 0, len(b.rules)+len(p.Rules))
 	for _, r := range b.rules {
-		if r.paranoia > p.WAFParanoia || !enabledCategories[r.category] {
+		if p.managed != nil || r.paranoia > p.WAFParanoia || !enabledCategories[r.category] {
 			continue
 		}
 		if _, off := disabled[r.id]; off {
@@ -475,7 +487,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		if err != nil || re.MatchString("") {
 			return ErrPolicy
 		}
-		if isCuratedRuleID(b, parts[0]) {
+		if isCuratedRuleID(b, parts[0]) || p.managed != nil && strings.HasPrefix(parts[0], "crs-") {
 			return ErrPolicy
 		}
 		for _, r := range p.rules {
@@ -493,7 +505,7 @@ func (p *policy) compileWAF(b *wafBundle) error {
 		})
 	}
 	for id, mode := range p.RuleOverrides {
-		if !idPattern.MatchString(id) || wafRank(mode) < 0 {
+		if !idPattern.MatchString(id) || wafRank(mode) < 0 || p.managed != nil && strings.HasPrefix(id, "crs-") {
 			return ErrPolicy
 		}
 	}
@@ -1263,6 +1275,7 @@ func (p *policy) inspect(path, query string, bodies ...string) ([]Match, int) {
 		headers = http.Header{"Content-Type": {"text/plain"}}
 	}
 	res := p.inspectRE2Detailed("GET", path, query, bodies[0], netip.Addr{}, headers, bodies[1:]...)
+	p.inspectManaged("GET", path, query, "HTTP/1.1", netip.Addr{}, headers, bodyBytes, &res)
 	if p.waf != nil {
 		cMatches, cScore, _ := p.inspectCoraza("GET", path, query, "HTTP/1.1", headers, bodyBytes, hasBody)
 		res.matches = append(res.matches, cMatches...)
@@ -1278,7 +1291,7 @@ func (p *policy) inspectRE2(path, query, body string, headers http.Header, extra
 
 func (p *policy) inspectRE2Detailed(method, path, query, body string, ip netip.Addr, headers http.Header, extraBodies ...string) inspectResult {
 	var res inspectResult
-	if !p.hasActiveWAF() || p.isPathExcluded(path) {
+	if len(p.rules) == 0 || !p.hasActiveWAF() || p.isPathExcluded(path) {
 		return res
 	}
 	limit := p.bodyInspectLimit()
@@ -1455,6 +1468,18 @@ func (p *policy) inspectHTTPRequest(method, path string, ip netip.Addr, r *http.
 		return inspectResult{}, bodyInfo, bodyErr
 	}
 	headers := r.Header.Clone()
+	if p.managed != nil {
+		// net/http moves these fields out of Header. CRS protocol checks need
+		// the original framing, even when only a bounded prefix is inspected.
+		if headers == nil {
+			headers = make(http.Header)
+		}
+		if len(r.TransferEncoding) > 0 {
+			headers.Set("Transfer-Encoding", strings.Join(r.TransferEncoding, ", "))
+		} else if headers.Get("Content-Length") == "" && (r.ContentLength > 0 || r.ContentLength == 0 && (method == "POST" || method == "PUT" || method == "PATCH")) {
+			headers.Set("Content-Length", strconv.FormatInt(r.ContentLength, 10))
+		}
+	}
 	if r.Host != "" && headers.Get("Host") == "" {
 		headers.Set("Host", r.Host)
 	}
@@ -1482,6 +1507,17 @@ func (p *policy) inspectSample(method, path string, ip netip.Addr, s *Sample) (i
 	for k, v := range s.Headers {
 		if strings.TrimSpace(k) != "" {
 			headers.Add(k, v)
+		}
+	}
+	if p.managed != nil {
+		if headers.Get("Content-Length") == "" && (len(s.Body) > 0 || method == "POST" || method == "PUT" || method == "PATCH") {
+			headers.Set("Content-Length", strconv.Itoa(len(s.Body)))
+		}
+		if s.UserAgent != "" {
+			headers.Set("User-Agent", s.UserAgent)
+		}
+		if headers.Get("Host") == "" {
+			headers.Set("Host", "simulation.local")
 		}
 	}
 	if s.ContentType != "" && headers.Get("Content-Type") == "" {
@@ -1543,7 +1579,7 @@ func (p *policy) inspectParts(method, path, query, proto string, ip netip.Addr, 
 	}
 	rawBody := ""
 	var extraBodies []string
-	if hasBody && len(body) > 0 {
+	if len(p.rules) > 0 && hasBody && len(body) > 0 {
 		rawBody = string(body)
 		if media, _, err := mime.ParseMediaType(headers.Get("Content-Type")); err == nil && media == "application/x-www-form-urlencoded" {
 			if decoded := tolerantQueryUnescape(rawBody); decoded != rawBody {
@@ -1552,6 +1588,7 @@ func (p *policy) inspectParts(method, path, query, proto string, ip netip.Addr, 
 		}
 	}
 	res := p.inspectRE2Detailed(method, path, query, rawBody, ip, headers, extraBodies...)
+	p.inspectManaged(method, path, query, proto, ip, headers, body, &res)
 	if p.waf != nil {
 		cMatches, _, cInterrupted := p.inspectCoraza(method, path, query, proto, headers, body, hasBody)
 		reqMeta := inspectRequest{method: method, ip: ip, path: path}

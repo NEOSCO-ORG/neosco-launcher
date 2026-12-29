@@ -23,6 +23,7 @@ import (
 )
 
 type Settings struct {
+	WAFProfile           string            `json:"wafProfile"`
 	Stages               []string          `json:"stages"`
 	AlwaysAllow          []string          `json:"alwaysAllow"`
 	BanExempt            []string          `json:"banExempt"`
@@ -135,6 +136,8 @@ type SimulationReport struct {
 	Stages []StageTrace `json:"stages"`
 }
 type View struct {
+	CRSRules       []CRSRule       `json:"crsRules,omitempty"`
+	CRSVersion     string          `json:"crsVersion"`
 	CountryOptions []string        `json:"countryOptions"`
 	Country        CountryStatus   `json:"country"`
 	WAFBundle      WAFBundleStatus `json:"wafBundle"`
@@ -193,6 +196,7 @@ type Engine struct {
 	challengeKey     [32]byte
 }
 type policy struct {
+	managed      coraza.WAF
 	origins      map[string]string
 	exempt       []netip.Prefix
 	banExempt    []netip.Prefix
@@ -233,6 +237,7 @@ func defaults() Settings {
 		Origins:              []string{},
 		BanMinutes:           5,
 		WAF:                  "detect",
+		WAFProfile:           "curated",
 		ChallengeTTL:         15,
 		ChallengeDifficulty:  16,
 		ChallengeFallback:    "detect",
@@ -451,7 +456,7 @@ func resolveWithBundle(layers map[string]string, env, app string, b *wafBundle) 
 	if app != "" {
 		keys = append(keys, scope(env, app))
 	}
-	v := View{Effective: defaultsWithBundle(b), CuratedRules: curatedRuleMetadata(b)}
+	v := View{CRSVersion: crsVersion, Effective: defaultsWithBundle(b), CuratedRules: curatedRuleMetadata(b)}
 	rateScope := "*"
 	origins := map[string]string{}
 	hash := sha256.New()
@@ -506,7 +511,7 @@ func weaker(old, next Settings) bool {
 	if old.BrowserHeaders && !next.BrowserHeaders || old.ManageCORS && !next.ManageCORS || !slices.Equal(old.Origins, next.Origins) || next.HeaderBytes > old.HeaderBytes || next.ReadSeconds > old.ReadSeconds || old.InFlight > 0 && (next.InFlight == 0 || next.InFlight > old.InFlight) {
 		return true
 	}
-	if wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || next.BodyInspectBytes < old.BodyInspectBytes || bodyOverflowRank(next.BodyOverflow) < bodyOverflowRank(old.BodyOverflow) || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
+	if next.WAFProfile != old.WAFProfile || wafRank(next.WAF) < wafRank(old.WAF) || old.ChallengeFallback == "block" && next.ChallengeFallback != "block" || next.ChallengeTTL > old.ChallengeTTL || next.ChallengeDifficulty < old.ChallengeDifficulty || next.Threshold > old.Threshold || next.WAFParanoia < old.WAFParanoia || next.BodyInspectBytes < old.BodyInspectBytes || bodyOverflowRank(next.BodyOverflow) < bodyOverflowRank(old.BodyOverflow) || !slices.Equal(old.Exclude, next.Exclude) || !wafExceptionsEqual(old.WAFExceptions, next.WAFExceptions) || weakerRuleOverrides(old, next) || len(old.Rules) > 0 && !slices.Equal(old.Rules, next.Rules) || len(old.SecLangRules) > 0 && !slices.Equal(old.SecLangRules, next.SecLangRules) {
 		return true
 	}
 	if botModeRank(next.BotMode) < botModeRank(old.BotMode) || next.BotThreshold > old.BotThreshold || next.BotThrottlePerMinute > old.BotThrottlePerMinute || old.BotBanAfter > 0 && (next.BotBanAfter == 0 || next.BotBanAfter > old.BotBanAfter) || !old.BotReverseDNS && next.BotReverseDNS {
@@ -702,6 +707,7 @@ func (e *Engine) Edit(actor string, input Input) (View, error) {
 	v.CountryOptions = countryOptions()
 	v.BotFeed = e.BotFeedStatus()
 	v.BotOptions = botOptions()
+	v.CRSRules = managedCatalog()
 	v.WAFBundle = e.WAFStatus()
 	v.WAFCategories = e.WAFCategories()
 	if sample := input.Sample; sample != nil {

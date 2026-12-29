@@ -206,6 +206,7 @@ test("semantic shell landmarks, breadcrumbs, SecOps navigation, headings, and fi
     await expect(secopsNav.locator("[aria-pressed]")).toHaveCount(0);
 
     const expectedLinks = [
+      ["Overview", "/neosco-launcher/secops"],
       ["Security rules", "/neosco-launcher/secops/rules"],
       ["Error pages", "/neosco-launcher/secops/pages"],
       ["Analytics", "/neosco-launcher/secops/analytics"],
@@ -216,6 +217,11 @@ test("semantic shell landmarks, breadcrumbs, SecOps navigation, headings, and fi
       const link = secopsNav.getByRole("link", { name });
       await expect(link).toHaveAttribute("href", href);
     }
+    await expect(
+      secopsNav.getByRole("link", { name: "Overview", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+    await expectNoStructuralAxeViolations(page);
+    await secopsNav.getByRole("link", { name: "Security rules" }).click();
     await expect(
       secopsNav.getByRole("link", { name: "Security rules" }),
     ).toHaveAttribute("aria-current", "page");

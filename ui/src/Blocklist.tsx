@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api, queries, type Environment, type Session } from "./api";
+import { useLauncherRoute } from "./navigation";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   Feedback,
@@ -67,9 +68,11 @@ export function Blocklist({
     [environments, session.global, session.roles],
   );
 
+  const { scopeEnv, scopeApp } = useLauncherRoute();
+  const initialEnv = adminEnvs.find((e) => e.key === scopeEnv) ?? adminEnvs[0];
   // Filters
-  const [envFilter, setEnvFilter] = useState("");
-  const [appFilter, setAppFilter] = useState("");
+  const [envFilter, setEnvFilter] = useState(scopeEnv);
+  const [appFilter, setAppFilter] = useState(scopeApp);
   const [sourceFilter, setSourceFilter] = useState("");
   const [ruleFilter, setRuleFilter] = useState("");
 
@@ -84,9 +87,9 @@ export function Blocklist({
   const [statusMessage, setStatusMessage] = useState("");
 
   // Manual ban form
-  const [manualEnv, setManualEnv] = useState(() => adminEnvs[0]?.key ?? "");
+  const [manualEnv, setManualEnv] = useState(() => initialEnv?.key ?? "");
   const [manualApp, setManualApp] = useState(
-    () => adminEnvs[0]?.apps?.[0]?.key ?? "",
+    () => scopeApp || initialEnv?.apps?.[0]?.key || "",
   );
   const [manualAddress, setManualAddress] = useState("");
   const [manualMinutes, setManualMinutes] = useState("30");

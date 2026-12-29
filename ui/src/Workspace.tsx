@@ -661,7 +661,7 @@ export function Workspace({ session }: { session: Session }) {
     (route.view === "sources" && !admin) ||
     (route.view === "databases" && !admin && role !== "operator") ||
     (tab === "SecOps" &&
-      ["rules", "pages", "bans"].includes(route.sub) &&
+      ["rules", "waf", "pages", "bans"].includes(route.sub) &&
       !session.global &&
       !(route.scopeEnv
         ? session.roles[route.scopeEnv] === "admin"

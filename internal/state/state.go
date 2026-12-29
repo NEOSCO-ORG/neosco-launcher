@@ -242,6 +242,11 @@ func (s *Store) migrate(version int, seed string) error {
 		}
 	}
 	if fresh {
+		// Seed only new databases. Existing scopes, including installations
+		// without overrides, must keep their previous admission behavior.
+		if _, err = tx.Exec(`INSERT INTO traffic_policy(scope,settings) VALUES('*','{"wafProfile":"crs"}')`); err != nil {
+			return err
+		}
 		if _, err = tx.Exec("UPDATE settings SET first_port=?,last_port=?,block_size=?,admin_port=? WHERE id=1", plan.First, plan.Last, plan.Size, admin); err != nil {
 			return err
 		}

@@ -36,27 +36,60 @@ All built-in checks must work locally without OS firewall or kernel changes.
 | Verified-bot feeds | Published search and monitoring crawler CIDR ranges downloaded into a local cache (`verified-bots.csv`), refreshed daily and manually with size caps and graceful fallback retaining the previous cache on outage. Optional cached forward-confirmed reverse DNS (`botReverseDns`) is disabled by default. |
 | Response | Unified blocklist, configurable escalating temporary bans (`banAfter`, `banMinutes`, `banExempt`), expiry, manual bans, bulk unban, scope/rule flush, and audited manual unban. Behavioral bans are opt-in and app-scoped by default to limit impact on shared addresses. |
 
-## Advanced WAF and optional connectors
+## Managed WAF rules
 
-Provide curated OWASP rule bundles (`wafCategories`) with configurable paranoia
-levels 1 to 4 (`wafParanoia`), custom regex rules (`rules`), allowlisted
-ModSecurity/Coraza SecLang directives (`secLangRules`: `SecRule`,
-`SecRuleRemoveById`, `SecRuleUpdateTargetById`), anomaly scoring (`threshold`),
-per-rule mode overrides (`ruleOverrides`), rule disabling (`wafDisabledRules`
-and `disabledRules`), structured exclusions (`wafExceptions` scoped by paths,
-methods, rule IDs, parameters, headers, and source CIDRs alongside legacy
-`exclude`), and `off`, `detect`, `challenge`, and `block` modes. Start in
-`detect` mode. A detection can report what would have happened, but cannot
-reject a request or cause a ban. In `challenge` mode, browser requests receive a
-local JS proof-of-work interstitial with configurable `challengeTTL` and
-`challengeDifficulty`, while non-HTML/API requests use `challengeFallback`
-(`detect` or `block`). Independently configured access restrictions remain
-active. Explain rule contributions and thresholds without storing sensitive
-request content.
+New installations start with the [OWASP Core Rule Set v4.32.0](https://github.com/coreruleset/coreruleset/releases/tag/v4.32.0)
+embedded in the launcher through [Coraza](https://github.com/corazawaf/coraza-coreruleset).
+The engine runs locally. The launcher release pins the rules and the WAF
+editor shows the installed version. Existing installations retain their
+curated rules until an administrator selects the managed profile.
 
-Bound inspection to 128 KB by default for text, JSON and form data. Skip binary
-data, multipart payloads and WebSocket frames. Preserve upstream request bodies
-and enforce size limits independently.
+1. Open **SecOps → WAF** and choose one application. Check inherited settings
+   first. A parent profile change also reaches descendants that inherit it,
+   including any already set to **Block**.
+2. Enable **Override rule set**, select **OWASP CRS** (`wafProfile: crs`)
+   and set **Detect**, paranoia level 1 and threshold 5. Check custom rule
+   overrides and independent access controls, which can still reject traffic.
+3. Preview typical requests, save and review **Live traffic**. Search by ID
+   or description in the WAF editor. Higher [paranoia levels](https://coreruleset.org/docs/concepts/paranoia_levels/)
+   include additional checks and can require more tuning.
+4. For a confirmed false positive, use **Exclude rule on path**. For example,
+   `crs-911100:/status` excludes the method rule on that exact application path.
+   Preview both the affected request and a request that should remain covered.
+   A path alone in `exclude` skips the entire WAF on that path.
+5. Switch to **Block** or **Challenge** only after reviewing representative
+   traffic. Use policy history to restore a previous policy if needed.
+
+### Scoring and exceptions
+
+Coraza runs the inbound CRS phases in detection mode. The launcher uses
+the [CRS anomaly score](https://coreruleset.org/docs/concepts/anomaly_scoring/)
+together with applicable custom scores and applies the configured action.
+Each managed ID appears once per event with its default severity weight.
+Repeated matches can contribute more to the total. Events omit matched
+values and expanded rule messages. A `crs-inspection-error` reaches the
+configured threshold and follows the selected mode without adding a ban strike.
+
+- **Detect** records a finding without enforcing it. **Off** skips managed
+  inspection. **Challenge** presents a local browser challenge with
+  `challengeTTL` and `challengeDifficulty`. Other requests use
+  `challengeFallback` (`detect` or `block`).
+- `wafDisabledRules` disables individual managed IDs for a scope. Structured
+  `wafExceptions` must name managed IDs explicitly in `ruleIds` to affect CRS.
+  Restrict them by method, path, source network or specific argument and
+  request header targets. Older exceptions without IDs retain their prior reach.
+- Custom regex rules and permitted SecLang directives run separately from CRS.
+  Per-rule action overrides apply to custom and curated rules. The curated
+  profile (`wafProfile: curated`) uses launcher signatures, `wafCategories`,
+  `disabledRules` and the optional signed bundle feed. That feed cannot update CRS.
+
+Body inspection defaults to 128 KiB and is configurable up to 1 MiB.
+Supported text, JSON and form bodies can be inspected with gzip or deflate
+compression. Size limits and overflow policy apply independently. The launcher
+preserves the upstream body. Multipart and binary bodies, WebSocket frames
+and responses are outside managed body inspection.
+
+## Optional connectors
 
 External security engines and reputation sources are optional and disabled
 by default. Prefer local engines and downloaded feeds. Display destinations
@@ -70,10 +103,33 @@ extend a ban solely because a provider is unreachable.
 
 ## Operator workflow
 
-Use Overview, Live Traffic, Security Rules, WAF, Blocklist, Analytics and
-Settings views. Show a sample decision and affected routes before enforcement.
-Operators can inspect redacted events and acknowledge incidents. Only authorized
-administrators can see raw IPs, change policy or unban. Viewers see aggregates.
+1. Start at **Overview** and select an environment. The current minute and
+   previous fourteen minutes show all authorized admission decisions. Detected
+   requests passed through. A block or challenge alone does not prove abuse.
+2. **Needs review** ranks unacknowledged blocks, challenges and detections by
+   volume, then recency. The eight groups shown use environment, application,
+   action, rule set (or reason) and path. Open one to see exact matches in
+   **Live traffic** or choose **Review all events**. The stream continues from
+   the start of the selected interval. The queue is limited to the latest
+   2,000 requests across the launcher. Older requests can still contribute to
+   **Analytics**. A quiet queue can reflect retention or acknowledgment.
+3. Pause to inspect the request, policy source, score and matched rules.
+   Operators see rotating client references. Administrators also see addresses.
+   Viewers receive aggregate counts only. Acknowledging an application, path
+   and rule marks matching events across actions, including future matches.
+   It leaves enforcement unchanged. Use **Saved acknowledgments** to return a
+   match to review even after the original event has expired.
+4. Administrators can open **Test request** for the event's application. Only
+   the method and path transfer. Supply synthetic input to test headers,
+   payloads or addresses. Simulation uses local bot feeds, skips reverse DNS
+   and reads quotas without charging them. It cannot replay the original
+   request. For a WAF false positive, stage a rule and path exclusion, verify
+   its scope and preview it before applying.
+5. In **Security rules**, search or choose a category. Preview includes edits
+   in hidden categories. Check affected routes and weaker protections. Start
+   in detect mode where supported and observe representative traffic before
+   blocking. Use **Revision history** to review and roll back changes.
+   **Blocklist** handles temporary bans independently of acknowledgments.
 
 Stream events by identity with 2,000 recent events in memory. Keep long-term
 history external. Hash external IP identifiers using a daily rotating key.

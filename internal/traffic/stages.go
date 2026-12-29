@@ -221,6 +221,10 @@ func (p *policy) evalWAF(verb, requestPath string, ip netip.Addr, req *http.Requ
 			out.challenge = true
 		}
 	}
+	// A failed engine evaluation must never count as an abusive client strike.
+	if res.inspectionError {
+		out.reason = "WAF inspection error"
+	}
 	return out
 }
 

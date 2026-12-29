@@ -88,7 +88,10 @@ func isBotSignalID(id string) bool {
 
 func isBuiltinRuleID(bundle *wafBundle, id string) bool {
 	switch id {
-	case "unsupported-encoding", "body-truncated", "decompressed-overflow", "missing-content-type", "malformed-content-type":
+	case "crs-inspection-error", "unsupported-encoding", "body-truncated", "decompressed-overflow", "missing-content-type", "malformed-content-type":
+		return true
+	}
+	if _, ok := crsRuleID(id); ok && managedIDs()[id] {
 		return true
 	}
 	if isCuratedRuleID(bundle, id) {

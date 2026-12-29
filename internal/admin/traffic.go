@@ -302,7 +302,12 @@ func (s *Server) analytics(w http.ResponseWriter, r *http.Request, v session) {
 		denied(w)
 		return
 	}
-	respond(w, 200, s.host.Traffic.Analytics(v.identity, env, time.Now()))
+	now := time.Now()
+	report := s.host.Traffic.Analytics(v.identity, env, now)
+	if r.URL.Query().Get("review") == "1" {
+		report.Review = s.host.Traffic.Review(v.identity, env, now)
+	}
+	respond(w, 200, report)
 }
 
 func (s *Server) trafficAcknowledgments(w http.ResponseWriter, r *http.Request, v session) {

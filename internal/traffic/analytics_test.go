@@ -323,3 +323,53 @@ func TestChallengeEventsForwardingAndStatus(t *testing.T) {
 		t.Fatalf("expected Analytics.Total.Challenged == 5, got %+v", report.Total)
 	}
 }
+
+func TestReviewScopeAndGrouping(t *testing.T) {
+	e := &Engine{}
+	now := time.Unix(1700000025, 0)
+	u := state.Identity{Roles: map[string]string{"lab": "operator", "other": "viewer", "two": "admin"}}
+	e.acks.entries = map[ackKey]state.Acknowledgment{{"lab", "one", "a", "/done"}: {}}
+	record := func(env, path, action string, at time.Time, ids ...string) {
+		ev := Event{Environment: env, App: "one", Path: path, Action: action, Reason: "rate", Host: "private", Client: "private"}
+		for _, id := range ids {
+			ev.Matches = append(ev.Matches, Match{ID: id})
+		}
+		e.history.record(ev, netip.MustParseAddr("192.0.2.1"), at)
+	}
+	record("lab", "/test?private", "detected", now.Add(-time.Minute), "b", "a")
+	record("lab", "/test", "detected", now, "a", "b")
+	record("lab", "/test", "blocked", now, "b", "a")
+	record("lab", "/done", "blocked", now, "a", "b")
+	record("lab", "/old", "blocked", now.Add(-15*time.Minute))
+	record("lab", "/ok", "allowed", now)
+	record("other", "/private", "blocked", now)
+	record("hidden", "/private", "blocked", now)
+	record("two", "/two", "challenged", now)
+	q := e.Review(u, "", now)
+	raw, _ := json.Marshal(q)
+	if q.Total != 3 || q.Events != 4 || q.Groups[0] != (ReviewGroup{"lab", "one", "detected", "a,b", "/test", 2, now.UnixMilli()}) || strings.Contains(string(raw), "private") || strings.Contains(string(raw), "192.0.2.1") {
+		t.Fatal(string(raw))
+	}
+	if e.Review(u, "lab", now).Total != 2 || e.Review(u, "other", now).Total != 0 {
+		t.Fatal("incorrect review scope")
+	}
+	for i := range 10 {
+		record("lab", "/"+string(rune('a'+i)), "blocked", now)
+	}
+	if q := e.Review(u, "lab", now); q.Total != 12 || len(q.Groups) != 8 || q.Events != 13 {
+		t.Fatal(q)
+	}
+}
+
+func TestReviewFollowsRetentionWhileTotalsSurvive(t *testing.T) {
+	e := &Engine{}
+	now := time.Unix(1700000025, 0)
+	u := state.Identity{Global: true}
+	e.history.record(Event{Environment: "lab", App: "one", Action: "blocked", Reason: "method"}, netip.Addr{}, now)
+	for range capacity {
+		e.history.record(Event{Environment: "lab", App: "one", Action: "allowed"}, netip.Addr{}, now)
+	}
+	if e.Analytics(u, "", now).Total.Blocked != 1 || e.Review(u, "", now).Events != 0 {
+		t.Fatal("retired event should contribute only to aggregate counts")
+	}
+}

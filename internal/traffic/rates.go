@@ -870,6 +870,10 @@ func (l *limiter) peek(
 	cleared bool,
 ) ratePeek {
 	quotas, route := l.buildQuotas(r, p, ip, verb, now, app, requestPath, cleared)
+	return l.peekQuotas(quotas, route, now)
+}
+
+func (l *limiter) peekQuotas(quotas []rateQuota, route pathLimit, now time.Time) ratePeek {
 	if len(quotas) == 0 {
 		return ratePeek{matched: route}
 	}
@@ -996,6 +1000,16 @@ func (l *limiter) peek(
 	return res
 }
 
+// botQuota keeps simulation and enforcement on the same per-application bucket.
+func botQuota(app string, ip netip.Addr, limit int) rateQuota {
+	owner := ip.String()
+	return rateQuota{
+		scope: "bot:" + app, key: "ip:" + owner, owner: owner,
+		rate: float64(limit) / 60, limit: limit, burst: limit, windowSeconds: 60,
+		field: "botThrottlePerMinute", action: "block",
+	}
+}
+
 // chargeBot enforces the stricter per-IP minute quota for clients flagged by
 // the bot stage in throttle mode (or non-HTML fallback from challenge mode).
 // Uses per-app scopeTable token buckets with Count-Min Sketch overflow so apps
@@ -1004,14 +1018,13 @@ func (l *limiter) chargeBot(w http.ResponseWriter, p *policy, ip netip.Addr, now
 	if p.BotThrottlePerMinute <= 0 {
 		return false
 	}
-	t := l.tableFor("bot:" + app)
+	q := botQuota(app, ip, p.BotThrottlePerMinute)
+	t := l.tableFor(q.scope)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	owner := ip.String()
-	key := "ip:" + owner
-	rate := float64(p.BotThrottlePerMinute) / 60.0
-	burst := p.BotThrottlePerMinute
+	owner, key := q.owner, q.key
+	rate, burst := q.rate, q.burst
 	burstF := float64(burst)
 	exactCap := l.cap()
 	perIPCap := l.perIPCap()

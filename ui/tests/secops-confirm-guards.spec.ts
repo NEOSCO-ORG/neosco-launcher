@@ -397,6 +397,9 @@ test("PolicyHistory rollback ConfirmDialog shows TargetNodeBadge, unsaved-draft 
   ).toBeVisible();
 
   // Make local form dirty before previewing rollback.
+  await page
+    .getByRole("button", { name: "Traffic limits", exact: true })
+    .click();
   await page.getByRole("checkbox", { name: "Requests per minute" }).check();
   await page.getByLabel("Requests per minute override").fill("50");
 
@@ -440,7 +443,9 @@ test("PolicyHistory rollback ConfirmDialog shows TargetNodeBadge, unsaved-draft 
 test("Traffic.tsx gates protection downgrades on non-Global scope behind ConfirmDialog while allowing non-downgrade edits directly", async ({
   page,
 }) => {
-  const { baseOrigin, postedTraffic } = await mountSecOpsMock(page);
+  const { baseOrigin, postedTraffic } = await mountSecOpsMock(page, {
+    initialProdSettings: { disabledRules: ["sample-rule"], rateRules: [] },
+  });
   await page.goto(`${baseOrigin}/neosco-launcher/secops/rules`);
 
   // Switch to Production (non-Global) scope.
@@ -450,6 +455,9 @@ test("Traffic.tsx gates protection downgrades on non-Global scope behind Confirm
   ).toBeVisible();
 
   // Non-Global, non-downgrade edit applies directly without ConfirmDialog.
+  await page
+    .getByRole("button", { name: "Traffic limits", exact: true })
+    .click();
   await page.getByRole("checkbox", { name: "Requests per minute" }).check();
   await page.getByLabel("Requests per minute override").fill("90");
   await page.getByRole("button", { name: "Preview rules" }).click();
@@ -457,7 +465,13 @@ test("Traffic.tsx gates protection downgrades on non-Global scope behind Confirm
   await expect(page.getByText("Policy saved")).toBeVisible();
   expect(postedTraffic.filter((p) => p.action === "save")).toHaveLength(1);
 
+  expect(
+    postedTraffic.find((p) => p.action === "save")?.settings,
+  ).toMatchObject({ disabledRules: ["sample-rule"], rateRules: [] });
   // Turning off bot protection on Production requires ConfirmDialog.
+  await page
+    .getByRole("button", { name: "Bot mitigation", exact: true })
+    .click();
   await page.getByRole("checkbox", { name: "Bot mitigation mode" }).check();
   await page.getByLabel("Bot mitigation mode override").selectOption("off");
   await page.getByRole("button", { name: "Preview rules" }).click();

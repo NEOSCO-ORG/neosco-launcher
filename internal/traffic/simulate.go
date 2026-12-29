@@ -137,6 +137,12 @@ func buildSampleRequest(sample *Sample) (*http.Request, string, error) {
 		}
 		req.Header.Add(name, v)
 	}
+	if sample.UserAgent != "" {
+		if strings.ContainsAny(sample.UserAgent, "\r\n") {
+			return nil, "", ErrSample
+		}
+		req.Header.Set("User-Agent", sample.UserAgent)
+	}
 	if sample.ContentType != "" {
 		req.Header.Set("Content-Type", sample.ContentType)
 	}
@@ -383,6 +389,10 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 		trace := e.simulateStage(p, stage, ip, verb, pathPart, appScope, req, now, &report.Result)
 		report.Stages = append(report.Stages, trace)
 
+		if !stopped && trace.Outcome == "detected" && stage == "bot" {
+			report.Result.Decision = "allowed with bot detection"
+			report.Result.Stage, report.Result.Source, report.Result.Reason = stage, trace.Source, trace.Reason
+		}
 		if !stopped && trace.Outcome == "blocked" {
 			report.Result.Decision = trace.Reason
 			report.Result.Stage = stage
@@ -428,7 +438,7 @@ func (e *Engine) simulatePolicy(p *policy, input SimulationInput, req *http.Requ
 			report.Result.Decision = "allowed with WAF detection"
 			report.Result.Stage = "waf"
 			report.Result.Source = p.source("waf")
-			if report.Result.Reason == "" {
+			if report.Result.Reason == "" || report.Result.Reason == "bot match" {
 				report.Result.Reason = "WAF match"
 			}
 		}
@@ -507,6 +517,51 @@ func (e *Engine) simulateStage(p *policy, stage string, ip netip.Addr, verb, pat
 		case "detect":
 			trace.Outcome = "detected"
 			trace.Reason = "rate limit detect"
+		}
+	case "bot":
+		trace.Source = p.source("botMode")
+		if p.BotMode == "off" || p.botExcluded(pathPart) {
+			trace.Outcome = "skipped"
+			trace.Detail = "Bot checks disabled or excluded for this path"
+			return trace
+		}
+		// An empty UA consults only the local crawler address feed. Simulations
+		// must never start reverse DNS queries for operator-supplied addresses.
+		if cls := e.matchVerifiedBot(req.Context(), p, ip, ""); cls != "" {
+			trace.Outcome = "skipped"
+			trace.Detail = "Verified bot · " + cls
+			return trace
+		}
+		env, app, _ := strings.Cut(appScope, "/")
+		if p.BotMode == "challenge" && e.hasValidBotClearance(req, env, app, ip, now) {
+			trace.Outcome = "skipped"
+			trace.Detail = "Valid bot clearance"
+			return trace
+		}
+		trace.Matches, trace.Score = scoreBot(req, "")
+		trace.Threshold = p.BotThreshold
+		trace.Detail = fmt.Sprintf("Score %d / %d (%s mode)", trace.Score, trace.Threshold, p.BotMode)
+		if p.BotReverseDNS {
+			trace.Detail += " · Reverse DNS not simulated"
+		}
+		if trace.Score < p.BotThreshold {
+			return trace
+		}
+		trace.Outcome, trace.Reason = "detected", "bot match"
+		switch {
+		case p.BotMode == "block":
+			trace.Outcome, trace.Reason = "blocked", "bot block"
+		case p.BotMode == "challenge" && isHTMLRequest(req):
+			trace.Outcome, trace.Reason = "blocked", "bot challenge"
+		case p.BotMode == "challenge" || p.BotMode == "throttle":
+			limit := p.BotThrottlePerMinute
+			if limit > 0 {
+				peek := e.rates.peekQuotas([]rateQuota{botQuota(appScope, ip, limit)}, pathLimit{}, now)
+				trace.Limit, trace.Remaining, trace.ResetSeconds = peek.limit, peek.remaining, peek.reset
+				if peek.action == "block" {
+					trace.Outcome, trace.Reason, trace.Source = "blocked", "bot rate limit", p.source(peek.field)
+				}
+			}
 		}
 	case "waf":
 		res := p.evalWAF(verb, pathPart, ip, req, nil, "", "")

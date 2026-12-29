@@ -2131,3 +2131,50 @@ go test -race ./internal/hosting -run 'TestProxyUpstreamMetricsAcrossRoutes|Test
 go test -race ./internal/admin -run 'TestProxyMetricsExport|TestMetricsScopeAndRedaction'
 go test ./internal/traffic ./internal/hosting -run '^$' -bench '^(BenchmarkPolicyColdBurst|BenchmarkProxy)$' -benchmem
 ```
+
+## SecOps investigation and policy testing
+
+The default SecOps view now opens [Overview](SECOPS.md#operator-workflow).
+Existing direct routes for live traffic, analytics and administration remain
+available. The optional `review=1` query on `GET /traffic/analytics` adds
+bounded groups from the request buffer. Only operator and administrator
+grants contribute group details. The minute counters remain independent of
+buffer retention. No schema migration or new event storage is required.
+
+The simulator evaluates bot signals from the synthetic request. It reads
+the local verified-bot feed and the existing throttle quota without issuing
+a ban or triggering a DNS lookup. The rule editor preserves settings managed
+elsewhere, including curated rule overrides and structured rate rules.
+
+Focused checks cover retention, mixed grants, sample handling, acknowledgments,
+exclusions and policy edits across categories.
+
+```sh
+go test -race ./internal/traffic ./internal/admin -run 'TestReview|TestSimulate|TestPolicyAuthorization'
+CHROMIUM_PATH=/usr/bin/chromium npm --prefix ui test -- waf-triage.spec.ts traffic-simulate.spec.ts secops-confirm-guards.spec.ts
+```
+
+## Managed OWASP CRS profiles
+
+See [managed WAF rules](SECOPS.md#managed-waf-rules) for rollout and tuning.
+Only database creation seeds the global `wafProfile` override with `crs`.
+An absent profile throughout the inheritance chain resolves to `curated`,
+including on existing installations without a saved global policy. Restoring
+a policy revision changes settings within the installed launcher version.
+
+`internal/traffic/crs.go` shares one Coraza engine across scopes and allocates
+one transaction per inspected request. Levels and exclusions are transaction
+local. The editor reads static metadata from the embedded inbound rules.
+Coraza owns execution and scoring. Rule IDs use the `crs-` namespace.
+The engine checks the pinned Coraza transaction API at initialization.
+
+To update the managed rules, review the upstream release, pin the desired
+version with `go get github.com/corazawaf/coraza-coreruleset/crs/v4@vX.Y.Z`
+and run `go mod tidy`. Review changes to IDs, levels, the editor catalogue
+and existing exclusions. Update the documented version and test the release
+in Detect mode before rollout. Run the full suite and these focused checks.
+
+```sh
+go test -race ./internal/traffic -run TestManaged
+CHROMIUM_PATH=/usr/bin/chromium npm --prefix ui test -- waf-triage.spec.ts traffic-simulate.spec.ts seclang-waf.spec.ts
+```

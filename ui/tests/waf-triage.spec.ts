@@ -82,16 +82,53 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     await expect(
       page.getByRole("heading", { name: "Web application firewall (WAF)" }),
     ).toBeVisible();
+    await expect(page.getByLabel("Rule set override")).toHaveValue("crs");
+    await expect(page.locator(".policy-summary")).toContainText(
+      "OWASP CRS v4.",
+    );
+    await page.getByLabel("Find a managed rule").fill("911100");
+    await expect(page.locator(".curated-rule-row:visible")).toHaveCount(1);
+    await expect(page.getByText(/Unsaved WAF rules/)).toHaveCount(0);
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.setViewportSize({ width: 1280, height: 1440 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: "/tmp/neosco-managed-rules.png",
+        fullPage: true,
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(390);
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
+    await page.getByLabel("Request method").fill("TRACE");
+    await page.getByRole("button", { name: "Preview WAF rules" }).click();
     await expect(
-      page.getByText("script-element", { exact: true }),
+      page.getByText(/Matched rules · Score 5 of 5 · crs-911100/),
     ).toBeVisible();
-    await expect(page.getByText("active-uri", { exact: true })).toBeVisible();
+    await page.getByLabel("Override disabled signature IDs").check();
+    await page.getByRole("button", { name: "Disable crs-911100" }).click();
+    await page.getByRole("button", { name: "Preview WAF rules" }).click();
+    await expect(
+      page.getByText("Sample decision · allowed", { exact: true }),
+    ).toBeVisible();
     await page.getByLabel("Policy scope").selectOption("waf-lab");
     await page.getByLabel("Application scope").selectOption("editor");
+    await page.getByLabel("Override rule set").check();
+    await page.getByLabel("Rule set override").selectOption("curated");
+    await expect(page.getByText("active-uri", { exact: true })).toBeVisible();
+    await page.getByLabel("Find a curated rule").fill("active-uri");
+    await expect(page.locator(".curated-rule-row:visible")).toHaveCount(1);
     await page.getByRole("checkbox", { name: "WAF threshold" }).check();
     await page.getByLabel("WAF threshold override").fill("3");
     await page.getByRole("button", { name: "Preview WAF rules" }).click();
     await page.getByRole("button", { name: "Apply policy" }).click();
+    const confirm = page.getByRole("dialog", {
+      name: "Confirm WAF policy apply",
+    });
+    await expect(confirm).toContainText("replaces the current baseline");
+    await confirm.getByRole("button", { name: "Apply policy" }).click();
     await expect(page.getByText("WAF policy saved")).toBeVisible();
 
     // Generate WAF detections on /editor/preview (active-uri and script-element)
@@ -105,8 +142,45 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     );
     expect(res2.status()).toBe(200);
 
+    await page.getByRole("link", { name: "Overview", exact: true }).click();
+    await expect(page.locator(".review-group")).toHaveCount(2);
+    await expect(page.locator(".review-list")).not.toContainText(secretMarker);
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: "/tmp/secops-overview.png",
+        fullPage: true,
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.screenshot({ path: "/tmp/secops-small.png", fullPage: true });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(390);
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
+    await page
+      .getByRole("button", { name: "Inspect detected requests" })
+      .click();
+    await expect(page.locator("article.release")).toHaveCount(2);
+    await expect(
+      page.getByRole("button", { name: /^detected ·/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("link", { name: "Overview", exact: true }).click();
+    await page
+      .locator(".review-group")
+      .filter({ hasText: "active-uri" })
+      .click();
+    await expect(page.locator("article.release")).toHaveCount(1);
+    await expect(page.getByText(/active-uri \+5/)).toBeVisible();
+    await expect(
+      page.getByRole("combobox", { name: "Acknowledgment", exact: true }),
+    ).toHaveValue("review");
+    await page
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await page.getByLabel("Request path").fill("/editor/preview");
+    await expect(page.locator("article.release")).toHaveCount(2);
+    await page.getByLabel("Request path").clear();
     // Inspect Live traffic: multi-field filters, no query leaks, operator acknowledgment persistence
-    await page.getByRole("link", { name: "Live traffic", exact: true }).click();
     await expect(page.getByText(/active-uri \+5/)).toBeVisible();
     await expect(page.getByText(/script-element \+5/)).toBeVisible();
     await expect(page.getByText(secretMarker, { exact: false })).toHaveCount(0);
@@ -135,11 +209,19 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     }
 
     // Filter by Unacknowledged hides it
-    await page.getByLabel("Acknowledgment").selectOption("unacknowledged");
+    await page
+      .getByRole("combobox", { name: "Acknowledgment", exact: true })
+      .selectOption("unacknowledged");
     await expect(page.locator("article.release")).toHaveCount(0);
-    await page.getByLabel("Acknowledgment").selectOption("");
+    await page
+      .getByRole("combobox", { name: "Acknowledgment", exact: true })
+      .selectOption("");
     await expect(page.locator("article.release")).toHaveCount(1);
 
+    await page.getByRole("link", { name: "Overview", exact: true }).click();
+    await expect(page.locator(".review-group")).toHaveCount(1);
+    await expect(page.locator(".review-list")).not.toContainText("active-uri");
+    await page.getByRole("link", { name: "Live traffic", exact: true }).click();
     // Reload page and confirm acknowledgment persists
     await page.reload();
     await page.getByLabel("Rule ID").fill("active-uri");
@@ -147,6 +229,25 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
       "Acknowledged by secadmin",
     );
 
+    await page
+      .locator("article.release")
+      .getByRole("button", { name: "Test request" })
+      .click();
+    await expect(page.getByText(/Sample from Live traffic/)).toBeVisible();
+    await expect(page.getByLabel("Application path")).toHaveValue(
+      "/editor/preview",
+    );
+    await expect(page.getByLabel("Peer IP")).toHaveValue("192.0.2.10");
+    await expect(page.getByLabel("Query string")).toHaveValue("");
+    await expect(page.getByLabel("Application scope")).toHaveValue("editor");
+    expect(page.url()).not.toContain("preview");
+    await page.getByRole("link", { name: "Live traffic", exact: true }).click();
+    await page.getByLabel("Rule ID").fill("active-uri");
+    await page.getByText(/Saved acknowledgments/).click();
+    await page.getByLabel("Find an acknowledgment").fill("active-uri");
+    await page.getByRole("button", { name: "Return to review" }).click();
+    await expect(page.locator(".ack-badge")).toHaveCount(0);
+    await expect(page.getByText(/Acknowledgment cleared/)).toBeVisible();
     // One-click Exclude rule on path -> opens secops/waf?scope=waf-lab/editor with staged exclusion
     await page
       .locator("article.release")
@@ -180,7 +281,7 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
 
     // Verify Analytics drill-downs
     await page.getByRole("link", { name: "Analytics", exact: true }).click();
-    await expect(page.getByText("Top WAF matches")).toBeVisible();
+    await expect(page.getByText("Top rule matches")).toBeVisible();
 
     if (process.env.CAPTURE_SCREENSHOTS) {
       await page.screenshot({
@@ -189,7 +290,7 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
       });
     }
 
-    // Drill down from Top WAF matches to filtered Live traffic
+    // Drill down from Top rule matches to filtered Live traffic
     await page
       .getByRole("button", { name: "script-element", exact: true })
       .click();
