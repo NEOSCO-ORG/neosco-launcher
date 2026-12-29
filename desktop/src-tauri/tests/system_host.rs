@@ -274,3 +274,262 @@ fn expected_version_and_desktop_launch_environment() {
     assert!(process.exited());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wait_unavailable_skips_readyz_until_runtime_file_removed() {
+    use std::fs;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir = std::env::temp_dir().join(format!(
+        "neosco-wait-unavail-short-circuit-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let runtime_path = dir.join("runtime.json");
+    fs::write(&runtime_path, "{\"status\":\"running\"}").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let file_removed = Arc::new(AtomicBool::new(false));
+    let stop_server = Arc::new(AtomicBool::new(false));
+    let hits_before_removal = Arc::new(AtomicUsize::new(0));
+    let hits_after_removal = Arc::new(AtomicUsize::new(0));
+
+    let server_removed = Arc::clone(&file_removed);
+    let server_stop = Arc::clone(&stop_server);
+    let server_before = Arc::clone(&hits_before_removal);
+    let server_after = Arc::clone(&hits_after_removal);
+    let server = thread::spawn(move || {
+        while !server_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    if server_removed.load(Ordering::SeqCst) {
+                        server_after.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+                        );
+                    } else {
+                        server_before.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 37\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ready\",\"version\":\"0.5.0+abc\"}",
+                        );
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let remover_path = runtime_path.clone();
+    let remover_flag = Arc::clone(&file_removed);
+    let remover = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(45));
+        remover_flag.store(true, Ordering::SeqCst);
+        fs::remove_file(&remover_path).unwrap();
+    });
+
+    let mut client = SystemHost {
+        timeouts: Timeouts {
+            startup: Duration::from_secs(2),
+            shutdown: Duration::from_secs(2),
+            poll: Duration::from_millis(60),
+            http: Duration::from_millis(500),
+        },
+    };
+    let result =
+        client.wait_unavailable(&runtime_path, &discovery(address), Duration::from_secs(2));
+
+    stop_server.store(true, Ordering::SeqCst);
+    remover.join().unwrap();
+    server.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(
+        result.is_ok(),
+        "expected wait_unavailable to succeed: {result:?}"
+    );
+    assert_eq!(
+        hits_before_removal.load(Ordering::SeqCst),
+        0,
+        "wait_unavailable must not send readyz probes while runtime.json exists"
+    );
+    assert_eq!(
+        hits_after_removal.load(Ordering::SeqCst),
+        1,
+        "wait_unavailable should probe readyz once after runtime.json is deleted"
+    );
+}
+
+#[test]
+fn wait_unavailable_times_out_without_overshooting_deadline() {
+    use std::fs;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir = std::env::temp_dir().join(format!(
+        "neosco-wait-unavail-timeout-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let runtime_path = dir.join("runtime.json");
+    fs::write(&runtime_path, "{\"status\":\"running\"}").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let stop_server = Arc::new(AtomicBool::new(false));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let server_stop = Arc::clone(&stop_server);
+    let server_hits = Arc::clone(&hits);
+    let server = thread::spawn(move || {
+        while !server_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((_stream, _)) => {
+                    server_hits.fetch_add(1, Ordering::SeqCst);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut client = SystemHost {
+        timeouts: Timeouts {
+            startup: Duration::from_secs(1),
+            shutdown: Duration::from_secs(1),
+            poll: Duration::from_millis(100),
+            http: Duration::from_millis(500),
+        },
+    };
+    let timeout = Duration::from_millis(45);
+    let started = std::time::Instant::now();
+    let err = client
+        .wait_unavailable(&runtime_path, &discovery(address), timeout)
+        .unwrap_err();
+    let elapsed = started.elapsed();
+
+    stop_server.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(err, "the previous engine did not become unavailable");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "wait_unavailable must not probe readyz when runtime.json never disappears"
+    );
+    assert!(
+        elapsed >= timeout,
+        "wait_unavailable returned before timeout: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(95),
+        "wait_unavailable overshot deadline {timeout:?} by too much: {elapsed:?}"
+    );
+}
+
+#[test]
+fn wait_unavailable_regression_benchmark_below_prior_fixed_sleep_floor() {
+    use std::fs;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir =
+        std::env::temp_dir().join(format!("neosco-wait-unavail-bench-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let mut samples = Vec::with_capacity(5);
+    for iteration in 0..5 {
+        let runtime_path = dir.join(format!("runtime-{iteration}.json"));
+        fs::write(&runtime_path, "{\"status\":\"running\"}").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let file_removed = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let premature_hits = Arc::new(AtomicUsize::new(0));
+
+        let server_removed = Arc::clone(&file_removed);
+        let server_stop = Arc::clone(&stop_server);
+        let server_premature = Arc::clone(&premature_hits);
+        let server = thread::spawn(move || {
+            while !server_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 512];
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let _ = stream.read(&mut buf);
+                        if server_removed.load(Ordering::SeqCst) {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+                            );
+                        } else {
+                            server_premature.fetch_add(1, Ordering::SeqCst);
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 37\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ready\",\"version\":\"0.5.0+abc\"}",
+                            );
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let remover_path = runtime_path.clone();
+        let remover_flag = Arc::clone(&file_removed);
+        let remover = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(5));
+            remover_flag.store(true, Ordering::SeqCst);
+            fs::remove_file(&remover_path).unwrap();
+        });
+
+        let mut client = SystemHost {
+            timeouts: Timeouts::default(),
+        };
+        let started = std::time::Instant::now();
+        client
+            .wait_unavailable(&runtime_path, &discovery(address), Duration::from_secs(2))
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        stop_server.store(true, Ordering::SeqCst);
+        remover.join().unwrap();
+        server.join().unwrap();
+
+        assert_eq!(
+            premature_hits.load(Ordering::SeqCst),
+            0,
+            "short-circuit regression: readyz was probed while runtime.json still existed"
+        );
+        // Subtract the intentional 120ms post-exit settle sleep to measure detection latency.
+        samples.push(elapsed.saturating_sub(Duration::from_millis(120)));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    assert!(
+        median < Duration::from_millis(45),
+        "wait_unavailable median detection latency {median:?} exceeded budget (prior fixed-sleep floor was 60ms); samples={samples:?}"
+    );
+}

@@ -1,10 +1,10 @@
 use super::{
-    connect_login, fill_discovery, validate_discovery, DesktopPhase, EnginePaths, Host, Prepared,
-    PreparedOutcome,
+    connect_login, fill_discovery, validate_discovery, DesktopPhase, EnginePaths, Host,
+    PollBackoff, Prepared, PreparedOutcome,
 };
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::{thread, time::Instant};
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -180,6 +180,7 @@ pub fn control_service(
     } else {
         paths.timeouts.startup
     };
+    let mut backoff = PollBackoff::new(paths.timeouts.poll);
     loop {
         if let Ok(pid) = host.launchd_pid() {
             let changed = if action == ServiceAction::Stop {
@@ -209,13 +210,14 @@ pub fn control_service(
                 }
             }
         }
-        if started.elapsed() >= timeout {
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
             return Err(if action == ServiceAction::Stop {
                 "Could not confirm that the Mac service stopped. Check its status and logs."
             } else {
                 "The new service did not report the expected build in time. Check service status and logs before retrying."
             }.into());
         }
-        thread::sleep(paths.timeouts.poll);
+        backoff.sleep(timeout.saturating_sub(elapsed));
     }
 }

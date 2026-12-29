@@ -76,6 +76,13 @@ fn valid_loopback_address(address: &str) -> bool {
     port.parse::<u16>().map(|port| port > 0).unwrap_or(false)
 }
 
+pub fn discovery_missing(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 pub fn read_discovery(path: &Path) -> Result<Option<Discovery>, String> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -174,7 +181,9 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(read_discovery(&path).is_err());
+        assert!(!discovery_missing(&path));
         fs::remove_file(&path).unwrap();
+        assert!(discovery_missing(&path));
         assert!(read_discovery(&path).unwrap().is_none());
         let _ = fs::remove_dir_all(&dir);
     }

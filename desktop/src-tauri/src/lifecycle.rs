@@ -12,6 +12,35 @@ pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(3);
+const INITIAL_POLL_BACKOFF: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollBackoff {
+    next: Duration,
+    max: Duration,
+}
+
+impl PollBackoff {
+    pub fn new(max_interval: Duration) -> Self {
+        Self {
+            next: INITIAL_POLL_BACKOFF.min(max_interval),
+            max: max_interval,
+        }
+    }
+
+    pub fn next_delay(&mut self, remaining: Duration) -> Duration {
+        let delay = self.next.min(remaining);
+        self.next = self.next.saturating_mul(2).min(self.max);
+        delay
+    }
+
+    pub fn sleep(&mut self, remaining: Duration) {
+        let delay = self.next_delay(remaining);
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Timeouts {
@@ -862,6 +891,7 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
     state.engine_owned = true;
     state.engine_pid = process.pid();
     let started = Instant::now();
+    let mut backoff = PollBackoff::new(paths.timeouts.poll);
     loop {
         if process.exited() {
             let _ = process.kill();
@@ -929,7 +959,8 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
                 }
             }
         }
-        if started.elapsed() >= paths.timeouts.startup {
+        let elapsed = started.elapsed();
+        if elapsed >= paths.timeouts.startup {
             let _ = process.kill();
             let message = startup_failure_message(
                 host,
@@ -941,7 +972,7 @@ pub fn prepare_engine(host: &mut dyn Host, paths: &EnginePaths) -> PreparedOutco
             );
             return fail(state, host, paths, message);
         }
-        thread::sleep(paths.timeouts.poll);
+        backoff.sleep(paths.timeouts.startup.saturating_sub(elapsed));
     }
 }
 
@@ -1074,11 +1105,13 @@ pub fn quit_engine(
             .map_err(partial)?;
         if stop_service {
             let started = Instant::now();
+            let mut backoff = PollBackoff::new(paths.timeouts.poll);
             while let Some(pid) = host.launchd_pid().map_err(partial)? {
-                if discovery.pid != Some(pid) || started.elapsed() >= paths.timeouts.shutdown {
+                let elapsed = started.elapsed();
+                if discovery.pid != Some(pid) || elapsed >= paths.timeouts.shutdown {
                     return Err(partial("macOS still reports a running service.".into()));
                 }
-                thread::sleep(paths.timeouts.poll);
+                backoff.sleep(paths.timeouts.shutdown.saturating_sub(elapsed));
             }
         }
     }
@@ -1094,6 +1127,7 @@ fn wait_service_ready(
     let mut state = state;
     state.expected_version = expected.to_string();
     let started = Instant::now();
+    let mut backoff = PollBackoff::new(paths.timeouts.poll);
     loop {
         if let Ok(Some(discovery)) = host.read_discovery(&paths.runtime_path) {
             if validate_discovery(&discovery).is_ok() {
@@ -1129,13 +1163,14 @@ fn wait_service_ready(
                 }
             }
         }
-        if started.elapsed() >= paths.timeouts.startup {
+        let elapsed = started.elapsed();
+        if elapsed >= paths.timeouts.startup {
             return Err(format!(
                 "the system service did not report ready within {} seconds",
                 paths.timeouts.startup.as_secs_f32()
             ));
         }
-        thread::sleep(paths.timeouts.poll);
+        backoff.sleep(paths.timeouts.startup.saturating_sub(elapsed));
     }
 }
 
