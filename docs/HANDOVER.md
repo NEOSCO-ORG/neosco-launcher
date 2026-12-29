@@ -2097,6 +2097,14 @@ Reconciliation fixes:
   stage controls, challenge options, `ruleOverrides`, `bodyInspectBytes`, and
   `bodyOverflow` in the unified editor.
 
+## Release v0.9.0
+
+See the [release notes](releases/v0.9.0.md) for installation and recovery.
+The desktop crate, lockfile and Tauri configuration use 0.9.0. The signed
+update envelope includes five engines and two desktop installers. State schema
+remains 50 with no migration; only new databases seed the managed CRS
+profile.
+
 ## Release v0.8.0
 
 See the [release notes](releases/v0.8.0.md) for installation and recovery.
