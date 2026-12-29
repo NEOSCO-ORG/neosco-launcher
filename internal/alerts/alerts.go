@@ -52,9 +52,14 @@ func (c Credentials) Valid(kind string) bool {
 	return false
 }
 func Send(ctx context.Context, transport http.RoundTripper, d state.Delivery) bool {
+	return deliver(ctx, transport, d) == ""
+}
+
+// Return only a fixed category. URLs, response bodies and transport errors can contain credentials.
+func deliver(ctx context.Context, transport http.RoundTripper, d state.Delivery) string {
 	var c Credentials
 	if json.Unmarshal(d.Secret, &c) != nil || !c.Valid(d.Kind) {
-		return false
+		return "configuration"
 	}
 	message := "Neosco Launcher · Test notification"
 	if d.Event != "test" {
@@ -71,7 +76,10 @@ func Send(ctx context.Context, transport http.RoundTripper, d state.Delivery) bo
 	var payload any
 	switch d.Kind {
 	case "email":
-		return c.Email.send(ctx, message, nil)
+		if c.Email.send(ctx, message, nil) {
+			return ""
+		}
+		return "email"
 	case "telegram":
 		c.URL = "https://api.telegram.org/bot" + c.Token + "/sendMessage"
 		payload = map[string]string{"chat_id": c.Chat, "text": message}
@@ -82,15 +90,15 @@ func Send(ctx context.Context, transport http.RoundTripper, d state.Delivery) bo
 	case "webhook":
 		payload = d
 	default:
-		return false
+		return "configuration"
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return false
+		return "configuration"
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", c.URL, bytes.NewReader(body))
 	if err != nil {
-		return false
+		return "configuration"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if d.Kind == "webhook" {
@@ -104,19 +112,27 @@ func Send(ctx context.Context, transport http.RoundTripper, d state.Delivery) bo
 	client := http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return false
+		return "network"
 	}
 	defer res.Body.Close()
+	switch res.StatusCode {
+	case 401, 403:
+		return "authorization"
+	case 429:
+		return "rate"
+	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return false
+		return "response"
 	}
 	if d.Kind == "telegram" {
 		var response struct {
 			OK bool `json:"ok"`
 		}
-		return json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&response) == nil && response.OK
+		if json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&response) != nil || !response.OK {
+			return "response"
+		}
 	}
-	return true
+	return ""
 }
 
 const (
@@ -171,10 +187,10 @@ func Run(ctx context.Context, db *state.Store, transport http.RoundTripper) {
 			wg.Add(1)
 			go func(delivery state.Delivery) {
 				defer wg.Done()
-				ok := Send(ctx, transport, delivery)
+				failure := deliver(ctx, transport, delivery)
 				var finishErr error
 				if ctx.Err() == nil {
-					finishErr = db.FinishDelivery(delivery, ok, time.Now())
+					finishErr = db.FinishDeliveryResult(delivery, failure, time.Now())
 				}
 				done <- deliveryResult{target: delivery.Name, err: finishErr}
 			}(d)

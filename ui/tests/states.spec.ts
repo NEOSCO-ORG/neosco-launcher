@@ -1546,7 +1546,7 @@ test("Logs LiveUpdateControl pauses polling, supports manual refresh, and avoids
 
     const liveControl = page.locator(".live-updates");
     const pauseButton = liveControl.getByRole("button", {
-      name: "Pause updates",
+      name: /^(Pause|Resume) updates$/,
     });
     const refreshButton = liveControl.getByRole("button", { name: "Refresh" });
     await expect(pauseButton).toHaveAttribute("aria-pressed", "false");

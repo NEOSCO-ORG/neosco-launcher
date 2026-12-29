@@ -84,6 +84,12 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		if event.Country == "" && ip.IsValid() {
 			event.Country = e.countryForIP(ip)
 		}
+		if event.Status == 0 && (event.Action == "allowed" || event.Action == "detected") {
+			if writer, ok := w.(interface{ OnResponseStatus(func(int)) }); ok {
+				writer.OnResponseStatus(func(status int) { event.Status = status; e.recordEvent(event, ip, time.Now()) })
+				return
+			}
+		}
 		e.recordEvent(event, ip, time.Now())
 	}()
 	reject := func(code int, reason string) *Admission {
@@ -209,7 +215,7 @@ func (e *Engine) Admit(w http.ResponseWriter, r *http.Request, env, app, rest st
 		return nil
 	}
 	event.Action = "allowed"
-	event.Status = http.StatusOK
+
 	if (event.Threshold > 0 && event.Score >= event.Threshold && event.Reason != "challenge cleared") || eval.detected {
 		event.Action = "detected"
 	}

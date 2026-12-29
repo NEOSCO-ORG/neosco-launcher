@@ -357,6 +357,13 @@ function MoveBlock({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const available = blocks.filter(
+    (port) =>
+      !filter ||
+      String(port).startsWith(filter) ||
+      (Number(filter) >= port && Number(filter) < port + blockSize),
+  );
   const move = useMutation({
     mutationFn: (port: number) =>
       api("environments/" + env.key + "/block", { port }, csrf),
@@ -372,6 +379,7 @@ function MoveBlock({
         disabled={blocks.length === 0}
         onClick={() => {
           move.reset();
+          setFilter("");
           setOpen(true);
           dialog.current?.showModal();
         }}
@@ -418,11 +426,24 @@ function MoveBlock({
                 </p>
               </div>
               <label>
+                Filter free blocks by port
+                <input
+                  type="search"
+                  inputMode="numeric"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value.trim())}
+                />
+              </label>
+              {available.length === 0 && (
+                <p role="status">No free blocks match this port.</p>
+              )}
+              <label>
                 New port block
-                <select name="port" required>
-                  {blocks.map((port) => (
+                <select name="port" required key={filter}>
+                  {available.map((port) => (
                     <option key={port} value={port}>
                       {port}–{port + blockSize - 1}
+                      {port === available[0] ? " · Suggested" : ""}
                     </option>
                   ))}
                 </select>
@@ -476,15 +497,7 @@ export function Workspace({ session }: { session: Session }) {
   const launcherLabel = isRemote
     ? (linked?.name ?? launcherKey)
     : "Local launcher";
-  const launcherContext = useMemo(
-    () => ({
-      isRemote,
-      key: launcherKey,
-      label: launcherLabel,
-      unresolved,
-    }),
-    [isRemote, launcherKey, launcherLabel, unresolved],
-  );
+
   const changeLauncher = (key: string) => {
     navigateRoute({
       launcher: key,
@@ -532,10 +545,14 @@ export function Workspace({ session }: { session: Session }) {
         application,
         view,
         sub,
-        scopeEnv: "",
-        scopeApp: "",
+        scopeEnv:
+          section === "SecOps" ? route.scopeEnv || route.environment : "",
+        scopeApp:
+          section === "SecOps" && sub
+            ? route.scopeApp || route.application
+            : "",
       }),
-    [],
+    [route.scopeEnv, route.scopeApp, route.environment, route.application],
   );
   const groupsOfLinks = [
     ["Workspace", ["Environments", "Shared secrets", "Fleet", "Public status"]],
@@ -609,6 +626,35 @@ export function Workspace({ session }: { session: Session }) {
       cancelled = true;
     };
   }, [launcherKey, syncedLauncher]);
+  const offline =
+    launcherReady &&
+    !(tab === "Fleet" && isRemote) &&
+    ((events.status === "offline" && (!isRemote || !navigator.onLine)) ||
+      (requiresOverview &&
+        error instanceof TypeError &&
+        events.status !== "connected"));
+  const retryConnection = useCallback(() => {
+    events.reconnect();
+    void queries.invalidateQueries({ refetchType: "active" });
+  }, [events.reconnect]);
+  const launcherContext = useMemo(
+    () => ({
+      isRemote,
+      key: launcherKey,
+      label: launcherLabel,
+      unresolved,
+      offline,
+      retryConnection,
+    }),
+    [
+      isRemote,
+      launcherKey,
+      launcherLabel,
+      unresolved,
+      offline,
+      retryConnection,
+    ],
+  );
   const toolEnvironments = useMemo(
     () => data?.environments ?? EMPTY_ENVIRONMENTS,
     [data?.environments],
@@ -769,7 +815,12 @@ export function Workspace({ session }: { session: Session }) {
   const breadcrumbItems: BreadcrumbItem[] = [
     {
       key: "launcher",
-      label: isRemote ? "Linked launcher · " + launcherLabel : "Local launcher",
+      label:
+        tab === "Fleet"
+          ? "Local hub"
+          : isRemote
+            ? "Linked launcher · " + launcherLabel
+            : "Local launcher",
       icon: <Monitor size={16} aria-hidden="true" />,
     },
     ...(current
@@ -929,7 +980,8 @@ export function Workspace({ session }: { session: Session }) {
               {isRemote ? (
                 <span className="local remote-pill">
                   <i />
-                  Remote · {launcherLabel}
+                  {tab === "Fleet" ? "Other sections" : "Remote"} ·{" "}
+                  {launcherLabel}
                 </span>
               ) : (
                 <Local />
@@ -940,7 +992,7 @@ export function Workspace({ session }: { session: Session }) {
             {routeAnnouncement}
           </StatusRegion>
           <main id="main-content" tabIndex={-1} ref={mainContentRef}>
-            {isRemote && (
+            {isRemote && tab !== "Fleet" && (
               <div className="remote-banner" role="status">
                 <strong>
                   {spokes.isSuccess && unresolved
@@ -967,39 +1019,46 @@ export function Workspace({ session }: { session: Session }) {
                 </button>
               </div>
             )}
-            {launcherReady && events.status !== "connected" && (
-              <div
-                className={
-                  "connection-banner " +
-                  (events.status === "reconnecting" ? "warning" : "error")
-                }
-                role={events.status === "reconnecting" ? "status" : "alert"}
-              >
-                <strong>
-                  {events.status === "unauthorized"
-                    ? "Session expired"
-                    : events.status === "offline"
-                      ? "Offline"
-                      : "Reconnecting"}
-                </strong>
-                <span>
-                  {launcherLabel} ·{" "}
-                  {events.status === "unauthorized"
-                    ? "Sign in again or retry to restore live updates."
-                    : events.status === "offline"
-                      ? "Live updates are offline. Displayed data may be stale."
-                      : `Live event stream interrupted. Retrying in ${Math.round(events.backoffMs / 1000)}s.`}
-                  {events.lastConnectedAt
-                    ? " Last live update " +
-                      new Date(events.lastConnectedAt).toLocaleTimeString() +
-                      "."
-                    : ""}
-                </span>
-                <button type="button" onClick={events.reconnect}>
-                  Reconnect
-                </button>
-              </div>
-            )}
+            {launcherReady &&
+              tab !== "Fleet" &&
+              events.status !== "connected" &&
+              (!requiresOverview || !error || (offline && data)) && (
+                <div
+                  className={
+                    "connection-banner " +
+                    (events.status === "reconnecting" ? "warning" : "error")
+                  }
+                  role={events.status === "reconnecting" ? "status" : "alert"}
+                >
+                  <strong>
+                    {events.status === "unauthorized"
+                      ? "Session expired"
+                      : offline || events.status === "offline"
+                        ? "Offline"
+                        : "Reconnecting"}
+                  </strong>
+                  <span>
+                    {launcherLabel} ·{" "}
+                    {events.status === "unauthorized"
+                      ? "Sign in again or retry to restore live updates."
+                      : offline
+                        ? "Live updates are offline. Displayed data may be stale. Reconnect before saving changes."
+                        : events.status === "offline"
+                          ? "Live updates are offline. Displayed data may be stale."
+                          : `Live event stream interrupted. Retrying in ${Math.round(events.backoffMs / 1000)}s.`}
+                    {dataUpdatedAt || events.lastConnectedAt
+                      ? " Last successful sync " +
+                        new Date(
+                          dataUpdatedAt || events.lastConnectedAt!,
+                        ).toLocaleString() +
+                        "."
+                      : ""}
+                  </span>
+                  <button type="button" onClick={retryConnection}>
+                    Reconnect
+                  </button>
+                </div>
+              )}
             <div className="panel" key={syncedLauncher || "local"}>
               <ErrorBoundary
                 resetKey={[
@@ -1032,7 +1091,7 @@ export function Workspace({ session }: { session: Session }) {
                         <button
                           type="button"
                           disabled={isFetching}
-                          onClick={() => void refetch()}
+                          onClick={retryConnection}
                         >
                           Retry connection
                         </button>
@@ -1047,7 +1106,9 @@ export function Workspace({ session }: { session: Session }) {
                       </>
                     }
                   >
-                    <p>{error.message}</p>
+                    <p className="connection-banner">
+                      {launcherLabel} · {error.message}
+                    </p>
                     <p>
                       Check failed at{" "}
                       {new Date(errorUpdatedAt).toLocaleTimeString()}
@@ -1058,42 +1119,46 @@ export function Workspace({ session }: { session: Session }) {
                     </p>
                   </StateView>
                 )}
-                {launcherReady && requiresOverview && data && error && (
-                  <div className="error query-error" role="alert">
-                    <div>
-                      <strong>
-                        {isRemote ? launcherLabel : "Local launcher"}{" "}
-                        unavailable
-                      </strong>
-                      <p>{error.message}</p>
-                      <p>
-                        Check failed at{" "}
-                        {new Date(errorUpdatedAt).toLocaleTimeString()}
-                        {dataUpdatedAt
-                          ? " · Last connected " +
-                            new Date(dataUpdatedAt).toLocaleString()
-                          : ""}
-                      </p>
-                    </div>
-                    <div className="actions">
-                      <button
-                        type="button"
-                        disabled={isFetching}
-                        onClick={() => void refetch()}
-                      >
-                        {isFetching ? "Retrying…" : "Retry connection"}
-                      </button>
-                      {launcherKey && (
+                {launcherReady &&
+                  !offline &&
+                  requiresOverview &&
+                  data &&
+                  error && (
+                    <div className="error query-error" role="alert">
+                      <div>
+                        <strong>
+                          {isRemote ? launcherLabel : "Local launcher"}{" "}
+                          unavailable
+                        </strong>
+                        <p>{error.message}</p>
+                        <p>
+                          Check failed at{" "}
+                          {new Date(errorUpdatedAt).toLocaleTimeString()}
+                          {dataUpdatedAt
+                            ? " · Last connected " +
+                              new Date(dataUpdatedAt).toLocaleString()
+                            : ""}
+                        </p>
+                      </div>
+                      <div className="actions">
                         <button
                           type="button"
-                          onClick={() => changeLauncher("")}
+                          disabled={isFetching}
+                          onClick={() => void refetch()}
                         >
-                          Return to local launcher
+                          {isFetching ? "Retrying…" : "Retry connection"}
                         </button>
-                      )}
+                        {launcherKey && (
+                          <button
+                            type="button"
+                            onClick={() => changeLauncher("")}
+                          >
+                            Return to local launcher
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
                 {launcherReady &&
                   (!requiresOverview || data) &&
                   (unavailable ? (
@@ -1333,8 +1398,9 @@ export function Workspace({ session }: { session: Session }) {
                             </div>
                             {data.environments.length > 0 && (
                               <p>
-                                Choose an app to manage it directly, or open
-                                Applications for the whole environment.
+                                Open Applications in an environment to add the
+                                first application or manage the whole list.
+                                Select an existing app to open it directly.
                               </p>
                             )}
                             {data.environments.length === 0 ? (

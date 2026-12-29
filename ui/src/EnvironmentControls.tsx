@@ -37,12 +37,14 @@ export function EnvironmentControls({
   env,
   paused,
   retry,
+  reloadCount,
   runningApps = [],
 }: {
   session: Session;
   env: Environment;
   paused: boolean;
   retry: boolean;
+  reloadCount: number;
   runningApps?: string[];
 }) {
   const [pendingAction, setPendingAction] = useState<Action | null>(null);
@@ -67,13 +69,18 @@ export function EnvironmentControls({
   });
   const button = (op: Action, label: string) => (
     <button
-      disabled={change.isPending}
+      disabled={
+        change.isPending ||
+        (op === "reload" ? !reloadCount : op !== "start" && !runningApps.length)
+      }
       onClick={() => {
         change.reset();
         setPendingAction(op);
       }}
     >
       {label}
+      {op !== "start" &&
+        " · " + (op === "reload" ? reloadCount : runningApps.length)}
     </button>
   );
   const activeAction = pendingAction ?? completedAction;
@@ -86,10 +93,17 @@ export function EnvironmentControls({
             "start",
             paused ? "Start environment" : "Retry environment start",
           )}
-        {button("stop", paused ? "Retry environment stop" : "Stop environment")}
+        {(!paused || runningApps.length > 0) &&
+          button(
+            "stop",
+            paused ? "Retry environment stop" : "Stop environment",
+          )}
         {!paused && button("restart", "Restart environment")}
         {!paused && button("reload", "Reload pending changes")}
       </div>
+      {paused && runningApps.length > 0 && (
+        <p role="alert">Still running · {runningApps.join(", ")}</p>
+      )}
       <ConfirmDialog
         open={pendingAction !== null}
         title={actionTitle(activeAction, env.name)}

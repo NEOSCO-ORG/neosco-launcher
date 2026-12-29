@@ -612,8 +612,9 @@ Separate audited probes run only for the selected profile or release source.
 The API returns a verdict and corrective advice without provider response
 bodies, URLs, connection details or credentials. Tests cover an unavailable
 listener, a missing utility, redaction, access control, a local HTTPS source
-with a missing catalog and a disposable SQLite database. Fleet and telemetry
-diagnostics are pending those integrations.
+with a missing catalog and a disposable SQLite database. Local diagnostics also
+summarize linked-launcher reachability and the latest collector or alert
+delivery result without exposing credentials or response bodies.
 
 ## Current metrics and protected scraping
 
@@ -2178,3 +2179,49 @@ in Detect mode before rollout. Run the full suite and these focused checks.
 go test -race ./internal/traffic -run TestManaged
 CHROMIUM_PATH=/usr/bin/chromium npm --prefix ui test -- waf-triage.spec.ts traffic-simulate.spec.ts seclang-waf.spec.ts
 ```
+
+## Console review follow-up
+
+The public request log separates policy decisions from HTTP results. The
+measured response writer records the first final status, including for
+long-lived responses. Direct admission checks and responses without a measured
+status omit the HTTP code. Acknowledgment covers a recurring rule and path
+within an application, including future matches across decisions. Clearing the
+acknowledgment returns the group to review.
+
+Live traffic exclusions carry the method and sanitized path into a sample.
+The peer is synthetic and the query and body start empty. Compare the active
+and proposed decisions before saving. This is a simulation. A rule that
+depended on omitted input may require a representative sample. A path
+exclusion applies across methods. Preview distinguishes inherited values
+pinned locally from changes to effective settings. The rollback endpoint
+rejects an identical set of overrides before writing a revision.
+
+Process-only workers have no public route controls. The launcher rejects new
+worker route assignments and skips legacy dedicated listeners at startup.
+Existing route settings remain in storage. A TCP listener check establishes
+connectivity only. For failed workers inspect the last run in Logs, stop the
+failed worker and start it again. A suggested dedicated port is checked on
+save and can become occupied between checks.
+
+Alert destinations retain their existing sent or failed status. New failures
+can include a bounded category. Older failures have no category. The category
+comes from a fixed list and omits URLs, receiver responses and credentials.
+The console also confirms publishing an empty public status page and
+identifies the local hub when a remote launcher is selected on Fleet.
+
+Regression coverage lives in the hosting, traffic, admin and alerts Go tests
+and the Playwright scenarios for policy revisions, WAF triage, dialogs,
+workspace search, role visibility and remote scope. Use a freshly built
+embedded executable for the end-to-end scenarios.
+
+Confirmation dialogs, including actions that do not submit a form, disable
+their confirm action while a confirmed local outage is active. A response that
+is flushed before an explicit status records the implicit HTTP 200, so
+streaming responses do not lose their status in the request log. Network-list
+validation clears when its containing form resets, including when a modal
+closes before reopening. Live traffic and Blocklist remount when the SecOps
+route scope changes so their environment and application filters reflect the
+new scope. Country search, custom-method entry and WAF sample edits no longer
+mark an untouched policy as having unsaved changes; changing a sample clears a
+stale preview.

@@ -84,7 +84,7 @@ func TestDiagnostics(t *testing.T) {
 		return out
 	}
 	checks := run(`{"kind":"local"}`)
-	if calls.Load() != 0 || checks["State storage"].Status != "passed" || checks["Application listener"].Status != "failed" || !strings.Contains(checks["Backup tools · postgres"].Detail, "NEOSCO_PG_DUMP") || checks["Release source · lab/registry"].Status != "unchecked" {
+	if calls.Load() != 0 || checks["State storage"].Status != "passed" || checks["Application TCP listener"].Status != "failed" || !strings.Contains(checks["Backup tools · postgres"].Detail, "NEOSCO_PG_DUMP") || checks["Release source · lab/registry"].Status != "unchecked" {
 		t.Fatal(checks)
 	}
 	source := `{"kind":"source","environment":"lab","key":"registry"}`

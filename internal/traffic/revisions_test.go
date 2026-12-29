@@ -95,6 +95,9 @@ func TestPolicyRevisionsAndRollback(t *testing.T) {
 		t.Fatalf("expected ErrRevision, got %v", err)
 	}
 
+	if _, err = e.Rollback("alice", RollbackInput{Action: "apply", Environment: "lab", App: "api", Version: 2, Revision: v2.Revision}); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("identical rollback: %v", err)
+	}
 	// Apply rollback creates v3, updates e.layers, clears e.cache.
 	applied, err := e.Rollback("alice", RollbackInput{
 		Action:      "apply",

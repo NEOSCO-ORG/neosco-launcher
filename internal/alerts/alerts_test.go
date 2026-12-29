@@ -23,6 +23,20 @@ import (
 type local func(*http.Request) (*http.Response, error)
 
 func (f local) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestDeliveryFailureCategories(t *testing.T) {
+	secret, _ := json.Marshal(Credentials{URL: "https://receiver.example.test/" + rand.Text(), Token: rand.Text() + rand.Text()})
+	for code, want := range map[int]string{0: "network", 403: "authorization", 429: "rate", 500: "response", 204: ""} {
+		transport := local(func(r *http.Request) (*http.Response, error) {
+			if code == 0 {
+				return nil, fmt.Errorf("private detail %s", r.URL)
+			}
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("private detail"))}, nil
+		})
+		if got := deliver(t.Context(), transport, state.Delivery{Kind: "webhook", Secret: secret, Event: "test"}); got != want {
+			t.Fatalf("unexpected failure category for %d", code)
+		}
+	}
+}
 func TestDelivery(t *testing.T) {
 	for _, kind := range []string{"telegram", "slack", "discord", "teams", "webhook"} {
 		t.Run(kind, func(t *testing.T) {
@@ -369,7 +383,7 @@ func TestRunFailureBackoffAndRetryLimit(t *testing.T) {
 	<-done
 
 	targets, err := db.AlertTargets()
-	if err != nil || len(targets) != 1 || targets[0].Status != "failed" {
+	if err != nil || len(targets) != 1 || targets[0].Status != "failed" || targets[0].Failure != "response" {
 		t.Fatalf("expected status failed, got %+v, %v", targets, err)
 	}
 

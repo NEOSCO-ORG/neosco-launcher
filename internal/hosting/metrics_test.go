@@ -32,6 +32,29 @@ func TestMetricsPreserveStreaming(t *testing.T) {
 	}
 }
 
+func TestFlushRecordsImplicitResponseStatus(t *testing.T) {
+	var c counters
+	recorder := httptest.NewRecorder()
+	w, done := c.begin(recorder, "/lab/site/")
+	var status atomic.Int32
+	w.OnResponseStatus(func(code int) { status.Store(int32(code)) })
+	if flusher, ok := any(w).(http.Flusher); !ok {
+		t.Fatal("measured writer does not implement http.Flusher")
+	} else {
+		flusher.Flush()
+	}
+	if err := http.NewResponseController(w).Flush(); err != nil || !recorder.Flushed {
+		t.Fatal("flush lost", err)
+	}
+	done()
+	if status.Load() != http.StatusOK {
+		t.Fatalf("implicit response status = %d, want 200", status.Load())
+	}
+	if got := c.snapshot("/lab/site/"); got.Requests != 1 || got.InFlight != 0 || got.ClientErrors != 0 || got.ServerErrors != 0 {
+		t.Fatal(got)
+	}
+}
+
 func TestCountersConcurrent(t *testing.T) {
 	var c counters
 	if got := c.snapshot("/lab/missing/"); got != (totals{}) {

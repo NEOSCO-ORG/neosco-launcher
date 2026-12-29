@@ -1,3 +1,4 @@
+import { useLauncherContext } from "./LauncherContext";
 import { ProcessVariables, readVariables } from "./ProcessVariables";
 import { KeyField, VariableName, PublicAPI, HealthPath } from "./FormFields";
 import { desktop } from "./SignIn";
@@ -91,8 +92,9 @@ function RouteEditor({
   session,
   env,
   route,
+  reservedPorts,
   context,
-}: Props & { route: Route; context?: string }) {
+}: Props & { route: Route; reservedPorts?: string; context?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [needsHost, setNeedsHost] = useState(false);
@@ -224,8 +226,9 @@ function RouteEditor({
                   </label>
                   <p className="hint">
                     Serve this application at the root of a separate loopback
-                    address. Use a port outside the reserved range. Clear the
-                    field to remove this listener.
+                    address. Use a port outside the reserved range
+                    {reservedPorts && " " + reservedPorts}. Clear the field to
+                    remove this listener.
                   </p>
                 </>
               )}
@@ -362,6 +365,7 @@ function SiteDirectory({
 }
 function Editor({ session, env, app }: Props & { app?: App }) {
   const [open, setOpen] = useState(false);
+  const { offline } = useLauncherContext();
   const [probe, setProbe] = useState(app?.desired?.probe || "http");
   const [kind, setKind] = useState(app?.kind ?? "static");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -425,6 +429,7 @@ function Editor({ session, env, app }: Props & { app?: App }) {
         <button
           type="button"
           className="primary"
+          disabled={offline}
           onClick={() => {
             setKind("static");
             setProbe("http");
@@ -468,7 +473,11 @@ function Editor({ session, env, app }: Props & { app?: App }) {
               {!app && (
                 <label>
                   Application key
-                  <KeyField name="key" placeholder="site" />
+                  <KeyField
+                    name="key"
+                    placeholder="Example · site"
+                    emptyMessage="Enter an application key."
+                  />
                 </label>
               )}
               {!app && (
@@ -1287,6 +1296,7 @@ function Item({
   secure,
   automatic,
   paused,
+  reservedPorts,
 }: Props & {
   focused?: boolean;
   app: App;
@@ -1294,6 +1304,7 @@ function Item({
   secure: boolean;
   automatic: boolean;
   paused: boolean;
+  reservedPorts?: string;
 }) {
   const cardHeading = useRef<HTMLHeadingElement>(null);
   const [confirmPause, setConfirmPause] = useState(false);
@@ -1326,7 +1337,10 @@ function Item({
   const canControl =
     session.global ||
     ["operator", "admin"].includes(session.roles[env.key] ?? "");
-  const canPause = canControl && app.running && !app.maintenance && !paused;
+  const worker = app.probe === "process";
+  const failedWorker = worker && app.running && app.observedState === "failed";
+  const canPause =
+    !worker && canControl && app.running && !app.maintenance && !paused;
   useEffect(() => {
     if (confirmPause && !canPause) {
       setConfirmPause(false);
@@ -1456,12 +1470,20 @@ function Item({
           {app.supervision.limit} attempts used
         </p>
       ) : null}
-      {app.pending && (
-        <p>
-          {app.kind === "process" && !app.parallel
-            ? "Pending restart"
-            : "Pending reload"}
+      {failedWorker ? (
+        <p role="alert">
+          The worker failed. Logs can include output from an earlier run.{" "}
+          {canControl &&
+            "Stop the worker, then choose Start to retry with the latest settings."}
         </p>
+      ) : (
+        app.pending && (
+          <p>
+            {app.kind === "process" && !app.parallel
+              ? "Pending restart"
+              : "Pending reload"}
+          </p>
+        )
       )}
       <div className="app-controls">
         {canControl &&
@@ -1480,7 +1502,8 @@ function Item({
             </RowActionButton>
           ) : app.running ? (
             <>
-              {app.pending &&
+              {!failedWorker &&
+                app.pending &&
                 (app.version
                   ? session.global &&
                     app.desired?.release && (
@@ -1496,23 +1519,26 @@ function Item({
                     )
                   : (app.kind === "static" || app.parallel) &&
                     change("reload", "Reload"))}
-              {!app.pending && app.kind === "process" && address && (
-                <RestartProcess app={app} env={env} session={session} />
-              )}
-              {app.maintenance ? (
-                change("resume", "Resume")
-              ) : (
-                <RowActionButton
-                  context={appContext}
-                  disabled={actions.isPending}
-                  onClick={() => {
-                    actions.reset();
-                    setConfirmPause(true);
-                  }}
-                >
-                  Pause public traffic now
-                </RowActionButton>
-              )}
+              {!failedWorker &&
+                !app.pending &&
+                app.kind === "process" &&
+                address && (
+                  <RestartProcess app={app} env={env} session={session} />
+                )}
+              {app.maintenance
+                ? change("resume", "Resume")
+                : !worker && (
+                    <RowActionButton
+                      context={appContext}
+                      disabled={actions.isPending}
+                      onClick={() => {
+                        actions.reset();
+                        setConfirmPause(true);
+                      }}
+                    >
+                      Pause public traffic now
+                    </RowActionButton>
+                  )}
               <RowActionButton
                 context={appContext}
                 disabled={actions.isPending}
@@ -1548,18 +1574,26 @@ function Item({
         {canControl &&
           !paused &&
           !app.running &&
-          (app.maintenance ? (
-            change("resume", "Remove hold")
-          ) : (
-            <details>
-              <summary>Keep traffic paused on start</summary>
-              <p>
-                The application will start, but visitors will see a maintenance
-                page until you remove the hold.
-              </p>
-              {change("hold", "Hold while stopped")}
-            </details>
-          ))}
+          (!worker || app.maintenance) && (
+            <>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={app.maintenance}
+                  disabled={actions.isPending}
+                  onChange={(e) =>
+                    actions.mutate(e.target.checked ? "hold" : "resume")
+                  }
+                />
+                Keep traffic paused on start for {appContext}
+              </label>
+              <small>
+                {app.maintenance
+                  ? "Hold on · Traffic stays paused after start."
+                  : "Hold off · Start reopens traffic unless scheduled downtime applies."}
+              </small>
+            </>
+          )}
       </div>
       <ConfirmDialog
         open={confirmPause && canPause}
@@ -1635,11 +1669,12 @@ function Item({
       />
       {(session.global || session.roles[env.key] === "admin") && (
         <div className="app-settings">
-          {session.global && (
+          {session.global && !worker && (
             <RouteEditor
               session={session}
               env={env}
               route={app.route}
+              reservedPorts={reservedPorts}
               context={appContext}
             />
           )}
@@ -1735,6 +1770,7 @@ export function Applications({
     queryFn: () =>
       api<{
         paused: boolean;
+        reservedPorts?: string;
         route: Route;
         apps: App[];
         windows: WindowEntry[];
@@ -1824,16 +1860,22 @@ export function Applications({
                   secure={!!loaded.tls}
                   automatic={!!loaded.tls?.automatic}
                   paused={loaded.paused}
+                  reservedPorts={loaded.reservedPorts}
                   focused
                 />
-                <Maintenance
-                  key={"maintenance/" + application}
-                  session={session}
-                  environment={env.key}
-                  onlyApp={application}
-                  apps={[app]}
-                  windows={loaded.windows.filter((w) => w.app === application)}
-                />
+                {(app.probe !== "process" ||
+                  loaded.windows.some((w) => w.app === application)) && (
+                  <Maintenance
+                    key={"maintenance/" + application}
+                    session={session}
+                    environment={env.key}
+                    onlyApp={application}
+                    apps={[app]}
+                    windows={loaded.windows.filter(
+                      (w) => w.app === application,
+                    )}
+                  />
+                )}
                 {canBrowse && (
                   <button
                     className="back"
@@ -1907,6 +1949,19 @@ export function Applications({
                 retry={loaded.apps.some(
                   (app) => app.resumeRequested && !app.running,
                 )}
+                reloadCount={
+                  loaded.apps.filter(
+                    (a) =>
+                      a.running &&
+                      a.pending &&
+                      !a.maintenance &&
+                      !a.scheduled &&
+                      !a.stopping &&
+                      !a.version &&
+                      (a.kind === "static" || a.parallel) &&
+                      !(a.probe === "process" && a.observedState === "failed"),
+                  ).length
+                }
                 runningApps={loaded.apps
                   .filter((app) => app.running)
                   .map((app) => app.displayName || app.key)}
@@ -1966,11 +2021,12 @@ export function Applications({
                 ))}
               </section>
             )}
-            {(loaded.apps.length > 0 || loaded.windows.length > 0) && (
+            {(loaded.apps.some((a) => a.probe !== "process") ||
+              loaded.windows.length > 0) && (
               <Maintenance
                 environment={env.key}
                 session={session}
-                apps={loaded.apps}
+                apps={loaded.apps.filter((a) => a.probe !== "process")}
                 windows={loaded.windows}
               />
             )}
@@ -1995,6 +2051,7 @@ export function Applications({
                 secure={!!loaded.tls}
                 automatic={!!loaded.tls?.automatic}
                 paused={loaded.paused}
+                reservedPorts={loaded.reservedPorts}
               />
             ))}
           </>

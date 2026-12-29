@@ -360,10 +360,13 @@ function Browser({
                           bytes
                         </span>
                         {item.source?.ref && <span>{item.source.ref}</span>}
-                        <code>
-                          {item.source?.commit || "Commit unavailable"}
-                        </code>
-                        <code>SHA-256 {item.sha256}</code>
+                        <details>
+                          <summary>Verification details</summary>
+                          <code>
+                            {item.source?.commit || "Commit unavailable"}
+                          </code>
+                          <code>SHA-256 {item.sha256}</code>
+                        </details>
                         {item.compatibility?.api && (
                           <span>API · {item.compatibility.api}</span>
                         )}
@@ -387,6 +390,15 @@ function Browser({
                             return (
                               <>
                                 <Deployment
+                                  context={[
+                                    item.component,
+                                    item.variant,
+                                    item.version,
+                                    item.os,
+                                    item.arch,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
                                   kind={item.kind}
                                   compatibility={item.compatibility}
                                   available={catalogs

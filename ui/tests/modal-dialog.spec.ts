@@ -438,7 +438,7 @@ test("ModalDialog enforces ARIA bindings, keyboard Escape/Tab trapping, axe comp
   await expectNoDialogAxeViolations(page);
 
   await cancelWindowDialog
-    .getByRole("button", { name: "Cancel window" })
+    .getByRole("button", { name: "Remove downtime for" })
     .click();
   await expect(cancelWindowDialog).toBeHidden();
   await expect(cancelWindowBtn).toHaveCount(0);

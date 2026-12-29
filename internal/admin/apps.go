@@ -3,7 +3,9 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/releases"
+	"net"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -195,7 +197,7 @@ func (s *Server) applications(w http.ResponseWriter, r *http.Request, v session)
 		}
 		result = append(result, row)
 	}
-	payload := map[string]any{"paused": s.host.Paused(env), "windows": s.host.Windows(env), "apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
+	payload := map[string]any{"reservedPorts": fmt.Sprintf("%d–%d", s.db.Ports().First, s.db.Ports().Last), "paused": s.host.Paused(env), "windows": s.host.Windows(env), "apps": result, "route": environmentRoute, "address": s.host.Address, "tls": s.host.TLS.Status()}
 	if v.identity.Global {
 		missing, err := s.db.Missing(env)
 		if err != nil {
@@ -415,6 +417,23 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, v session) {
 				message = "Port is reserved for management or environment blocks. Choose a port outside the configured range."
 			} else if route.Port < 1024 || route.Port > 65535 {
 				message = "Choose an application port from 1024 to 65535."
+			}
+			plan := s.db.Ports()
+			message += fmt.Sprintf(" Reserved range %d–%d.", plan.First, plan.Last)
+			for i := 0; i < 16; i++ {
+				candidate := plan.Last + 1 + i
+				if candidate > 65535 {
+					candidate = plan.First - 1 - i
+				}
+				if candidate < 1024 || plan.Reserved(candidate) {
+					continue
+				}
+				l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", candidate))
+				if err == nil {
+					l.Close()
+					message += fmt.Sprintf(" Try %d. Availability is checked again on save.", candidate)
+					break
+				}
 			}
 			fail(w, 409, "port", message)
 		case state.ErrRoute:

@@ -97,6 +97,17 @@ test("SecOps policy revision history shows field diffs and supports one-click ro
       history.getByText("Requests per minute · 120 → 20"),
     ).toBeVisible();
 
+    await expect(history.getByText(/v2 .*Active revision/)).toBeVisible();
+    await history
+      .getByRole("button", { name: "Preview rollback to v2" })
+      .click();
+    await expect(
+      history.getByRole("button", { name: "Rollback to v2", exact: true }),
+    ).toBeDisabled();
+    await history
+      .getByRole("region", { name: "Rollback preview" })
+      .getByRole("button", { name: "Cancel" })
+      .click();
     // Click 1: Preview rollback to v1 (weaker protection warning + diff).
     await history
       .getByRole("button", { name: "Preview rollback to v1" })
@@ -150,6 +161,15 @@ test("SecOps policy revision history shows field diffs and supports one-click ro
         path: process.env.POLICY_ROLLBACK_APPLIED_SHOT,
       });
     }
+    await page.getByLabel("Requests per minute override").fill("90");
+    await page.getByRole("button", { name: "Preview rules" }).click();
+    await page.getByRole("button", { name: "Apply policy" }).click();
+    await page
+      .getByRole("dialog", { name: "Confirm policy apply" })
+      .getByRole("button", { name: "Apply policy" })
+      .click();
+    await expect(history.getByText(/v4 .*Active revision/)).toBeVisible();
+    await expect(history.getByText("Policy rolled back to v1")).toHaveCount(0);
   } finally {
     engine.kill("SIGTERM");
     await Promise.race([

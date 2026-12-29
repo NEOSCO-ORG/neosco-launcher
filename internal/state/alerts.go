@@ -14,6 +14,7 @@ type AlertTarget struct {
 	Environment string `json:"environment"`
 	Critical    bool   `json:"critical"`
 	Status      string `json:"status"`
+	Failure     string `json:"failure,omitempty"`
 	Updated     int64  `json:"updated"`
 }
 
@@ -47,6 +48,10 @@ func (s *Store) AlertTargets() ([]AlertTarget, error) {
 		var target AlertTarget
 		if err = rows.Scan(&target.Name, &target.Kind, &target.Environment, &target.Critical, &target.Status, &target.Updated); err != nil {
 			return nil, err
+		}
+		if status, failure, found := strings.Cut(target.Status, ":"); found && status == "failed" {
+			target.Status = status
+			target.Failure = deliveryCategory(failure)
 		}
 		targets = append(targets, target)
 	}
@@ -436,6 +441,21 @@ func (s *Store) NextDeliveries(now time.Time, exclude []string, limit int) ([]De
 	return list, nil
 }
 func (s *Store) FinishDelivery(d Delivery, ok bool, now time.Time) error {
+	failure := ""
+	if !ok {
+		failure = "unknown"
+	}
+	return s.FinishDeliveryResult(d, failure, now)
+}
+func deliveryCategory(category string) string {
+	switch category {
+	case "response", "authorization", "network", "rate", "email", "configuration":
+		return category
+	}
+	return ""
+}
+func (s *Store) FinishDeliveryResult(d Delivery, failure string, now time.Time) error {
+	ok := failure == ""
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -444,6 +464,9 @@ func (s *Store) FinishDelivery(d Delivery, ok bool, now time.Time) error {
 	status := "sent"
 	if !ok {
 		status = "failed"
+		if category := deliveryCategory(failure); category != "" {
+			status += ":" + category
+		}
 	}
 	if _, err = tx.Exec("UPDATE alert_targets SET status=?,updated=? WHERE name=? AND EXISTS(SELECT 1 FROM deliveries WHERE id=?)", status, now.Unix(), d.Name, d.ID); err != nil {
 		return err

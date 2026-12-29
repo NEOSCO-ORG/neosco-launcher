@@ -409,7 +409,10 @@ export function Maintenance({
             </>
           )
         }
-        confirmLabel="Cancel window"
+        cancelLabel="Keep schedule"
+        confirmLabel={
+          "Remove downtime for " + (cancelTarget?.app || environment)
+        }
         isPending={submit.isPending}
         error={submit.error}
         onClose={() => {

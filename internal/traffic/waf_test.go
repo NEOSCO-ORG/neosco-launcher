@@ -276,7 +276,7 @@ func TestAdmitEnrichesEventAndMatchTargets(t *testing.T) {
 
 	// 1. Allowed request
 	ev := run("app", "GET", "items/list", "http://portal.example.test/items/list?token=secret-query#frag", "", "")
-	if ev.Action != "allowed" || ev.Method != "GET" || ev.Path != "/items/list" || ev.Host != "portal.example.test" || ev.Status != 200 || ev.Country != "CA" {
+	if ev.Action != "allowed" || ev.Method != "GET" || ev.Path != "/items/list" || ev.Host != "portal.example.test" || ev.Status != 0 || ev.Country != "CA" {
 		t.Fatalf("unexpected allowed event: %+v", ev)
 	}
 	if strings.Contains(ev.Path, "secret-query") || strings.Contains(ev.Path, "frag") {
@@ -285,7 +285,7 @@ func TestAdmitEnrichesEventAndMatchTargets(t *testing.T) {
 
 	// 2. Detected request matching path
 	ev = run("det", "GET", "forbidden-path", "http://portal.example.test/forbidden-path?secret=1", "", "")
-	if ev.Action != "detected" || ev.Status != 200 || ev.Path != "/forbidden-path" || ev.Country != "CA" || len(ev.Matches) != 1 || ev.Matches[0].Target != "path" {
+	if ev.Action != "detected" || ev.Status != 0 || ev.Path != "/forbidden-path" || ev.Country != "CA" || len(ev.Matches) != 1 || ev.Matches[0].Target != "path" {
 		t.Fatalf("unexpected path-detected event: %+v", ev)
 	}
 

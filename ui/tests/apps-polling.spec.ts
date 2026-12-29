@@ -310,7 +310,7 @@ test("appsQuery stops polling on Databases and Sources, ignores SSE invalidation
     await page.getByRole("button", { name: /Browse releases/ }).click();
     await page.getByRole("button", { name: "stable", exact: true }).click();
     const deployButton = page.getByRole("button", {
-      name: "Review deployment",
+      name: "Review deployment for portal · 1.0.0 · * · *",
       exact: true,
     });
     await expect(deployButton).toBeVisible();

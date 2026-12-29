@@ -125,7 +125,7 @@ function eventAckRule(row: Entry): string {
       .sort()
       .join(",");
   } else {
-    rule = row.reason;
+    rule = row.reason ?? "";
   }
   ackRuleCache.set(row, rule);
   return rule;
@@ -207,6 +207,7 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
           ? "admin"
           : session.roles[row.environment];
         const canAck =
+          !!ruleKey &&
           (envRole === "operator" || envRole === "admin") &&
           (row.action !== "allowed" || !!ack);
         const canEditWaf = envRole === "admin" && row.stage === "waf";
@@ -226,14 +227,20 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
               <code>
                 {row.method} {rowPath}
               </code>
-              {row.status ? <span>HTTP {row.status}</span> : null}
-              <time dateTime={new Date(row.at).toISOString()}>
-                {formatTimestamp(row.at)}
-              </time>
+              {row.status ? (
+                <span>HTTP {row.status}</span>
+              ) : ["allowed", "detected"].includes(row.action) ? (
+                <span>Allowed through</span>
+              ) : null}
+              {Number.isFinite(new Date(row.at).getTime()) && (
+                <time dateTime={new Date(row.at).toISOString()}>
+                  {formatTimestamp(row.at)}
+                </time>
+              )}
             </div>
             <div className="event-badges">
               {row.stage &&
-                !row.reason
+                !(row.reason ?? "")
                   .toLowerCase()
                   .startsWith(row.stage.toLowerCase()) && (
                   <strong>{row.stage.toUpperCase()}</strong>
@@ -287,6 +294,15 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
             {(canAck || envRole === "admin") && (
               <div className="event-actions">
                 {envRole === "admin" && row.app && <TestRequest row={row} />}
+                {canAck && (
+                  <small>
+                    {ack
+                      ? "Reviewed group"
+                      : "Includes future matches across decisions"}{" "}
+                    · {row.environment}/{row.app} · {ack?.rule ?? ruleKey} ·{" "}
+                    {ack?.path ?? rowPath}
+                  </small>
+                )}
                 {canAck &&
                   (ack ? (
                     <button
@@ -302,7 +318,7 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
                         })
                       }
                     >
-                      Clear acknowledgment
+                      Clear acknowledgment · Undo group review
                     </button>
                   ) : (
                     <button
@@ -318,7 +334,7 @@ const LiveTrafficEventList = memo(function LiveTrafficEventList({
                         })
                       }
                     >
-                      Acknowledge
+                      Acknowledge group
                     </button>
                   ))}
                 {canEditWaf &&
@@ -602,6 +618,7 @@ export function LiveTraffic({
       environment: row.environment,
       app: row.app,
       rule: ruleId,
+      method: row.method,
       path,
     });
   }, []);
@@ -610,6 +627,7 @@ export function LiveTraffic({
     environment: string;
     app: string;
     rule: string;
+    method?: string;
     path: string;
   } | null>(null);
   const wafTriageDraft = useDraft<WafTriageDraft>(
@@ -623,6 +641,7 @@ export function LiveTraffic({
     wafTriageDraft.write({
       rule: pendingTriage.rule,
       path: pendingTriage.path,
+      method: pendingTriage.method,
     });
     const targetEnv = pendingTriage.environment;
     const targetApp = pendingTriage.app;
@@ -732,7 +751,7 @@ export function LiveTraffic({
       if (stageFilter && (row.stage ?? "") !== stageFilter) continue;
       if (ruleQuery) {
         const matchesRule =
-          row.reason.toLowerCase().includes(ruleQuery) ||
+          (row.reason ?? "").toLowerCase().includes(ruleQuery) ||
           (row.bodyInspection?.toLowerCase().includes(ruleQuery) ?? false) ||
           (row.matches?.some((m) => m.id.toLowerCase().includes(ruleQuery)) ??
             false);
@@ -826,18 +845,24 @@ export function LiveTraffic({
         rotate daily.
       </p>
       <div className="actions">
-        {["", "allowed", "detected", "challenged", "blocked"].map((k) => (
-          <button
-            key={k}
-            aria-pressed={filter === k}
-            onClick={() => {
-              select(k);
-              if (k === "allowed" && ackFilter === "review") setAckFilter("");
-            }}
-          >
-            {k || "All"} · {k ? (counts[k] ?? 0) : totalCounts}
-          </button>
-        ))}
+        {["", "allowed", "detected", "challenged", "blocked"].map((k) =>
+          !canInspect ? (
+            <span key={k}>
+              {k || "All"} · {k ? (counts[k] ?? 0) : totalCounts}
+            </span>
+          ) : (
+            <button
+              key={k}
+              aria-pressed={filter === k}
+              onClick={() => {
+                select(k);
+                if (k === "allowed" && ackFilter === "review") setAckFilter("");
+              }}
+            >
+              {k || "All"} · {k ? (counts[k] ?? 0) : totalCounts}
+            </button>
+          ),
+        )}
       </div>
       {canInspect && (
         <div className="policy-fields live-filters" aria-label="Event filters">
@@ -973,7 +998,7 @@ export function LiveTraffic({
       )}
       <Feedback error={ackMutation.error} />
       {ackMutation.isSuccess && (
-        <div className="event-badges" role="status">
+        <div className="event-badges review-feedback" role="status">
           <strong>
             {ackMutation.variables.action === "clear"
               ? "Acknowledgment cleared"

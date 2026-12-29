@@ -1,3 +1,4 @@
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useLauncherRoute } from "./navigation";
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -114,14 +115,16 @@ function Visibility({ env }: { env: StatusView["environments"][number] }) {
 }
 
 function StatusForm({ session, data }: { session: Session; data: StatusView }) {
+  type PublicationDraft = {
+    enabled: boolean;
+    title: string;
+    environments: string[];
+    applications: string[];
+    labels: Record<string, string>;
+  };
+  const [empty, setEmpty] = useState<PublicationDraft | null>(null);
   const save = useMutation({
-    mutationFn: (body: {
-      enabled: boolean;
-      title: string;
-      environments: string[];
-      applications: string[];
-      labels: Record<string, string>;
-    }) => api("status", body, session.csrf),
+    mutationFn: (body: PublicationDraft) => api("status", body, session.csrf),
     onSuccess: async () => {
       await queries.invalidateQueries({ queryKey: ["status"] });
     },
@@ -129,21 +132,32 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
   return (
     <form
       key={JSON.stringify(data)}
-      onChange={() => save.reset()}
+      onChange={() => {
+        setEmpty(null);
+        save.reset();
+      }}
       onSubmit={(e) => {
         e.preventDefault();
         const form = new FormData(e.currentTarget);
-        save.mutate({
+        const environments = form.getAll("environment").map(String);
+        const applications = form.getAll("application").map(String);
+        const draft = {
           enabled: form.has("enabled"),
           title: String(form.get("title") ?? ""),
-          environments: form.getAll("environment").map(String),
-          applications: form.getAll("application").map(String),
+          environments,
+          applications,
           labels: Object.fromEntries(
             Array.from(form.entries())
               .filter(([key]) => key.startsWith("label/"))
               .map(([key, value]) => [key.slice(6), String(value).trim()]),
           ),
-        });
+        };
+        if (
+          draft.enabled &&
+          !applications.some((a) => environments.includes(a.split("/")[0]))
+        )
+          setEmpty(draft);
+        else save.mutate(draft);
       }}
     >
       <label className="toggle">
@@ -176,6 +190,25 @@ function StatusForm({ session, data }: { session: Session; data: StatusView }) {
       <button className="primary" disabled={save.isPending}>
         Save public status
       </button>
+      <ConfirmDialog
+        open={!!empty}
+        title="Publish with no services?"
+        message="Visitors will see a public page with no applications listed."
+        impact={
+          <div className="release">
+            <strong>Public preview · {empty?.title}</strong>
+            <span>0 visible applications</span>
+          </div>
+        }
+        confirmLabel="Publish empty page"
+        cancelLabel="Choose services"
+        isPending={save.isPending}
+        onClose={() => setEmpty(null)}
+        onConfirm={() => {
+          if (empty) save.mutate(empty);
+          setEmpty(null);
+        }}
+      />
       <StatusRegion as="small">
         {save.isSuccess ? "Public status saved" : null}
       </StatusRegion>

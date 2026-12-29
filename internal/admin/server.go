@@ -257,6 +257,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Host != s.addr {
+		w.Header().Add("Vary", "Accept")
+		if r.Method == "GET" && !strings.HasPrefix(r.URL.Path, api) && strings.Contains(r.Header.Get("Accept"), "text/html") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Console address required</title><h1>Open the launcher’s local address</h1><p>For your protection, the console only accepts its configured host and port.</p><p>Copy the console URL from the launcher startup output, including the port and /neosco-launcher/. For example, use 127.0.0.1 when that is the address shown.</p></html>`)
+			return
+		}
 		fail(w, 403, "host", "Use the local address shown by the launcher.")
 		return
 	}

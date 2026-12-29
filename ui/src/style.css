@@ -2173,3 +2173,47 @@ input:not(:placeholder-shown):invalid:has(+ .field-tip) {
 .site .decision-counts button:not(.primary):hover {
   border-color: var(--blue);
 }
+
+.password:has([aria-invalid="true"]) button {
+  top: 1rem;
+}
+@media (max-width: 768px) {
+  .site :is(button, summary, a) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .site :is(summary, a) {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .site .app-controls {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+}
+.absolute-time {
+  user-select: all;
+  font-variant-numeric: tabular-nums;
+}
+.review-id {
+  display: inline-block;
+  margin-inline-end: 0.4em;
+  white-space: nowrap;
+}
+
+.review-feedback {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-card);
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.dialog-offline {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-card);
+}

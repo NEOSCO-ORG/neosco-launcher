@@ -72,8 +72,9 @@ type ApplicationMetrics struct {
 }
 type measuredWriter struct {
 	http.ResponseWriter
-	status int
-	route  *routeCounters
+	status   int
+	onStatus func(int)
+	route    *routeCounters
 }
 
 // Count actual transport acquisitions, including replacement connections after
@@ -102,17 +103,37 @@ func (c *routeCounters) traceUpstream(r *http.Request) *http.Request {
 
 // Preserve ResponseController access to flushing, hijacking and deadlines.
 func (w *measuredWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// OnResponseStatus publishes the first final status while streams are still open.
+func (w *measuredWriter) OnResponseStatus(f func(int)) { w.onStatus = f }
+func (w *measuredWriter) notify(code int) {
+	if f := w.onStatus; f != nil {
+		w.onStatus = nil
+		f(code)
+	}
+}
 func (w *measuredWriter) WriteHeader(code int) {
 	if w.status == 0 && (code >= 200 || code == 101) {
 		w.status = code
+		w.notify(code)
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 func (w *measuredWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = 200
+		w.notify(200)
 	}
 	return w.ResponseWriter.Write(b)
+}
+
+// A flush before WriteHeader sends an implicit 200 response.
+func (w *measuredWriter) Flush() {
+	if w.status == 0 {
+		w.status = 200
+		w.notify(200)
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // Only stable keys from resolved routes enter this map. No URL, method,
@@ -138,6 +159,7 @@ func (c *counters) begin(w http.ResponseWriter, key string) (*measuredWriter, fu
 	mw.route = entry
 	entry.inFlight.Add(1)
 	return mw, func() {
+		mw.notify(0) // Hijacked or unwritten response, status unknown.
 		elapsed := time.Since(start)
 		entry.inFlight.Add(-1)
 		entry.requests.Add(1)

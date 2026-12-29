@@ -197,7 +197,7 @@ func TestSaveSourceBlocksRestrictedDestinations(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := request(t, s, base+"/legacy", "", cookie, csrf, 400).Body.String()
-	if !strings.Contains(res, `"code":"url"`) || hits.Load() != 0 {
+	if !strings.Contains(res, `"code":"url"`) || !strings.Contains(res, "host policy") || hits.Load() != 0 {
 		t.Fatalf("browse did not block restricted source: body=%s hits=%d", res, hits.Load())
 	}
 }

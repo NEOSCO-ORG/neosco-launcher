@@ -287,6 +287,10 @@ test("Blocklist displays attribution, filters, bulk/flush dialogs, and manual TT
   ).toBeVisible();
   await expect(page.getByText("prod/billing-api · 198.51.100.10")).toBeHidden();
 
+  await page.getByLabel("Filter rule ID").fill("nonexistent");
+  await expect(
+    page.getByRole("button", { name: "Flush matching scope/rule" }),
+  ).toBeDisabled();
   // Reset source filter and filter by rule ID.
   await page.getByLabel("Filter source").selectOption("");
   await page.getByLabel("Filter rule ID").fill("script-element");
@@ -326,6 +330,11 @@ test("Blocklist displays attribution, filters, bulk/flush dialogs, and manual TT
     .getByRole("button", { name: "Confirm manual ban" })
     .click();
   await expect(manualDialog).toBeHidden();
+  await expect(page.getByLabel("IP address")).toHaveValue("");
+  await expect(page.locator("form input:user-invalid")).toHaveCount(0);
+  await expect(page.locator("form").getByRole("status")).toContainText(
+    "Manual ban added",
+  );
   await expect(page.getByText("prod/billing-api · 192.0.2.99")).toBeVisible();
   expect(postedBans.at(-1)).toEqual({
     action: "ban",
@@ -343,6 +352,8 @@ test("Blocklist displays attribution, filters, bulk/flush dialogs, and manual TT
     name: "Bulk unban addresses",
   });
   await expect(bulkDialog).toBeVisible();
+  await expect(bulkDialog).toContainText("prod/billing-api · 192.0.2.99");
+  await expect(bulkDialog).toContainText("staging/web-portal · 203.0.113.22");
   await bulkDialog.getByRole("button", { name: "Unban selected" }).click();
   await expect(bulkDialog).toBeHidden();
   await expect(page.getByText("No active bans.")).toBeVisible();

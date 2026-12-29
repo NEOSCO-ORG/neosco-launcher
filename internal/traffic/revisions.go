@@ -222,6 +222,9 @@ func (e *Engine) Rollback(actor string, input RollbackInput) (RollbackView, erro
 	}
 
 	if input.Action == "apply" {
+		if len(diff) == 0 {
+			return RollbackView{}, ErrPolicy
+		}
 		savedRev, err := e.db.SavePolicyRevision(actor, key, string(canonicalRaw), "rollback", targetRev.Version)
 		if err != nil {
 			return RollbackView{}, err

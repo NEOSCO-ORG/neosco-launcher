@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
 
 type InputProps = ComponentProps<"input">;
 
-function GuidedInput({
+export function GuidedInput({
+  emptyMessage,
   title,
   ref,
   "aria-describedby": callerDescribedBy,
@@ -10,15 +11,24 @@ function GuidedInput({
   onChange,
   onBlur,
   ...props
-}: InputProps & { title: string }) {
+}: InputProps & { title: string; emptyMessage?: string }) {
   const id = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [invalid, setInvalid] = useState(false);
+  const [issue, setIssue] = useState<"missing" | "format" | null>(null);
+  const invalid = issue !== null;
+  const validate = (field: HTMLInputElement) =>
+    setIssue(
+      field.validity.valid
+        ? null
+        : field.validity.valueMissing
+          ? "missing"
+          : "format",
+    );
 
   useEffect(() => {
     const form = inputRef.current?.form;
     if (!form) return;
-    const handleReset = () => setInvalid(false);
+    const handleReset = () => setIssue(null);
     form.addEventListener("reset", handleReset);
     return () => form.removeEventListener("reset", handleReset);
   }, []);
@@ -27,9 +37,9 @@ function GuidedInput({
     const field = inputRef.current;
     if (!field) return;
     if (field.validity.valid) {
-      setInvalid(false);
+      setIssue(null);
     } else if (field.value !== "") {
-      setInvalid(true);
+      validate(field);
     }
   }, [props.value, props.pattern]);
 
@@ -56,26 +66,30 @@ function GuidedInput({
         aria-describedby={describedBy}
         onInvalid={(event) => {
           event.preventDefault();
-          setInvalid(true);
           const field = event.currentTarget;
+          validate(field);
           if (!field.form || field.form.querySelector(":invalid") === field)
             field.focus();
           onInvalid?.(event);
         }}
         onChange={(event) => {
           const field = event.currentTarget;
-          if (field.validity.valid) setInvalid(false);
-          else if (field.value !== "" || invalid) setInvalid(true);
+          if (field.validity.valid) setIssue(null);
+          else if (field.value !== "" || invalid) validate(field);
           onChange?.(event);
         }}
         onBlur={(event) => {
           const field = event.currentTarget;
-          if (field.value !== "" || invalid) setInvalid(!field.validity.valid);
+          if (field.value !== "" || invalid) validate(field);
           onBlur?.(event);
         }}
       />
       <small className={invalid ? "field-tip" : "field-tip sr-only"} id={id}>
-        {invalid ? title : null}
+        {invalid
+          ? issue === "missing" && emptyMessage
+            ? emptyMessage
+            : title
+          : null}
       </small>
     </>
   );
@@ -84,7 +98,7 @@ function GuidedInput({
 export function KeyField({
   reserved,
   ...props
-}: InputProps & { reserved?: boolean }) {
+}: InputProps & { reserved?: boolean; emptyMessage?: string }) {
   return (
     <GuidedInput
       required
@@ -104,6 +118,7 @@ export function UsernameField(props: InputProps) {
     <GuidedInput
       required
       maxLength={48}
+      emptyMessage="Enter a username."
       pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"
       title="Start with a letter or digit. Use letters, numbers, periods, underscores or hyphens."
       {...props}

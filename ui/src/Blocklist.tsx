@@ -84,6 +84,7 @@ export function Blocklist({
   const [pendingManual, setPendingManual] = useState<ManualBanDraft | null>(
     null,
   );
+  const [added, setAdded] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
 
   // Manual ban form
@@ -91,6 +92,7 @@ export function Blocklist({
   const [manualApp, setManualApp] = useState(
     () => scopeApp || initialEnv?.apps?.[0]?.key || "",
   );
+  const [formVersion, resetForm] = useState(0);
   const [manualAddress, setManualAddress] = useState("");
   const [manualMinutes, setManualMinutes] = useState("30");
   const [manualReason, setManualReason] = useState("");
@@ -161,9 +163,10 @@ export function Blocklist({
       reason: string;
     }) => api<Ban>("traffic/bans", { action: "ban", ...payload }, session.csrf),
     onSuccess: (created) => {
+      resetForm((v) => v + 1);
       setManualAddress("");
       setManualReason("");
-      setStatusMessage(
+      setAdded(
         `Manual ban added for ${created.address} on ${created.environment}/${created.app}.`,
       );
     },
@@ -276,10 +279,12 @@ export function Blocklist({
           <strong>Add manual temporary ban</strong>
         </summary>
         <form
+          key={formVersion}
           className="policy-fields"
           onSubmit={(e) => {
             e.preventDefault();
             createManual.reset();
+            setAdded("");
             setStatusMessage("");
             setPendingManual({
               environment: activeEnvForManual,
@@ -377,6 +382,7 @@ export function Blocklist({
             </button>
           </div>
           <Feedback error={createManual.error} />
+          {added && <p role="status">{added}</p>}
         </form>
       </details>
 
@@ -446,7 +452,7 @@ export function Blocklist({
         </button>
         <button
           type="button"
-          disabled={busy || !canFlush}
+          disabled={busy || !canFlush || !buildFlushTarget()?.totalCount}
           onClick={() => {
             flushBans.reset();
             const target = buildFlushTarget();
@@ -591,6 +597,17 @@ export function Blocklist({
         ariaLabel="Bulk unban addresses"
         message={`Remove ${visibleSelected.length} selected temporary ${visibleSelected.length === 1 ? "ban" : "bans"}?`}
         hint="Removing temporary bans resets their escalation levels."
+        impact={
+          <ul>
+            {filtered
+              .filter((b) => visibleSelected.includes(b.id))
+              .map((b) => (
+                <li key={b.id}>
+                  {b.environment}/{b.app} · {b.address}
+                </li>
+              ))}
+          </ul>
+        }
         confirmLabel="Unban selected"
         pendingLabel="Unbanning…"
         danger

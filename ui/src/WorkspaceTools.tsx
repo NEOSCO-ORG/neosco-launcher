@@ -61,7 +61,7 @@ function makeChoice(item: ChoiceInput): Choice {
       item.key,
       item.app,
       item.view ?? "",
-      item.sub ?? "",
+      item.sub ?? "(section)",
       item.anchor ?? "",
     ].join("\0"),
     search: [
@@ -174,6 +174,26 @@ export const WorkspaceTools = memo(function WorkspaceTools({
             key: "",
           }))
         : []),
+      ...[
+        ["Overview", "overview security events", ""],
+        ["Live traffic", "requests events review", "live"],
+        ["Analytics", "traffic rules reports", "analytics"],
+        ...(canEditRules
+          ? [
+              ["Security rules", "policies firewall", "rules"],
+              ["WAF", "owasp crs signatures exclusions firewall", "waf"],
+              ["Blocklist", "bans unban addresses", "bans"],
+            ]
+          : []),
+      ].map(([label, aliases, sub]) => ({
+        label,
+        aliases,
+        sub,
+        section: "SecOps",
+        context: "SecOps",
+        app: "",
+        key: "",
+      })),
       ...(canEditRules
         ? [
             {

@@ -99,7 +99,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
 
     const liveControl = page.locator(".live-updates");
     const livePause = liveControl.getByRole("button", {
-      name: "Pause updates",
+      name: /^(Pause|Resume) updates$/,
     });
     const liveRefresh = liveControl.getByRole("button", { name: "Refresh" });
     const liveStatus = liveControl.getByRole("status");
@@ -240,7 +240,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
 
     const analyticsControl = page.locator(".live-updates");
     const analyticsPause = analyticsControl.getByRole("button", {
-      name: "Pause updates",
+      name: /^(Pause|Resume) updates$/,
     });
     const analyticsRefresh = analyticsControl.getByRole("button", {
       name: "Refresh",
@@ -284,7 +284,7 @@ test("LiveUpdateControl pauses, buffers, and refreshes LiveTraffic, Analytics, a
 
     const metricsControl = page.locator(".live-updates");
     const metricsPause = metricsControl.getByRole("button", {
-      name: "Pause updates",
+      name: /^(Pause|Resume) updates$/,
     });
     const metricsRefresh = metricsControl.getByRole("button", {
       name: "Refresh",

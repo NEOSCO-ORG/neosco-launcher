@@ -22,6 +22,7 @@ export type WafMatch = {
   action?: string;
 };
 export type WafTriageDraft = {
+  method?: string;
   rule: string;
   path: string;
 };
@@ -338,6 +339,7 @@ function ManagedCatalog({
         <label>
           Find a managed rule
           <input
+            id="find-managed"
             type="search"
             value={search}
             placeholder="ID or description"
@@ -446,7 +448,7 @@ export function WafEditor({
         )),
     };
     const baseSample: Record<string, string> = {
-      ...savedDraft?.sample,
+      ...(triage ? {} : savedDraft?.sample),
     };
     let stagedNotice = "";
     if (triage && triage.rule && triage.path) {
@@ -462,6 +464,7 @@ export function WafEditor({
         ? existing
         : [...existing, entry];
       baseSample.path = triage.path;
+      baseSample.method = triage.method || "GET";
       stagedNotice = entry;
     }
     return {
@@ -478,6 +481,15 @@ export function WafEditor({
   });
 
   const [restored, restore] = useState(initialState.restored);
+  const [collapsed, collapse] = useState(false);
+  function jump(id: string) {
+    collapse(id !== "find-rule" && id !== "find-managed");
+    requestAnimationFrame(() => {
+      const target = document.getElementById(id);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center" });
+    });
+  }
   const [stagedNotice, setStagedNotice] = useState(initialState.stagedNotice);
   const [dirty, markDirty] = useState(!!initialState.restored);
   const formRef = useRef<HTMLFormElement>(null);
@@ -493,6 +505,7 @@ export function WafEditor({
     settings: Record<string, Value>;
     sample: Record<string, string>;
     view: TrafficView;
+    before?: TrafficView;
   }>();
   const [saved, markSaved] = useState(false);
   const [baseRevision, setBaseRevision] = useState(
@@ -698,18 +711,23 @@ export function WafEditor({
           String(form.get(k) ?? "").trim(),
         ]),
       );
-      const view = await api<TrafficView>(
-        "traffic",
-        {
-          action: "preview",
-          ...scope,
-          settings,
-          revision: baseRevision,
-          sample,
-        },
-        session.csrf,
-      );
-      stage({ settings, sample, view });
+      const preview = (settings: Record<string, Value>) =>
+        api<TrafficView>(
+          "traffic",
+          {
+            action: "preview",
+            ...scope,
+            settings,
+            revision: baseRevision,
+            sample,
+          },
+          session.csrf,
+        );
+      const [view, before] = await Promise.all([
+        preview(settings),
+        stagedNotice ? preview(current.settings) : undefined,
+      ]);
+      stage({ settings, sample, view, before });
     },
   });
 
@@ -722,6 +740,13 @@ export function WafEditor({
         className="site"
         ref={formRef}
         onChange={(e) => {
+          if (e.target.closest("[data-sample-only]")) {
+            stage(undefined);
+            markSaved(false);
+            setConfirmApply(false);
+            if (dirty) tick((n) => n + 1);
+            return;
+          }
           if (
             e.target.id !== "find-rule" &&
             !e.target.closest("[data-catalog-filter]")
@@ -750,8 +775,10 @@ export function WafEditor({
         )}
         {stagedNotice && (
           <p role="status" className="warning">
-            Staged exclusion <code>{stagedNotice}</code> from live traffic.
-            Preview and apply to save.
+            Staged exclusion <code>{stagedNotice}</code> from live traffic. Only
+            the path and available method are copied. The peer is an example.
+            Query and body start empty. The exclusion applies to all methods on
+            this path. Preview and apply to save.
           </p>
         )}
         <div className="policy-summary">
@@ -778,6 +805,20 @@ export function WafEditor({
           </div>
         )}
         <MethodOptions />
+        <div className="actions">
+          <button
+            type="button"
+            onClick={() => jump(managed ? "find-managed" : "find-rule")}
+          >
+            Search rules
+          </button>
+          <button type="button" onClick={() => jump("test-sample")}>
+            Test request
+          </button>
+          <button type="button" onClick={() => jump("review-waf")}>
+            Review changes
+          </button>
+        </div>
         <div key={resetId} className="policy-groups">
           {current.crsVersion && (
             <fieldset
@@ -957,16 +998,25 @@ export function WafEditor({
                 {selectedIds.length > 0 && (
                   <span>Disabled IDs · {selectedIds.join(", ")}</span>
                 )}
-                <ManagedCatalog
-                  rules={managedRules}
-                  level={selectedLevel}
-                  disabled={selectedIds}
-                  editable={!!enabled.wafDisabledRules}
-                  onChange={(ids) => {
-                    setDisabledIds(ids);
-                    changed();
-                  }}
-                />
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  onClick={() => collapse(!collapsed)}
+                >
+                  {collapsed ? "Show" : "Hide"} rule catalogue
+                </button>
+                <div hidden={collapsed}>
+                  <ManagedCatalog
+                    rules={managedRules}
+                    level={selectedLevel}
+                    disabled={selectedIds}
+                    editable={!!enabled.wafDisabledRules}
+                    onChange={(ids) => {
+                      setDisabledIds(ids);
+                      changed();
+                    }}
+                  />
+                </div>
               </div>
             </fieldset>
           )}
@@ -1122,7 +1172,9 @@ export function WafEditor({
           </fieldset>
         </div>
 
-        <h2>Test a sample request</h2>
+        <h2 id="test-sample" tabIndex={-1}>
+          Test a sample request
+        </h2>
         <p>
           Evaluate WAF rules, exclusions, and anomaly score at this scope
           without contacting an application.
@@ -1130,6 +1182,7 @@ export function WafEditor({
         <fieldset
           key={"waf-sample-" + resetId}
           className="policy-fields"
+          data-sample-only="true"
           disabled={edit.isPending || stale}
         >
           <label>
@@ -1176,13 +1229,24 @@ export function WafEditor({
             />
           </label>
         </fieldset>
-        <button type="submit" disabled={edit.isPending || stale}>
+        <button
+          id="review-waf"
+          type="submit"
+          disabled={edit.isPending || stale}
+        >
           Preview WAF rules
         </button>
         <Feedback error={edit.error} />
         {saved && <p role="status">WAF policy saved</p>}
         {draft && !stale && (
           <section className="release">
+            {draft.before && (
+              <p>
+                Same sample · {draft.sample.method} {draft.sample.path} ·
+                Current decision · {draft.before.decision} · Proposed decision ·{" "}
+                {draft.view.decision}
+              </p>
+            )}
             <strong role="status">
               Sample decision · {draft.view.decision}
             </strong>
@@ -1198,19 +1262,40 @@ export function WafEditor({
               )}
             {draft.view.warning && <p role="alert">{draft.view.warning}</p>}
             <strong>WAF changes at this scope</strong>
-            {wafKeys
-              .filter(
+            {[false, true].map((same) => {
+              const keys = wafKeys.filter(
                 (key) =>
                   JSON.stringify(draft.settings[key]) !==
-                  JSON.stringify(current.settings[key]),
-              )
-              .map((key) => (
-                <p key={key}>
-                  {wafLabels[key][0]} · {display(current.effective[key])} →{" "}
-                  {display(draft.view.effective[key])}
-                  {draft.settings[key] === undefined && " (inherited)"}
-                </p>
-              ))}
+                    JSON.stringify(current.settings[key]) &&
+                  (JSON.stringify(current.effective[key]) ===
+                    JSON.stringify(draft.view.effective[key])) ===
+                    same,
+              );
+              return (
+                keys.length > 0 && (
+                  <div key={String(same)}>
+                    <strong>
+                      {same
+                        ? "Inheritance only · Same effective value"
+                        : "Effective changes"}
+                    </strong>
+                    {keys.map((key) => (
+                      <p key={key}>
+                        {wafLabels[key][0]} ·{" "}
+                        {current.settings[key] === undefined
+                          ? "Inherited"
+                          : "Local"}{" "}
+                        {display(current.effective[key])} →{" "}
+                        {draft.settings[key] === undefined
+                          ? "Inherited"
+                          : "Local"}{" "}
+                        {display(draft.view.effective[key])}
+                      </p>
+                    ))}
+                  </div>
+                )
+              );
+            })}
             <strong>
               Applies to{" "}
               {scope.app

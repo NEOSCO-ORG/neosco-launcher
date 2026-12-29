@@ -102,11 +102,23 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
       ).toBeLessThanOrEqual(390);
       await page.setViewportSize({ width: 1280, height: 800 });
     }
+    await page
+      .getByRole("button", { name: "Test request", exact: true })
+      .click();
+    await expect(page.getByLabel("Find a managed rule")).toBeHidden();
+    await page.getByRole("button", { name: "Search rules" }).click();
+    await expect(page.getByLabel("Find a managed rule")).toHaveValue("911100");
     await page.getByLabel("Request method").fill("TRACE");
+    await expect(page.getByText(/Unsaved WAF rules/)).toHaveCount(0);
     await page.getByRole("button", { name: "Preview WAF rules" }).click();
     await expect(
       page.getByText(/Matched rules · Score 5 of 5 · crs-911100/),
     ).toBeVisible();
+    await page.getByLabel("Request method").fill("GET");
+    await expect(page.getByText(/Matched rules · Score 5 of 5/)).toHaveCount(
+      0,
+    );
+    await page.getByLabel("Request method").fill("TRACE");
     await page.getByLabel("Override disabled signature IDs").check();
     await page.getByRole("button", { name: "Disable crs-911100" }).click();
     await page.getByRole("button", { name: "Preview WAF rules" }).click();
@@ -133,7 +145,7 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
 
     // Generate WAF detections on /editor/preview (active-uri and script-element)
     const secretMarker = "secret-query-" + randomUUID();
-    const res1 = await page.request.get(
+    const res1 = await page.request.head(
       `${appBase}/editor/preview?url=javascript:alert(1)&token=${secretMarker}`,
     );
     expect(res1.status()).toBe(200);
@@ -259,6 +271,8 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     await expect(page.getByText(/Staged exclusion/)).toContainText(
       "active-uri:/editor/preview",
     );
+    await expect(page.getByLabel("Request method")).toHaveValue("HEAD");
+    await expect(page.getByLabel("Sample query string")).toHaveValue("");
     await expect(page.getByLabel("Exclusion rule 1")).toHaveValue("active-uri");
     await expect(page.getByLabel("Exclusion path 1")).toHaveValue(
       "/editor/preview",
@@ -267,6 +281,9 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     // Test sample request and preview (should show weakening warning and allow active-uri on /editor/preview)
     await page.getByLabel("Sample query string").fill("url=javascript:1");
     await page.getByRole("button", { name: "Preview WAF rules" }).click();
+    await expect(
+      page.getByText(/Current decision · .*Proposed decision · allowed/),
+    ).toBeVisible();
     await expect(page.getByText("Sample decision · allowed")).toBeVisible();
     await expect(
       page.getByRole("alert").filter({ hasText: "may allow traffic" }),
@@ -282,6 +299,10 @@ test("WAF tab, rule-scoped exclusions, incident acknowledgment, and Analytics dr
     // Verify Analytics drill-downs
     await page.getByRole("link", { name: "Analytics", exact: true }).click();
     await expect(page.getByText("Top rule matches")).toBeVisible();
+    await page.getByRole("button", { name: "Top rules", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Top rule matches" }),
+    ).toBeFocused();
 
     if (process.env.CAPTURE_SCREENSHOTS) {
       await page.screenshot({

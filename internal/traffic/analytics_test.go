@@ -347,7 +347,7 @@ func TestReviewScopeAndGrouping(t *testing.T) {
 	record("two", "/two", "challenged", now)
 	q := e.Review(u, "", now)
 	raw, _ := json.Marshal(q)
-	if q.Total != 3 || q.Events != 4 || q.Groups[0] != (ReviewGroup{"lab", "one", "detected", "a,b", "/test", 2, now.UnixMilli()}) || strings.Contains(string(raw), "private") || strings.Contains(string(raw), "192.0.2.1") {
+	if q.Total != 3 || q.Events != 4 || q.Groups[0] != (ReviewGroup{Environment: "lab", App: "one", Action: "detected", Rule: "a,b", Path: "/test", Count: 2, Last: now.UnixMilli()}) || strings.Contains(string(raw), "private") || strings.Contains(string(raw), "192.0.2.1") {
 		t.Fatal(string(raw))
 	}
 	if e.Review(u, "lab", now).Total != 2 || e.Review(u, "other", now).Total != 0 {

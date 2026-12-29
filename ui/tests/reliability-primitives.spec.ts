@@ -202,6 +202,8 @@ test("LiveTraffic shows alert with Retry on acknowledgments load error and recov
     });
     await expect(alert).toBeVisible();
     await expect(alert).toContainText("Acknowledgments store unavailable.");
+    await expect(page.locator(".traffic-event")).toContainText("HTTP 200");
+    await expect(page.locator(".traffic-event time")).toHaveCount(0);
 
     failAcks = false;
     await alert.getByRole("button", { name: "Retry" }).click();
@@ -255,6 +257,10 @@ test("LiveTraffic distinguishes viewer totals-only from empty stream", async ({
       page.getByText("No admission events recorded yet."),
     ).toHaveCount(0);
 
+    await expect(
+      page.getByRole("button", { name: "allowed · 12" }),
+    ).toHaveCount(0);
+    await expect(page.getByText("allowed · 12", { exact: true })).toBeVisible();
     // When counts are genuinely zero, viewers should still see the empty stream message.
     snapshotCounts = {};
     await page.reload();
@@ -536,7 +542,9 @@ test("Blocklist renders LiveUpdateControl, stale QueryState timestamp, and Filte
     await expect(banCard).toBeVisible();
 
     const liveControl = page.locator(".live-updates");
-    const pauseBtn = liveControl.getByRole("button", { name: "Pause updates" });
+    const pauseBtn = liveControl.getByRole("button", {
+      name: /^(Pause|Resume) updates$/,
+    });
     const refreshBtn = liveControl.getByRole("button", { name: "Refresh" });
     await expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
     await pauseBtn.click();
@@ -607,7 +615,9 @@ test("Access audit view renders LiveUpdateControl with pause, resume, manual ref
     await expect(page.getByText("session.login")).toBeVisible();
 
     const liveControl = page.locator(".live-updates");
-    const pauseBtn = liveControl.getByRole("button", { name: "Pause updates" });
+    const pauseBtn = liveControl.getByRole("button", {
+      name: /^(Pause|Resume) updates$/,
+    });
     const refreshBtn = liveControl.getByRole("button", { name: "Refresh" });
     await expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
     await pauseBtn.click();
@@ -643,6 +653,46 @@ test("Databases empty state displays administrator guidance under No databases c
       empty.getByRole("heading", { name: "No databases connected" }),
     ).toBeVisible();
     await expect(empty).toContainText(/Add database/i);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Empty public status requires explicit confirmation, including for hidden selections", async ({
+  page,
+}) => {
+  let posts = 0;
+  const fixture = await startFixtureServer((path, req, res) => {
+    if (path !== "status") return false;
+    if (req.method === "POST") posts++;
+    sendJson(res, 200, {
+      enabled: false,
+      title: "Availability",
+      environments: [
+        {
+          key: "prod",
+          name: "Production",
+          visible: false,
+          apps: [{ key: "api", kind: "process", visible: true }],
+        },
+      ],
+    });
+    return true;
+  });
+  try {
+    await page.goto(fixture.url + "public-status");
+    await page.getByLabel("Enable public status page").check();
+    const save = page.getByRole("button", { name: "Save public status" });
+    await save.click();
+    const dialog = page.getByRole("dialog", {
+      name: "Publish with no services?",
+    });
+    await expect(dialog).toContainText("Public preview · Availability");
+    await dialog.getByRole("button", { name: "Choose services" }).click();
+    expect(posts).toBe(0);
+    await save.click();
+    await dialog.getByRole("button", { name: "Publish empty page" }).click();
+    await expect.poll(() => posts).toBe(1);
   } finally {
     await fixture.close();
   }

@@ -6,7 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { X } from "lucide-react";
-import { TargetNodeBadge } from "./LauncherContext";
+import { TargetNodeBadge, useLauncherContext } from "./LauncherContext";
 import { ModalDialog } from "./ModalDialog";
 import { Feedback } from "./shared";
 
@@ -120,6 +120,7 @@ function ConfirmDialogBody({
   onInput,
   onClose,
 }: BodyProps) {
+  const { offline } = useLauncherContext();
   const [checked, setChecked] = useState(false);
   const isForm = Boolean(onSubmit);
   const handleClose = () => {
@@ -174,10 +175,19 @@ function ConfirmDialogBody({
           type={isForm ? "submit" : "button"}
           className={danger ? "danger-action" : "primary"}
           disabled={
-            isPending || submitDisabled || (Boolean(checkboxLabel) && !checked)
+            isPending ||
+            offline ||
+            submitDisabled ||
+            (Boolean(checkboxLabel) && !checked)
           }
           aria-label={confirmAriaLabel}
-          onClick={isForm ? undefined : onConfirm}
+          onClick={
+            isForm
+              ? undefined
+              : () => {
+                  if (!offline) onConfirm?.();
+                }
+          }
         >
           {isPending ? (pendingLabel ?? confirmLabel) : confirmLabel}
         </button>

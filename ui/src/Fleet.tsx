@@ -698,20 +698,35 @@ export function Fleet({ session }: { session: Session }) {
       {launcher.isRemote && (
         <div className="hub-only-banner" role="note">
           <strong>Local hub scope</strong>
+          {spokes.isSuccess && launcher.unresolved && (
+            <span>Unlinked remote launcher · {launcher.label}</span>
+          )}
           <span>
-            Fleet settings always manage the <strong>local hub</strong>, not{" "}
-            <strong>{launcher.label}</strong>. Adding or removing linked
-            launchers, rotating or revoking inbound credentials, and running
-            bulk updates affect the local hub.
+            Fleet settings manage the <strong>local hub</strong>.{" "}
+            <strong>{launcher.label}</strong> remains selected for other
+            sections. Bulk updates target the launchers you select below.
           </span>
         </div>
       )}
-      <p>
-        Link launchers explicitly with a one-time credential and optional IP
-        allowlist. Relayed management API calls and streams are proxied
-        server-side; credentials never reach browsers and relay actions are
-        audited on the spoke with the hub address.
-      </p>
+      <ol>
+        <li>
+          On the launcher you want to manage, create an inbound credential and
+          copy it once.
+        </li>
+        <li>
+          On the hub that sends commands, add a linked launcher using its
+          address and credential.
+        </li>
+      </ol>
+      <details>
+        <summary>How the connection works</summary>
+        <p>
+          Link launchers explicitly with a one-time credential and optional IP
+          allowlist. Relayed management API calls and streams are proxied
+          server-side; credentials never reach browsers and relay actions are
+          audited on the spoke with the hub address.
+        </p>
+      </details>
       <Feedback
         error={overview.error ?? remove.error ?? rotate.error ?? revoke.error}
       />

@@ -38,6 +38,19 @@ func newServer(t *testing.T) (*Server, string) {
 	return s, code
 }
 
+func TestHostMismatchExplainsConsoleOnly(t *testing.T) {
+	s, _ := newServer(t)
+	for _, path := range []string{Base, api + "session"} {
+		r := httptest.NewRequest("GET", "http://localhost:20000"+path, nil)
+		r.Header.Set("Accept", "text/html")
+		r.RemoteAddr = "127.0.0.1:12345"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 403 || (path == Base) != strings.Contains(w.Body.String(), "startup output") || (path != Base) != json.Valid(w.Body.Bytes()) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
 func TestEmbeddedFavicon(t *testing.T) {
 	db, err := state.Open(filepath.Join(t.TempDir(), "data"), "")
 	if err != nil {

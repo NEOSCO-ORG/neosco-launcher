@@ -116,7 +116,9 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request, v session) {
 }
 func sourceError(w http.ResponseWriter, err error) {
 	switch err {
-	case releases.ErrURL, releases.ErrBlockedHost:
+	case releases.ErrBlockedHost:
+		fail(w, 400, "url", "This installation restricts release source destinations. The host resolves to a restricted network address. Check the launcher host policy before entering credentials again.")
+	case releases.ErrURL:
 		fail(w, 400, "url", err.Error())
 	case releases.ErrAuth:
 		fail(w, 422, "authentication", err.Error())

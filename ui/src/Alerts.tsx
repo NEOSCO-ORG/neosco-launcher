@@ -20,6 +20,7 @@ type Destination = {
   environment: string;
   critical: boolean;
   status: string;
+  failure?: string;
   updated: number;
 };
 type Incident = {
@@ -310,6 +311,28 @@ function Destinations(props: Props) {
                   ? `Last delivery ${d.status} · ${date(d.updated)}`
                   : "No delivery attempts"}
               </span>
+              {d.status === "failed" && (
+                <p className="warning">
+                  {(
+                    {
+                      network:
+                        "Connection failed. Check DNS, TLS and outbound access.",
+                      authorization:
+                        "Access denied. Verify the receiver’s permissions and signing secret.",
+                      configuration:
+                        "Check the destination configuration and stored credentials.",
+                      rate: "Receiver rate limit reached. Wait before testing again.",
+                      response:
+                        "Receiver rejected the delivery. Check its logs and expected request format.",
+                      email:
+                        "Email delivery failed. Check the SMTP server, TLS and account settings.",
+                    } as Record<string, string>
+                  )[d.failure ?? ""] ??
+                    "Delivery failed. Check the destination and network."}{" "}
+                  Choose Send test to retry with stored credentials. Re-enter
+                  credentials when editing or replacing them.
+                </p>
+              )}
               <div className="actions">
                 <RowActionButton
                   context={d.name}

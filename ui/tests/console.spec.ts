@@ -163,6 +163,9 @@ test("embedded console runs offline, protects setup and persists the environment
         env,
         encoding: "utf8",
       }).trim();
+      await page.getByRole("button", { name: "Create administrator" }).click();
+      await expect(page.locator("input[name=setupCode]")).toBeFocused();
+      await expect(page.locator("form [aria-invalid=true]")).toHaveCount(3);
       await page.getByLabel("Setup code").fill(code);
       await page.getByLabel("Username").fill("alex");
       await page.getByLabel("Password", { exact: true }).fill(password);
@@ -368,6 +371,10 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(countryData.getByText(/1 network loaded/)).toBeVisible();
       await page.getByLabel("Policy scope").selectOption("integration-lab");
       await page.getByRole("link", { name: "Error pages" }).click();
+      await page.getByLabel("HTML template").fill("<section>Oops</section>");
+      await expect(
+        page.getByText("Unsupported tag or attributes on <section>."),
+      ).toBeVisible();
       await page.getByLabel("HTML template").fill("é".repeat(4097));
       await expect(
         page.getByRole("button", { name: "Save page" }),
@@ -416,7 +423,9 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(page.getByLabel("HTML template")).toHaveValue(
         "<h1>Missing {{status}}</h1>",
       );
-      await page.getByRole("button", { name: "Restore inheritance" }).click();
+      await page
+        .getByRole("button", { name: "Use inherited template" })
+        .click();
       await page.getByRole("button", { name: "Save page" }).click();
       await expect(page.getByText("Error page saved")).toBeVisible();
       await expect(savedHeading).not.toHaveText("Missing 404");
@@ -692,7 +701,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(selectStatus).toBeVisible();
       await expect(selectStatus).toHaveAttribute("aria-live", "polite");
       await expect(selectStatus).toHaveAttribute("aria-atomic", "true");
-      await expect(selectStatus).toContainText("1 rows · limit reached");
+      await expect(selectStatus).toContainText("1 row · limit reached");
       const csv = page.waitForEvent("download");
       await page.getByRole("button", { name: "Export CSV" }).click();
       expect(await readFile(await (await csv).path(), "utf8")).toContain(
@@ -769,7 +778,7 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       await expect(appKeyTip).not.toHaveClass(/sr-only/);
       await expect(appKeyTip).toBeVisible();
-      await expect(appKeyTip).toContainText(/Start with a lowercase letter/);
+      await expect(appKeyTip).toHaveText("Enter an application key.");
       await appDialog.locator("form").evaluate((el) => {
         (el as HTMLFormElement).reset();
       });
@@ -851,7 +860,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await page.getByRole("button", { name: "Cancel window" }).click();
       await page
         .getByRole("dialog", { name: "Cancel maintenance window?" })
-        .getByRole("button", { name: "Cancel window" })
+        .getByRole("button", { name: "Remove downtime for" })
         .click();
       await expect(
         page.getByText("Entire environment · Active now"),
@@ -886,7 +895,7 @@ test("embedded console runs offline, protects setup and persists the environment
       await expect(envStatus).toHaveAttribute("aria-live", "polite");
       await expect(envStatus).toHaveAttribute("aria-atomic", "true");
       await page
-        .getByRole("button", { name: "Stop environment", exact: true })
+        .getByRole("button", { name: /^Stop environment · [1-9]/ })
         .click();
       await page.getByLabel("I accept the environment interruption").check();
       await page.getByRole("button", { name: "Confirm stop" }).click();
@@ -1365,6 +1374,11 @@ test("embedded console runs offline, protects setup and persists the environment
       await siteCard
         .getByRole("button", { name: "Route for site", exact: true })
         .click();
+      await page.getByRole("dialog").getByLabel("Dedicated port").fill("20001");
+      await page.getByRole("button", { name: "Save route" }).click();
+      await expect(page.getByRole("dialog")).toContainText(
+        "Reserved range 20000–29999. Try ",
+      );
       const local = createServer().listen(0, "127.0.0.1");
       await once(local, "listening");
       const slot = local.address();
@@ -1499,7 +1513,12 @@ test("embedded console runs offline, protects setup and persists the environment
         "Viewers can check status",
       );
       await form.getByLabel("Username").fill("reader");
-      await form.getByLabel("Password").fill(password);
+      const newPassword = form.getByLabel("Password", { exact: true });
+      await newPassword.fill(password);
+      await form.getByRole("button", { name: "Show password" }).click();
+      await expect(newPassword).toHaveAttribute("type", "text");
+      await form.getByRole("button", { name: "Hide password" }).click();
+      await expect(newPassword).toHaveAttribute("type", "password");
       await form.getByLabel("Integration Lab").selectOption("viewer");
       const globalCheckbox = form.getByLabel("Global administrator");
       await globalCheckbox.check();
@@ -1683,6 +1702,12 @@ test("embedded console runs offline, protects setup and persists the environment
         page.getByRole("button", { name: "Enable export" }),
       ).toBeVisible();
       const scrapeToken = randomUUID();
+      await page.getByLabel("New scrape token").fill("short");
+      await expect(
+        page.getByText(
+          "Use 32 to 128 letters, digits, underscores or hyphens.",
+        ),
+      ).toBeVisible();
       await page.getByLabel("New scrape token").fill(scrapeToken);
       await page.getByRole("button", { name: "Enable scraping" }).click();
       await expect(page.getByLabel("New scrape token")).toHaveValue("");
@@ -1973,24 +1998,26 @@ test("embedded console runs offline, protects setup and persists the environment
         new URL("/neosco-launcher/fleet?launcher=unresolved-spoke", page.url())
           .href,
       );
-      await expect(page.locator(".breadcrumbs")).toContainText(
-        "Linked launcher · unresolved-spoke",
-      );
+      await expect(page.locator(".breadcrumbs")).toContainText("Local hub");
       await expect(page.locator(".remote-pill")).toContainText(
-        "Remote · unresolved-spoke",
+        "Other sections · unresolved-spoke",
       );
-      await expect(page.locator(".remote-banner")).toContainText(
-        "Managing unresolved-spoke",
+      await expect(page.locator(".remote-banner")).toHaveCount(0);
+      const hubScope = page.locator(".hub-only-banner");
+      await expect(hubScope).toContainText("unresolved-spoke");
+      await expect(hubScope).not.toContainText("Unlinked remote launcher");
+      await expect(page.locator(".launcher-switch-error")).toContainText(
+        "Spoke list unavailable",
       );
       await page.unroute(unresolvedProxy);
       await page.unroute(spokesRoute);
       await page
-        .locator(".remote-banner")
-        .getByRole("button", { name: "Return to local launcher" })
+        .locator(".launcher-switch-error")
+        .getByRole("button", { name: "Retry" })
         .click();
-      await expect(
-        page.getByRole("button", { name: "Return to local launcher" }),
-      ).toHaveCount(0);
+      await expect(hubScope).toContainText("Unlinked remote launcher");
+      await page.getByLabel("Active launcher").selectOption("");
+      await expect(hubScope).toHaveCount(0);
       await expect(
         page.getByRole("heading", { name: "Fleet and linked launchers" }),
       ).toBeVisible();
@@ -2311,6 +2338,10 @@ test("embedded console runs offline, protects setup and persists the environment
       );
       const adminAddresses = page.getByLabel("Allowed admin addresses");
       await adminAddresses.fill("192.0.2.50/33");
+      await expect(
+        page.locator(".field-tip").filter({ hasText: "Check entry 1." }),
+      ).toBeVisible();
+      await expect(adminAddresses).toHaveValue("192.0.2.50/33");
       await expect(adminAddresses).toHaveJSProperty("willValidate", true);
       await expect(page.locator("textarea:invalid")).toHaveCount(1);
       await adminAddresses.fill("192.0.2.50/32");
@@ -2654,15 +2685,28 @@ test("a local editor accepts the desktop folder choice and removes controls when
     ).toBeVisible();
     engine.kill("SIGTERM");
     await closed;
-    await expect(page.getByText("Local launcher unavailable")).toBeVisible();
-    await expect(page.getByText(/Last connected/)).toBeVisible();
+    const offlineBanner = page.locator(".connection-banner");
+    await expect(offlineBanner).toContainText("Offline");
+    await expect(offlineBanner).toContainText(/Last successful sync/);
+    await expect(
+      offlineBanner.getByRole("button", { name: "Reconnect", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("button", { name: "Retry connection" }),
+    ).toHaveCount(0);
     await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Pause public traffic now" }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Retry connection" }),
-    ).toHaveCount(1);
+    await page.getByRole("button", { name: "Route for portal" }).click();
+    const routeDialog = page.getByRole("dialog", { name: "Public route" });
+    await expect(routeDialog.locator(".dialog-offline")).toContainText(
+      "Changes cannot be saved",
+    );
+    await routeDialog.getByRole("button", { name: "Save route" }).click();
+    await expect(routeDialog).toBeVisible();
+    await routeDialog.getByRole("button", { name: "Close" }).click();
+    await expect(routeDialog).toBeHidden();
   } finally {
     if (!engine.killed) engine.kill("SIGTERM");
     await closed;

@@ -118,6 +118,101 @@ async function startFixtureServer(handler?: ApiHandler) {
   };
 }
 
+test("SecOps live and blocklist filters follow route scope changes", async ({
+  page,
+}) => {
+  const scopedOverview = {
+    ...overview,
+    environments: [
+      {
+        key: "alpha",
+        name: "Alpha",
+        port: 20016,
+        paused: false,
+        stableOnly: false,
+        apps: [{ key: "one", status: "Running" }],
+      },
+      {
+        key: "beta",
+        name: "Beta",
+        port: 20032,
+        paused: false,
+        stableOnly: false,
+        apps: [{ key: "two", status: "Running" }],
+      },
+    ],
+  };
+  const fixture = await startFixtureServer((path, _req, res) => {
+    if (path === "overview") {
+      sendJson(res, 200, scopedOverview);
+      return true;
+    }
+    if (path === "traffic/acknowledgments" || path === "traffic/bans") {
+      sendJson(res, 200, []);
+      return true;
+    }
+    return false;
+  });
+  try {
+    await page.goto(`${fixture.baseUrl}/secops/live?scope=alpha/one`);
+    const live = page.locator(".security-stream");
+    await expect(live.getByLabel("Environment")).toHaveValue("alpha");
+    await expect(live.getByLabel("Application")).toHaveValue("one");
+    await page.evaluate(() => {
+      history.pushState(
+        null,
+        "",
+        "/neosco-launcher/secops/live?scope=beta/two",
+      );
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(live.getByLabel("Environment")).toHaveValue("beta");
+    await expect(live.getByLabel("Application")).toHaveValue("two");
+
+    await page.goto(`${fixture.baseUrl}/secops/bans?scope=alpha/one`);
+    await expect(page.getByLabel("Filter environment")).toHaveValue("alpha");
+    await expect(page.getByLabel("Filter application")).toHaveValue("one");
+    await page.evaluate(() => {
+      history.pushState(
+        null,
+        "",
+        "/neosco-launcher/secops/bans?scope=beta/two",
+      );
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByLabel("Filter environment")).toHaveValue("beta");
+    await expect(page.getByLabel("Filter application")).toHaveValue("two");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("network list clears validation after a modal form reset", async ({
+  page,
+}) => {
+  const fixture = await startFixtureServer();
+  try {
+    await page.goto(`${fixture.baseUrl}/fleet`);
+    const trigger = page.getByRole("button", { name: "New link credential" });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "New link credential" });
+    const addresses = dialog.getByLabel(/Allowed hub addresses/);
+    await addresses.fill("not-an-ip");
+    await expect(dialog.getByText("Check entry 1.")).toBeVisible();
+    await expect(addresses).toHaveAttribute("aria-invalid", "true");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toBeHidden();
+    await trigger.click();
+    await expect(dialog).toBeVisible();
+    await expect(addresses).toHaveValue("");
+    await expect(dialog.getByText("Check entry 1.")).toHaveCount(0);
+    await expect(addresses).not.toHaveAttribute("aria-invalid");
+    await expect(dialog.locator("textarea:invalid")).toHaveCount(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("unresolved remote launcher names missing-spoke in connection banner, warns in remote banner, and keeps switcher usable", async ({
   page,
 }) => {
@@ -239,9 +334,8 @@ test("removing the active spoke in Fleet warns in dialog, clears ?launcher=, and
   try {
     await page.goto(`${fixture.baseUrl}/fleet?launcher=edge-eu-1`);
 
-    await expect(page.locator(".remote-banner")).toContainText(
-      "Managing edge-eu-1",
-    );
+    await expect(page.locator(".remote-banner")).toHaveCount(0);
+    await expect(page.locator(".hub-only-banner")).toContainText("edge-eu-1");
     await expect(page.getByLabel("Active launcher")).toHaveValue("edge-eu-1");
 
     await page.getByRole("button", { name: "Remove" }).click();
@@ -254,7 +348,7 @@ test("removing the active spoke in Fleet warns in dialog, clears ?launcher=, and
     await expect(page).toHaveURL(/\/neosco-launcher\/fleet$/);
     await expect(page.locator(".remote-banner")).toHaveCount(0);
     await expect(page.getByLabel("Active launcher")).toHaveCount(0);
-    await expect(page.locator(".breadcrumbs")).toContainText("Local launcher");
+    await expect(page.locator(".breadcrumbs")).toContainText("Local hub");
     await expect(
       page.getByText("No linked launchers configured."),
     ).toBeVisible();
@@ -930,9 +1024,8 @@ test("offline remote launcher keeps Fleet and Security reachable while gating En
     await expect(page.locator(".hub-only-banner")).toContainText(
       "Local hub scope",
     );
-    await expect(page.locator(".remote-banner")).toContainText(
-      "Managing Edge EU",
-    );
+    await expect(page.locator(".remote-banner")).toHaveCount(0);
+    await expect(page.locator(".hub-only-banner")).toContainText("Edge EU");
     await expect(
       page.getByRole("heading", { name: "Edge EU unavailable" }),
     ).toHaveCount(0);
@@ -1011,12 +1104,12 @@ test("unlinked remote launcher opens Fleet directly and preserves permission and
   });
 
   try {
-    // 1. Global admin opening Fleet on an unlinked spoke sees Fleet and the unlinked remote banner.
+    // 1. Global admin opening Fleet on an unlinked spoke sees the unlinked selection inside the hub banner.
     await page.goto(`${fixture.baseUrl}/fleet?launcher=missing-spoke`);
     await expect(
       page.getByRole("heading", { name: "Fleet and linked launchers" }),
     ).toBeVisible();
-    await expect(page.locator(".remote-banner")).toContainText(
+    await expect(page.locator(".hub-only-banner")).toContainText(
       "Unlinked remote launcher",
     );
     await expect(page.locator(".hub-only-banner")).toContainText(

@@ -1,3 +1,4 @@
+import { GuidedInput } from "./FormFields";
 import { navigateRoute, useLauncherRoute } from "./navigation";
 import { Telemetry } from "./Telemetry";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -257,7 +258,9 @@ export function Metrics({ session }: { session: Session }) {
                   >
                     <label>
                       New scrape token
-                      <input
+                      <GuidedInput
+                        title="Use 32 to 128 letters, digits, underscores or hyphens."
+                        emptyMessage="Enter a scrape token."
                         ref={token}
                         type="password"
                         autoComplete="new-password"

@@ -514,7 +514,9 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
       </StatusRegion>
       {run.isSuccess && !result && <p role="status">Connection verified</p>}
       {result && result.affected !== undefined && (
-        <p role="status">{result.affected} rows affected</p>
+        <p role="status">
+          {result.affected} {result.affected === 1 ? "row" : "rows"} affected
+        </p>
       )}
       <div
         className={
@@ -526,7 +528,7 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
         <StatusRegion>
           {result && !run.isPending && result.affected === undefined && (
             <strong>
-              {result.rows.length} rows
+              {result.rows.length} {result.rows.length === 1 ? "row" : "rows"}
               {result.truncated ? " · limit reached" : ""}
             </strong>
           )}
@@ -549,7 +551,17 @@ function Console({ profile, path, session }: Props & { profile: Profile }) {
           rows={result.rows}
           columns={result.columns.map((name, j) => ({
             key: `${j}-${name}`,
-            header: name,
+            header:
+              run.variables?.operation === "schema"
+                ? ((
+                    {
+                      table_schema: "Schema",
+                      table_name: "Table",
+                      column_name: "Column",
+                      data_type: "Type",
+                    } as Record<string, string>
+                  )[name.toLowerCase()] ?? name)
+                : name,
             render: (row: (string | null)[]) => row[j] ?? <em>NULL</em>,
           }))}
         />

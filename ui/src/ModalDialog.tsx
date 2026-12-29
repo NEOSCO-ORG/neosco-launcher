@@ -1,3 +1,4 @@
+import { useLauncherContext } from "./LauncherContext";
 import {
   type ReactNode,
   type RefObject,
@@ -177,6 +178,7 @@ export function ModalDialog({
   fallbackFocusRef,
   children,
 }: ModalDialogProps) {
+  const { offline, retryConnection } = useLauncherContext();
   const internalRef = useRef<HTMLDialogElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const restoreFrame = useRef<number | null>(null);
@@ -270,6 +272,12 @@ export function ModalDialog({
       aria-label={labelledBy ? undefined : ariaLabel}
       aria-labelledby={labelledBy ?? (ariaLabel ? undefined : titleId)}
       aria-describedby={described ? descriptionId : undefined}
+      onSubmitCapture={(event) => {
+        if (offline) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onCancel={(event) => {
         if (preventCancel) {
           event.preventDefault();
@@ -284,6 +292,14 @@ export function ModalDialog({
         onClose?.(event);
       }}
     >
+      {offline && (
+        <div className="error dialog-offline" role="alert">
+          Offline · Changes cannot be saved until you reconnect.
+          <button type="button" onClick={retryConnection}>
+            Reconnect
+          </button>
+        </div>
+      )}
       {content}
     </dialog>
   );

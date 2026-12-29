@@ -196,6 +196,9 @@ func (h *Host) changeLocked(actor, env, key, action string) error {
 		if a.Key != key {
 			continue
 		}
+		if action == "hold" && (a.Desired.Probe == "process" || a.Active != nil && a.Active.Probe == "process") {
+			return ErrAction
+		}
 		if a.Stopping && action != "stop" {
 			return ErrAction
 		}

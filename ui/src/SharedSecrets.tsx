@@ -193,6 +193,60 @@ function Editor({ session, environments, item }: Props & { item?: Shared }) {
   );
 }
 
+function EligibleProcesses({
+  env,
+  session,
+}: {
+  env: Environment;
+  session: Session;
+}) {
+  const [open, setOpen] = useState(false);
+  const apps = useQuery({
+    queryKey: ["apps", env.key, session.username],
+    queryFn: () =>
+      api<{ apps: { key: string; kind: string; displayName?: string }[] }>(
+        "environments/" + env.key + "/apps",
+      ),
+    enabled: open,
+    select: (data) => data.apps.filter((a) => a.kind === "process"),
+  });
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Grant to a process in {env.name}</summary>
+      {open && (
+        <QueryState
+          isPending={apps.isPending}
+          isFetching={apps.isFetching}
+          error={apps.error}
+          data={apps.data}
+          dataUpdatedAt={apps.dataUpdatedAt}
+          refetch={apps.refetch}
+          empty={<p>No processes in this environment.</p>}
+        >
+          {(rows) => (
+            <div className="actions">
+              {rows.map((a) => (
+                <button
+                  key={a.key}
+                  onClick={() =>
+                    navigateRoute({
+                      section: "Environments",
+                      environment: env.key,
+                      application: a.key,
+                      view: "",
+                    })
+                  }
+                >
+                  {a.displayName || a.key} · {env.key}/{a.key}
+                </button>
+              ))}
+            </div>
+          )}
+        </QueryState>
+      )}
+    </details>
+  );
+}
 export function SharedSecrets(props: Props) {
   const { scopeEnv, scopeApp } = useLauncherRoute();
   const source = props.environments.find((e) => e.key === scopeEnv);
@@ -250,6 +304,24 @@ export function SharedSecrets(props: Props) {
               </div>
               <p>Environments · {item.environments?.join(", ") || "None"}</p>
               <p>Consumers · {item.consumers.join(", ") || "None"}</p>
+              {!item.consumers.length && (
+                <div className="actions">
+                  <small>
+                    {item.environments?.length
+                      ? "Open a process and choose Shared grants to grant access."
+                      : "Edit this secret to select an environment first."}
+                  </small>
+                  {props.environments
+                    .filter((e) => item.environments?.includes(e.key))
+                    .map((e) => (
+                      <EligibleProcesses
+                        key={e.key}
+                        env={e}
+                        session={props.session}
+                      />
+                    ))}
+                </div>
+              )}
             </article>
           ))
         }

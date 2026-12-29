@@ -179,16 +179,19 @@ test("WorkspaceTools mounts zero option buttons while closed and preserves full 
     await expect(page.locator(".environment-row").first()).toBeVisible();
     await expect(options).toHaveCount(0);
 
-    // Open via Ctrl+K: mounts all 278 destinations (11 sections + 5 Installation + 2 SecOps + 20 * 13)
+    // Open via Ctrl+K: mounts all 284 destinations (11 sections + 5 Installation + 8 SecOps + 20 * 13)
     await page.keyboard.press("Control+k");
     await expect(dialog).toBeVisible();
     await expect(combobox).toBeFocused();
     await expect(combobox).toHaveAttribute("aria-expanded", "true");
     await expect(listbox).toBeVisible();
-    await expect(options).toHaveCount(278);
+    await expect(options).toHaveCount(284);
     await expect(status).toHaveClass("sr-only");
     await expect(status).toHaveText("");
 
+    await combobox.fill("owasp");
+    await expect(options).toHaveCount(1);
+    await expect(options.first()).toContainText("WAF");
     // Verify expected destination types are present and filterable
     await combobox.fill("Service 12-7");
     await expect(options).toHaveCount(1);
@@ -218,7 +221,7 @@ test("WorkspaceTools mounts zero option buttons while closed and preserves full 
     // Open via Search button and close via Close button
     await page.locator("button.workspace-search").click();
     await expect(dialog).toBeVisible();
-    await expect(options).toHaveCount(278);
+    await expect(options).toHaveCount(284);
     await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).not.toBeVisible();
     await expect(combobox).toHaveAttribute("aria-expanded", "false");

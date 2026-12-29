@@ -1,4 +1,4 @@
-import { UsernameField } from "./FormFields";
+import { GuidedInput, UsernameField } from "./FormFields";
 import { useState, type SubmitEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -91,7 +91,8 @@ export function SignIn({ session }: { session: Session }) {
                 )}
                 <label>
                   Setup code
-                  <input
+                  <GuidedInput
+                    title="Enter the setup code from the launcher."
                     name="setupCode"
                     required
                     autoComplete="one-time-code"
@@ -116,7 +117,14 @@ export function SignIn({ session }: { session: Session }) {
             <label>
               Password
               <span className="password">
-                <input
+                <GuidedInput
+                  title={
+                    setup
+                      ? "Use at least 12 characters."
+                      : "Enter your password."
+                  }
+                  aria-label="Password"
+                  emptyMessage="Enter your password."
                   name="password"
                   type={show ? "text" : "password"}
                   required

@@ -85,6 +85,7 @@ export function Countries({
         <span className="sr-only">for {title.toLowerCase()}</span>
         <input
           type="search"
+          data-policy-filter="true"
           {...summaryDescription.controlProps}
           value={search}
           autoComplete="off"
@@ -173,6 +174,7 @@ export function MethodChoices({ name, initial, changed }: Choices) {
       <div className="custom-method">
         <input
           aria-label="Custom HTTP method"
+          data-policy-filter="true"
           placeholder="Other method"
           pattern="^$"
           title="Choose Add method or clear this field before previewing."

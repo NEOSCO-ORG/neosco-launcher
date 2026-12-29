@@ -121,14 +121,15 @@ function Editor({
   const sizeErrorId = useId();
   const [draft, change] = useState(current.saved);
   const edit = useMutation({
-    mutationFn: (action: "preview" | "save") =>
+    mutationFn: (action: "preview" | "save" | "inherit") =>
       api<View>(
         "error-pages",
         {
-          action,
+          action: action === "inherit" ? "preview" : action,
           ...scope,
           status,
-          settings: draft,
+          settings:
+            action === "inherit" ? { template: "", intercept: false } : draft,
           revision: current.revision,
         },
         session.csrf,
@@ -137,9 +138,12 @@ function Editor({
       if (action === "save") update(view);
     },
   });
-  const view = edit.variables === "preview" && edit.data ? edit.data : current;
+  const view = edit.variables !== "save" && edit.data ? edit.data : current;
   const bytes = new TextEncoder().encode(draft.template).length;
   const oversized = bytes > 8192;
+  const unsupported = draft.template.match(
+    /<(?!\/?(?:h1|h2|strong|em|p)>|br>)(\/?[\w:-]+)/,
+  )?.[1];
   const dirty =
     draft.template !== current.saved.template ||
     draft.intercept !== current.saved.intercept;
@@ -151,7 +155,7 @@ function Editor({
             HTML template
             <textarea
               rows={7}
-              aria-invalid={oversized}
+              aria-invalid={oversized || !!unsupported}
               aria-describedby={`${hintId} ${sizeErrorId}`}
               placeholder="Leave blank to inherit"
               disabled={edit.isPending}
@@ -170,11 +174,13 @@ function Editor({
           <p
             id={sizeErrorId}
             role="alert"
-            className={oversized ? undefined : "sr-only"}
+            className={oversized || unsupported ? undefined : "sr-only"}
           >
-            {oversized
-              ? `Shorten the template by at least ${bytes - 8192} bytes.`
-              : null}
+            {unsupported
+              ? "Unsupported tag or attributes on <" + unsupported + ">."
+              : oversized
+                ? `Shorten the template by at least ${bytes - 8192} bytes.`
+                : null}
           </p>
           {status === 503 && (
             <p>
@@ -200,6 +206,11 @@ function Editor({
           <h3>
             {dirty && !edit.data ? "Saved page" : "Preview"} · {view.source}
           </h3>
+          {dirty && !draft.template && (
+            <p role="status">
+              Unsaved · Save page to use the inherited template.
+            </p>
+          )}
           <iframe
             key={view.preview}
             className="error-preview"
@@ -226,11 +237,11 @@ function Editor({
         <button
           disabled={edit.isPending}
           onClick={() => {
-            edit.reset();
+            edit.mutate("inherit");
             change({ template: "", intercept: false });
           }}
         >
-          Restore inheritance
+          Use inherited template
         </button>
         {edit.isError && (
           <button

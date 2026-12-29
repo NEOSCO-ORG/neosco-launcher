@@ -13,10 +13,23 @@ import {
   type Key,
   type ReactNode,
 } from "react";
+import { useLauncherContext } from "./LauncherContext";
 import { ChevronRight } from "lucide-react";
 import logo from "./assets/logo.png";
 import { formatDocumentTitle } from "./navigation";
 
+export function AbsoluteTime({ value }: { value: string }) {
+  const parsed = new Date(
+    value.includes("T") ? value : value.replace(" ", "T") + "Z",
+  );
+  if (Number.isNaN(parsed.getTime())) return <time>{value}</time>;
+  const iso = parsed.toISOString();
+  return (
+    <time className="absolute-time" dateTime={iso} title={iso}>
+      {iso.slice(0, 19).replace("T", " ")} UTC
+    </time>
+  );
+}
 const errorBoundaryTitle = formatDocumentTitle("Something went wrong");
 
 export function useDocumentTitle(title?: string | null) {
@@ -482,6 +495,7 @@ export function QueryState<T>({
   isEmpty?: (data: T) => boolean;
   children: (data: T) => ReactNode;
 }) {
+  const { offline } = useLauncherContext();
   if (isPending && data === undefined && !error) {
     return (
       <p className="query-status" role="status" aria-busy="true">
@@ -494,28 +508,29 @@ export function QueryState<T>({
     stale && dataUpdatedAt && dataUpdatedAt > 0
       ? ` Last updated ${new Date(dataUpdatedAt).toLocaleTimeString()}.`
       : "";
-  const errorBanner = error ? (
-    <div className="error query-error" role="alert">
-      {stale ? (
-        <div>
-          <strong>Refresh failed</strong>
+  const errorBanner =
+    error && !(offline && error instanceof TypeError) ? (
+      <div className="error query-error" role="alert">
+        {stale ? (
+          <div>
+            <strong>Refresh failed</strong>
+            <p>{error.message}</p>
+            <p>Displayed data may be stale.{lastUpdated}</p>
+          </div>
+        ) : (
           <p>{error.message}</p>
-          <p>Displayed data may be stale.{lastUpdated}</p>
-        </div>
-      ) : (
-        <p>{error.message}</p>
-      )}
-      {refetch && (
-        <button
-          type="button"
-          disabled={isFetching}
-          onClick={() => void refetch()}
-        >
-          {isFetching ? "Retrying…" : "Retry"}
-        </button>
-      )}
-    </div>
-  ) : null;
+        )}
+        {refetch && (
+          <button
+            type="button"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+          >
+            {isFetching ? "Retrying…" : "Retry"}
+          </button>
+        )}
+      </div>
+    ) : null;
   if (data === undefined) {
     return errorBanner;
   }
@@ -637,7 +652,7 @@ export function LiveUpdateControl({
   return (
     <div className="actions live-updates">
       <button type="button" aria-pressed={paused} onClick={handleToggle}>
-        Pause updates
+        {paused ? "Resume updates" : "Pause updates"}
       </button>
       <button type="button" disabled={refreshDisabled} onClick={handleRefresh}>
         Refresh

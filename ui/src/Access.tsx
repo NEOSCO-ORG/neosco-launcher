@@ -1,7 +1,7 @@
-import { UsernameField } from "./FormFields";
+import { GuidedInput, UsernameField } from "./FormFields";
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { UserRound, Plus, X } from "lucide-react";
+import { Eye, EyeOff, UserRound, Plus, X } from "lucide-react";
 import { api, queries, type Session, type Environment } from "./api";
 import { useLauncherContext } from "./LauncherContext";
 import { ModalDialog } from "./ModalDialog";
@@ -16,6 +16,7 @@ import {
   TargetNodeBadge,
   useDestructiveConfirm,
   usePolledQuery,
+  AbsoluteTime,
 } from "./shared";
 
 type User = Pick<Session, "username" | "global" | "roles"> & {
@@ -34,6 +35,7 @@ type UserPayload = {
 
 function UserEditor({ session, environments, user }: Props & { user?: User }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [show, setShow] = useState(false);
   const [global, setGlobal] = useState(false);
   const globalHintId = useId();
   const rolesHintId = useId();
@@ -85,6 +87,7 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
         dialogRef={dialog}
         preventCancel={save.isPending}
         onClose={() => {
+          setShow(false);
           disableConfirm.cancel();
           dialog.current?.querySelector("form")?.reset();
         }}
@@ -133,14 +136,25 @@ function UserEditor({ session, environments, user }: Props & { user?: User }) {
             )}
             <label>
               {user ? "Reset password (optional)" : "Password"}
-              <input
-                name="password"
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                required={!user}
-                placeholder="At least 12 characters"
-              />
+              <span className="password">
+                <GuidedInput
+                  title="Use at least 12 characters."
+                  aria-label={user ? "Reset password (optional)" : "Password"}
+                  name="password"
+                  type={show ? "text" : "password"}
+                  autoComplete="new-password"
+                  minLength={12}
+                  required={!user}
+                  placeholder="At least 12 characters"
+                />
+                <button
+                  type="button"
+                  aria-label={show ? "Hide password" : "Show password"}
+                  onClick={() => setShow(!show)}
+                >
+                  {show ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </span>
             </label>
             <label className="toggle">
               <input
@@ -585,7 +599,7 @@ export function Audit({ session }: { session: Session }) {
                   <span className={e.outcome === "success" ? "" : "error"}>
                     {e.outcome}
                   </span>
-                  <time>{e.time}</time>
+                  <AbsoluteTime value={e.time} />
                 </div>
               ))}
             </div>

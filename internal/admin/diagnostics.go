@@ -113,7 +113,7 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 			bound = true
 		}
 	}
-	checks = append(checks, check("Application listener", bound, "Local TCP listener accepts connections.", "Check NEOSCO_PUBLIC_PORT, occupied ports and certificate configuration."))
+	checks = append(checks, check("Application TCP listener", bound, "Local TCP listener accepts connections. Check application responses separately.", "Check NEOSCO_PUBLIC_PORT, occupied ports and certificate configuration."))
 	if tls := s.host.TLS.Status(); tls != nil {
 		checks = append(checks, check("Application TLS", !tls.ReloadFailed && !tls.Expiring && tls.Pending == 0 && tls.Expires != nil, "Loaded certificates are current.", "Check the certificate chain, key permissions, expiry and pending ACME hostnames."))
 	} else {
@@ -125,7 +125,11 @@ func (s *Server) localChecks(ctx context.Context, u state.Identity) []diagnostic
 	}
 	for _, r := range routes {
 		if r.Port > 0 {
-			checks = append(checks, check("Dedicated port · "+r.Environment+"/"+r.App, s.host.PortReady(r.Port), fmt.Sprintf("Listening on port %d.", r.Port), fmt.Sprintf("Free port %d and save the route again, or select another port.", r.Port)))
+			if a, ok, err := s.db.Application(r.Environment, r.App); err == nil && ok && (a.Desired.Probe == "process" || a.Active != nil && a.Active.Probe == "process") {
+				checks = append(checks, diagnostic{Name: "Background worker · " + r.Environment + "/" + r.App, Status: "inactive", Detail: "Non-HTTP process. No public listener required."})
+				continue
+			}
+			checks = append(checks, check("Dedicated TCP listener · "+r.Environment+"/"+r.App, s.host.PortReady(r.Port), fmt.Sprintf("Listening on port %d.", r.Port), fmt.Sprintf("Free port %d and save the route again, or select another port.", r.Port)))
 		}
 	}
 	targets, err := s.db.AlertTargets()

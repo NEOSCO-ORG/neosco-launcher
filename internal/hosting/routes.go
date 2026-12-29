@@ -53,6 +53,14 @@ func (h *Host) RefreshRoutes() error {
 var dnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var alias = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 
+func (h *Host) workerRoute(r state.Route) (bool, error) {
+	if r.App == "" {
+		return false, nil
+	}
+	a, ok, err := h.db.Application(r.Environment, r.App)
+	return ok && (a.Desired.Probe == "process" || a.Active != nil && a.Active.Probe == "process"), err
+}
+
 func (h *Host) UpdateRoute(actor string, r state.Route) error {
 	var (
 		unlock func()
@@ -67,6 +75,11 @@ func (h *Host) UpdateRoute(actor string, r state.Route) error {
 		return ErrBusy
 	}
 	defer unlock()
+	if worker, err := h.workerRoute(r); err != nil {
+		return err
+	} else if worker {
+		return ErrConfiguration
+	}
 	r.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Domain), "."))
 	if r.Canonical == "" {
 		r.Canonical = "off"

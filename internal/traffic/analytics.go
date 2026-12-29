@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/NEOSCO-ORG/neosco-launcher/internal/state"
@@ -94,6 +95,7 @@ type ReviewQueue struct {
 }
 
 type ReviewGroup struct {
+	Description string `json:"description,omitempty"`
 	Environment string `json:"environment"`
 	App         string `json:"app"`
 	Action      string `json:"action"`
@@ -151,5 +153,18 @@ func (e *Engine) Review(u state.Identity, env string, now time.Time) *ReviewQueu
 	})
 	q.Total = len(q.Groups)
 	q.Groups = q.Groups[:min(8, q.Total)]
+	if len(q.Groups) > 0 {
+		descriptions := make(map[string]string)
+		for _, r := range managedCatalog() {
+			descriptions[r.ID] = r.Description
+		}
+		for _, r := range curatedRuleMetadata(e.activeWAFBundle()) {
+			descriptions[r.ID] = r.Description
+		}
+		for i, g := range q.Groups {
+			id, _, _ := strings.Cut(g.Rule, ",")
+			q.Groups[i].Description = descriptions[id]
+		}
+	}
 	return q
 }

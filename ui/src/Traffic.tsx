@@ -36,6 +36,7 @@ import {
   SectionNav,
   StatusRegion,
   type SectionNavItem,
+  AbsoluteTime,
 } from "./shared";
 import { navigateRoute, routeURL, useLauncherRoute } from "./navigation";
 
@@ -452,11 +453,6 @@ function formatDiffValue(
   if (typeof value === "string") return value || "Empty";
   return JSON.stringify(value);
 }
-function formatRevisionTime(raw: string): string {
-  const iso = raw.includes("T") ? raw : raw.replace(" ", "T") + "Z";
-  const parsed = new Date(iso);
-  return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
-}
 type Props = { session: Session; environments: Environment[] };
 function inspect(session: Session, scope: Scope) {
   return api<View>("traffic", { action: "inspect", ...scope }, session.csrf);
@@ -858,7 +854,8 @@ function Editor({
         onChange={(e) => {
           if (
             e.target.id === "ack-country-block" ||
-            e.target.id === "find-setting"
+            e.target.id === "find-setting" ||
+            e.target.closest("[data-policy-filter]")
           )
             return;
           if (e.target.closest("[data-simulate-only]")) {
@@ -1123,6 +1120,9 @@ function Editor({
               <legend>{group.title}</legend>
               {group.keys.filter(matchesSetting).map((key) => {
                 const [title, hint] = fields[key];
+                const inactive =
+                  key === "wafCategories" &&
+                  current.effective.wafProfile === "crs";
                 const value = restored?.settings[key] ?? current.effective[key];
                 return (
                   <div
@@ -1130,217 +1130,228 @@ function Editor({
                     key={key}
                     hidden={!!query && !matchSearch(group.title, key)}
                   >
-                    <label className="toggle">
-                      <input
-                        type="checkbox"
-                        checked={!!enabled[key]}
-                        onChange={(e) =>
-                          set({ ...enabled, [key]: e.target.checked })
-                        }
-                      />
-                      {title}
-                    </label>
-                    <span>
-                      Inherited · {settingText(key, current.inherited[key])}
-                    </span>
-                    {key in current.settings && (
+                    {inactive && (
                       <strong>
-                        Active · {settingText(key, current.effective[key])}
+                        Inactive · Switch to Launcher curated in WAF to edit
+                        these categories.
                       </strong>
                     )}
-                    {(key === "allowCountries" || key === "denyCountries") &&
-                      liveConflict.length > 0 && (
-                        <strong role="alert">
-                          Also on the other list. Blocked —{" "}
-                          {countryList(liveConflict)}
+                    <div inert={inactive}>
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          disabled={inactive}
+                          checked={!!enabled[key]}
+                          onChange={(e) =>
+                            set({ ...enabled, [key]: e.target.checked })
+                          }
+                        />
+                        {title}
+                      </label>
+                      <span>
+                        Inherited · {settingText(key, current.inherited[key])}
+                      </span>
+                      {key in current.settings && (
+                        <strong>
+                          Active · {settingText(key, current.effective[key])}
                         </strong>
                       )}
-                    {enabled[key] && (
-                      <>
-                        {key === "stages" && Array.isArray(value) ? (
-                          <StageOrder
-                            initial={value as string[]}
-                            onChange={changed}
-                          />
-                        ) : (key === "allowCountries" ||
-                            key === "denyCountries") &&
-                          Array.isArray(value) &&
-                          current.countryOptions ? (
-                          <Countries
-                            title={title}
-                            name={key}
-                            initial={value as string[]}
-                            options={current.countryOptions}
-                            changed={changed}
-                          />
-                        ) : key === "verifiedBots" &&
-                          Array.isArray(value) &&
-                          current.botOptions ? (
-                          <BotChoices
-                            title={title}
-                            name={key}
-                            initial={value as string[]}
-                            options={current.botOptions}
-                            changed={changed}
-                          />
-                        ) : key === "methods" && Array.isArray(value) ? (
-                          <MethodChoices
-                            title={title}
-                            name={key}
-                            initial={value as string[]}
-                            changed={changed}
-                          />
-                        ) : key === "ruleOverrides" &&
-                          value &&
-                          typeof value === "object" &&
-                          !Array.isArray(value) ? (
-                          <RuleOverridesEditor
-                            curatedWAFRules={
-                              current.effective.wafProfile === "crs"
-                                ? []
-                                : (current.curatedRules ?? [])
-                            }
-                            name={key}
-                            initial={value as Record<string, string>}
-                            customRules={
-                              Array.isArray(current.effective.rules)
-                                ? (current.effective.rules as string[])
-                                : []
-                            }
-                            changed={changed}
-                          />
-                        ) : key === "wafExceptions" && Array.isArray(value) ? (
-                          <WAFExceptionsEditor
-                            name={key}
-                            initial={value as WAFException[]}
-                            changed={changed}
-                          />
-                        ) : key === "wafCategories" && Array.isArray(value) ? (
-                          <WAFCategoryChoices
-                            name={key}
-                            initial={value as string[]}
-                            options={current.wafCategories ?? []}
-                            changed={changed}
-                          />
-                        ) : key === "wafParanoia" ? (
-                          <select
-                            name={key}
-                            aria-label={title + " override"}
-                            defaultValue={String(value)}
-                          >
-                            <option value="1">
-                              1 — Baseline (lowest false positives)
-                            </option>
-                            <option value="2">2 — Moderate</option>
-                            <option value="3">3 — Strict</option>
-                            <option value="4">4 — Maximum</option>
-                          </select>
-                        ) : key === "secLangRules" && Array.isArray(value) ? (
-                          <SecLangEditor
-                            name={key}
-                            title={title}
-                            initial={value as string[]}
-                            changed={changed}
-                          />
-                        ) : (key === "paths" ||
-                            key === "allowedPaths" ||
-                            key === "pathLimits" ||
-                            key === "rules") &&
-                          Array.isArray(value) ? (
-                          <PolicyRows
-                            name={key}
-                            initial={value as string[]}
-                            changed={changed}
-                          />
-                        ) : Array.isArray(value) &&
-                          [
-                            "trusted",
-                            "allow",
-                            "deny",
-                            "alwaysAllow",
-                            "banExempt",
-                            "maintenanceBypass",
-                          ].includes(key) ? (
-                          <NetworkList
-                            name={key}
-                            aria-label={title + " override"}
-                            rows={3}
-                            defaultValue={(value as string[]).join("\n")}
-                          />
-                        ) : Array.isArray(value) ? (
-                          <textarea
-                            name={key}
-                            aria-label={title + " override"}
-                            rows={2}
-                            defaultValue={(value as string[]).join("\n")}
-                          />
-                        ) : key === "challengeFallback" ? (
-                          <select
-                            name={key}
-                            aria-label={title + " override"}
-                            defaultValue={String(value)}
-                          >
-                            <option value="detect">Detect (log only)</option>
-                            <option value="block">
-                              Block (HTTP 403, no ban)
-                            </option>
-                          </select>
-                        ) : key === "bodyOverflow" ? (
-                          <select
-                            name={key}
-                            aria-label={title + " override"}
-                            defaultValue={String(value)}
-                          >
-                            <option value="detect">Detect</option>
-                            <option value="block">Block</option>
-                            <option value="allow">Allow</option>
-                          </select>
-                        ) : typeof current.effective[key] === "string" ? (
-                          <select
-                            name={key}
-                            aria-label={title + " override"}
-                            defaultValue={String(value)}
-                          >
-                            {key === "botMode" ? (
-                              <>
-                                <option value="detect">Detect</option>
-                                <option value="throttle">Throttle</option>
-                                <option value="challenge">Challenge</option>
-                                <option value="block">Block</option>
-                                <option value="off">Off</option>
-                              </>
-                            ) : (
-                              <>
-                                <option value="detect">Detect</option>
-                                <option value="challenge">Challenge</option>
-                                <option value="block">Block</option>
-                                <option value="off">Off</option>
-                              </>
-                            )}
-                          </select>
-                        ) : typeof current.effective[key] === "boolean" ? (
-                          <label className="toggle">
-                            <input
-                              name={key}
-                              type="checkbox"
-                              defaultChecked={Boolean(value)}
-                            />
-                            Enabled
-                          </label>
-                        ) : (
-                          <input
-                            aria-label={title + " override"}
-                            name={key}
-                            type="number"
-                            defaultValue={Number(value)}
-                            min={limits[key]?.[0]}
-                            max={limits[key]?.[1]}
-                            required
-                          />
+                      {(key === "allowCountries" || key === "denyCountries") &&
+                        liveConflict.length > 0 && (
+                          <strong role="alert">
+                            Also on the other list. Blocked —{" "}
+                            {countryList(liveConflict)}
+                          </strong>
                         )}
-                        <p className="hint">{hint}</p>
-                      </>
-                    )}
+                      {enabled[key] && (
+                        <>
+                          {key === "stages" && Array.isArray(value) ? (
+                            <StageOrder
+                              initial={value as string[]}
+                              onChange={changed}
+                            />
+                          ) : (key === "allowCountries" ||
+                              key === "denyCountries") &&
+                            Array.isArray(value) &&
+                            current.countryOptions ? (
+                            <Countries
+                              title={title}
+                              name={key}
+                              initial={value as string[]}
+                              options={current.countryOptions}
+                              changed={changed}
+                            />
+                          ) : key === "verifiedBots" &&
+                            Array.isArray(value) &&
+                            current.botOptions ? (
+                            <BotChoices
+                              title={title}
+                              name={key}
+                              initial={value as string[]}
+                              options={current.botOptions}
+                              changed={changed}
+                            />
+                          ) : key === "methods" && Array.isArray(value) ? (
+                            <MethodChoices
+                              title={title}
+                              name={key}
+                              initial={value as string[]}
+                              changed={changed}
+                            />
+                          ) : key === "ruleOverrides" &&
+                            value &&
+                            typeof value === "object" &&
+                            !Array.isArray(value) ? (
+                            <RuleOverridesEditor
+                              curatedWAFRules={
+                                current.effective.wafProfile === "crs"
+                                  ? []
+                                  : (current.curatedRules ?? [])
+                              }
+                              name={key}
+                              initial={value as Record<string, string>}
+                              customRules={
+                                Array.isArray(current.effective.rules)
+                                  ? (current.effective.rules as string[])
+                                  : []
+                              }
+                              changed={changed}
+                            />
+                          ) : key === "wafExceptions" &&
+                            Array.isArray(value) ? (
+                            <WAFExceptionsEditor
+                              name={key}
+                              initial={value as WAFException[]}
+                              changed={changed}
+                            />
+                          ) : key === "wafCategories" &&
+                            Array.isArray(value) ? (
+                            <WAFCategoryChoices
+                              name={key}
+                              initial={value as string[]}
+                              options={current.wafCategories ?? []}
+                              changed={changed}
+                            />
+                          ) : key === "wafParanoia" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="1">
+                                1 — Baseline (lowest false positives)
+                              </option>
+                              <option value="2">2 — Moderate</option>
+                              <option value="3">3 — Strict</option>
+                              <option value="4">4 — Maximum</option>
+                            </select>
+                          ) : key === "secLangRules" && Array.isArray(value) ? (
+                            <SecLangEditor
+                              name={key}
+                              title={title}
+                              initial={value as string[]}
+                              changed={changed}
+                            />
+                          ) : (key === "paths" ||
+                              key === "allowedPaths" ||
+                              key === "pathLimits" ||
+                              key === "rules") &&
+                            Array.isArray(value) ? (
+                            <PolicyRows
+                              name={key}
+                              initial={value as string[]}
+                              changed={changed}
+                            />
+                          ) : Array.isArray(value) &&
+                            [
+                              "trusted",
+                              "allow",
+                              "deny",
+                              "alwaysAllow",
+                              "banExempt",
+                              "maintenanceBypass",
+                            ].includes(key) ? (
+                            <NetworkList
+                              name={key}
+                              aria-label={title + " override"}
+                              rows={3}
+                              defaultValue={(value as string[]).join("\n")}
+                            />
+                          ) : Array.isArray(value) ? (
+                            <textarea
+                              name={key}
+                              aria-label={title + " override"}
+                              rows={2}
+                              defaultValue={(value as string[]).join("\n")}
+                            />
+                          ) : key === "challengeFallback" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect (log only)</option>
+                              <option value="block">
+                                Block (HTTP 403, no ban)
+                              </option>
+                            </select>
+                          ) : key === "bodyOverflow" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              <option value="detect">Detect</option>
+                              <option value="block">Block</option>
+                              <option value="allow">Allow</option>
+                            </select>
+                          ) : typeof current.effective[key] === "string" ? (
+                            <select
+                              name={key}
+                              aria-label={title + " override"}
+                              defaultValue={String(value)}
+                            >
+                              {key === "botMode" ? (
+                                <>
+                                  <option value="detect">Detect</option>
+                                  <option value="throttle">Throttle</option>
+                                  <option value="challenge">Challenge</option>
+                                  <option value="block">Block</option>
+                                  <option value="off">Off</option>
+                                </>
+                              ) : (
+                                <>
+                                  <option value="detect">Detect</option>
+                                  <option value="challenge">Challenge</option>
+                                  <option value="block">Block</option>
+                                  <option value="off">Off</option>
+                                </>
+                              )}
+                            </select>
+                          ) : typeof current.effective[key] === "boolean" ? (
+                            <label className="toggle">
+                              <input
+                                name={key}
+                                type="checkbox"
+                                defaultChecked={Boolean(value)}
+                              />
+                              Enabled
+                            </label>
+                          ) : (
+                            <input
+                              aria-label={title + " override"}
+                              name={key}
+                              type="number"
+                              defaultValue={Number(value)}
+                              min={limits[key]?.[0]}
+                              max={limits[key]?.[1]}
+                              required
+                            />
+                          )}
+                          <p className="hint">{hint}</p>
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -1768,11 +1779,14 @@ function PolicyHistory({
   onApplied: (view: View) => void;
   onReload: () => void;
 }) {
-  const [rollbackPreview, setRollbackPreview] = useState<RollbackView | null>(
-    null,
-  );
+  const [comparison, setRollbackPreview] = useState<RollbackView | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
-  const [rollbackMessage, setRollbackMessage] = useState<string | null>(null);
+  const rollbackPreview =
+    comparison?.view.revision === current.revision ? comparison : null;
+  const [rollbackMessage, setRollbackMessage] = useState<{
+    revision: string;
+    text: string;
+  } | null>(null);
   const scopeLabel = scope.app
     ? `${scope.environment}/${scope.app}`
     : scope.environment || "Global";
@@ -1812,7 +1826,10 @@ function PolicyHistory({
       setConfirmRollback(false);
       setRollbackPreview(null);
       onApplied(result.view);
-      setRollbackMessage(`Policy rolled back to v${result.targetVersion}`);
+      setRollbackMessage({
+        revision: result.view.revision,
+        text: `Policy rolled back to v${result.targetVersion}`,
+      });
       await queries.invalidateQueries({ queryKey: ["traffic-revisions"] });
     },
   });
@@ -1847,7 +1864,11 @@ function PolicyHistory({
         . Inspect field-level diffs and preview any retained revision before
         rolling back.
       </p>
-      <StatusRegion as="p">{rollbackMessage}</StatusRegion>
+      <StatusRegion as="p">
+        {rollbackMessage?.revision === current.revision
+          ? rollbackMessage.text
+          : null}
+      </StatusRegion>
       <Feedback error={rollbackError} />
       {isConflict && (
         <div className="actions">
@@ -1905,7 +1926,7 @@ function PolicyHistory({
             <button
               type="button"
               className="primary"
-              disabled={applyRollback.isPending}
+              disabled={applyRollback.isPending || !rollbackPreview.diff.length}
               onClick={() => {
                 applyRollback.reset();
                 setConfirmRollback(true);
@@ -2004,7 +2025,7 @@ function PolicyHistory({
         isPending={applyRollback.isPending}
         error={confirmRollback ? applyRollback.error : null}
         onConfirm={() => {
-          if (!rollbackPreview) return;
+          if (!rollbackPreview?.diff.length) return;
           applyRollback.mutate(rollbackPreview);
         }}
         onClose={() => {
@@ -2029,16 +2050,19 @@ function PolicyHistory({
             <p className="hint">No saved revisions for this scope yet.</p>
           ) : (
             <div className="policy-groups">
-              {revisions.map((rev) => (
+              {revisions.map((rev, index) => (
                 <article className="release" key={rev.id}>
                   <strong>
                     v{rev.version} ·{" "}
                     {rev.action === "rollback"
                       ? `Rolled back from v${rev.restoredFrom}`
                       : "Saved"}{" "}
-                    · {rev.actor}
+                    · {rev.actor}{" "}
+                    {index === 0 &&
+                      list.revision === current.revision &&
+                      "· Active revision"}
                   </strong>
-                  <span>{formatRevisionTime(rev.createdAt)}</span>
+                  <AbsoluteTime value={rev.createdAt} />
                   {rev.diff.length === 0 ? (
                     <span className="hint">
                       No field override changes recorded.
@@ -2185,9 +2209,17 @@ export function Traffic({ session, environments }: Props) {
           environments={environments}
         />
       ) : tab === "bans" ? (
-        <Blocklist session={session} environments={environments} />
+        <Blocklist
+          key={scopeKey}
+          session={session}
+          environments={environments}
+        />
       ) : tab === "live" ? (
-        <LiveTraffic session={session} environments={environments} />
+        <LiveTraffic
+          key={scopeKey}
+          session={session}
+          environments={environments}
+        />
       ) : missingEnvironment || missingApp ? (
         <section className="site">
           <p role="alert">

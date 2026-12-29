@@ -63,10 +63,20 @@ func TestProbeModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = h.Change("owner", "lab", "worker", "hold"); err != ErrAction {
+		t.Fatalf("accepted traffic hold on worker: %v", err)
+	}
+	if err = h.UpdateRoute("owner", state.Route{Environment: "lab", App: "worker", Alias: "worker", Default: true}); err != ErrConfiguration {
+		t.Fatalf("accepted worker route: %v", err)
+	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test/lab/worker/healthy", nil))
 	if w.Code != 404 {
 		t.Fatalf("worker was publicly routed: %d", w.Code)
+	}
+	events := h.Traffic.Events(state.Identity{Global: true}, "").Events
+	if len(events) != 1 || events[0].Status != 404 || events[0].Action != "allowed" {
+		t.Fatalf("wrong response event: %+v", events)
 	}
 	svc.Close()
 	if !available(a) {

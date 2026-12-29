@@ -5,6 +5,8 @@ export type LauncherContextValue = {
   key: string;
   label: string;
   unresolved: boolean;
+  offline?: boolean;
+  retryConnection?: () => void;
 };
 
 const defaultLauncherContext: LauncherContextValue = {

@@ -17,6 +17,8 @@ function defer(): Deferred {
 
 type MockState = {
   running: boolean;
+  reloadable?: boolean;
+  failedWorker?: boolean;
   stopping: boolean;
   paused: boolean;
   version?: string;
@@ -452,7 +454,7 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
           {
             key: "api",
             kind: "process",
-            probe: "http",
+            probe: state.failedWorker ? "process" : "http",
             running: state.running,
             healthy: state.running,
             stopping: state.stopping,
@@ -461,11 +463,15 @@ async function mountConsole(page: Page, initial?: Partial<MockState>) {
             ...(state.version ? { version: state.version } : {}),
             retainArtifacts: state.retainArtifacts,
             waiting: false,
-            pending: false,
-            parallel: false,
+            pending: !!state.reloadable,
+            parallel: !!state.reloadable,
             portReady: true,
             desiredState: state.running ? "running" : "stopped",
-            observedState: state.running ? "running" : "stopped",
+            observedState: state.failedWorker
+              ? "failed"
+              : state.running
+                ? "running"
+                : "stopped",
             prefix: "/prod/api/",
             secrets: state.secrets,
             fileVariables: [],
@@ -725,7 +731,9 @@ test("Applications Stop and Maintenance Cancel window require confirmation, bloc
   expect(state.posts).toHaveLength(postsBeforeCancel);
 
   await cancelTrigger.click();
-  await cancelDialog.getByRole("button", { name: "Cancel window" }).click();
+  await cancelDialog
+    .getByRole("button", { name: "Remove downtime for" })
+    .click();
   await expect(cancelDialog).toBeHidden();
   expect(state.posts.at(-1)).toEqual({
     path: "environments/prod/maintenance",
@@ -1051,9 +1059,14 @@ test("EnvironmentControls shows distinct impact copy, active app context, and da
   const { state, baseOrigin } = await mountConsole(page);
   await page.goto(`${baseOrigin}/neosco-launcher/environments/prod`);
 
+  await expect(
+    page.getByRole("button", { name: "Reload pending changes · 0" }),
+  ).toBeDisabled();
+  state.reloadable = true;
+  await page.reload();
   // 1. Stop environment: distinct downtime copy, active app context, checkbox gating, danger-action
   const stopBtn = page.getByRole("button", {
-    name: "Stop environment",
+    name: "Stop environment · 1",
     exact: true,
   });
   await stopBtn.click();
@@ -1087,7 +1100,7 @@ test("EnvironmentControls shows distinct impact copy, active app context, and da
 
   // Restart environment: distinct restart impact copy, checkbox gating, danger-action
   const restartBtn = page.getByRole("button", {
-    name: "Restart environment",
+    name: "Restart environment · 1",
     exact: true,
   });
   await restartBtn.click();
@@ -1260,7 +1273,7 @@ test("Databases SQL writes use danger-action and require modal confirmation whil
       path: "environments/prod/databases/main/query",
       body: { sql: "SELECT 1", write: false, limit: 500, timeout: 30 },
     });
-  await expect(page.getByText("1 rows")).toBeVisible();
+  await expect(page.getByText("1 row")).toBeVisible();
 
   // Enabling writes switches button to danger-action and gates execution behind ConfirmActionDialog
   const sqlInput = page.getByLabel("SQL statement");
@@ -1319,7 +1332,7 @@ test("Databases SQL writes use danger-action and require modal confirmation whil
       timeout: 30,
     },
   });
-  await expect(page.getByText("1 rows affected")).toBeVisible();
+  await expect(page.getByText("1 row affected")).toBeVisible();
 });
 
 test("SharedSecrets deletion switches submit button class from primary to danger-action", async ({
@@ -2052,4 +2065,84 @@ test("Destructive safeguard contract: Retry stop, LogSettings reduction, and Use
       disabled: true,
     },
   });
+});
+
+test("Worker recovery keeps routing, holds and unavailable reload actions out of the way", async ({
+  page,
+}) => {
+  const { state, baseOrigin } = await mountConsole(page, {
+    failedWorker: true,
+    reloadable: true,
+    windows: [],
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(baseOrigin + "/neosco-launcher/environments/prod");
+  const worker = page
+    .locator("article.site")
+    .filter({ hasText: "Background worker" });
+  await expect(worker.getByText(/Logs can include output/)).toBeVisible();
+  await expect(
+    worker.getByRole("button", {
+      name: /^(Route |Pause public traffic|Reload )/,
+    }),
+  ).toHaveCount(0);
+  const stop = worker.getByRole("button", { name: /^Stop for/ });
+  await expect(stop).toBeVisible();
+  expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  state.running = false;
+  state.failedWorker = false;
+  state.reloadable = false;
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Stop environment · 0" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Restart environment · 0" }),
+  ).toBeDisabled();
+  state.paused = true;
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Start environment" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Retry environment stop/ }),
+  ).toHaveCount(0);
+});
+
+test("Offline dialog explains saving and preserves the operator's input", async ({
+  page,
+}) => {
+  const { baseOrigin, state } = await mountConsole(page);
+  await page.goto(baseOrigin + "/neosco-launcher/environments/prod");
+  await page.getByRole("button", { name: "New application" }).click();
+  const dialog = page.getByRole("dialog", { name: "New application" });
+  await dialog.getByLabel("Application key").fill("draft");
+  await page.context().setOffline(true);
+  await expect(dialog.locator(".dialog-offline")).toContainText(
+    "Changes cannot be saved",
+  );
+  await expect(dialog.getByLabel("Application key")).toHaveValue("draft");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "New application" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Reconnect", exact: true }),
+  ).toHaveCount(1);
+  expect(state.posts).toHaveLength(0);
+  await page.getByRole("button", { name: "Stop for api", exact: true }).click();
+  const stopDialog = page.getByRole("dialog", {
+    name: "Stop Production / api?",
+  });
+  await expect(stopDialog.locator(".dialog-offline")).toContainText(
+    "Changes cannot be saved",
+  );
+  await expect(
+    stopDialog.getByRole("button", { name: "Stop application" }),
+  ).toBeDisabled();
+  await stopDialog.getByRole("button", { name: "Cancel" }).click();
+  expect(state.posts).toHaveLength(0);
 });

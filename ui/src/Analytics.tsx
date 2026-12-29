@@ -4,7 +4,7 @@ import { api, type Session, type Environment } from "./api";
 import { useDraft } from "./drafts";
 import type { LiveFilterDraft } from "./LiveTraffic";
 import { navigateRoute, useLauncherRoute } from "./navigation";
-import { DataTable, LiveUpdateControl, QueryState } from "./shared";
+import { JumpTo, DataTable, LiveUpdateControl, QueryState } from "./shared";
 
 type Counts = {
   allowed: number;
@@ -17,6 +17,7 @@ type ReviewGroup = {
   app: string;
   action: string;
   path: string;
+  description?: string;
   rule: string;
   count: number;
   last: number;
@@ -186,7 +187,12 @@ function Ranking({
     .slice(0, 10);
   return (
     <div className="release">
-      <h3>{title}</h3>
+      <h3
+        id={title === "Top rule matches" ? "analytics-rules" : undefined}
+        tabIndex={-1}
+      >
+        {title}
+      </h3>
       {rows.length === 0 ? (
         <span>No matches in this interval.</span>
       ) : (
@@ -283,7 +289,14 @@ function ReviewQueue({
                   </strong>
                   <code>{g.path}</code>
                 </span>
-                <span>{g.rule}</span>
+                <span>
+                  {g.description && <strong>{g.description}</strong>}
+                  {g.rule.split(",").map((rule, index) => (
+                    <span key={index} className="review-id">
+                      {rule}
+                    </span>
+                  ))}
+                </span>
                 <span>
                   <strong>
                     {g.count.toLocaleString()}{" "}
@@ -297,12 +310,15 @@ function ReviewQueue({
           </div>
         </>
       )}
-      <small>
-        Only the latest 2,000 requests on this launcher are available for
-        investigation. Groups use your operator and administrator permissions.
-        Acknowledging a rule and path affects future matches across actions in
-        the same application.
-      </small>
+      <details>
+        <summary>Review scope and acknowledgments</summary>
+        <small>
+          Only the latest 2,000 requests on this launcher are available for
+          investigation. Groups use your operator and administrator permissions.
+          Acknowledging a rule and path affects future matches across actions in
+          the same application.
+        </small>
+      </details>
     </section>
   );
 }
@@ -372,6 +388,26 @@ export function Analytics({
           </select>
         </label>
       </div>
+      {!overview && (
+        <>
+          <p>
+            Explore volumes by application and rule. Overview groups events that
+            still need review.
+          </p>
+          {analytics.data && total(analytics.data.total) > 0 && (
+            <JumpTo
+              sections={
+                details
+                  ? {
+                      "analytics-apps": "By application",
+                      "analytics-rules": "Top rules",
+                    }
+                  : { "analytics-apps": "By application" }
+              }
+            />
+          )}
+        </>
+      )}
       <LiveUpdateControl
         paused={paused}
         onToggle={() => setPaused((p) => !p)}
@@ -440,7 +476,9 @@ export function Analytics({
               )
             ) : (
               <>
-                <h3>By application</h3>
+                <h3 id="analytics-apps" tabIndex={-1}>
+                  By application
+                </h3>
                 <Breakdown
                   title="Application"
                   rows={Object.entries(data.apps).sort(
